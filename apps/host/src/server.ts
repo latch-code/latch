@@ -2250,6 +2250,14 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
           ...(record.sharedSessions ? { sharedSessions: structuredClone(record.sharedSessions) } : {}),
         }
       },
+      catalogue: id => {
+        const info = hub?.info(id)
+        if (!info) return undefined
+        return {
+          ...(info.catalogue ? { catalogue: info.catalogue } : {}),
+          ...(info.customModels?.length ? { customModels: info.customModels } : {}),
+        }
+      },
       turnEnded: id => {
         if (id !== ownerId) hub?.refreshHarnessQuota(id, { retry: false, before: async () => {} })
       },
@@ -16236,8 +16244,14 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
           // The model is the target account's own: checked against its list when that account has reported one.
           const picked = parseModelChoice(input.value)
           const wanted = picked?.kind === 'own' ? picked.value : input.value
-          const targetModels = toId !== fromId ? hub!.info(toId)?.catalogue?.options.find(item => item.category === 'model') : undefined
-          if (wanted && targetModels && !targetModels.options.some(item => item.value === wanted))
+          const targetInfo = toId !== fromId ? hub!.info(toId) : undefined
+          const targetModels = targetInfo?.catalogue?.options.find(item => item.category === 'model')
+          if (
+            wanted
+            && targetModels
+            && !targetModels.options.some(item => item.value === wanted)
+            && !targetInfo?.customModels?.includes(wanted)
+          )
             throw new AppError(400, 'config-value-invalid', `${target.name} 没有这个模型。`)
           const fromRecord = agents.find(agent => agent.id === fromId)
           const fromStore = fromRecord && sessionStorePlace(fromRecord)

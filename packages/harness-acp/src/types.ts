@@ -1,6 +1,6 @@
 export type { AgentRecord } from '@latch-code/protocol'
 import { claudeStoreAvailable } from './claude-store.ts'
-import type { TokenUsage } from '@latch-code/protocol'
+import type { HarnessCatalogue, TokenUsage } from '@latch-code/protocol'
 import type { QuotaReport } from './quota.ts'
 
 /** Timing and size limits and the diagnostics sink. The defaults suit production; tests shorten them. */
@@ -109,6 +109,8 @@ export interface AccountBindingRecord {
 
 export interface AccountBindings {
   binding(id: string): AccountBindingRecord | undefined
+  /** Cached options of an account's own driver, so an idle switch can update the session's choices without starting a process. */
+  catalogue?(id: string): { catalogue?: HarnessCatalogue; customModels?: readonly string[] } | undefined
   turnEnded?(id: string): void
 }
 

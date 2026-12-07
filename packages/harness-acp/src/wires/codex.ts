@@ -597,6 +597,7 @@ export class CodexWire implements AgentWire {
   private policy?: CodexPolicy
   readonly commandsWithoutContext = new Set([COMPACT.name, 'review'])
   private listedFor?: string
+  private initialSkillRead?: Promise<void>
   private readonly skillPaths = new Map<string, { name: string; path: string }>()
   private readonly ambiguousSkills = new Set<string>()
   private skillCatalogue?: SessionSkill[]
@@ -929,13 +930,23 @@ export class CodexWire implements AgentWire {
     this.folders = parsed.data.additionalDirectories ?? []
     // A session on a route runs on Latch's provider with the gateway's token: Codex's own account is not what answers,
     // so its absence refuses nothing.
-    if (!this.route) await this.assertLogin(timeoutMs, signal)
     if (this.route) {
       this.models = { models: this.route.models.slice(0, 500).map(id => ({ id, displayName: id })) }
       this.model ??= this.route.model
       this.route.setThinking?.(this.route.model, this.routeEffort ?? null)
-    } else await this.readModels(timeoutMs, signal)
-    this.policy = await this.readPolicy(timeoutMs, signal)
+      this.policy = await this.readPolicy(timeoutMs, signal)
+    } else {
+      // Independent startup reads run in parallel while preserving error priority (login -> models -> policy).
+      const [login, models, policy] = await Promise.allSettled([
+        this.assertLogin(timeoutMs, signal),
+        this.readModels(timeoutMs, signal),
+        this.readPolicy(timeoutMs, signal),
+      ])
+      if (login.status === 'rejected') throw login.reason
+      if (models.status === 'rejected') throw models.reason
+      if (policy.status === 'rejected') throw policy.reason
+      this.policy = policy.value
+    }
     const settings = threadSettings(this.mode, this.cwd, this.servers, this.policy)
     if (this.route) {
       // Refused here, with why, rather than by Codex when the thread opens or its first turn starts.
@@ -1060,11 +1071,17 @@ export class CodexWire implements AgentWire {
     this.effort = this.route?.setThinking && this.routeEffort !== undefined ? this.routeEffort : (read.data.reasoningEffort ?? this.effort)
     // A route's turns run on a model service, which has no tier of Codex's plan.
     if (!this.route && !this.tierPicked) this.tier = tierValue(read.data.serviceTier)
-    await this.readSkills(timeoutMs, signal)
+    // Skills are only reported and resolved once a turn starts, so start reading in the background without blocking open.
+    this.initialSkillRead = this.readSkills(timeoutMs)
     this.update({ sessionUpdate: 'available_commands_update', availableCommands: [COMPACT] })
     this.reportMcp(timeoutMs)
     this.reportQuota(timeoutMs)
-    return { sessionId: this.threadId, configOptions: this.options() }
+    const perModel = this.perModelOptions()
+    return {
+      sessionId: this.threadId,
+      configOptions: this.options(),
+      ...(perModel.length ? { _meta: { latch: { perModel } } } : {}),
+    }
   }
 
   get codexTeam(): AgentWire['codexTeam'] {
@@ -1575,6 +1592,27 @@ export class CodexWire implements AgentWire {
     if (entries.length) await this.send('fs/remove', { path: folder, recursive: false, force: true }, timeoutMs).catch(() => {})
   }
 
+  private perModelOptions(): Array<{ model: string; options: unknown[] }> {
+    if (this.route) return []
+    const listed = codexOptions(
+      {
+        models: this.models.models,
+        ...(this.model ? { model: this.model } : {}),
+        ...(this.effort ? { effort: this.effort } : {}),
+        ...(this.tier ? { tier: this.tier } : {}),
+      },
+      true,
+    )
+    const byModel = new Map(listed.perModel.map(entry => [entry.model, entry.options]))
+    return this.models.models
+      .filter(entry => !entry.hidden)
+      .slice(0, 32)
+      .map(entry => ({
+        model: entry.id,
+        options: (byModel.get(entry.id) ?? []).map(option => ({ type: 'select', ...option })),
+      }))
+  }
+
   private options(): unknown[] {
     const listed = codexOptions(
       {
@@ -1686,6 +1724,10 @@ export class CodexWire implements AgentWire {
     this.assertSession(parsed.data.sessionId)
     if (this.turn) throw new RpcError(RPC.internal, 'A turn is already running')
     if (this.listedFor !== this.threadId) {
+      await this.initialSkillRead
+      if (this.stopping) throw new ConnectionStopping()
+      this.assertSession(parsed.data.sessionId)
+      if (this.turn) throw new RpcError(RPC.internal, 'A turn is already running')
       this.listedFor = this.threadId
       this.reportSkills()
     }

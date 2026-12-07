@@ -226,3 +226,52 @@ it('refuses a model the other account does not have, and the session stays where
   expect(after.config!.find(item => item.category === 'model')!.currentValue).toBe(option.currentValue)
   expect(after.messages.filter(message => message.role === 'system' && message.text.startsWith('账号改为'))).toEqual([])
 })
+
+it('uses a cached target catalogue to switch accounts and thinking levels without cold-starting before the next prompt', async () => {
+  const c = await computer()
+  const owner = await c.host().enroll({ listener: 'unix' })
+  const codex = { presetId: 'codex', command: 'codex', args: [], env: {}, enabled: true, sessions: 'separate' }
+  const define = async (name: string, accountDirectory: string) =>
+    (await owner.confirmedJson<{ agent: AgentSettings }>('agents', { body: { ...codex, name, accountDirectory } })).agent.id
+  const A = await define('Work A', c.homeA)
+  const B = await define('Work B', c.homeB)
+  // Populate B's catalogue first, as the composer does in normal use.
+  expect((await owner.request(`agents/${B}/catalogue`, { method: 'POST', body: { auto: false } })).status).toBe(200)
+
+  const { sessionId } = await owner.json<{ sessionId: string }>('tasks', {
+    method: 'POST',
+    body: { harnessId: A, prompt: 'echo one', requestId: randomUUID() },
+  })
+  const path = `tasks/${sessionId}`
+  const detail = () => owner.json<TaskDetail>(path)
+  await vi.waitFor(async () => expect((await detail()).summary.status).toBe('idle'), { timeout: 10_000 })
+  const logLines = async () =>
+    (await readFile(join(c.root, 'agent.jsonl'), 'utf8'))
+      .trim()
+      .split('\n')
+      .filter(Boolean)
+      .map(line => JSON.parse(line) as { event: string; method?: string; params?: Record<string, unknown>; codexHome?: string })
+  const startsBefore = (await logLines()).filter(entry => entry.event === 'start').length
+
+  const moved = await owner.request(`${path}/config`, {
+    method: 'POST',
+    body: { configId: 'model', value: 'gpt-fake-mini', account: B, requestId: randomUUID() },
+  })
+  expect(moved.status, await moved.clone().text()).toBe(200)
+  const thinking = (await detail()).config?.find(item => item.category === 'thought_level')
+  expect(thinking?.options.map(item => item.value)).toContain('medium')
+  const setLevel = await owner.request(`${path}/config`, {
+    method: 'POST',
+    body: { configId: thinking!.id, value: 'medium', requestId: randomUUID() },
+  })
+  expect(setLevel.status, await setLevel.clone().text()).toBe(200)
+  expect((await detail()).config?.find(item => item.category === 'thought_level')?.currentValue).toBe('medium')
+  // Neither the account switch nor the thinking change spawned B yet.
+  expect((await logLines()).filter(entry => entry.event === 'start')).toHaveLength(startsBefore)
+
+  await owner.json(`${path}/prompt`, { method: 'POST', body: { prompt: 'echo two', requestId: randomUUID() } })
+  await vi.waitFor(async () => expect((await detail()).summary.status).toBe('idle'), { timeout: 10_000 })
+  const entries = await logLines()
+  const turn = entries.filter(entry => entry.event === 'recv' && entry.method === 'turn/start').at(-1)!
+  expect(turn.params).toMatchObject({ model: 'gpt-fake-mini', effort: 'medium' })
+})

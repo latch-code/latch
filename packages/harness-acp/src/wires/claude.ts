@@ -808,14 +808,9 @@ export class ClaudeWire implements AgentWire {
    * been idle longer than `cleanupPeriodDays` (30 by default), so a long-idle session says that, instead of starting
    * `claude` to be told it found nothing. A read that fails says nothing either way.
    */
-  private async assertRecord(id: string, cwd: string, settings: ClaudeSettings | undefined): Promise<void> {
-    if (!this.store) return
-    const found = await this.withTimeout(this.store.info(id, cwd), SETTINGS_TIMEOUT_MS).catch(() => undefined)
-    if (found?.exists !== false) return
-    const days = settings?.cleanupPeriodDays ?? 30
-    throw new RpcError(RPC.notFound, 'Session not found', {
-      lostReason: `Claude 的记录里已经没有这个会话（Claude 会删除超过 ${days} 天未用的会话）`,
-    })
+  private readRecord(id: string, cwd: string): Promise<{ exists: boolean } | undefined> {
+    if (!this.store) return Promise.resolve(undefined)
+    return this.withTimeout(this.store.info(id, cwd), SETTINGS_TIMEOUT_MS).catch(() => undefined)
   }
 
   private async open(resume: string | undefined, params: unknown, probe?: Probe): Promise<unknown> {
@@ -824,8 +819,16 @@ export class ClaudeWire implements AgentWire {
     if (this.turn) throw new RpcError(RPC.internal, 'A turn is already running')
     // One `claude` per session: another session's ends first.
     if (this.session) await this.closeSession(this.session)
-    const settings = await this.readSettings(parsed.data.cwd)
-    if (resume) await this.assertRecord(resume, parsed.data.cwd, settings)
+    const [settings, found] = await Promise.all([
+      this.readSettings(parsed.data.cwd),
+      resume ? this.readRecord(resume, parsed.data.cwd) : Promise.resolve(undefined),
+    ])
+    if (resume && found?.exists === false) {
+      const days = settings?.cleanupPeriodDays ?? 30
+      throw new RpcError(RPC.notFound, 'Session not found', {
+        lostReason: `Claude 的记录里已经没有这个会话（Claude 会删除超过 ${days} 天未用的会话）`,
+      })
+    }
     const id = resume ?? randomUUID()
     const inbox = new Inbox()
     const abort = new AbortController()

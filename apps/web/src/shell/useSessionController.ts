@@ -1406,14 +1406,14 @@ export function useSessionController({
   const CONFIG_WRITE_TIMEOUT_MS = 150_000
 
   /** `move`: the change is a move to another account of the session's preset, or a new native session on its own. */
-  const setConfig = async (configId: string, value: string, move?: { account?: string; reseed?: true }) => {
-    if (selectedId === null) return
+  const setConfig = async (configId: string, value: string, move?: { account?: string; reseed?: true }): Promise<boolean> => {
+    if (selectedId === null) return false
     const id = selectedId
     const permission = current?.config?.find(option => option.id === configId)?.category === 'mode'
     const request = configRequests.current.begin(id, configId, value, permission, move)
-    if (!request) return
+    if (!request) return false
     if (acceptedStart?.sessionId === id) setAcceptedStart(null)
-    await sendConfig(id, request, Date.now())
+    return sendConfig(id, request, Date.now())
   }
 
   /**
@@ -1427,7 +1427,7 @@ export function useSessionController({
     await setConfig(option.id, option.currentValue, { account: summaryNow.account ?? summaryNow.harnessId, reseed: true })
   }
 
-  const sendConfig = async (id: string, request: ConfigRequest, at: number) => {
+  const sendConfig = async (id: string, request: ConfigRequest, at: number): Promise<boolean> => {
     setConfigBusy(previous => new Map(previous).set(id, request.configId))
     setConfigFeedback(previous => {
       const next = new Map(previous)
@@ -1479,6 +1479,7 @@ export function useSessionController({
       }
       settled(applied || !request.permission)
     }
+    return applied
   }
 
   /** 重试同一请求: the same identity and content; the Host answers from its receipt and never sends an unknown change again. */

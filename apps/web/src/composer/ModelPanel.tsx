@@ -571,6 +571,7 @@ function harnessBoard({
   state,
   slow,
   ownPick = false,
+  waitingName,
   onRefresh,
   onConfig,
   manage,
@@ -595,8 +596,10 @@ function harnessBoard({
   slow: boolean
   /** The write under way is the panel's own pick, among what its option offers (`withPicked`). */
   ownPick?: boolean | undefined
+  /** Who a slow write waits on, when different from the currently running Harness (e.g., an account move's target). */
+  waitingName?: string | undefined
   onRefresh?: (() => void | Promise<void>) | undefined
-  onConfig: (configId: string, value: string) => void | Promise<void>
+  onConfig: (configId: string, value: string) => void | Promise<unknown>
   manage: ReactNode
   locked?: string | undefined
   disabled?: boolean | undefined
@@ -718,13 +721,14 @@ function harnessBoard({
   }
   const thinkingLabel = own ? agentConfigLabel(own) : REASONING_COPY.defaultLevel
 
+  const waitingFor = waitingName ?? name
   return {
     model: {
       valueText: escapeHiddenCharacters(feedback?.kind === 'unknown' && ownFeedback ? COPY.outcomeUnknown(text) : text),
       ...(pickedProvider ? { leading: <ProviderTile provider={pickedProvider} size={14} /> } : {}),
       className: picked || reportedOr !== undefined ? 'model-picker is-id' : 'model-picker',
       pending: writing || reading,
-      pendingLabel: reading ? COPY.reading : slow ? COPY.waitingFor(name) : COPY.switching,
+      pendingLabel: reading ? COPY.reading : slow ? COPY.waitingFor(waitingFor) : COPY.switching,
       disabled: locked !== undefined || disabled === true,
       disabledReason: locked,
     },
@@ -734,7 +738,7 @@ function harnessBoard({
       ),
       className: (own?.options.length ?? 0) <= 1 ? 'thinking-picker is-fixed' : 'thinking-picker',
       pending: reading || (shown && own !== undefined && busy === own.id),
-      pendingLabel: reading ? COPY.reading : slow ? COPY.waitingFor(name) : COPY.switching,
+      pendingLabel: reading ? COPY.reading : slow ? COPY.waitingFor(waitingFor) : COPY.switching,
       disabled: locked !== undefined || disabled === true,
       disabledReason: locked,
       hint: thinking.hint ?? (own ? undefined : thinking.defaultHint),
@@ -916,7 +920,11 @@ export function sessionAccountBoard(
     routed: boolean
     /** Why another account cannot be chosen now: a turn runs, an approval waits, a write is out. */
     blocked: string | undefined
-    onAccount: (account: string, configId: string, value: string) => void | Promise<void>
+    /** Another write is already in flight quietly (`calmWrite`): ignore duplicate picks without greying rows. */
+    busy?: boolean | undefined
+    onAccount: (account: string, configId: string, value: string) => void | Promise<unknown>
+    /** Sets a level on the target account after `onAccount` succeeds. */
+    onLevel?: ((configId: string, value: string) => void | Promise<unknown>) | undefined
   },
 ): Board {
   const own = board.groups[0]!
@@ -960,38 +968,65 @@ export function sessionAccountBoard(
       }),
     }
   })
-  const pick = (row: { account: HarnessInfo; value: string }) => {
+  const thinkingFor = (account: HarnessInfo, rawValue: string) => {
+    const modelValue = tileModel(rawValue)
+    const listed = draftConfig(account, withOwnDefault(undefined))?.config.find(option => option.category === 'model')
+    const picks = modelValue && listed ? { [listed.id]: modelValue } : withOwnDefault(undefined)
+    return draftConfig(account, picks)?.config.find(option => option.category === 'thought_level')
+  }
+  const levels = (key: string | undefined): BoardLevels<string> => {
+    const row = key === undefined ? undefined : rows.get(key)
+    if (!row || row.account.id === current.id) return board.levels(row?.value ?? key)
+    const option = thinkingFor(row.account, row.value)
+    if (!option) return { value: MODEL_DEFAULT_LEVEL, options: defaultOnly() }
+    return {
+      value: option.currentValue,
+      options: agentConfigValues(option).map(item => ({
+        value: item.value,
+        label: escapeHiddenCharacters(item.name),
+        ...(move.blocked ? { disabledReason: move.blocked } : {}),
+      })),
+    }
+  }
+  const pick = (row: { account: HarnessInfo; value: string }): false | void | Promise<unknown> => {
     const mine = row.account.id === current.id
-    if (mine && !(move.routed && parseModelChoice(row.value)?.kind === 'own')) return board.onModel(row.value)
-    if (!move.modelId || (!mine && move.blocked)) return
-    void move.onAccount(row.account.id, move.modelId, row.value)
+    if (mine && !(move.routed && parseModelChoice(row.value)?.kind === 'own')) {
+      board.onModel(row.value)
+      return false
+    }
+    if (!move.modelId || move.blocked || move.busy) return false
+    return move.onAccount(row.account.id, move.modelId, row.value)
   }
   return {
     ...board,
     groups: [...groups, ...board.groups.slice(1)],
     value:
       board.value !== undefined && own.options.some(item => item.value === board.value) ? rowKey(current.id, board.value) : board.value,
-    levels: key => {
-      const row = key === undefined ? undefined : rows.get(key)
-      if (!row || row.account.id === current.id) return board.levels(row?.value ?? key)
-      // Its levels are set once the session runs there.
-      return { value: MODEL_DEFAULT_LEVEL, options: defaultOnly() }
-    },
+    levels,
     onModel: key => {
       const row = rows.get(key)
       if (!row) board.onModel(key)
-      else pick(row)
+      else void pick(row)
     },
     onLevel: (key, level) => {
       const row = key === undefined ? undefined : rows.get(key)
       if (!row) board.onLevel(key, level)
       else if (row.account.id === current.id && !(move.routed && parseModelChoice(row.value)?.kind === 'own'))
         board.onLevel(row.value, level)
-      else pick(row)
+      else {
+        const option = thinkingFor(row.account, row.value)
+        const switched = pick(row)
+        if (switched !== false && option && level !== MODEL_DEFAULT_LEVEL && move.onLevel) {
+          void Promise.resolve(switched).then(ok => {
+            if (ok !== false) void move.onLevel?.(option.id, level)
+          })
+        }
+      }
     },
     staysOn: key => {
       const row = rows.get(key)
-      return !row || row.account.id === current.id ? (board.staysOn?.(row?.value ?? key) ?? false) : false
+      if (!row || row.account.id === current.id) return board.staysOn?.(row?.value ?? key) ?? false
+      return !move.blocked && hasOtherBoardLevels(levels(key))
     },
   }
 }
@@ -1272,7 +1307,7 @@ export type SessionBoardProps = AgentConfigState & {
   onModel: (model: ModelRef | undefined) => void
   config: readonly SessionConfigOption[]
   onRefresh?: (() => void | Promise<void>) | undefined
-  onConfig: (configId: string, value: string) => void | Promise<void>
+  onConfig: (configId: string, value: string) => void | Promise<unknown>
   onManageModels?: (() => void) | undefined
   /**
    * The accounts the session can run as, the one it runs as (`harness`) first (`sessionAccounts`): each a source of its
@@ -1280,7 +1315,7 @@ export type SessionBoardProps = AgentConfigState & {
    */
   accounts?: readonly HarnessInfo[] | undefined
   /** Moves the session to another account of its preset with that account's model `value`. */
-  onAccount?: ((account: string, configId: string, value: string) => void | Promise<void>) | undefined
+  onAccount?: ((account: string, configId: string, value: string) => void | Promise<unknown>) | undefined
   /** Why the session cannot change accounts now (a turn runs, an approval waits). */
   accountBlocked?: string | undefined
 }
@@ -1317,12 +1352,26 @@ function useSessionBoard({
   const slow = useSlowWrite(busy !== null && writes.some(option => option.id === busy))
   // The panel's own pick, drawn as chosen while it is written; the Host's answer takes over once the write ends.
   const [pick, setPick] = useState<{ configId: string; value: string }>()
+  const [pendingAccount, setPendingAccount] = useState<{ accountId: string; configId: string }>()
   const shownConfig = withPicked(given, pick, busy)
-  const ownPick = shownConfig !== given
+  const activeMove = busy !== null && pendingAccount?.configId === busy ? pendingAccount : undefined
+  const targetAccount = activeMove ? accounts?.find(item => item.id === activeMove.accountId) : undefined
+  // A deferred account move (target already has a cached catalogue, not leaving a gateway route) settles in milliseconds:
+  // treat it as a calm write so rows do not flash grey, while a slower fallback still shows whose answer it waits for.
+  const calmAccountMove = activeMove !== undefined && route === undefined && targetAccount?.catalogue !== undefined
+  const ownPick = shownConfig !== given || calmAccountMove
   const write = (configId: string, value: string) => {
+    setPendingAccount(undefined)
     setPick({ configId, value })
     return onConfig(configId, value)
   }
+  const moveAccount = onAccount
+    ? (account: string, configId: string, value: string) => {
+        setPick(undefined)
+        setPendingAccount({ accountId: account, configId })
+        return onAccount(account, configId, value)
+      }
+    : undefined
   const manage = onManageModels && (
     <MenuFooterLink icon={ModelGlyph} chevron={false} closes onClick={onManageModels}>
       {COPY.manageModels}
@@ -1385,14 +1434,17 @@ function useSessionBoard({
   // Only where 默认 sends no level: elsewhere the Harness's own default applies, as the note says.
   const routed = route !== undefined && !route.bypassed && harness?.capabilities.models.serviceThinking === true
   const name = harness ? harnessName(harness) : 'Harness'
+  const state: AgentConfigState = { busy, ...(feedback ? { feedback } : {}) }
+  const calm = calmWrite(state, ownPick, slow)
   const board = harnessBoard({
     catalog,
     harness,
     config: shownConfig,
     reported,
-    state: { busy, ...(feedback ? { feedback } : {}) },
+    state,
     slow,
     ownPick,
+    ...(targetAccount ? { waitingName: harnessName(targetAccount) } : {}),
     onRefresh,
     onConfig: write,
     manage,
@@ -1415,18 +1467,22 @@ function useSessionBoard({
             of: (value: string) =>
               draftConfig(harness, { [modelId]: value })?.config.find(item => item.category === 'thought_level') ?? option,
             pickWith: (value: string, configId: string, level: string) => {
-              void Promise.resolve(write(modelId, value)).then(() => write(configId, level))
+              void Promise.resolve(write(modelId, value)).then(ok => {
+                if (ok !== false) void write(configId, level)
+              })
             },
           }
         : {}),
     },
   })
-  if (!harness || !onAccount || !accounts || accounts.length < 2 || accounts[0]?.id !== harness.id || locked !== undefined) return board
+  if (!harness || !moveAccount || !accounts || accounts.length < 2 || accounts[0]?.id !== harness.id || locked !== undefined) return board
   return sessionAccountBoard(board, harness, [...accounts], {
     modelId,
     routed: route !== undefined,
-    blocked: accountBlocked ?? (busy !== null ? COPY.switchBusy : undefined),
-    onAccount,
+    blocked: accountBlocked ?? (busy !== null && !calm ? COPY.switchBusy : undefined),
+    busy: busy !== null,
+    onAccount: moveAccount,
+    onLevel: write,
   })
 }
 

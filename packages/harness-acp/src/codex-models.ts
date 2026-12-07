@@ -220,18 +220,37 @@ export async function readCodexModels(
       clientInfo: { name: 'latch', title: 'Latch', version: '0.1.0' },
       capabilities: { experimentalApi: true, requestAttestation: false },
     })
+    const readConfig = request('config/read', { cwd: spec.cwd }).catch(() => undefined)
+    const readHooks = options.own ? request('hooks/list', {}).catch(() => undefined) : Promise.resolve(undefined)
+    const readModels = async (): Promise<CodexModel[]> => {
+      const models: CodexModel[] = []
+      let cursor: string | null | undefined = null
+      for (let pages = 0; pages < MAX_PAGES; pages++) {
+        const parsed = page.safeParse(await request('model/list', { cursor }))
+        if (!parsed.success) throw new Error('Codex 的模型列表格式无效')
+        for (const entry of parsed.data.data) {
+          const item = codexModel.safeParse(entry)
+          if (item.success) models.push(item.data)
+        }
+        cursor = parsed.data.nextCursor
+        if (!cursor || models.length >= MAX_MODELS) break
+      }
+      return models
+    }
+    const [configRaw, hooksRaw, models] = await Promise.all([readConfig, readHooks, readModels()])
     let model: string | undefined
     let effort: string | undefined
     let tier: string | undefined
     let own: CodexModels['own']
-    try {
-      const read = configured.safeParse(await request('config/read', { cwd: spec.cwd }))
+    if (configRaw !== undefined) {
+      const read = configured.safeParse(configRaw)
       model = read.data?.config?.model ?? undefined
       effort = read.data?.config?.model_reasoning_effort ?? undefined
       tier = tierValue(read.data?.config?.service_tier)
       // Only where Latch shows them (Codex's own wire): the adapter's sessions report none of this.
       const servers = options.own && read.success ? Object.entries(read.data.config?.mcp_servers ?? {}) : undefined
-      if (servers)
+      if (servers) {
+        const hooks = codexHooks(hooksRaw)
         own = {
           servers: servers.slice(0, MAX_SERVERS).map(([name, server]) => {
             const at = origin(server.url)
@@ -242,25 +261,9 @@ export async function readCodexModels(
             }
           }),
           ...(servers.length > MAX_SERVERS ? { truncated: true as const } : {}),
+          ...(hooks ? { hooks } : {}),
         }
-    } catch {
-      // An older Codex has no config/read; its default model is then the list's.
-    }
-    if (own) {
-      const hooks = codexHooks(await request('hooks/list', {}).catch(() => undefined))
-      if (hooks) own.hooks = hooks
-    }
-    const models: CodexModel[] = []
-    let cursor: string | null | undefined = null
-    for (let pages = 0; pages < MAX_PAGES; pages++) {
-      const parsed = page.safeParse(await request('model/list', { cursor }))
-      if (!parsed.success) throw new Error('Codex 的模型列表格式无效')
-      for (const entry of parsed.data.data) {
-        const item = codexModel.safeParse(entry)
-        if (item.success) models.push(item.data)
       }
-      cursor = parsed.data.nextCursor
-      if (!cursor || models.length >= MAX_MODELS) break
     }
     return { models, ...(model ? { model } : {}), ...(effort ? { effort } : {}), ...(tier ? { tier } : {}), ...(own ? { own } : {}) }
   } finally {

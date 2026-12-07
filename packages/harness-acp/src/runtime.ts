@@ -1144,6 +1144,8 @@ export class AgentRuntime implements Bridge {
   private readonly listeners = new Set<(sessionId?: string) => void>()
   private readonly lifetime = new AbortController()
   private readonly lives = new Map<string, Live>()
+  /** Detached processes stopping in the background (separate-store account moves); awaited on `close()`. */
+  private readonly stoppingLives = new Set<Live>()
   private readonly spawning = new Map<string, Promise<Live>>()
   /** Sessions whose process `warm` is starting: they take no other session's place. */
   private readonly warming = new Set<string>()
@@ -3115,9 +3117,10 @@ export class AgentRuntime implements Bridge {
     this.notify()
   }
 
-  /** A model ID typed for the harness's own login; never one for a session on a route, whose gateway would refuse it. */
+  /** A model ID typed for the running account's login; never one for a session on a route, whose gateway would refuse it. */
   private isCustomModel(task: AcpTask, option: SessionConfigOption, value: string): boolean {
-    return !task.acp.route && option.category === 'model' && (this.state.customModels ?? []).includes(value)
+    if (task.acp.route || option.category !== 'model') return false
+    return this.accountCatalogue(task.acp.account).customModels?.includes(value) === true
   }
 
   /** The current definition's fingerprint, looked up at most every few seconds: every catalog asks. */
@@ -4340,7 +4343,12 @@ export class AgentRuntime implements Bridge {
       return this.writeLaunchThinking(task, option, value, options, reach)
     }
     if (option.currentValue === value) {
-      const replaced = forgetStartChoice(task, configId, mode)
+      // Keep a pending start choice that already asks for this same value (e.g., after a deferred account move or
+      // detached change): only a different draft choice is dropped when the person picks what the option already shows.
+      const pendingSame = task.acp.startConfig?.some(
+        choice => (choice.configId === configId || (mode && choice.configId === LADDER_MODE)) && choice.value === value,
+      )
+      const replaced = pendingSame ? false : forgetStartChoice(task, configId, mode)
       const thinkingReplaced =
         option.category === 'thought_level' && task.acp.routeThinking !== undefined && task.acp.routeThinking !== value
       if (thinkingReplaced) task.acp.routeThinking = value
@@ -4361,6 +4369,32 @@ export class AgentRuntime implements Bridge {
     this.enter(this.holds, sessionId)
     try {
       options.authorize?.()
+      const live = this.lives.get(sessionId)
+      const liveAttached =
+        live?.initialized === true
+        && !live.wire.stopping
+        && task.acp.acpSessionId !== undefined
+        && live.sessions.get(task.acp.acpSessionId) === sessionId
+      if (
+        !mode
+        && !task.acp.route
+        && option.source !== 'launch'
+        && this.selection.profile?.accountSwitch === true
+        && !liveAttached
+        && !this.runs.has(sessionId)
+        && !this.attaching.has(sessionId)
+        && !this.spawning.has(sessionId)
+        && !this.routeChanges.has(sessionId)
+        && this.applyDetachedConfig(task, option, value)
+      ) {
+        reach.sent = true
+        this.applyModel(task)
+        this.touch(task)
+        this.mark()
+        this.notify(sessionId)
+        await this.flush()
+        return
+      }
       // Before the session is opened, which would set the draft's choice for this option first, or refuse on it.
       await this.dropStartChoice(sessionId, configId, mode)
       options.authorize?.()
@@ -4997,7 +5031,7 @@ export class AgentRuntime implements Bridge {
     const folders = storedFolders(task.acp)
     const project = await this.projectConfig(task.acp.cwd, folders)
     try {
-      await this.assertLaunch(task.acp.cwd, confirmedOf(task.acp))
+      await this.assertLaunch(task.acp.cwd, confirmedOf(task.acp), undefined, project)
     } catch (error) {
       // The account it runs as is gone: what the owner's launch was when it moved must still be what it is now.
       if (!(error instanceof AppError && error.code === 'harness-account-unavailable') || !task.acp.accountBase) throw error
@@ -5010,6 +5044,12 @@ export class AgentRuntime implements Bridge {
     // What the next process launches, as the target account; refused here when that account is unavailable.
     const launch = this.currentLaunch(project, folders, route, task.acp.launchMode, toAccount)
     const base = toAccount ? this.currentLaunch(project, folders, route, task.acp.launchMode) : undefined
+    const targetEnv = this.envAccount(toAccount)
+    if (targetEnv.accountDirectory !== undefined) {
+      accountEnvironment(targetEnv)
+      assertAccountWorkspace(targetEnv, task.acp.cwd, folders?.paths)
+    }
+    await assertVersion(this.agent, launch.command)
     // From here to the reservation below nothing awaits: a turn that began meanwhile is seen, and none can begin after.
     this.assertNotChecking(id)
     const live = this.lives.get(id)
@@ -5054,6 +5094,114 @@ export class AgentRuntime implements Bridge {
     // Between the harness's login and a service, one that resumes a session only where it began carries it instead; a
     // session that opens anew needs no carry.
     const carry = sameStore && leaving && gateway?.carriesAcrossLogin === true
+    const targetAccount = this.accountCatalogue(toAccount)
+    const deferred =
+      !carry && targetAccount.catalogue
+        ? this.resolveAccountConfig(task, targetAccount.catalogue, wanted, {
+            toName,
+            customModels: targetAccount.customModels,
+            sameStore,
+            leaving,
+          })
+        : undefined
+    if (deferred) {
+      let moved = false
+      this.enter(this.holds, id)
+      try {
+        options.authorize?.()
+        moved = true
+        if (live) {
+          live.gateway?.close()
+          if (sameStore) {
+            // Same store: keep the stopping process indexed so `ensureProcess` awaits its exit before resuming there.
+            void live.wire.stop('stop', this.limits.stopGraceMs).catch(() => {})
+          } else {
+            if (this.lives.get(id) === live) this.lives.delete(id)
+            this.stoppingLives.add(live)
+            void live.wire
+              .stop('stop', this.limits.stopGraceMs)
+              .catch(() => {})
+              .finally(() => this.stoppingLives.delete(live))
+          }
+        }
+        if (leaving) {
+          delete acp.route
+          delete acp.routeModelSet
+          delete acp.routeThinking
+          delete task.summary.modelRoute
+        }
+        if (toAccount) acp.account = toAccount
+        else delete acp.account
+        if (base) acp.accountBase = base.hash
+        else delete acp.accountBase
+        acp.definitionHash ??= launch.definitionHash
+        acp.launchHash = launch.hash
+        if (leaving || wanted !== option.currentValue) delete acp.launchThinking
+        if (!sameStore) {
+          if (acp.acpSessionId !== undefined) {
+            const left = acp.acpSessionId
+            if (live?.sessions.get(left) === id) live.sessions.delete(left)
+            this.retireSession(acp, left, before.account)
+            delete acp.acpSessionId
+          }
+          delete acp.sessionUsage
+          delete acp.sessionOriginUsage
+          delete acp.sessionUnmeasuredOrigin
+          delete acp.sessionCost
+          delete acp.turnSessionTotals
+          delete acp.noteSent
+          delete task.plan
+          const brief = task.messages.find(message => message.role === 'user' && message.agentBrief)?.agentBrief
+          if (brief && !acp.brief) acp.brief = brief
+          if (before.acpSessionId === undefined && before.seed !== undefined && !reseed) {
+            acp.seed = before.seed
+            if (before.seedFrom !== undefined) acp.seedFrom = before.seedFrom
+            if (before.outsideRead) acp.outsideRead = true
+          } else if (move.seed) {
+            acp.seed = move.seed
+            acp.seedFrom = clip(this.redact(this.accountName(before.account)), 200)
+            if (move.seedOutside) acp.outsideRead = true
+          } else {
+            delete acp.seed
+            delete acp.seedFrom
+          }
+        }
+        task.config = deferred.config
+        if (deferred.startConfig.length) acp.startConfig = deferred.startConfig
+        else delete acp.startConfig
+        this.unconfirmed.add(id)
+        if (toAccount) task.summary.account = toAccount
+        else delete task.summary.account
+        this.applyModel(task)
+        const seeded = !sameStore && acp.seed !== undefined ? ' · 带文字记录' : ''
+        task.messages.push({
+          id: randomUUID(),
+          role: 'system',
+          text: `账号改为 ${clip(this.redact(toName), 80)}${seeded}`,
+          createdAt: this.now(),
+        })
+        reach.sent = true
+        this.touch(task)
+        this.mark()
+        await this.flush()
+        this.notify(id)
+        return
+      } catch (error) {
+        if (!moved) throw error
+        const restored = await this.restoreAccount(id, before, option.id).then(
+          () => true,
+          (failure: unknown) => {
+            this.limits.log(`${name} 会话 ${id} 没能退回原来的账号：${clip(this.redact(message(failure)), 200)}`)
+            return false
+          },
+        )
+        if (!restored) throw new AppError(503, 'config-outcome-unknown', `${name} 换账号没有完成，也没能退回原来的账号，请核对。`)
+        throw refusedConfig(error instanceof AppError ? error : this.publicError(error, this.lives.get(id)), 'refused')
+      } finally {
+        this.leave(this.holds, id)
+        this.scheduleIdle(id)
+      }
+    }
     let settled!: () => void
     const done = new Promise<void>(resolve => {
       settled = resolve
@@ -5131,7 +5279,11 @@ export class AgentRuntime implements Bridge {
         delete task.plan
         const brief = task.messages.find(message => message.role === 'user' && message.agentBrief)?.agentBrief
         if (brief && !acp.brief) acp.brief = brief
-        if (move.seed) {
+        if (before.acpSessionId === undefined && before.seed !== undefined && !reseed) {
+          acp.seed = before.seed
+          if (before.seedFrom !== undefined) acp.seedFrom = before.seedFrom
+          if (before.outsideRead) acp.outsideRead = true
+        } else if (move.seed) {
           acp.seed = move.seed
           acp.seedFrom = clip(this.redact(this.accountName(before.account)), 200)
           if (move.seedOutside) acp.outsideRead = true
@@ -5162,7 +5314,7 @@ export class AgentRuntime implements Bridge {
       const leftValue = before.config?.find(item => item.category === 'model')?.currentValue
       const landed = wanted ? now?.currentValue === wanted : !leaving || now === undefined || now.currentValue !== leftValue
       if (!landed) throw new AppError(409, 'model-unverified', `${toName} 没有换到所选模型。`)
-      if (sameStore && !carry && current.acp.acpSessionId !== before.acpSessionId)
+      if (sameStore && !carry && before.acpSessionId !== undefined && current.acp.acpSessionId !== before.acpSessionId)
         throw new AppError(409, 'harness-session-lost', `${toName} 没有接上原来的会话。`)
       if (leaving) delete current.summary.modelRoute
       if (toAccount) current.summary.account = toAccount
@@ -5204,6 +5356,123 @@ export class AgentRuntime implements Bridge {
   private accountName(id: string | undefined): string {
     if (id === undefined || id === this.agent.id) return this.agent.name
     return this.limits.accounts?.binding(id)?.name ?? this.agent.name
+  }
+
+  /** Cached options and typed models of the account a session runs as (owner or peer). */
+  private accountCatalogue(id: string | undefined): { catalogue?: HarnessCatalogue; customModels?: readonly string[] } {
+    if (id === undefined || id === this.agent.id) {
+      const catalogue = this.catalogue()
+      return {
+        ...(catalogue ? { catalogue } : {}),
+        ...(this.state.customModels?.length ? { customModels: this.state.customModels } : {}),
+      }
+    }
+    return this.limits.accounts?.catalogue?.(id) ?? {}
+  }
+
+  /**
+   * Builds the session's next option list and `startConfig` from an account's cached catalogue for `wantedModel`,
+   * keeping the session's existing permission mode. Returns undefined when the catalogue lacks the model's dependent
+   * options (or when `wantedModel` is a typed custom model), so the caller falls back to attaching the process.
+   */
+  private resolveAccountConfig(
+    task: AcpTask,
+    catalogue: HarnessCatalogue,
+    wantedModel: string,
+    context: { toName: string; customModels?: readonly string[]; sameStore: boolean; leaving: boolean },
+  ): { config: SessionConfigOption[]; startConfig: StartChoice[] } | undefined {
+    const baseModel = catalogue.options.find(item => item.category === 'model')
+    if (!baseModel) return undefined
+    const chosenModel = wantedModel || baseModel.currentValue
+    if (!baseModel.options.some(item => item.value === chosenModel)) {
+      if (wantedModel && !context.customModels?.includes(wantedModel))
+        throw new AppError(400, 'config-value-invalid', `${context.toName} 没有这个模型。`)
+      return undefined
+    }
+    const followsModel = (opt: SessionConfigOption) => opt.category === 'thought_level' || opt.category === 'model_config'
+    const other = chosenModel !== baseModel.currentValue
+    const perEntry = catalogue.perModel.find(entry => entry.model === chosenModel)
+    let dependent: SessionConfigOption[]
+    if (!other) {
+      dependent = structuredClone(catalogue.options.filter(followsModel))
+    } else if (perEntry !== undefined) {
+      dependent = structuredClone(perEntry.options)
+    } else if (catalogue.source === 'check' && this.selection.profile?.wire === 'codex') {
+      dependent = []
+    } else {
+      return undefined
+    }
+    const priorStart = (task.acp.startConfig ?? []).filter(item => item.category !== 'model' && item.configId !== baseModel.id)
+    const priorValues = new Map<string, { value: string; explicit: boolean }>()
+    for (const current of task.config ?? []) {
+      if (current.category === 'model' || this.isModeOption(task, current)) continue
+      priorValues.set(current.id, { value: current.currentValue, explicit: !context.sameStore && !context.leaving })
+    }
+    for (const item of priorStart) {
+      if (item.category === 'mode') continue
+      priorValues.set(item.configId, { value: item.value, explicit: true })
+    }
+    const startChoices: StartChoice[] = []
+    for (const item of priorStart) {
+      if (item.category === 'mode') startChoices.push(item)
+    }
+    startChoices.push({
+      configId: baseModel.id,
+      value: chosenModel,
+      category: 'model',
+      label: baseModel.options.find(item => item.value === chosenModel)?.name ?? chosenModel,
+    })
+    for (const option of dependent) {
+      const prior = priorValues.get(option.id)
+      const offered = prior !== undefined && option.options.some(item => item.value === prior.value)
+      if (offered) option.currentValue = prior.value
+      // Keep the displayed thinking level in `startConfig` so the next turn matches what the panel shows; speed is
+      // written only when explicitly picked so unpicked turns keep the account's own thread setting.
+      const shouldCarry =
+        option.category === 'thought_level' || (offered && (prior.explicit || (option.id === CODEX_TIER_ID && prior.value !== 'default')))
+      if (shouldCarry) {
+        startChoices.push({
+          configId: option.id,
+          value: option.currentValue,
+          ...(option.category ? { category: option.category } : {}),
+          label: option.options.find(item => item.value === option.currentValue)?.name ?? option.currentValue,
+        })
+      }
+    }
+    const modeOption = this.modeOption(task)
+    const extras = catalogue.options
+      .filter(item => item !== baseModel && !followsModel(item) && item.category !== 'mode' && item.id !== 'mode')
+      .map(item => structuredClone(item))
+    const modelOption: SessionConfigOption = { ...structuredClone(baseModel), currentValue: chosenModel }
+    const config = [...(modeOption ? [structuredClone(modeOption)] : []), modelOption, ...dependent, ...extras]
+    return { config, startConfig: startChoices }
+  }
+
+  /**
+   * Records a non-mode config change on a detached idle session (such as right after a deferred account move or idle
+   * stop) without cold-starting the agent; `applyStart` applies and reads back every recorded choice before the next turn.
+   */
+  private applyDetachedConfig(task: AcpTask, option: SessionConfigOption, value: string): boolean {
+    if (option.category === 'model') {
+      const { catalogue, customModels } = this.accountCatalogue(task.acp.account)
+      if (!catalogue) return false
+      const resolved = this.resolveAccountConfig(task, catalogue, value, {
+        toName: this.accountName(task.acp.account),
+        customModels,
+        sameStore: true,
+        leaving: false,
+      })
+      if (!resolved) return false
+      task.config = resolved.config
+      if (resolved.startConfig.length) task.acp.startConfig = resolved.startConfig
+      else delete task.acp.startConfig
+      return true
+    }
+    option.currentValue = value
+    const others = (task.acp.startConfig ?? []).filter(choice => choice.configId !== option.id)
+    const label = option.options.find(item => item.value === value)?.name ?? value
+    task.acp.startConfig = [...others, { configId: option.id, value, ...(option.category ? { category: option.category } : {}), label }]
+    return true
   }
 
   /** An earlier native session of the task, with the account whose store keeps it when that is not this definition. */
@@ -6295,9 +6564,9 @@ export class AgentRuntime implements Bridge {
   }
 
   /** The launch of a session in `cwd` with the folders it passes, unless it is no longer the one on record. */
-  private async assertLaunch(cwd: string, confirmed: Confirmed, nextMode?: string): Promise<Launch> {
+  private async assertLaunch(cwd: string, confirmed: Confirmed, nextMode?: string, preloaded?: ProjectConfig): Promise<Launch> {
     this.assertConfirmed(confirmed)
-    const project = await this.projectConfig(cwd, confirmed.folders)
+    const project = preloaded ?? (await this.projectConfig(cwd, confirmed.folders))
     const launch = this.currentLaunch(project, confirmed.folders, confirmed.route, confirmed.launchMode, confirmed.account)
     if (launch.hash === confirmed.launchHash || (!confirmed.account && this.carryMoved(confirmed, launch, project)))
       return nextMode === undefined
@@ -7936,7 +8205,8 @@ export class AgentRuntime implements Bridge {
   }
 
   private async stopAll(): Promise<void> {
-    await Promise.all([...this.lives.values()].map(live => live.wire.stop('stop', this.limits.stopGraceMs)))
+    const all = new Set([...this.lives.values(), ...this.stoppingLives])
+    await Promise.all([...all].map(live => live.wire.stop('stop', this.limits.stopGraceMs)))
   }
 
   private async ensureProcess(key: string, cwd: string, confirmed: Confirmed): Promise<Live> {
@@ -11443,9 +11713,10 @@ export class AgentRuntime implements Bridge {
     )
   }
 
-  /** Per-model options reported up front by Latch's own Claude wire, so switching models needs no extra process. */
+  /** Per-model options reported up front by Latch's own wires, so switching models or accounts needs no extra process. */
   private withWirePerModel(catalogue: ReturnType<typeof startCatalogue>, result: unknown): ReturnType<typeof startCatalogue> {
-    if (this.selection.profile?.wire !== 'claude') return catalogue
+    const wire = this.selection.profile?.wire
+    if (wire !== 'claude' && wire !== 'codex') return catalogue
     const parsed = z
       .object({
         _meta: z.object({
