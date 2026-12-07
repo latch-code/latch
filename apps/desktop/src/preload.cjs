@@ -308,9 +308,16 @@ function browserState(value) {
   }
 }
 
-/** A tab's state, a notice (with the permission or the reason it names) or its end; anything else is dropped. */
+/** A tab's state, a notice (with the permission or the reason it names), panel reveal, or its end; anything else is dropped. */
 function browserEvent(value) {
-  if (!value || typeof value !== 'object' || typeof value.tabId !== 'string' || !BROWSER_TAB.test(value.tabId)) return undefined
+  if (!value || typeof value !== 'object') return undefined
+  if (value.type === 'reveal-panel') {
+    const sessionId = browserSession(value.sessionId)
+    const tabId = value.tabId === undefined ? undefined : browserTab(value.tabId)?.tabId
+    if (!sessionId || (value.tabId !== undefined && !tabId)) return undefined
+    return { type: 'reveal-panel', sessionId, ...(tabId ? { tabId } : {}) }
+  }
+  if (typeof value.tabId !== 'string' || !BROWSER_TAB.test(value.tabId)) return undefined
   const tabId = value.tabId
   if (value.type === 'closed' || value.type === 'hidden' || value.type === 'reveal') return { type: value.type, tabId }
   if (value.type === 'state') {

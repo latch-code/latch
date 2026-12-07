@@ -407,6 +407,8 @@ export type BrowserEvent =
   | { type: 'opened'; tabId: string; projectId: string; sessionId: string; state: BrowserTabState }
   /** The Agent needs this tab in sight (version 3): the panel showing its session selects it. */
   | { type: 'reveal'; tabId: string }
+  /** The Agent needs the session's 浏览器 panel open: the shell opens it when this session is in view. */
+  | { type: 'reveal-panel'; sessionId: string; tabId?: string }
   /** Main hid the tab (the page that placed it went away): it waits to be placed again. */
   | { type: 'hidden'; tabId: string }
 

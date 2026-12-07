@@ -207,8 +207,19 @@ function varintField(field: number, value: number): Buffer {
   return Buffer.from(bytes)
 }
 
+function varintBytes(value: number): Buffer {
+  const bytes: number[] = []
+  let rest = value
+  while (rest >= 0x80) {
+    bytes.push((rest & 0x7f) | 0x80)
+    rest >>>= 7
+  }
+  bytes.push(rest)
+  return Buffer.from(bytes)
+}
+
 function messageField(field: number, body: Buffer): Buffer {
-  return Buffer.concat([Buffer.from([(field << 3) | 2, body.length]), body])
+  return Buffer.concat([Buffer.from([(field << 3) | 2]), varintBytes(body.length), body])
 }
 
 /**
@@ -235,6 +246,8 @@ export function fakeIdbCompanion(
     /** Stops reading hid streams. */
     stall?: boolean
     screen?: { width: number; height: number }
+    /** JSON payload returned by `/idb.CompanionService/accessibility_info`. */
+    accessibility?: unknown
   } = {},
 ): FakeIdb {
   const screen = options.screen ?? { width: 402, height: 874 }
@@ -312,6 +325,9 @@ export function fakeIdbCompanion(
           if (path === '/idb.CompanionService/describe') {
             const dimensions = Buffer.concat([varintField(4, screen.width), varintField(5, screen.height)])
             stream.end(grpc(messageField(1, messageField(3, dimensions))))
+          } else if (path === '/idb.CompanionService/accessibility_info') {
+            const json = typeof options.accessibility === 'string' ? options.accessibility : JSON.stringify(options.accessibility ?? [])
+            stream.end(grpc(messageField(1, Buffer.from(json, 'utf8'))))
           } else stream.end(grpc(Buffer.alloc(0)))
         })
         stream.on('error', () => undefined)

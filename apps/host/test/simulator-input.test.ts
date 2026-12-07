@@ -9,7 +9,14 @@ import { afterEach, describe, expect, it } from 'vitest'
 import { fakeIdbCompanion } from '@latch-code/testkit'
 import { SimulatorControl } from '../src/simulator-control.ts'
 import { IdbCompanion, locateIdbCompanion, removeStaleIdbDirs } from '../src/simulator-idb.ts'
-import { GrpcReader, encodeHidEvent, grpcFrame, screenPoints } from '../src/simulator-idb-wire.ts'
+import {
+  GrpcReader,
+  accessibilityJson,
+  encodeHidEvent,
+  formatAccessibilityTree,
+  grpcFrame,
+  screenPoints,
+} from '../src/simulator-idb-wire.ts'
 
 const UDID = '02FFBCE5-9E76-4A5F-935D-69BBC2B2C7E6'
 const fixture = JSON.parse(await readFile(new URL('./fixtures/idb-companion.json', import.meta.url), 'utf8')) as {
@@ -575,6 +582,95 @@ describe('one input path for the person and agents', () => {
     })
     // Taking control again starts a new one.
     expect((await service.take(UDID, 'desk')).touch.available).toBe(true)
+  })
+
+  it('reads accessibility_info over the private socket with exact tap coordinates, redacts secure values, and keeps HID untouched', async () => {
+    const sampleTree = [
+      {
+        type: 'Application',
+        AXLabel: 'DemoApp',
+        frame: { x: 0, y: 0, width: 402, height: 874 },
+        enabled: true,
+      },
+      {
+        type: 'Button',
+        AXLabel: 'Submit\u202eNow',
+        AXUniqueId: 'submit-btn',
+        frame: { x: 100, y: 200, width: 200, height: 44 },
+        enabled: true,
+      },
+      {
+        type: 'SecureTextField',
+        AXLabel: 'Password',
+        AXValue: 'super-secret-password',
+        frame: { x: 20, y: 120, width: 360, height: 40 },
+        enabled: true,
+      },
+      {
+        type: 'StaticText',
+        AXLabel: 'Status',
+        AXValue: 'Ready',
+        frame: { x: 20, y: 80, width: 100, height: 20 },
+        enabled: false,
+      },
+    ]
+    // Unit-level protobuf + tree formatting checks.
+    const raw = JSON.stringify(sampleTree)
+    const body = Buffer.from(raw, 'utf8')
+    const lenVarint: number[] = []
+    for (let rest = body.length; ;) {
+      if (rest < 0x80) {
+        lenVarint.push(rest)
+        break
+      }
+      lenVarint.push((rest & 0x7f) | 0x80)
+      rest >>>= 7
+    }
+    const proto = Buffer.concat([Buffer.from([0x0a, ...lenVarint]), body])
+    expect(accessibilityJson(proto)).toBe(raw)
+    const formatted = formatAccessibilityTree(raw)
+    expect(formatted).toContain('Button "Submit Now" id="submit-btn" tap=(200, 222) [200×44]')
+    expect(formatted).toContain('SecureTextField "Password" (secure, value hidden)')
+    expect(formatted).not.toContain('super-secret-password')
+    expect(formatted).toContain('StaticText "Status" value="Ready" disabled tap=(70, 90) [100×20]')
+    // Truncates safely when the tree exceeds maxChars (minimum floor is 1000 chars).
+    const bigTree = Array.from({ length: 40 }, (_, i) => ({
+      type: 'Button',
+      AXLabel: `Action Button Number ${i}`,
+      AXUniqueId: `btn-${i}`,
+      frame: { x: 10, y: i * 44, width: 300, height: 40 },
+      enabled: true,
+    }))
+    const truncated = formatAccessibilityTree(JSON.stringify(bigTree), { maxChars: 1000 })
+    expect(truncated.length).toBeLessThanOrEqual(1100)
+    expect(truncated).toContain('截断')
+
+    // End-to-end through SimulatorControl over the fake companion socket while the person holds HID control.
+    const { service, fake } = await control({ accessibility: sampleTree })
+    await service.take(UDID, 'desk')
+    const tree = await service.accessibilityTree(UDID, { interactive: true })
+    expect(tree).toContain('Button "Submit Now" id="submit-btn" tap=(200, 222) [200×44]')
+    expect(tree).toContain('SecureTextField "Password"')
+    expect(tree).not.toContain('super-secret-password')
+    expect(tree).not.toContain('StaticText "Status"')
+    // Reading the UI tree never steals the person's control or writes HID events.
+    expect(service.holds(UDID, 'desk')).toBe(true)
+    expect(fake.events).toEqual([])
+  })
+
+  it('pre-warms idb_companion in the background without grabbing ownership and cleans up on deviceEnded', async () => {
+    const { service, fake } = await control({
+      accessibility: [{ type: 'Button', AXLabel: 'Go', frame: { x: 0, y: 0, width: 100, height: 40 }, enabled: true }],
+    })
+    service.warm(UDID, { accessibility: true })
+    await waitUntil(() => fake.starts.length === 1)
+    expect(service.ownerOf(UDID, 'desk')).toBe('none')
+    // Follow-up accessibilityTree reuses the already-warmed companion without spawning a second process.
+    const tree = await service.accessibilityTree(UDID)
+    expect(tree).toContain('Button "Go"')
+    expect(fake.starts).toHaveLength(1)
+    service.deviceEnded(UDID)
+    await waitUntil(() => fake.running() === 0)
   })
 })
 

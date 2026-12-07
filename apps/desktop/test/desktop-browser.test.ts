@@ -1819,6 +1819,10 @@ describe('preview browser IPC', () => {
     deliver({ tabId, type: 'state', state: { ...state, control: 'robot' } })
     deliver({ tabId, type: 'opened', projectId: 'alpha', sessionId: 'ses_two', state })
     deliver({ tabId, type: 'opened', projectId: '../x', sessionId: 'ses_two', state })
+    deliver({ type: 'reveal-panel', sessionId: 'ses_two' })
+    deliver({ type: 'reveal-panel', sessionId: 'ses_two', tabId })
+    deliver({ type: 'reveal-panel', sessionId: '../bad' })
+    deliver({ type: 'reveal-panel', sessionId: 'ses_two', tabId: 'brw_short' })
     const full = { ...state, opener: 'person', control: null, activity: null }
     expect(received.mock.calls).toEqual([
       [{ type: 'state', tabId, state: full }],
@@ -1827,6 +1831,8 @@ describe('preview browser IPC', () => {
       [{ type: 'closed', tabId }],
       [{ type: 'state', tabId, state: { ...state, opener: 'agent', control: 'agent', activity: '正在点击「保存」' } }],
       [{ type: 'opened', tabId, projectId: 'alpha', sessionId: 'ses_two', state: full }],
+      [{ type: 'reveal-panel', sessionId: 'ses_two' }],
+      [{ type: 'reveal-panel', sessionId: 'ses_two', tabId }],
     ])
     unsubscribe()
     expect(listeners.has('latch:browser:event')).toBe(false)
@@ -1925,14 +1931,19 @@ describe('the Agent in the preview browser', () => {
   const CALL = '00000000-0000-4000-8000-00000000000'
   let calls = 0
   /** A tab of `ses_one` on localhost showing `html`, in sight, and the runner over the same controller. */
-  function agentSetup(html?: string) {
+  function agentSetup(html?: string, options?: { revealMs?: number }) {
     const base = setup()
     const tab = base.open('localhost:5173')
     tab.contents.url = tab.contents.loads.at(-1) ?? ''
     const dom = agentPage(html)
     tab.contents.isolatedResult = (code: string) => dom.run(code)
     const controller = base.controller as unknown as Record<string, (...args: any[]) => any>
-    const runner = agent.createAgentRunner({ access: controller.agentAccess(), controller, now: () => 10_000 })
+    const runner = agent.createAgentRunner({
+      access: controller.agentAccess(),
+      controller,
+      now: () => 10_000,
+      ...(options?.revealMs !== undefined ? { revealMs: options.revealMs } : {}),
+    })
     controller.showing({ sessionId: 'ses_one' })
     controller.setBounds({ tabId: tab.tabId, bounds: { x: 0, y: 0, width: 800, height: 600 } })
     const call = (tool: string, args: Record<string, unknown>, extra: Record<string, unknown> = {}) =>
@@ -2159,10 +2170,14 @@ describe('the Agent in the preview browser', () => {
   })
 
   it('works only in a tab in sight: opens the Agent’s tab where the panel shows the session and waits for the page to place it', async () => {
-    const { call, window, events, runner, controller, tabId } = agentSetup()
+    const { call, window, events, runner, controller, tabId } = agentSetup(undefined, { revealMs: 120 })
     controller.showing({ sessionId: null })
     expect(await call('browser_open', { url: '5173' }, {})).toMatchObject({ ok: false, error: 'panel-closed', dispatched: false })
     expect(await call('browser_read', { tabId })).toMatchObject({ ok: false, error: 'panel-closed' })
+    expect(events('reveal-panel')).toEqual([
+      { type: 'reveal-panel', sessionId: 'ses_one' },
+      { type: 'reveal-panel', sessionId: 'ses_one', tabId },
+    ])
     expect(window.children).toHaveLength(1)
     expect(await call('browser_console', { tabId })).toMatchObject({ ok: true })
     controller.showing({ sessionId: 'ses_one' })
@@ -2195,6 +2210,35 @@ describe('the Agent in the preview browser', () => {
     controller.showing({ sessionId: null })
     expect(await abandoned).toMatchObject({ ok: false, error: 'panel-closed' })
     expect(abandonedContents.throttled).toBe(true)
+  })
+
+  it('auto-reveals the browser panel when closed on the active workbench, and refuses immediately while a remote workbench covers it', async () => {
+    const { call, events, controller, tabId } = agentSetup(undefined, { revealMs: 500 })
+    controller.showing({ sessionId: null })
+    // Renderer answers `reveal-panel` by opening the session's panel and placing the tab.
+    const reading = call('browser_read', { tabId })
+    await vi.waitFor(() => expect(events('reveal-panel')).toEqual([{ type: 'reveal-panel', sessionId: 'ses_one', tabId }]))
+    controller.showing({ sessionId: 'ses_one' })
+    controller.setBounds({ tabId, bounds: { x: 0, y: 0, width: 800, height: 600 } })
+    expect(await reading).toMatchObject({ ok: true })
+
+    // `browser_open` also auto-reveals a closed panel, then waits for the newly opened tab to be placed.
+    controller.showing({ sessionId: null })
+    const opening = call('browser_open', { url: '5173' }, {})
+    await vi.waitFor(() => expect(events('reveal-panel')).toHaveLength(2))
+    controller.showing({ sessionId: 'ses_one' })
+    await vi.waitFor(() => expect(events('opened')).toHaveLength(2))
+    const opened = events('opened').at(-1)!
+    controller.setBounds({ tabId: opened.tabId, bounds: { x: 0, y: 0, width: 800, height: 600 } })
+    expect(await opening).toMatchObject({ ok: true, dispatched: true })
+
+    // While a remote workbench covers the local window, reveal-panel is never emitted and the call fails immediately.
+    const countBefore = events('reveal-panel').length
+    controller.showing({ sessionId: null })
+    controller.setWorkbenchVisible!(false)
+    expect(await call('browser_open', { url: '5173' }, {})).toMatchObject({ ok: false, error: 'panel-closed', dispatched: false })
+    expect(await call('browser_read', { tabId })).toMatchObject({ ok: false, error: 'panel-closed', dispatched: false })
+    expect(events('reveal-panel')).toHaveLength(countBefore)
   })
 
   it('suspends the local preview and agent input while a remote workbench covers it, then restores the same panel', async () => {
@@ -2484,5 +2528,42 @@ describe('the Agent in the preview browser', () => {
     } finally {
       provider.stop()
     }
+  })
+
+  it('wakes immediately on layout changes and did-stop-loading instead of waiting on slow polling intervals', async () => {
+    const view = agentSetup(undefined, { revealMs: 500 })
+    const { controller, contents } = view
+    // Start with the panel closed; respond to `reveal-panel` after 5ms with `showing` and `setBounds`.
+    controller.showing({ sessionId: null })
+    controller.setBounds({ tabId: view.tabId, bounds: null })
+    const originalSend = view.window.webContents.send.bind(view.window.webContents)
+    view.window.webContents.send = (channel: string, payload: Record<string, unknown>) => {
+      originalSend(channel, payload)
+      if (payload?.type === 'reveal-panel') {
+        setTimeout(() => {
+          controller.showing({ sessionId: 'ses_one' })
+          controller.setBounds({ tabId: view.tabId, bounds: { x: 0, y: 0, width: 800, height: 600 } })
+        }, 5)
+      }
+    }
+    // Simulate a navigation that stays loading for 10ms and then emits `did-stop-loading`.
+    let loading = false
+    contents.isLoading = () => loading
+    const originalLoad = contents.loadURL.bind(contents)
+    contents.loadURL = (url: string) => {
+      loading = true
+      const result = originalLoad(url)
+      setTimeout(() => {
+        loading = false
+        contents.emit('did-stop-loading')
+      }, 10)
+      return result
+    }
+    const started = performance.now()
+    const nav = await view.call('browser_navigate', { url: 'http://localhost:5173/fast' })
+    const elapsed = performance.now() - started
+    expect(nav).toMatchObject({ ok: true })
+    // Event-driven reveal + did-stop-loading settles far faster than the legacy 250ms+ polling path.
+    expect(elapsed).toBeLessThan(200)
   })
 })

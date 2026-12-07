@@ -115,6 +115,9 @@ import { currentShell, shellBrowser, shellFolders } from '../core/shell.ts'
 import { browserNotificationsFor } from '../core/browserNotifications.ts'
 import { useDrawer } from '../hooks/useDrawer.ts'
 import { useEndedSessionTabs } from '../panel/browser/useBrowserTabs.ts'
+import { isAutoPanelKey, PanelAutoOpenGuard, type AutoPanelKey } from '../panel/panelAutoOpen.ts'
+import type { DeviceAgentActivity } from '../panel/device/model.ts'
+import { useSimulatorEvents } from '../panel/device/useSimulatorEvents.ts'
 import { useRevealedLogin } from '../panel/terminal/loginRuns.ts'
 import { terminalPath } from '../panel/terminal/model.ts'
 import { useStableCallback } from '../hooks/useStableCallback.ts'
@@ -1889,11 +1892,18 @@ export function useShellLayout({ harness, snapshot }: { harness: Harness; snapsh
   /** The panel is on screen: beside the conversation, over it, or as its page. */
   const panelVisible = columnOpen || (pageMode && infoPage)
   const showingTab = (key: PanelKey) => panelVisible && panelSelected === key
+  const autoOpenGuard = useRef(new PanelAutoOpenGuard())
   /** Shows one surface of the panel, opening the panel if it is shut; a tab not yet open joins the strip. */
-  const showSurface = (surface: PanelSurface) => {
+  const showSurface = (surface: PanelSurface, options?: { automatic?: boolean }) => {
+    const key = surfaceKey(surface)
+    if (!options?.automatic) {
+      if (panelVisible && isAutoPanelKey(panelSelected) && panelSelected !== key) {
+        autoOpenGuard.current.dismiss(summary?.id, summary?.runId, panelSelected)
+      }
+      if (isAutoPanelKey(key)) autoOpenGuard.current.clear(summary?.id, summary?.runId, key)
+    }
     setProfile(null)
     emptyAsked.current = surface.kind === 'empty'
-    const key = surfaceKey(surface)
     if (key) changePanel(memory => openPanelTab(memory, key))
     fileTabs.select(surface.kind === 'file' ? surface.id : undefined)
     setSurfaceShown(true)
@@ -1918,6 +1928,7 @@ export function useShellLayout({ harness, snapshot }: { harness: Harness; snapsh
   }
   /** Shuts the panel; its tabs and the selected one stay for the next opening. */
   const closePanel = () => {
+    if (isAutoPanelKey(panelSelected)) autoOpenGuard.current.dismiss(summary?.id, summary?.runId, panelSelected)
     setProfile(null)
     lastFile.current = fileTabs.active?.id
     setSurfaceShown(false)
@@ -1931,9 +1942,165 @@ export function useShellLayout({ harness, snapshot }: { harness: Harness; snapsh
   }
   /** Closes one tab; the panel stays open on its neighbour, or on the choices once none is left. */
   const closePanelTabKey = (key: PanelKey) => {
+    if (isAutoPanelKey(key)) autoOpenGuard.current.dismiss(summary?.id, summary?.runId, key)
     changePanel(memory => closePanelTab(memory, key))
     if (key === 'terminal') setTerminalIntent(undefined)
   }
+  /** Opens 浏览器 or 设备 automatically when the Agent acts in the session in view, unless the person dismissed it. */
+  const autoRevealPanel = useStableCallback((panel: AutoPanelKey, sessionId: string) => {
+    const available = panel === 'browser' ? canBrowser && browserShell !== null : canDevice
+    const hasModalDialog = typeof document !== 'undefined' && document.querySelector('dialog[open]') !== null
+    if (
+      !autoOpenGuard.current.canAutoOpen({
+        panel,
+        sessionId,
+        viewingSessionId: summary?.id,
+        runId: summary?.runId,
+        available,
+        workbenchActive: conversationVisible && !settingsOpen && !profileColumn,
+        hasModalDialog,
+      })
+    )
+      return
+    if (showingTab(panel)) return
+    showSurface({ kind: panel }, { automatic: true })
+  })
+  const [browserAgentSessions, setBrowserAgentSessions] = useState<ReadonlySet<string>>(() => new Set())
+  useEffect(() => {
+    if (!browserShell) {
+      setBrowserAgentSessions(new Set())
+      return
+    }
+    let alive = true
+    const tabs = new Map<string, { sessionId: string; active: boolean }>()
+    const sync = () => {
+      const next = new Set<string>()
+      for (const tab of tabs.values()) if (tab.active) next.add(tab.sessionId)
+      setBrowserAgentSessions(previous => {
+        if (previous.size === next.size && [...previous].every(id => next.has(id))) return previous
+        return next
+      })
+    }
+    const isActive = (state: { control?: 'agent' | 'person' | null; activity?: string | null }) =>
+      state.control === 'agent' || (typeof state.activity === 'string' && state.activity.length > 0)
+    void browserShell
+      .list()
+      .then(answer => {
+        if (!alive || !answer.ok) return
+        for (const tab of answer.tabs) tabs.set(tab.tabId, { sessionId: tab.sessionId, active: isActive(tab.state) })
+        sync()
+      })
+      .catch(() => undefined)
+    const stop = browserShell.subscribe(event => {
+      if (event.type === 'reveal-panel') {
+        autoRevealPanel('browser', event.sessionId)
+        return
+      }
+      if (event.type === 'opened') {
+        tabs.set(event.tabId, { sessionId: event.sessionId, active: isActive(event.state) })
+        sync()
+        return
+      }
+      if (event.type === 'state') {
+        const known = tabs.get(event.tabId)
+        if (!known) return
+        const active = isActive(event.state)
+        if (known.active === active) return
+        tabs.set(event.tabId, { ...known, active })
+        sync()
+        return
+      }
+      if (event.type === 'closed') {
+        if (tabs.delete(event.tabId)) sync()
+      }
+    })
+    return () => {
+      alive = false
+      stop()
+    }
+  }, [browserShell, autoRevealPanel])
+  const browserAgentActive = !!summary && browserAgentSessions.has(summary.id)
+  const [deviceActivities, setDeviceActivities] = useState<ReadonlyMap<string, DeviceAgentActivity>>(() => new Map())
+  const [simulatorDevicesRevision, setSimulatorDevicesRevision] = useState(0)
+  const deviceActivityNonce = useRef(0)
+  const deviceActivityTimers = useRef(new Map<string, ReturnType<typeof setTimeout>>())
+  useEffect(() => {
+    const timers = deviceActivityTimers.current
+    return () => {
+      for (const timer of timers.values()) clearTimeout(timer)
+      timers.clear()
+    }
+  }, [])
+  const onSimulatorActivity = useStableCallback((event: Parameters<Parameters<typeof useSimulatorEvents>[1]['onActivity']>[0]) => {
+    const existing = deviceActivityTimers.current.get(event.sessionId)
+    if (existing !== undefined) {
+      clearTimeout(existing)
+      deviceActivityTimers.current.delete(event.sessionId)
+    }
+    if (event.phase === 'start') {
+      const nonce = ++deviceActivityNonce.current
+      const entry: DeviceAgentActivity = {
+        ...(event.udid ? { udid: event.udid } : {}),
+        action: event.action,
+        ...(event.gesture ? { gesture: event.gesture } : {}),
+        active: true,
+        nonce,
+      }
+      setDeviceActivities(previous => {
+        const next = new Map(previous)
+        next.set(event.sessionId, entry)
+        return next
+      })
+      if (event.action === 'shell-boot') {
+        const timer = setTimeout(() => {
+          deviceActivityTimers.current.delete(event.sessionId)
+          setDeviceActivities(previous => {
+            if (previous.get(event.sessionId)?.nonce !== nonce) return previous
+            const next = new Map(previous)
+            next.delete(event.sessionId)
+            return next
+          })
+        }, 3_000)
+        deviceActivityTimers.current.set(event.sessionId, timer)
+      }
+      if (event.action !== 'list') autoRevealPanel('device', event.sessionId)
+      return
+    }
+    setDeviceActivities(previous => {
+      const current = previous.get(event.sessionId)
+      const next = new Map(previous)
+      const udid = event.udid ?? current?.udid
+      const gesture = event.gesture ?? current?.gesture
+      next.set(event.sessionId, {
+        ...(udid ? { udid } : {}),
+        action: event.action,
+        ...(gesture ? { gesture } : {}),
+        active: false,
+        nonce: current?.nonce ?? ++deviceActivityNonce.current,
+      })
+      return next
+    })
+    const timer = setTimeout(() => {
+      deviceActivityTimers.current.delete(event.sessionId)
+      setDeviceActivities(previous => {
+        const current = previous.get(event.sessionId)
+        if (!current || current.active) return previous
+        const next = new Map(previous)
+        next.delete(event.sessionId)
+        return next
+      })
+    }, 1_200)
+    deviceActivityTimers.current.set(event.sessionId, timer)
+  })
+  const onSimulatorDevices = useStableCallback(() => {
+    setSimulatorDevicesRevision(revision => revision + 1)
+  })
+  useSimulatorEvents(catalog?.features?.simulators === true && !phone && access.local, {
+    onActivity: onSimulatorActivity,
+    onDevices: onSimulatorDevices,
+  })
+  const deviceAgentActivity = summary ? deviceActivities.get(summary.id) : undefined
+  const deviceAgentActive = deviceAgentActivity !== undefined
   const openChangesTab = (target?: Omit<ChangesPanelTarget, 'nonce'>) => {
     if (!canViewChanges) return
     showSurface({ kind: 'changes' })
@@ -2955,6 +3122,10 @@ export function useShellLayout({ harness, snapshot }: { harness: Harness; snapsh
     canBrowser,
     browserList,
     browserOpen,
+    browserAgentActive,
+    deviceAgentActivity,
+    deviceAgentActive,
+    simulatorDevicesRevision,
     toggleBrowser,
     browserRequest,
     openInBrowser,

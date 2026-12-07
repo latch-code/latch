@@ -1010,6 +1010,12 @@ function createPreviewBrowser(options) {
     return window && !window.isDestroyed() ? window : undefined
   }
 
+  function emitWindow(value) {
+    const window = liveWindow()
+    if (!window || window.webContents.isDestroyed()) return
+    window.webContents.send(CHANNELS.event, value)
+  }
+
   /** State changes come in bursts (a page can push history in a loop); the page gets at most one per 32 ms a tab. */
   function changed(tab) {
     if (tab.timer !== undefined) return
@@ -1027,6 +1033,17 @@ function createPreviewBrowser(options) {
     for (const listener of tabListeners) {
       try {
         listener(urgent)
+      } catch {
+        /* One listener cannot keep the others from hearing. */
+      }
+    }
+  }
+  /** Who hears that panel visibility, tab bounds, occlusion, or workbench visibility changed (wakes browser-agent immediately). */
+  const layoutListeners = new Set()
+  function layoutChanged() {
+    for (const listener of layoutListeners) {
+      try {
+        listener()
       } catch {
         /* One listener cannot keep the others from hearing. */
       }
@@ -1425,6 +1442,7 @@ function createPreviewBrowser(options) {
       if (!tab.contents.isDestroyed()) applyVisibility(tab)
       emit(tab, { type: 'hidden' })
     }
+    layoutChanged()
   }
 
   /** Lays a preset's page out at its size, scaled into the view; 「适应面板」 lets the view's own size be the page's. */
@@ -1566,6 +1584,7 @@ function createPreviewBrowser(options) {
         if (!tab.contents.isDestroyed()) applyVisibility(tab)
       }
       tabsChanged(true)
+      layoutChanged()
     },
     /** Every tab of the window, with the session and project it belongs to, for a page that comes back. */
     list() {
@@ -1682,6 +1701,7 @@ function createPreviewBrowser(options) {
     /** Which session's 浏览器 panel the page shows now, or null when it shows none. */
     showing(input) {
       showingSession = input.sessionId
+      layoutChanged()
       return { ok: true }
     },
     /** 接手: the person takes a tab; the Agent's calls to it wait until they hand it back. */
@@ -1749,9 +1769,12 @@ function createPreviewBrowser(options) {
         snapshot,
         gesture: tab => gestures.get(tab.contents),
         showing: () => (workbenchVisible ? showingSession : null),
+        workbenchVisible: () => workbenchVisible,
         workbenchRevision: () => workbenchRevision,
         /** Asks the page to show a tab of the session its panel shows. */
         reveal: tab => emit(tab, { type: 'reveal' }),
+        /** Asks the shell to open the 浏览器 panel for `sessionId` when the person is viewing that session. */
+        revealPanel: (sessionId, tabId) => emitWindow({ type: 'reveal-panel', sessionId, ...(tabId ? { tabId } : {}) }),
         aftermath: AGENT_AFTERMATH_MS,
         onControl: listener => {
           controlListeners.add(listener)
@@ -1760,6 +1783,10 @@ function createPreviewBrowser(options) {
         onTabs: listener => {
           tabListeners.add(listener)
           return () => tabListeners.delete(listener)
+        },
+        onLayout: listener => {
+          layoutListeners.add(listener)
+          return () => layoutListeners.delete(listener)
         },
       }
     },
@@ -1799,6 +1826,7 @@ function createPreviewBrowser(options) {
         if (tab.emulated) applyEmulation(tab)
       }
       applyVisibility(tab)
+      layoutChanged()
       return { ok: true }
     },
     /**
@@ -1812,6 +1840,7 @@ function createPreviewBrowser(options) {
       if (!input.occluded || tab.occluded || tab.bounds === null) {
         tab.occluded = input.occluded
         applyVisibility(tab)
+        layoutChanged()
         return { ok: true, image: null }
       }
       /** @type {ReturnType<typeof encodeImage> | null} */
@@ -1824,6 +1853,7 @@ function createPreviewBrowser(options) {
       if (tabs.get(tab.id) === tab && tab.occlusions === call) {
         tab.occluded = true
         applyVisibility(tab)
+        layoutChanged()
       }
       return { ok: true, image }
     },

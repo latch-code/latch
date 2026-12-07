@@ -212,7 +212,10 @@ describe('device tool classes', () => {
       classifyStandardCall({ pluginId, toolName, args: {}, demo: false, folders: [] }).risk
     expect(DEVICE_TOOL_DEFINITIONS.map(tool => [tool.name, risk(tool.name)])).toEqual([
       ['device_list', 'R0'],
+      ['device_boot', 'R1'],
+      ['device_shutdown', 'R1'],
       ['device_screenshot', 'R0'],
+      ['device_ui_tree', 'R0'],
       ['device_open_url', 'R1'],
       ['device_set_appearance', 'R1'],
       ['device_rotate', 'R1'],
@@ -225,7 +228,7 @@ describe('device tool classes', () => {
       ['device_press_button', 'R1'],
     ])
     expect(risk('device_list', 'someone-else')).toBe('R2')
-    expect(risk('device_boot')).toBe('R2')
+    expect(risk('device_erase')).toBe('R2')
   })
 })
 
@@ -471,5 +474,143 @@ describe('what an agent may open on a device', () => {
     expect(row.state).toBe('failed')
     expect(row.text).toContain('设备工具不可用')
     expect((await audit(t)).some(record => record.action === 'simulator.call')).toBe(false)
+  })
+})
+
+describe('simulator events stream and passive detection', () => {
+  it('tracks tool calls alongside Xcode calls and attributes externally booted simulators only when one session runs', async () => {
+    const sim = fakeSimctl()
+    const simulators = new Simulators({ run: sim.run })
+    const received: Array<{ event: string; data: Record<string, unknown> }> = []
+    const stop = simulators.subscribe(message =>
+      received.push({ event: message.event, data: message.data as unknown as Record<string, unknown> }),
+    )
+    // Seed knownBooted with THEIRS.
+    await simulators.list()
+    expect(received).toEqual([])
+    // Tool call emits activity start + end with action & gesture, separate from Xcode agentCall.
+    simulators.agentCall('s1', 'start', THEIRS, { action: 'tap', gesture: { kind: 'tap', x: 100, y: 200 } })
+    expect(simulators.agentsUsing()).toEqual([{ sessionId: 's1', udid: THEIRS, action: 'tap' }])
+    simulators.agentCall('s1', 'end', THEIRS, { action: 'tap' })
+    expect(simulators.agentsUsing()).toEqual([])
+    // Simulate external `xcrun simctl boot` of OURS while a single Code session runs.
+    sim.states.set(OURS, 'Booted')
+    await simulators.pollExternalChanges('s-only')
+    // A second boot with undefined activeSessionId (0 or 2+ concurrent Code sessions) emits devices only, never shell-boot.
+    sim.states.set(OURS, 'Shutdown')
+    await simulators.pollExternalChanges()
+    sim.states.set(OURS, 'Booted')
+    await simulators.pollExternalChanges(undefined)
+    stop()
+    expect(
+      received
+        .filter(item => item.event === 'activity')
+        .map(item => [item.data.sessionId, item.data.action, item.data.phase, item.data.udid]),
+    ).toEqual([
+      ['s1', 'tap', 'start', THEIRS],
+      ['s1', 'tap', 'end', THEIRS],
+      ['s-only', 'shell-boot', 'start', OURS],
+    ])
+    expect(received.filter(item => item.event === 'devices').map(item => [item.data.reason, item.data.udid, item.data.sessionId])).toEqual([
+      ['booted', OURS, 's-only'],
+      ['shutdown', OURS, undefined],
+      ['booted', OURS, undefined],
+    ])
+  })
+
+  it('offers GET /link/api/simulators/events only on host.sock with full access, streams activity/devices, and closes on revoke', async () => {
+    const { t } = await hostWithSimulators()
+    const desktop = await t.enroll({ listener: 'unix', name: 'Desktop' })
+    const browser = await t.enroll({ name: 'Browser', scopes: ['view', 'run', 'admin'] })
+    const phone = await t.enroll({ listener: 'tls', name: 'Phone', scopes: ['view', 'run', 'admin'] })
+    const viewer = await t.enroll({ listener: 'unix', name: 'Viewer', scopes: ['view'] })
+    const work = await t.enroll({ listener: 'unix', name: 'Work' })
+    expect((await desktop.request(`devices/${work.id}`, { method: 'PATCH', body: { dataScope: 'work' } })).status).toBe(200)
+    for (const denied of [browser, phone, viewer, work]) {
+      expect((await denied.request('simulators/events')).status).toBe(403)
+    }
+
+    const listener = await t.enroll({ listener: 'unix', name: 'Desktop Listener' })
+    const abort = new AbortController()
+    cleanups.push(() => abort.abort())
+    const response = await listener.request('simulators/events', { signal: abort.signal })
+    expect(response.status).toBe(200)
+    expect(response.headers.get('content-type')).toContain('text/event-stream')
+    const reader = response.body!.getReader()
+    const decoder = new TextDecoder()
+    const events: Array<{ event: string; data: Record<string, unknown> }> = []
+    let buffer = ''
+    let doneReading = false
+    const reading = (async () => {
+      try {
+        for (;;) {
+          const { value, done } = await reader.read()
+          if (done) break
+          buffer += decoder.decode(value, { stream: true })
+          for (let end = buffer.indexOf('\n\n'); end >= 0; end = buffer.indexOf('\n\n')) {
+            const block = buffer.slice(0, end)
+            buffer = buffer.slice(end + 2)
+            const name = /^event:\s*(.+)$/mu.exec(block)?.[1]?.trim()
+            const data = /^data:\s*(.*)$/mu.exec(block)?.[1]
+            if (name && data) events.push({ event: name, data: JSON.parse(data) as Record<string, unknown> })
+          }
+        }
+      } catch {
+        // Stream aborted during test teardown.
+      } finally {
+        doneReading = true
+      }
+    })()
+
+    // Boot and shut down OURS via HTTP routes; both push `devices` events over SSE.
+    expect((await desktop.request(`simulators/${OURS}/boot`, { method: 'POST' })).status).toBe(200)
+    expect((await desktop.request(`simulators/${OURS}/shutdown`, { method: 'POST' })).status).toBe(200)
+    await expect
+      .poll(() => events.filter(item => item.event === 'devices').map(item => [item.data.reason, item.data.udid]))
+      .toEqual([
+        ['changed', OURS],
+        ['booted', OURS],
+        ['shutdown', OURS],
+      ])
+    // Revoking the listener device immediately closes the SSE stream.
+    expect((await desktop.request(`devices/${listener.id}`, { method: 'DELETE' })).status).toBe(200)
+    await expect.poll(() => doneReading).toBe(true)
+    await reading
+  })
+
+  it('coalesces concurrent simctl list calls, serves fresh cached snapshots, and skips redundant bootstatus when already ready', async () => {
+    let clock = 10_000
+    const base = fakeSimctl()
+    let gate!: () => void
+    const gatedRun: SimctlRunner = async (args, options) => {
+      if (args[0] === 'list' && base.calls.filter(c => c[0] === 'list').length === 0) {
+        await new Promise<void>(resolve => (gate = resolve))
+      }
+      return base.run(args, options)
+    }
+    const coalesced = new Simulators({ run: gatedRun, now: () => clock, idleMs: 0 })
+    cleanups.push(() => coalesced.stop())
+    const [a, b] = [coalesced.list(), coalesced.list()]
+    await expect.poll(() => typeof gate).toBe('function')
+    gate()
+    const [resA, resB] = await Promise.all([a, b])
+    expect(resA.devices.length).toBe(2)
+    expect(resB.devices.length).toBe(2)
+    expect(base.calls.filter(c => c[0] === 'list')).toHaveLength(1)
+
+    // Within maxAgeMs, list({ maxAgeMs }) answers from memory without invoking simctl again.
+    clock += 500
+    expect((await coalesced.list({ maxAgeMs: 1_500 })).devices.length).toBe(2)
+    expect(base.calls.filter(c => c[0] === 'list')).toHaveLength(1)
+
+    // Booting OURS records bootstatus readiness and populates the recent list cache; a follow-up boot with waitMs
+    // skips redundant `simctl bootstatus`, and list({ maxAgeMs }) hits cache without a second post-boot list.
+    await coalesced.boot(OURS, { waitMs: 5_000 })
+    const listsAfterBoot = base.calls.filter(c => c[0] === 'list').length
+    const statusAfterBoot = base.calls.filter(c => c[0] === 'bootstatus').length
+    expect((await coalesced.list({ maxAgeMs: 1_500 })).devices.find(d => d.udid === OURS)?.state).toBe('booted')
+    expect(base.calls.filter(c => c[0] === 'list')).toHaveLength(listsAfterBoot)
+    await coalesced.boot(OURS, { waitMs: 5_000 })
+    expect(base.calls.filter(c => c[0] === 'bootstatus')).toHaveLength(statusAfterBoot)
   })
 })

@@ -41,6 +41,8 @@ import { DeviceScreen, type LiveState } from './DeviceScreen.tsx'
 import { InputSender, deviceInput, inputReason, parseControl, writtenTouch } from './live.ts'
 import { NewDeviceDialog } from './NewDeviceDialog.tsx'
 import {
+  activeSimulators,
+  agentActionLabel,
   frameDelay,
   LIST_EVERY_MS,
   chooseDevice,
@@ -54,6 +56,7 @@ import {
   parseSimulators,
   shotName,
   sortDevices,
+  type DeviceAgentActivity,
   type SimulatorList,
 } from './model.ts'
 import { fitScale, readZoom, screenSize, writeZoom, zoomIn, zoomLabel, zoomOut, type Zoom } from './zoom.ts'
@@ -79,8 +82,9 @@ const COPY = defineCopy(
     shuttingDown: '关机中',
     recordingLimits: '最长 1 分钟或 25 MB · 关闭面板即丢弃',
     recording: '录屏 ',
-    agentUseInfo: '一个会话的 Agent 正经 Xcode 的设备工具使用它',
+    agentUseInfo: '当前会话的 Agent 正在操作这台设备',
     agentUse: 'Agent 正在使用',
+    runningDevices: '运行中的模拟器',
     notEntered: '文字未输入',
     hubFallback: (value1: string | number) => `${value1} · 可在 Device Hub 中点按`,
     inputUnavailable: '输入不可用',
@@ -159,8 +163,9 @@ const COPY = defineCopy(
     shuttingDown: 'Shutting down',
     recordingLimits: 'Up to 1 minute or 25 MB · Closing this panel discards the recording',
     recording: 'Recording ',
-    agentUseInfo: 'An agent in a session is using this device through Xcode’s device tools',
-    agentUse: 'Agent is using it',
+    agentUseInfo: 'An agent is operating this simulator',
+    agentUse: 'Agent in use',
+    runningDevices: 'Running simulators',
     notEntered: 'Text wasn’t entered',
     hubFallback: (value1: string | number) => `${value1} · Use Device Hub for touch input`,
     inputUnavailable: 'Input unavailable',
@@ -227,6 +232,10 @@ export interface DevicePanelProps {
   shown: boolean
   /** Puts a picture in the draft as an attachment; absent while the draft takes none. */
   onAttach?: ((files: File[]) => void) | undefined
+  /** Live Agent simulator activity for the current session, pushed over `/simulators/events`. */
+  agentActivity?: DeviceAgentActivity | undefined
+  /** Incremented whenever a simulator boots or shuts down so the list refreshes immediately. */
+  devicesRevision?: number | undefined
 }
 
 type Pending = 'boot' | 'shutdown' | 'appearance' | 'shot' | 'url' | 'hub' | 'rotate' | 'record' | 'annotate'
@@ -289,7 +298,7 @@ function deliver(file: File, onAttach: DevicePanelProps['onAttach']): void {
  * it (taking control, recorded once); where that is unavailable the state says why and Device Hub stays the way to tap.
  * The bottom bar has the device's tools; each button is one Host action, recorded there.
  */
-export function DevicePanel({ shown, onAttach }: DevicePanelProps) {
+export function DevicePanel({ shown, onAttach, agentActivity, devicesRevision = 0 }: DevicePanelProps) {
   useLocale()
   const [list, setList] = useState<SimulatorList | null>(null)
   const [chosen, setChosen] = useState<string>()
@@ -342,7 +351,16 @@ export function DevicePanel({ shown, onAttach }: DevicePanelProps) {
     void read()
     const timer = setInterval(() => void read(), LIST_EVERY_MS)
     return () => clearInterval(timer)
-  }, [shown])
+  }, [shown, devicesRevision])
+
+  // Follow the simulator the current session's Agent is acting on (keyed by nonce so manual picks stick afterwards).
+  const followedNonce = useRef<number | undefined>(undefined)
+  useEffect(() => {
+    if (!agentActivity?.udid || followedNonce.current === agentActivity.nonce) return
+    followedNonce.current = agentActivity.nonce
+    setChosen(agentActivity.udid)
+    setFailure(undefined)
+  }, [agentActivity])
 
   // The zoom this browser kept for the device.
   useEffect(() => {
@@ -801,7 +819,16 @@ export function DevicePanel({ shown, onAttach }: DevicePanelProps) {
   if (list === null)
     return (
       <section className="sim-panel" aria-label={COPY.devices} aria-busy="true">
-        <div className="sim-canvas" />
+        <div className="sim-canvas sim-quiet">
+          {agentActivity ? (
+            <span className="sim-agent-bar" role="status">
+              <Spinner size={12} />
+              <span className="sim-agent-bar-text">{agentActionLabel(agentActivity.action)}</span>
+            </span>
+          ) : (
+            <Spinner size={14} />
+          )}
+        </div>
       </section>
     )
   if (!list.xcode)
@@ -827,7 +854,12 @@ export function DevicePanel({ shown, onAttach }: DevicePanelProps) {
   const inputOff = controlHere && !controlHere.touch.available ? inputReason(controlHere.touch) : inputFailed
   const booting = pending === 'boot' || device?.state === 'booting' || (running && !pictured && !failed)
   const stopping = pending === 'shutdown' || device?.state === 'shutting-down'
-  const agent = device?.agent === true || (running && list.agentUnnamed === true)
+  const runningList = activeSimulators(devices)
+  const agentOnThisDevice =
+    agentActivity !== undefined && (agentActivity.udid === undefined || agentActivity.udid === udid) ? agentActivity : undefined
+  const agent = device?.agent === true || (running && list.agentUnnamed === true) || agentOnThisDevice !== undefined
+  const agentAction = agentOnThisDevice?.action ?? device?.agentAction
+  const agentText = agentAction ? agentActionLabel(agentAction) : undefined
   const recordingHere = recording !== undefined && recording.udid === udid
   const state = failed ? (
     <StatusWord tone="failed" title={failed}>
@@ -940,6 +972,29 @@ export function DevicePanel({ shown, onAttach }: DevicePanelProps) {
           onClick={() => void (running ? act('shutdown', 'shutdown') : act('boot', 'boot'))}
         />
       </div>
+      {runningList.length > 1 && (
+        <div className="sim-running-strip" role="tablist" aria-label={COPY.runningDevices}>
+          {runningList.map(item => {
+            const selected = item.udid === udid
+            const itemAgent = item.agent === true || agentActivity?.udid === item.udid
+            return (
+              <button
+                key={item.udid}
+                type="button"
+                role="tab"
+                aria-selected={selected}
+                className="sim-running-pill"
+                onClick={() => {
+                  setChosen(item.udid)
+                  setFailure(undefined)
+                }}>
+                {itemAgent ? <Icon icon={AgentsGlyph} size={12} /> : <span className="sim-on" aria-hidden="true" />}
+                <VisibleText text={item.name} />
+              </button>
+            )
+          })}
+        </div>
+      )}
       {address !== undefined && (
         <form className="sim-address" onSubmit={event => void openAddress(event)}>
           <input
@@ -958,18 +1013,26 @@ export function DevicePanel({ shown, onAttach }: DevicePanelProps) {
           />
         </form>
       )}
-      {pictured && desktop && !annotating && (owner !== 'none' || !inputOff) && (
+      {pictured && desktop && !annotating && (owner !== 'none' || !inputOff || agentText !== undefined) && (
         <div className="sim-input-status">
-          <span className="sim-input-owner" data-owner={owner} role="status" aria-label={ownerLabel.title}>
-            <Icon icon={ownerLabel.icon} size={12} />
-            {ownerLabel.label}
-          </span>
+          {agentText ? (
+            <span className="sim-agent-bar" data-owner={owner !== 'none' ? owner : 'agent'} role="status">
+              <Spinner size={12} />
+              <span className="sim-agent-bar-text">{agentText}</span>
+            </span>
+          ) : (
+            <span className="sim-input-owner" data-owner={owner} role="status" aria-label={ownerLabel.title}>
+              <Icon icon={ownerLabel.icon} size={12} />
+              {ownerLabel.label}
+            </span>
+          )}
         </div>
       )}
       <div
         ref={canvas}
         className="sim-canvas"
         data-running={running ? '' : undefined}
+        data-agent={agent ? '' : undefined}
         data-frame-ms={frameMs}
         data-zoom={zoom === 'fit' ? 'fit' : String(zoom)}
         data-pane={pane}>
@@ -996,6 +1059,7 @@ export function DevicePanel({ shown, onAttach }: DevicePanelProps) {
             }
             onOwner={value => setLiveOwner(value ? { udid, value } : undefined)}
             onInput={desktop ? sendInput : undefined}
+            agentGesture={agentOnThisDevice?.gesture ? { nonce: agentOnThisDevice.nonce, gesture: agentOnThisDevice.gesture } : undefined}
           />
         ) : running && frame && frame.udid === udid ? (
           <img

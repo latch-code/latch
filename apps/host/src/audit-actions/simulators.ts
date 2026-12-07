@@ -67,7 +67,10 @@ export const SIMULATOR_ACTIONS = {
     callId: z.string().uuid(),
     tool: z.enum([
       'device_list',
+      'device_boot',
+      'device_shutdown',
       'device_screenshot',
+      'device_ui_tree',
       'device_open_url',
       'device_set_appearance',
       'device_rotate',

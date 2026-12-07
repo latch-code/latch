@@ -333,7 +333,7 @@ pnpm stop -- --reason restart           # 告诉手机与浏览器原因：resta
 - **中继**：没有官方中继，用[自己的中继](RELAY.md)（Linux 服务器或自己的 Cloudflare 账户）。
 - **插件**：市场可以搜索四个官方插件。添加第三方插件时需要提供 npm 包名、可匿名读取的 HTTPS Git 仓库地址或本机路径（见「插件市场」）。
 - **iPhone 与 iPad**：从源码签名安装。为 Host 配置 APNs 后，可在已配对设备上开启待处理提醒。签名真机的投递、锁屏与灵动岛交互待验收。[配置和验收步骤](IOS-NOTIFICATIONS.md)
-- **设备预览**：只列出与操作这台 Mac 上的 iOS 模拟器，不支持 Android 与真机；点按与键入要你自己装的 `idb_companion`；中文等非 ASCII 文字的键入与两指捏合不可用；手机与其他电脑上没有入口。
+- **设备预览**：只列出与操作这台 Mac 上的 iOS 模拟器，不支持 Android 与真机；点按、键入与读取界面元素树要你自己装的 `idb_companion`；中文等非 ASCII 文字的键入与两指捏合不可用；手机与其他电脑上没有入口。
 - **终端**：只在这台 Mac 的桌面端；用 `setsid`、`nohup` 或 `disown` 留在后台的程序在关闭终端后继续运行。
 - **经 Latch 使用模型服务**：从 Chat Completions 入口到其他协议的转换尚未实现；各 Harness 能用哪些协议见 [HARNESSES](HARNESSES.md#经-latch-使用模型服务)。
 

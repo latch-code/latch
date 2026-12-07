@@ -125,6 +125,69 @@
 .sim-input-owner[data-owner='agent'] {
   color: var(--ink);
 }
+.sim-canvas[data-agent] {
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--accent) 32%, transparent);
+}
+.sim-running-strip {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: var(--sp-4);
+  padding: 0 var(--sp-8) var(--sp-6);
+  overflow-x: auto;
+}
+.sim-running-pill {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  gap: var(--sp-4);
+  height: 22px;
+  padding: 0 var(--sp-8);
+  border: 1px solid var(--line);
+  border-radius: var(--r-full);
+  background: transparent;
+  color: var(--muted);
+  font: inherit;
+  font-size: var(--fs-caption);
+  line-height: var(--lh-caption);
+  white-space: nowrap;
+  cursor: pointer;
+  transition:
+    background-color var(--m-micro) var(--e-micro),
+    color var(--m-micro) var(--e-micro),
+    border-color var(--m-micro) var(--e-micro);
+}
+.sim-running-pill:hover {
+  background: var(--hover);
+  color: var(--ink-2);
+}
+.sim-running-pill[aria-selected='true'] {
+  border-color: var(--line-strong);
+  background: var(--selected);
+  color: var(--ink);
+}
+.sim-running-pill:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: -2px;
+}
+.sim-running-pill .sim-on {
+  margin-left: 0;
+}
+.sim-agent-bar {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--sp-6);
+  min-width: 0;
+  padding: var(--sp-2) 0;
+  color: var(--ink);
+  font-size: var(--fs-caption);
+  line-height: var(--lh-caption);
+}
+.sim-agent-bar-text {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
 .sim-touch-mark[inert] {
   position: absolute;
   width: var(--sp-8);
@@ -135,6 +198,72 @@
   box-shadow: 0 0 0 1px var(--accent);
   transform: translate(-50%, -50%);
   pointer-events: none;
+}
+@keyframes sim-agent-ripple {
+  0% {
+    opacity: 0.95;
+    transform: scale(0.55);
+  }
+  100% {
+    opacity: 0;
+    transform: scale(2.4);
+  }
+}
+.sim-agent-tap[inert] {
+  position: absolute;
+  width: 14px;
+  height: 14px;
+  border: 2px solid var(--raised);
+  border-radius: var(--r-full);
+  background: var(--accent);
+  box-shadow: 0 0 0 2px var(--accent);
+  transform: translate(-50%, -50%);
+  pointer-events: none;
+  z-index: 2;
+}
+.sim-agent-tap[inert]::after {
+  content: '';
+  position: absolute;
+  inset: -6px;
+  border: 2px solid var(--accent);
+  border-radius: var(--r-full);
+  animation: sim-agent-ripple 700ms var(--e-micro) forwards;
+}
+.sim-agent-tap[inert][data-hold]::after {
+  animation-duration: 1100ms;
+}
+.sim-agent-swipe {
+  position: absolute;
+  inset: 0;
+  overflow: visible;
+  pointer-events: none;
+  z-index: 2;
+}
+.sim-agent-swipe-line {
+  stroke: var(--accent);
+  stroke-width: 3;
+  stroke-linecap: round;
+  stroke-dasharray: 6 4;
+}
+.sim-agent-swipe-start {
+  fill: var(--raised);
+  stroke: var(--accent);
+  stroke-width: 2;
+}
+.sim-agent-swipe-end {
+  fill: var(--accent);
+  stroke: var(--raised);
+  stroke-width: 2;
+}
+@media (prefers-reduced-motion: reduce) {
+  .sim-agent-tap[inert]::after {
+    animation: none;
+    border-color: color-mix(in srgb, var(--accent) 50%, transparent);
+  }
+}
+:root[data-motion='reduce'] .sim-agent-tap[inert]::after {
+  animation: none;
+  border-color: color-mix(in srgb, var(--accent) 50%, transparent);
 }
 .sim-quiet {
   color: var(--muted);

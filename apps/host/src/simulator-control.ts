@@ -16,7 +16,7 @@ import {
 import { AppError } from '@latch-code/sdk'
 import { z } from 'zod'
 import { HidStream, IdbCompanion, IdbUnavailable, waitForIdb, type IdbOptions } from './simulator-idb.ts'
-import { IDB_KEYS, asciiKeys, type HidEvent } from './simulator-idb-wire.ts'
+import { IDB_KEYS, asciiKeys, formatAccessibilityTree, type HidEvent } from './simulator-idb-wire.ts'
 
 /** How long one gesture waits for another's to end. */
 const GESTURE_WAIT_MS = 10_000
@@ -127,6 +127,9 @@ class Device {
   agentGesture: AbortController | undefined
   /** The keyboard last read for the person's typing. */
   keyboard: { at: number; value: string | undefined } | undefined
+  /** Background accessibility warm-up state for the current companion process. */
+  axWarmed = false
+  warmAbort: AbortController | undefined
   lastUsed = 0
   tokens = RATE_BURST
   refilled = 0
@@ -390,6 +393,60 @@ export class SimulatorControl {
   }
 
   /**
+   * Fire-and-forget pre-warm of `idb_companion` (and optionally its cold AccessibilityPlatformTranslation bridge) after
+   * an already-audited Agent simulator action, so the following `device_ui_tree` / `device_tap` avoids cold-start lag.
+   * Never grabs HID ownership, never throws, and cancels immediately on device shutdown or Host stop.
+   */
+  warm(udid: string, options: { accessibility?: boolean } = {}): void {
+    if (!this.idb || this.stopped) return
+    const device = this.device(udid)
+    device.lastUsed = this.now()
+    void this.companionOf(device)
+      .then(companion => {
+        if (this.stopped || this.devices.get(udid) !== device || !companion.alive) return
+        device.view ??= this.ready()
+        device.lastUsed = this.now()
+        if (options.accessibility && !device.axWarmed && device.agents === 0) {
+          device.axWarmed = true
+          const abort = new AbortController()
+          device.warmAbort?.abort()
+          device.warmAbort = abort
+          void companion
+            .accessibilityInfo(15_000, abort.signal)
+            .catch(() => undefined)
+            .finally(() => {
+              if (device.warmAbort === abort) device.warmAbort = undefined
+            })
+        }
+      })
+      .catch(() => undefined)
+  }
+
+  /** Reads the running simulator's UI accessibility tree via idb_companion (read-only, does not grab HID). */
+  async accessibilityTree(udid: string, options: { interactive?: boolean; maxChars?: number } = {}, signal?: AbortSignal): Promise<string> {
+    if (!this.idb || this.stopped) throw new IdbUnavailable('unsupported', '这台电脑上不能读取模拟器界面元素')
+    if (signal?.aborted) throw new AppError(499, 'cancelled', '调用已取消')
+    const device = this.device(udid)
+    device.warmAbort?.abort()
+    device.lastUsed = this.now()
+    device.agents++
+    try {
+      const companion = await waitForIdb(this.companionOf(device), signal).catch(error => {
+        if (signal?.aborted) throw new AppError(499, 'cancelled', '调用已取消')
+        throw error
+      })
+      device.view ??= this.ready()
+      device.axWarmed = true
+      const raw = await companion.accessibilityInfo(undefined, signal)
+      return formatAccessibilityTree(raw, options)
+    } finally {
+      device.agents--
+      device.lastUsed = this.now()
+      if (signal?.aborted && this.devices.get(udid) === device && !this.inUse(device)) await this.end(device)
+    }
+  }
+
+  /**
    * The device's display changed (it turned). idb_companion ends an open hid stream then without telling the client
    * (checked on iOS 27.2:「Simulator display changed during the operation」), so the person's stream is dropped and a
    * new one opened with the next input; a finger that was down is forgotten, as the device has.
@@ -464,9 +521,13 @@ export class SimulatorControl {
         throw error
       }
       device.companion = companion
+      device.axWarmed = false
       companion.onExit(() => {
         if (device.companion !== companion) return
         device.companion = undefined
+        device.axWarmed = false
+        device.warmAbort?.abort()
+        device.warmAbort = undefined
         device.person = undefined
         device.down = undefined
         device.view = unavailableView('companion-failed')
@@ -683,6 +744,9 @@ export class SimulatorControl {
   private async end(device: Device): Promise<void> {
     const companion = device.companion
     const starting = device.starting
+    device.warmAbort?.abort()
+    device.warmAbort = undefined
+    device.axWarmed = false
     device.companion = undefined
     device.person = undefined
     device.size = undefined

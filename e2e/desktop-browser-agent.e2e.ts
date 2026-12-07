@@ -106,6 +106,10 @@ function scriptedModel(port: () => number, hooks: { beforeRead?: () => Promise<v
       async messages => ({ name: 'browser_read', arguments: { tabId: tabOf(messages), interactive: true } }),
       async messages => ({ name: 'browser_click', arguments: { tabId: tabOf(messages), ref: refOf(messages, 'button "已保存') } }),
     ],
+    自动展开: [
+      async () => ({ name: 'browser_open', arguments: { url: String(port()) } }),
+      async messages => ({ name: 'browser_read', arguments: { tabId: tabOf(messages), interactive: true } }),
+    ],
   }
   const plugin: HarnessPlugin = {
     id: 'e2e-browser-agent',
@@ -453,4 +457,107 @@ describe.skipIf(!electronE2E || process.platform !== 'darwin')('native desktop s
       await rm(root, { recursive: true, force: true })
     }
   })
+
+  it('auto-opens the 浏览器 panel when closed on the active session so browser_open and browser_read succeed immediately', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'latch-electron-browser-auto-'))
+    let sitePort = 0
+    let application: ElectronApplication | undefined
+    const model = scriptedModel(() => sitePort, {})
+    const testHost = await startTestHost({ demo: false, uiDir: resolve('dist/web'), presenceMode: 'manual', plugins: [model.plugin] })
+    const { host } = testHost
+    const site = await listen(fixtureSite())
+    sitePort = site.port
+    let answering = true
+    try {
+      await writeHostState(testHost.dataDir, {
+        version: 2,
+        pid: process.pid,
+        hostId: host.hostId,
+        instanceId: host.instanceId,
+        socketPath: host.socketPath,
+        loopbackOrigin: host.loopbackOrigin,
+        tlsOrigin: host.tlsOrigin ?? null,
+        startedAt: new Date().toISOString(),
+        dataDir: testHost.dataDir,
+      })
+      application = await _electron.launch({
+        args: [
+          resolve('apps/desktop/src/main.cjs'),
+          `--latch-host-state=${join(testHost.dataDir, 'host.json')}`,
+          `--latch-user-data=${join(root, 'electron')}`,
+          '--latch-onboarding=done',
+          '--use-mock-keychain',
+        ],
+        cwd: process.cwd(),
+        env: shellEnvironment(),
+        timeout: 30_000,
+      })
+      const app = application
+      const page = await app.firstWindow()
+      page.setDefaultTimeout(20_000)
+      await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0]!.setContentSize(1440, 900))
+      await page.getByRole('button', { name: '继续', exact: true }).click()
+      await page.locator('.app-shell[data-connection="connected"]').waitFor()
+      const owner = await testHost.enroll({ listener: 'unix', name: 'Other' })
+      const folder = join(root, 'project')
+      await mkdir(folder, { recursive: true })
+      const added = await owner.addFolders({ name: '自动展开项目', paths: [folder] })
+      const project = ((await added.json()) as { workspace: WorkspaceInfo }).workspace
+      let sessionId = ''
+      void (async () => {
+        while (answering) {
+          if (sessionId) {
+            const detail = await owner.json<TaskDetail>(`tasks/${sessionId}`).catch(() => undefined)
+            for (const approval of detail?.approvals ?? []) {
+              await owner.request(`approvals/${approval.id}`, { body: { decision: 'allow' } }).catch(() => undefined)
+            }
+          }
+          await new Promise(done => setTimeout(done, 120))
+        }
+      })()
+      ;({ sessionId } = await owner.json<{ sessionId: string }>('tasks', {
+        method: 'POST',
+        body: {
+          requestId: randomUUID(),
+          prompt: '准备',
+          mode: 'agent',
+          workspaceId: project.id,
+          model: { providerId: 'e2e-browser-agent', model: 'fixture' },
+        },
+      }))
+      const settled = async () => {
+        await waitFor(async () => {
+          const detail = await owner.json<TaskDetail>(`tasks/${sessionId}`)
+          return !['running', 'waiting-approval'].includes(detail.summary.status)
+        }, 60_000)
+        return owner.json<TaskDetail>(`tasks/${sessionId}`)
+      }
+      await settled()
+      await waitFor(async () => (await owner.json<{ available: boolean }>(`tasks/${sessionId}/browser-tabs`)).available)
+      await page.locator(`[data-task-id="${sessionId}"]`).click()
+      // Ensure the right panel starts CLOSED — never press ⇧⌘B manually.
+      const rightToggle = page
+        .getByRole('group', { name: '工作台面板', exact: true })
+        .getByRole('button', { name: '侧边面板', exact: true })
+      if ((await rightToggle.getAttribute('aria-pressed')) === 'true') await rightToggle.click()
+      await expect.poll(() => rightToggle.getAttribute('aria-pressed')).toBe('false')
+
+      await owner.json(`tasks/${sessionId}/prompt`, { method: 'POST', body: { requestId: randomUUID(), prompt: '自动展开' } })
+      const panel = page.getByRole('region', { name: '浏览器', exact: true })
+      await panel.waitFor({ timeout: 20_000 })
+      const done = await settled()
+      const opened = done.messages.find(message => message.toolName === 'browser_open')!
+      const read = done.messages.find(message => message.toolName === 'browser_read')!
+      expect(opened).toMatchObject({ state: 'completed' })
+      expect(read).toMatchObject({ state: 'completed' })
+      expect(read.text).toContain('保存设置')
+      await captureThemes(app, page, 'auto-open--1440')
+    } finally {
+      answering = false
+      await application?.close()
+      await site.close()
+      await testHost.close()
+      await rm(root, { recursive: true, force: true })
+    }
+  }, 120_000)
 })

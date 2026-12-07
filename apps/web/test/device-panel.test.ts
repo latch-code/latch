@@ -1,5 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import {
+  activeSimulators,
+  agentActionLabel,
   appendLines,
   chooseDevice,
   clock,
@@ -204,5 +206,23 @@ describe('设备 panel', () => {
     expect(key('s', { editable: true })).toBeUndefined()
     expect(key('R', { shiftKey: true, altKey: true })).toBeUndefined()
     expect(key('s', { metaKey: false, ctrlKey: true })).toBeUndefined()
+  })
+
+  it('parses agentAction, labels every simulator action, and lists active simulators for quick switching', () => {
+    const parsed = parseSimulators({
+      xcode: true,
+      devices: [
+        { udid: A, name: 'iPhone 18 Pro', os: 'iOS 27.2', state: 'booted', ours: true, agent: true, agentAction: 'tap' },
+        { udid: B, name: 'iPad Pro', os: 'iOS 27.2', state: 'booting', ours: false, agentAction: 'unknown-action' },
+        { udid: '33333333-3333-4333-8333-333333333333', name: 'iPhone SE', os: 'iOS 27.2', state: 'shutdown', ours: false },
+      ],
+    })
+    expect(parsed.devices[0]?.agentAction).toBe('tap')
+    expect(parsed.devices[1]?.agentAction).toBeUndefined()
+    expect(activeSimulators(parsed.devices).map(device => device.udid)).toEqual([A, B])
+    expect(agentActionLabel('boot')).toContain('启动')
+    expect(agentActionLabel('ui-tree')).toContain('界面元素')
+    expect(agentActionLabel('shell-boot')).toContain('启动了新模拟器')
+    expect(agentActionLabel('tap')).toContain('点按')
   })
 })

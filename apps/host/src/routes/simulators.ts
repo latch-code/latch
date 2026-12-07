@@ -15,6 +15,7 @@ import {
   SIMULATOR_STREAM_LIMITS,
   isLocalListener,
   type SimulatorLogEvents,
+  type SimulatorStreamEvents,
 } from '@latch-code/protocol'
 import { AppError } from '@latch-code/sdk'
 import { authFailure } from '../access.ts'
@@ -74,6 +75,11 @@ const inputSchema = z.strictObject({
 const WATCHING_EVERY_MS = 5_000
 const LOG_HEARTBEAT_MS = 15_000
 const LOG_BEHIND_BYTES = 1024 * 1024
+/** How often local `/simulators/events` checks for simulators booted from a shell while a Code session runs. */
+const EXTERNAL_BOOT_POLL_MS = 2_000
+/** Reuse a very recent `simctl list` snapshot for `GET /simulators` (boot/shutdown/create invalidate it immediately). */
+const LIST_CACHE_MS = 1_500
+const EVENT_STREAMS_MAX = 8
 
 /** Where an opened address goes, as the audit keeps it: its scheme and the SHA-256 of its origin, never the address. */
 export function addressFacts(url: string): { scheme: string; originHash?: string } {
@@ -102,6 +108,10 @@ function frame<E extends keyof SimulatorLogEvents>(event: E, data: SimulatorLogE
   return `event: ${event}\ndata: ${JSON.stringify(data)}\n\n`
 }
 
+function eventFrame<E extends keyof SimulatorStreamEvents>(event: E, data: SimulatorStreamEvents[E]): string {
+  return `event: ${event}\ndata: ${JSON.stringify(data)}\n\n`
+}
+
 interface SimulatorRoutes extends RouteModule {
   endDisallowedStreams(): void
 }
@@ -111,9 +121,30 @@ export function createSimulatorRoutes(
   simulators: Simulators,
   live: SimulatorLive,
   control: SimulatorControl,
+  options: { activeCodeSessions?: () => string[]; externalPollMs?: number } = {},
 ): SimulatorRoutes {
   const { devices, lifecycle } = context
   const liveStreams = new Set<() => boolean>()
+  const eventClients = new Set<() => void>()
+  let externalPoll: ReturnType<typeof setInterval> | undefined
+  const syncExternalPoll = () => {
+    if (eventClients.size === 0 || !options.activeCodeSessions) {
+      if (externalPoll) {
+        clearInterval(externalPoll)
+        externalPoll = undefined
+      }
+      return
+    }
+    if (externalPoll) return
+    externalPoll = setInterval(() => {
+      const running = options.activeCodeSessions?.() ?? []
+      if (running.length === 0) return
+      // Attribute an externally booted simulator to a session only when exactly one Code session is running.
+      const attributed = running.length === 1 ? running[0] : undefined
+      void simulators.pollExternalChanges(attributed).catch(() => undefined)
+    }, options.externalPollMs ?? EXTERNAL_BOOT_POLL_MS)
+    externalPoll.unref()
+  }
   function endDisallowedStreams(): void {
     for (const closeIfDisallowed of liveStreams) closeIfDisallowed()
     control.releaseDisallowedHolders(id => {
@@ -123,6 +154,8 @@ export function createSimulatorRoutes(
   }
   devices.onRevoked(endDisallowedStreams)
   lifecycle.on('hostStopping', async () => {
+    for (const close of [...eventClients]) close()
+    syncExternalPoll()
     await Promise.all([simulators.stop(), live.stop(), control.stop()])
   })
   for (const event of ['sessionArchived', 'sessionDeleted', 'runSettled'] as const)
@@ -278,6 +311,80 @@ export function createSimulatorRoutes(
     }
   }
 
+  /**
+   * Local-only SSE stream of Agent simulator activity and device boot/shutdown changes: never leaves host.sock, never
+   * carries frames, logs, typed text or private paths. Ends immediately if the caller loses `run` or `all` scope.
+   */
+  function events(res: ServerResponse, caller: DeviceCaller): void {
+    const { credentialHash } = caller
+    if (!credentialHash) throw authFailure('unauthorized')
+    if (eventClients.size >= EVENT_STREAMS_MAX) throw new AppError(429, 'simulator-events-busy', '模拟器事件连接太多了')
+    const deviceId = caller.device.id
+    const allowed = () => {
+      const device = devices.get(deviceId)
+      return device?.dataScope === 'all' && device.scopes.includes('run') && devices.streamAllowed(deviceId, credentialHash)
+    }
+    const ended = () => res.writableEnded || res.destroyed
+    res.writeHead(200, {
+      'content-type': 'text/event-stream',
+      'cache-control': 'no-store, no-transform',
+      connection: 'keep-alive',
+      'x-accel-buffering': 'no',
+    })
+    res.write(': open\n\n')
+    const write = (payload: string) => {
+      if (ended()) return
+      if (!allowed()) {
+        close()
+        return
+      }
+      if (res.writableLength < LOG_BEHIND_BYTES) res.write(payload)
+    }
+    const unsubscribe = simulators.subscribe(message => {
+      if (message.event === 'activity') write(eventFrame('activity', message.data))
+      else write(eventFrame('devices', message.data))
+    })
+    const heartbeat = setInterval(() => {
+      if (ended()) return
+      if (!allowed()) close()
+      else if (!res.writableNeedDrain) res.write(': heartbeat\n\n')
+    }, LOG_HEARTBEAT_MS)
+    heartbeat.unref()
+    let closed = false
+    const close = () => {
+      if (closed) return
+      closed = true
+      clearInterval(heartbeat)
+      unsubscribe()
+      eventClients.delete(close)
+      liveStreams.delete(closeIfDisallowed)
+      syncExternalPoll()
+      if (!res.destroyed && !res.writableEnded) res.end()
+    }
+    const closeIfDisallowed = () => {
+      if (allowed()) return false
+      close()
+      return true
+    }
+    eventClients.add(close)
+    liveStreams.add(closeIfDisallowed)
+    syncExternalPoll()
+    res.once('close', close)
+    // Snapshot any in-flight Agent simulator actions so a newly opened window catches up immediately.
+    const now = Date.now()
+    for (const active of simulators.agentsUsing()) {
+      write(
+        eventFrame('activity', {
+          sessionId: active.sessionId,
+          ...(active.udid ? { udid: active.udid } : {}),
+          action: active.action ?? 'xcode',
+          phase: 'start',
+          at: now,
+        }),
+      )
+    }
+  }
+
   return {
     endDisallowedStreams,
 
@@ -298,22 +405,30 @@ export function createSimulatorRoutes(
           return true
         }
         if (method !== 'GET') return false
-        const { xcode, devices: list } = await simulators.list()
+        const { xcode, devices: list } = await simulators.list({ maxAgeMs: LIST_CACHE_MS })
         authorize(caller)
         const shown = simulators.shown()
         const using = simulators.agentsUsing()
         json(res, {
           xcode,
-          devices: list.map(device => ({
-            ...device,
-            inputOwner: device.state === 'booted' ? control.ownerOf(device.udid, caller.device.id) : 'none',
-            ...(device.udid === shown ? { shown: true } : {}),
-            ...(using.some(held => held.udid === device.udid) ? { agent: true } : {}),
-          })),
+          devices: list.map(device => {
+            const held = using.find(item => item.udid === device.udid)
+            return {
+              ...device,
+              inputOwner: device.state === 'booted' ? control.ownerOf(device.udid, caller.device.id) : 'none',
+              ...(device.udid === shown ? { shown: true } : {}),
+              ...(held ? { agent: true, ...(held.action ? { agentAction: held.action } : {}) } : {}),
+            }
+          }),
           // An agent's device session through Xcode whose device no call named.
           ...(using.some(held => !held.udid) ? { agentUnnamed: true } : {}),
           abilities: simulators.abilities,
         })
+        return true
+      }
+      if (path === '/link/api/simulators/events') {
+        if (method !== 'GET') return false
+        events(res, caller)
         return true
       }
       if (path === '/link/api/simulators/catalog') {

@@ -284,6 +284,55 @@ export type SimulatorInputEvent =
 export const SIMULATOR_INPUT_OWNERS = ['none', 'you', 'other', 'agent'] as const
 export type SimulatorInputOwner = (typeof SIMULATOR_INPUT_OWNERS)[number]
 
+/** Fixed categories of Agent simulator activity sent over the local-only `/simulators/events` stream. */
+export const SIMULATOR_AGENT_ACTIONS = [
+  'list',
+  'boot',
+  'shutdown',
+  'screenshot',
+  'open-url',
+  'appearance',
+  'rotate',
+  'apps',
+  'launch',
+  'tap',
+  'swipe',
+  'type-text',
+  'press-key',
+  'press-button',
+  'ui-tree',
+  'xcode',
+  'shell-boot',
+] as const
+export type SimulatorAgentAction = (typeof SIMULATOR_AGENT_ACTIONS)[number]
+
+/** Coordinates for visualising an Agent tap or swipe on the local live canvas (points in the screen's frame). */
+export type SimulatorGestureHint =
+  | { kind: 'tap'; x: number; y: number; holdMs?: number }
+  | { kind: 'swipe'; fromX: number; fromY: number; toX: number; toY: number; durationMs?: number }
+
+/** Events of `GET /simulators/events` (host.sock, `run`, `dataScope === 'all'` only). Never carries frames, logs or typed text. */
+export interface SimulatorActivityEvent {
+  sessionId: string
+  udid?: string
+  action: SimulatorAgentAction
+  phase: 'start' | 'end'
+  gesture?: SimulatorGestureHint
+  at: number
+}
+
+export interface SimulatorDevicesEvent {
+  reason: 'booted' | 'shutdown' | 'changed'
+  udid?: string
+  sessionId?: string
+  at: number
+}
+
+export interface SimulatorStreamEvents {
+  activity: SimulatorActivityEvent
+  devices: SimulatorDevicesEvent
+}
+
 /** `POST /simulators/:udid/input`: events put on the companion stream, before its delivery status. */
 export interface SimulatorInputReceipt {
   written: number

@@ -76,9 +76,10 @@ const IN_SIGHT = new Set([
   'browser_select',
   'browser_type',
 ])
-/** How long a call waits for the page to show a tab it asked to see. */
-const REVEAL_TRIES = 40
-const REVEAL_STEP_MS = 50
+/** How long a call waits for the page to show a tab (or auto-open the 浏览器 panel) it asked to see. */
+const REVEAL_STEP_MS = 20
+const REVEAL_MS = 1_500
+const REVEAL_SETTLE_MS = 24
 /** Calls that may name a tab anywhere: every other call needs it on this Mac. */
 const ANYWHERE = new Set(['browser_tabs', 'browser_close'])
 const TAB_ID = /^brw_[A-Za-z0-9_-]{22}$/
@@ -108,7 +109,7 @@ const FIND_LIMIT = 20
 const LIST_LIMIT = 100
 const VALUE_LIMIT = 200
 const NAME_LIMIT = 100
-const WAIT_STEP_MS = 250
+const WAIT_STEP_MS = 40
 const QUIET_MS = 500
 const RESULT_TEXT_LIMIT = 256 * 1024
 
@@ -866,8 +867,9 @@ function restoreBackgroundThrottling(target) {
  * @param {ReturnType<ReturnType<typeof import('./browser.cjs').createPreviewBrowser>['agentAccess']>} options.access
  * @param {ReturnType<typeof import('./browser.cjs').createPreviewBrowser>} options.controller
  * @param {() => number} [options.now]
+ * @param {number} [options.revealMs]
  */
-function createAgentRunner({ access, controller, now = Date.now }) {
+function createAgentRunner({ access, controller, now = Date.now, revealMs = REVEAL_MS }) {
   /** Calls in progress: how to stop each, and the tab it works in. */
   const running = new Map()
   // 接手 stops what the Agent is doing in that tab: each step checks, and waits end.
@@ -897,21 +899,74 @@ function createAgentRunner({ access, controller, now = Date.now }) {
   const inSightNow = target => target.bounds !== null && !target.occluded && !target.suspended
 
   /**
-   * A tab out of sight does not lay out, paint or take input, so the call needs it shown: in the session's panel, which
-   * the page is asked to switch to it. Without the panel open on the session the call is refused with `panel-closed`,
-   * with a layer of the page over the shown tab with `panel-covered`, before anything happens.
+   * Waits until `ready()` returns true, waking immediately via `access.onLayout` when main receives `showing`,
+   * `setBounds`, `occlude`, or workbench visibility updates (falls back to short polling for mocks without `onLayout`).
    */
-  async function inSight(target, sessionId) {
+  async function waitForLayout(ready, timeoutMs, signal) {
+    if (ready()) return true
+    if (timeoutMs <= 0) return false
+    return new Promise(resolve => {
+      let settled = false
+      let unsubscribe = () => {}
+      let poll
+      const finish = value => {
+        if (settled) return
+        settled = true
+        clearTimeout(deadline)
+        clearInterval(poll)
+        signal?.removeEventListener('abort', onAbort)
+        unsubscribe()
+        resolve(value)
+      }
+      const check = () => {
+        if (ready()) finish(true)
+      }
+      const onAbort = () => finish(false)
+      const deadline = setTimeout(() => finish(ready()), timeoutMs)
+      signal?.addEventListener('abort', onAbort, { once: true })
+      if (typeof access.onLayout === 'function') unsubscribe = access.onLayout(check)
+      else poll = setInterval(check, REVEAL_STEP_MS)
+      check()
+    })
+  }
+
+  /**
+   * Asks the shell to open the session's 浏览器 panel when it is not yet showing (and the local workbench is visible),
+   * waiting briefly for the page to mount and report `showing(sessionId)`. Refuses with `panel-closed` if the person is
+   * on another session, dismissed the panel for this turn, or switched to another computer.
+   */
+  async function ensureShowing(sessionId, tabId, signal) {
+    if (access.workbenchVisible && !access.workbenchVisible()) throw new AgentFailure('panel-closed')
+    if (access.showing() === sessionId) return
+    if (!access.revealPanel || revealMs <= 0) throw new AgentFailure('panel-closed')
+    access.revealPanel(sessionId, tabId)
+    await waitForLayout(
+      () => access.showing() === sessionId || (access.workbenchVisible !== undefined && !access.workbenchVisible()),
+      revealMs,
+      signal,
+    )
+    if (signal?.aborted) throw new AgentFailure('cancelled')
+    if (access.workbenchVisible && !access.workbenchVisible()) throw new AgentFailure('panel-closed')
     if (access.showing() !== sessionId) throw new AgentFailure('panel-closed')
+  }
+
+  /**
+   * A tab out of sight does not lay out, paint or take input, so the call needs it shown: in the session's panel, which
+   * the shell is asked to open and switch to it. Without the panel open on the session the call is refused with
+   * `panel-closed`, with a layer of the page over the shown tab with `panel-covered`, before anything happens.
+   */
+  async function inSight(target, sessionId, signal) {
+    await ensureShowing(sessionId, target.id, signal)
     if (inSightNow(target)) return
     access.reveal(target)
-    for (let attempt = 0; attempt < REVEAL_TRIES && !inSightNow(target) && access.showing() === sessionId; attempt++)
-      await sleep(REVEAL_STEP_MS)
+    await waitForLayout(() => inSightNow(target) || access.showing() !== sessionId, revealMs, signal)
+    if (signal?.aborted) throw new AgentFailure('cancelled')
     if (access.showing() !== sessionId) throw new AgentFailure('panel-closed')
     // The panel is open on the session and placed the tab, but a layer of the page (a menu, a dialog, 选取元素) covers it.
     if (!inSightNow(target)) throw new AgentFailure(target.bounds !== null && target.occluded ? 'panel-covered' : 'panel-closed')
     // Its first frame after it was placed.
-    await sleep(150)
+    await sleep(REVEAL_SETTLE_MS, signal)
+    if (signal?.aborted) throw new AgentFailure('cancelled')
     if (target.suspended) throw new AgentFailure('panel-closed')
   }
 
@@ -958,14 +1013,41 @@ function createAgentRunner({ access, controller, now = Date.now }) {
 
   async function waitForLoad(target, signal, ms) {
     const until = now() + ms
-    await sleep(50, signal)
-    while (!target.contents.isDestroyed() && target.contents.isLoading()) {
+    const contents = target.contents
+    if (contents.isDestroyed()) return
+    // Give Chromium one frame to flip `isLoading()` after loadURL/reload/history navigation if it hasn't synchronously.
+    if (!contents.isLoading()) {
+      await sleep(16, signal)
+      if (contents.isDestroyed() || !contents.isLoading()) return
+    }
+    while (!contents.isDestroyed() && contents.isLoading()) {
       if (signal.aborted) {
-        target.contents.stop()
+        contents.stop()
         throw new AgentFailure('cancelled', true)
       }
       if (now() > until) throw new AgentFailure('timeout', true)
-      await sleep(WAIT_STEP_MS, signal)
+      await new Promise(resolve => {
+        let settled = false
+        const done = () => {
+          if (settled) return
+          settled = true
+          clearTimeout(timer)
+          signal?.removeEventListener('abort', done)
+          if (typeof contents.removeListener === 'function') {
+            contents.removeListener('did-stop-loading', done)
+            contents.removeListener('did-fail-load', done)
+            contents.removeListener('destroyed', done)
+          }
+          resolve(undefined)
+        }
+        const timer = setTimeout(done, WAIT_STEP_MS)
+        signal?.addEventListener('abort', done, { once: true })
+        if (typeof contents.once === 'function') {
+          contents.once('did-stop-loading', done)
+          contents.once('did-fail-load', done)
+          contents.once('destroyed', done)
+        }
+      })
     }
   }
 
@@ -1051,8 +1133,8 @@ function createAgentRunner({ access, controller, now = Date.now }) {
         if (!target) throw new AgentFailure('invalid-url')
         if (!allowedTarget(call, target) || !access.verdict(target).ok) throw new AgentFailure('not-local')
       }
-      // The tab must show in the session's panel; the page selects a tab the Agent opened as it hears of it.
-      if (access.showing() !== call.sessionId) throw new AgentFailure('panel-closed')
+      // The tab must show in the session's panel; ask the shell to open it when this session is in view.
+      await ensureShowing(call.sessionId, undefined, signal)
       // The session's tabs share a project partition: the person's tabs name it, the Host's record otherwise.
       const projectId = tabsOf(call.sessionId)[0]?.projectId ?? call.projectId
       const opened = controller.open({ projectId, sessionId: call.sessionId, url: null, opener: 'agent' })
@@ -1065,7 +1147,7 @@ function createAgentRunner({ access, controller, now = Date.now }) {
           prepare(created)
           access.load(created, target)
           // The page places the Agent's tab once it is no longer blank.
-          await inSight(created, call.sessionId)
+          await inSight(created, call.sessionId, signal)
           await waitForLoad(created, signal, call.deadline - 2_500)
           const facts = state(created)
           return { text: `已在 ${created.id} 打开 ${facts.url}：${JSON.stringify(facts.title)}`, tab: facts, dispatched: true }
@@ -1133,7 +1215,7 @@ function createAgentRunner({ access, controller, now = Date.now }) {
     async browser_screenshot(call, _signal, checkWorkbench) {
       const target = tabFor(call)
       prepare(target)
-      await sleep(30)
+      await sleep(16)
       checkWorkbench()
       let rect
       if (call.args.ref !== undefined) {
@@ -1246,7 +1328,7 @@ function createAgentRunner({ access, controller, now = Date.now }) {
           call.args.hover ? 'hover' : 'click',
           call.args.double ? 2 : 1,
         )
-        await sleep(100)
+        await sleep(30)
         return { text: `已${verb} ${targetName(found)}。${note(target)}`, tab: state(target), dispatched: true }
       })
     },
@@ -1259,7 +1341,7 @@ function createAgentRunner({ access, controller, now = Date.now }) {
         if (printable) await keyboardAllows(target, call, call.deadline - 1000)
         step(target, signal, checkWorkbench, false)
         key(target, call.args.key)
-        await sleep(50)
+        await sleep(20)
         return { text: `已按 ${call.args.key}。${note(target)}`, tab: state(target), dispatched: true }
       })
     },
@@ -1304,7 +1386,7 @@ function createAgentRunner({ access, controller, now = Date.now }) {
           step(target, signal, checkWorkbench, true)
           key(target, 'Enter')
         }
-        await sleep(50)
+        await sleep(20)
         const what = peek.sensitive ? '（敏感字段，内容不回显）' : `${[...call.args.text].length} 个字`
         return {
           text: `已在 ${targetName(peek)} 输入 ${what}${call.args.submit ? '并按回车' : ''}。${note(target)}`,
@@ -1341,7 +1423,7 @@ function createAgentRunner({ access, controller, now = Date.now }) {
       running.set(call.callId, { stop, tabId: typeof call.args.tabId === 'string' ? call.args.tabId : undefined })
       try {
         if (IN_SIGHT.has(call.tool) && call.tool !== 'browser_open') {
-          await inSight(tabFor(call), call.sessionId)
+          await inSight(tabFor(call), call.sessionId, stop.signal)
           checkWorkbench()
         }
         const result = await TOOLS[call.tool](call, stop.signal, checkWorkbench)
@@ -1537,7 +1619,7 @@ function createBrowserProvider({ request, stream, putImage, sign, runner, onTabs
   }
 
   async function loop(current) {
-    let pause = 1_000
+    let pause = 250
     while (active && session === current) {
       try {
         const registered = await register(current.signal)
@@ -1546,7 +1628,7 @@ function createBrowserProvider({ request, stream, putImage, sign, runner, onTabs
         if (providerId) {
           const response = await stream('/link/api/browser-provider/stream', { providerId }, current.signal)
           if (!current.signal.aborted && response.status === 200 && response.body) {
-            pause = 1_000
+            pause = 250
             scheduleReport(true)
             await read(response, current.signal)
           } else await response.body?.cancel().catch(() => {})

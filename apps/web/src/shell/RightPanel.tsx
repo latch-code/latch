@@ -305,6 +305,8 @@ export function RightPanel({ shell, stagingWrites }: { shell: ShellState; stagin
             device: (
               <DevicePanel
                 shown={showing('device')}
+                {...(shell.deviceAgentActivity ? { agentActivity: shell.deviceAgentActivity } : {})}
+                devicesRevision={shell.simulatorDevicesRevision}
                 onAttach={
                   canCompose && catalog?.features?.attachments === true
                     ? files => {
@@ -317,6 +319,8 @@ export function RightPanel({ shell, stagingWrites }: { shell: ShellState; stagin
             ),
           }
         : {})}
+      browserActive={shell.browserAgentActive}
+      deviceActive={shell.deviceAgentActive}
       {...(summary && shell.terminalInPanel
         ? { terminal: <SessionTerminal shell={shell} shown={showing('terminal')} place="panel" /> }
         : {})}

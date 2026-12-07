@@ -526,7 +526,8 @@ export function BrowserPanel({ shell, sessionId, projectId, deviceId, shown, ter
   }, [])
 
   // Each tab of this session goes where the panel says: the shown one over the canvas, the rest hidden.
-  useEffect(() => {
+  // Layout-effect so bounds and `showing` reach main before paint, eliminating a full frame delay on auto-open.
+  useLayoutEffect(() => {
     for (const tab of tabs) {
       const bounds = tab.tabId === current?.tabId && showsView && placed && placed.rect.width > 0 ? placed.rect : null
       const key = JSON.stringify(bounds)
@@ -536,7 +537,7 @@ export function BrowserPanel({ shell, sessionId, projectId, deviceId, shown, ter
     }
   })
   // Main hears which session's panel is in sight: the Agent works only in a tab the person can see.
-  useEffect(() => {
+  useLayoutEffect(() => {
     if (!shell.showing) return
     void shell.showing(shown ? sessionId : null)
     return () => {

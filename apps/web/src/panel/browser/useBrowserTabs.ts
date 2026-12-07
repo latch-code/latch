@@ -46,6 +46,7 @@ export function useBrowserTabs({
   const [failure, setFailure] = useState<() => string>()
   const allRef = useRef(all)
   allRef.current = all
+  const pendingReveal = useRef<string | undefined>(undefined)
   const noticeTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined)
 
   const say = (text: () => string) => {
@@ -72,7 +73,14 @@ export function useBrowserTabs({
           return withState({ ...base, sessionId: tab.sessionId, projectId: tab.projectId }, tab.state, now)
         })
       })
-      setActive(current => current ?? answer.tabs.filter(tab => tab.sessionId === sessionId).at(-1)?.tabId)
+      setActive(current => {
+        const revealed = pendingReveal.current
+        if (revealed && answer.tabs.some(tab => tab.tabId === revealed && tab.sessionId === sessionId)) {
+          pendingReveal.current = undefined
+          return revealed
+        }
+        return current ?? answer.tabs.filter(tab => tab.sessionId === sessionId).at(-1)?.tabId
+      })
       setListed('ready')
     } catch {
       setListed('failed')
@@ -86,8 +94,24 @@ export function useBrowserTabs({
         return
       }
       // The Agent works only in a tab in sight: the panel follows it to the tab it needs, or one it opened.
+      if (event.type === 'reveal-panel') {
+        if (event.sessionId === sessionId && event.tabId) {
+          pendingReveal.current = event.tabId
+          if (allRef.current.some(tab => tab.tabId === event.tabId && tab.sessionId === sessionId)) {
+            pendingReveal.current = undefined
+            setActive(event.tabId)
+          }
+        }
+        return
+      }
       if (event.type === 'reveal') {
-        if (allRef.current.some(tab => tab.tabId === event.tabId && tab.sessionId === sessionId)) setActive(event.tabId)
+        if (allRef.current.some(tab => tab.tabId === event.tabId && tab.sessionId === sessionId)) {
+          pendingReveal.current = undefined
+          setActive(event.tabId)
+        } else {
+          // A reveal can arrive right after auto-open mounted this panel, before shell.list() settles.
+          pendingReveal.current = event.tabId
+        }
         return
       }
       if (event.type === 'opened' && event.sessionId === sessionId && event.state.opener === 'agent') setActive(event.tabId)

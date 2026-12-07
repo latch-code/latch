@@ -1049,6 +1049,98 @@ describe.skipIf(!electronE2E || process.platform !== 'darwin')('native desktop s
     expect(live.closed).toBe(live.attached.length)
   }, 300_000)
 
+  it('auto-opens the 设备 panel when an Agent acts on a simulator, shows activity banner, tap ripple, and multi-device switcher', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'ld-auto-'))
+    await mkdir(OUT, { recursive: true })
+    const fake = toolbarFakes()
+    fake.showOther()
+    const idb = fakeIdbCompanion()
+    const live = fakeSimulatorLive()
+    const testHost = await startTestHost({
+      demo: false,
+      hostName: '验收电脑',
+      uiDir: resolve(latchEnv(process.env, 'E2E_UI_DIR') ?? 'dist/web'),
+      simulators: {
+        run: fake.run,
+        devicectl: fake.devicectl,
+        spawn: fake.spawn,
+        idleMs: 0,
+        live: live.attach,
+        idb: { locate: idb.locate, spawn: idb.spawn, tempDir: root },
+      },
+    })
+    const { host } = testHost
+    let application: ElectronApplication | undefined
+    try {
+      await writeHostState(testHost.dataDir, {
+        version: 2,
+        pid: process.pid,
+        hostId: host.hostId,
+        instanceId: host.instanceId,
+        socketPath: host.socketPath,
+        loopbackOrigin: host.loopbackOrigin,
+        tlsOrigin: host.tlsOrigin ?? null,
+        startedAt: new Date().toISOString(),
+        dataDir: testHost.dataDir,
+      })
+      application = await _electron.launch({
+        args: [
+          resolve('apps/desktop/src/main.cjs'),
+          `--latch-host-state=${join(testHost.dataDir, 'host.json')}`,
+          `--latch-user-data=${join(root, 'electron')}`,
+          '--latch-onboarding=done',
+          '--use-mock-keychain',
+        ],
+        cwd: process.cwd(),
+        env: shellEnvironment(),
+        timeout: 30_000,
+      })
+      const app = application
+      const page = await app.firstWindow()
+      page.setDefaultTimeout(30_000)
+      await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0]!.setContentSize(1440, 900))
+      await page.getByRole('button', { name: '继续', exact: true }).click()
+      await page.locator('.app-shell[data-connection="connected"]').waitFor()
+      const admin = await testHost.enroll({ listener: 'unix', name: '另一台本机客户端' })
+      await admin.confirmedJson('agents', {
+        body: { id: 'device-agent', name: '设备验收', command: process.execPath, args: [FAKE_ACP_AGENT], env: { FAKE_ACP_MCP: 'dsh' } },
+      })
+      const { sessionId } = await admin.confirmedJson<{ sessionId: string }>('tasks', {
+        body: { requestId: randomUUID(), harnessId: 'device-agent', prompt: 'echo hi' },
+      })
+      await expect.poll(async () => (await testHost.host.bridge.detail(sessionId)).summary.status, { timeout: 15_000 }).toBe('idle')
+      // Wait for the desktop app's browser/device provider stream to register after window enrollment.
+      await expect
+        .poll(async () => (await admin.json<{ available: boolean }>(`tasks/${sessionId}/browser-tabs`)).available, { timeout: 15_000 })
+        .toBe(true)
+      await page.locator(`[data-task-id="${sessionId}"]`).click()
+      // Ensure the right panel starts CLOSED before the Agent acts.
+      const rightToggle = page
+        .getByRole('group', { name: '工作台面板', exact: true })
+        .getByRole('button', { name: '侧边面板', exact: true })
+      if ((await rightToggle.getAttribute('aria-pressed')) === 'true') await rightToggle.click()
+      await expect.poll(() => rightToggle.getAttribute('aria-pressed')).toBe('false')
+
+      // Trigger a long-press tap on OTHER_UDID; the 设备 panel should open automatically, follow OTHER_UDID, show the
+      // Agent activity bar, and render the multi-device running strip with both booted simulators.
+      const steps = [{ tool: 'device_tap', args: { udid: OTHER_UDID, x: 200, y: 400, holdMs: 4000 } }]
+      await admin.json(`tasks/${sessionId}/prompt`, { body: { requestId: randomUUID(), prompt: `browser ${JSON.stringify(steps)}` } })
+      const panel = page.getByRole('region', { name: '设备', exact: true })
+      await panel.waitFor({ timeout: 20_000 })
+      await panel.locator('.sim-agent-bar').waitFor({ timeout: 15_000 })
+      expect(await panel.locator('.sim-agent-bar').innerText()).toContain('点按')
+      await panel.locator('.sim-running-strip').waitFor()
+      expect(await panel.locator('.sim-running-pill').count()).toBe(2)
+      await expect.poll(() => panel.locator('.sim-running-pill[aria-selected="true"]').innerText()).toContain('latch-other')
+      await captureDeviceWidths(app, page, 'auto-open-agent')
+      await expect.poll(async () => (await testHost.host.bridge.detail(sessionId)).summary.status, { timeout: 20_000 }).toBe('idle')
+    } finally {
+      await application?.close()
+      await testHost.close()
+      await rm(root, { recursive: true, force: true })
+    }
+  }, 180_000)
+
   it('shows 输入不可用 with the install command in its hover when idb_companion is not installed', async () => {
     const root = await mkdtemp(join(tmpdir(), 'ld-'))
     await mkdir(OUT, { recursive: true })

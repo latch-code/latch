@@ -160,7 +160,9 @@ export function SessionPanels({
   changesTotals,
   delivery,
   browser,
+  browserActive = false,
   device,
+  deviceActive = false,
   terminal,
   launcherNote,
   emptyTakesFocus,
@@ -186,8 +188,12 @@ export function SessionPanels({
   delivery?: ReactNode
   /** The desktop app's own window on this Mac: the browser; elsewhere a read-only list of its tabs. */
   browser?: ReactNode
+  /** True while the Agent is actively driving a browser tab of this session. */
+  browserActive?: boolean
   /** This Mac's simulators (设备), only on the desktop app with what the terminal needs. */
   device?: ReactNode
+  /** True while the Agent is actively driving a simulator for this session. */
+  deviceActive?: boolean
   /** The session's terminals, when they live here rather than in the dock. */
   terminal?: ReactNode
   /** The number on the tab, only while another tab is showing. */
@@ -309,6 +315,9 @@ export function SessionPanels({
         ...closable(label),
         ...(key === 'changes' && !showing('changes') && changesTotals?.files
           ? { stat: { added: changesTotals.add, removed: changesTotals.del } }
+          : {}),
+        ...((key === 'browser' && browserActive && !showing('browser')) || (key === 'device' && deviceActive && !showing('device'))
+          ? { fresh: true }
           : {}),
       }
     }),

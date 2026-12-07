@@ -14,7 +14,7 @@ import { join } from 'node:path'
 import type { Readable } from 'node:stream'
 import type { SimulatorInputReason } from '@latch-code/protocol'
 import { AppError } from '@latch-code/sdk'
-import { GrpcReader, encodeHidEvent, grpcFrame, screenPoints, type HidEvent } from './simulator-idb-wire.ts'
+import { GrpcReader, accessibilityJson, encodeHidEvent, grpcFrame, screenPoints, type HidEvent } from './simulator-idb-wire.ts'
 
 const UDID = /^[0-9A-F]{8}-[0-9A-F]{4}-[0-9A-F]{4}-[0-9A-F]{4}-[0-9A-F]{12}$/u
 /** Where Homebrew links it on Apple silicon and Intel, paired with each installation's Cellar. */
@@ -170,14 +170,18 @@ interface CallResult {
 
 /** What one call's answer may hold, whoever is at the socket: so many messages, so many bytes in all. */
 const ANSWER_BYTES = 256 * 1024
+/** An accessibility hierarchy of a rich screen can exceed 256 KiB, still strictly bounded. */
+const ACCESSIBILITY_BYTES = 1024 * 1024
+/** First accessibility query loads AccessibilityPlatformTranslation and queries SpringBoard/app AX. */
+const ACCESSIBILITY_MS = 20_000
 
 /**
  * One gRPC call's answer: its messages, and its status from the trailers (or the headers, for a trailers-only answer).
- * An answer past `count` messages or 256 KiB in all is cancelled and fails: a broken or impostor program at the socket
- * costs this call, never the Host's memory.
+ * An answer past `count` messages or `limit` bytes in all is cancelled and fails: a broken or impostor program at the
+ * socket costs this call, never the Host's memory.
  */
-function settle(request: http2.ClientHttp2Stream, count: number): Promise<CallResult> {
-  const reader = new GrpcReader(ANSWER_BYTES)
+function settle(request: http2.ClientHttp2Stream, count: number, limit = ANSWER_BYTES): Promise<CallResult> {
+  const reader = new GrpcReader(limit)
   const messages: Buffer[] = []
   let bytes = 0
   return new Promise((resolve, reject) => {
@@ -191,7 +195,7 @@ function settle(request: http2.ClientHttp2Stream, count: number): Promise<CallRe
     request.on('data', (chunk: Buffer) => {
       try {
         bytes += chunk.length
-        if (bytes > ANSWER_BYTES) throw new RangeError('idb_companion answered too much')
+        if (bytes > limit) throw new RangeError('idb_companion answered too much')
         messages.push(...reader.push(chunk))
         if (messages.length > count) throw new RangeError('idb_companion answered too many messages')
       } catch (error) {
@@ -455,6 +459,58 @@ export class IdbCompanion {
       clearTimeout(timer)
       signal?.removeEventListener('abort', cancel)
     }
+  }
+
+  /** The accessibility tree JSON of the running device's foreground UI, bounded to 1 MiB. */
+  async accessibilityInfo(timeoutMs = ACCESSIBILITY_MS, signal?: AbortSignal): Promise<string> {
+    signal?.throwIfAborted()
+    if (!this.alive) throw new IdbUnavailable('companion-failed', 'idb_companion 已退出')
+    const deadline = Date.now() + timeoutMs
+    // Freshly booted simulators and newly launched apps briefly return gRPC INTERNAL (13) while AccessibilityUIServer
+    // resolves the frontmost application; retry quickly at first so warmups resolve without multi-second waits.
+    const backoff = [200, 400, 800, 1_200, 1_500] as const
+    for (let attempt = 0; attempt <= backoff.length; attempt++) {
+      signal?.throwIfAborted()
+      const remaining = deadline - Date.now()
+      if (remaining <= 0) break
+      const request = this.call('/idb.CompanionService/accessibility_info')
+      request.end(grpcFrame(Buffer.alloc(0)))
+      const cancel = () => request.close(http2.constants.NGHTTP2_CANCEL)
+      const timer = setTimeout(cancel, remaining)
+      signal?.addEventListener('abort', cancel, { once: true })
+      let retry = false
+      try {
+        const { status, messages } = await settle(request, 1, ACCESSIBILITY_BYTES)
+        const raw = status === 0 && messages[0] ? accessibilityJson(messages[0]) : undefined
+        if (raw !== undefined) return raw
+        if (status === 13 && attempt < backoff.length && this.alive && deadline - Date.now() > 250) {
+          retry = true
+        } else {
+          throw new AppError(502, 'simulator-failed', '没有读到设备的界面元素')
+        }
+      } catch (error) {
+        if (error instanceof AppError) throw error
+        throw new AppError(502, 'simulator-failed', '没有读到设备的界面元素')
+      } finally {
+        clearTimeout(timer)
+        signal?.removeEventListener('abort', cancel)
+      }
+      if (retry) {
+        const waitMs = Math.min(backoff[attempt]!, Math.max(0, deadline - Date.now()))
+        await new Promise<void>(resolve => {
+          const pause = setTimeout(resolve, waitMs)
+          signal?.addEventListener(
+            'abort',
+            () => {
+              clearTimeout(pause)
+              resolve()
+            },
+            { once: true },
+          )
+        })
+      }
+    }
+    throw new AppError(502, 'simulator-failed', '没有读到设备的界面元素')
   }
 
   /** A new `hid` stream. */

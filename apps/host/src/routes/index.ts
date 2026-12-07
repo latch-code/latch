@@ -50,7 +50,12 @@ export interface RouteDeps {
   branches: BranchRouteDeps
   apps: AppRouteDeps
   browser: BrowserRouteDeps
-  simulators: { simulators: Simulators; live: SimulatorLive; control: SimulatorControl }
+  simulators: {
+    simulators: Simulators
+    live: SimulatorLive
+    control: SimulatorControl
+    activeCodeSessions?: () => string[]
+  }
   mcp: McpRouteDeps
   customization: CustomizationRouteDeps
   shortcuts: ShortcutRouteDeps
@@ -106,7 +111,13 @@ export function createRoutes(
   const workThreads = createWorkThreadRoutes(context, deps.workThreads)
   const workItems = createWorkItemRoutes(context, { ...deps.workItems, postAttention: workThreads.attention })
   const teams = createTeamRoutes(context, deps.teams, { itemRoutes: workItems, proposals: workProposals, changes })
-  const simulators = createSimulatorRoutes(context, deps.simulators.simulators, deps.simulators.live, deps.simulators.control)
+  const simulators = createSimulatorRoutes(
+    context,
+    deps.simulators.simulators,
+    deps.simulators.live,
+    deps.simulators.control,
+    deps.simulators.activeCodeSessions ? { activeCodeSessions: deps.simulators.activeCodeSessions } : {},
+  )
   return {
     native,
     terminal,
