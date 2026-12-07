@@ -32,10 +32,21 @@ const wait = ms => new Promise(done => setTimeout(done, ms))
 const allowed = () => { try { return readFileSync(control, 'utf8').trim() } catch { return '0' } }
 const cancelled = new Set()
 const cwds = new Map()
-async function turn(sessionId) {
+async function turn(sessionId, promptText) {
   const cwd = cwds.get(sessionId)
   const say = value => update(sessionId, { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: value } })
+  const think = value => update(sessionId, { sessionUpdate: 'agent_thought_chunk', content: { type: 'text', text: value } })
   const tool = (value, kind = 'tool_call') => update(sessionId, { sessionUpdate: kind, ...value })
+  if (promptText.includes('折叠步骤对齐')) {
+    tool({ toolCallId: 'fold_other', title: 'Run manage_task', kind: 'other', status: 'completed' })
+    think('先检查命令与日志。')
+    tool({ toolCallId: 'fold_plain_cmd', title: 'git grep -n "process-verb" apps/web/', kind: 'execute', status: 'completed' })
+    tool({ toolCallId: 'fold_read', title: 'Read store.ts', kind: 'read', status: 'completed', locations: [{ path: cwd + '/src/settings/store.ts' }] })
+    think('再看工作区状态。')
+    tool({ toolCallId: 'fold_cmd', title: 'git status --short', kind: 'execute', status: 'completed', rawInput: { command: 'git status --short' } })
+    say('检查完成。')
+    return { stopReason: 'end_turn' }
+  }
   say('先看保存逻辑和现有的测试。')
   tool({ toolCallId: 'read_1', title: 'Read store.ts', kind: 'read', status: 'completed', locations: [{ path: cwd + '/src/settings/store.ts' }] })
   const longPath = cwd + '/${LONG}'
@@ -82,7 +93,10 @@ rl.on('line', async line => {
     cwds.set(sessionId, message.params.cwd)
     return reply({ sessionId })
   }
-  if (message.method === 'session/prompt') return reply(await turn(message.params.sessionId))
+  if (message.method === 'session/prompt') {
+    const promptText = Array.isArray(message.params.prompt) ? message.params.prompt.map(part => part?.text ?? '').join('') : ''
+    return reply(await turn(message.params.sessionId, promptText))
+  }
   send({ id: message.id, error: { code: -32601, message: 'Method not found' } })
 })
 rl.on('close', () => process.exit(0))
@@ -101,6 +115,7 @@ describe('tool rows and command blocks', () => {
   let scratch = ''
   let control = ''
   let commands = ''
+  let folded = ''
   let subagents = ''
   let phone: Page
   let wide: Page
@@ -145,6 +160,14 @@ describe('tool rows and command blocks', () => {
     ).sessionId
     await owner.json(`tasks/${commands}`, { method: 'PATCH', body: { title: '命令块的会话' } })
     await poll(async () => (await runningOutput(commands)) === 2, 'the first two lines')
+    folded = (
+      await owner.json<{ sessionId: string }>('tasks', {
+        method: 'POST',
+        body: { harnessId: 'rows-agent', prompt: '折叠步骤对齐', requestId: randomUUID() },
+      })
+    ).sessionId
+    await owner.json(`tasks/${folded}`, { method: 'PATCH', body: { title: '折叠步骤的会话' } })
+    await poll(async () => (await detail(folded)).summary.status === 'idle', 'the folded session to settle')
     subagents = (
       await owner.json<{ sessionId: string }>('tasks', {
         method: 'POST',
@@ -236,6 +259,15 @@ describe('tool rows and command blocks', () => {
           // The command once, after the run glyph; the caret only on the one still running; no exit code anywhere.
           expect(await running.locator('.process-object').innerText()).toBe(RUNNING)
           expect(await running.locator('.kind-glyph[data-tint="run"]').count()).toBe(1)
+          // The running command's heading aligns 24px past its glyph (matching its tail and every other work row).
+          const runningRow = await running.locator('.kind-glyph').evaluate(element => element.getBoundingClientRect().left)
+          const runningWords = await running.locator('.process-object').evaluate(element => element.getBoundingClientRect().left)
+          const tailBox = await running.locator('.command-tail').evaluate(element => {
+            const box = element.getBoundingClientRect()
+            return box.left + Number.parseFloat(getComputedStyle(element).paddingLeft)
+          })
+          expect(runningWords - runningRow).toBeCloseTo(24, 0)
+          expect(runningWords).toBeCloseTo(tailBox, 0)
           expect(await running.locator('.command-caret').count()).toBe(1)
           expect(await failed.locator('.command-caret').count()).toBe(0)
           expect(await page.locator('.transcript').innerText()).not.toMatch(/退出码|exit code/iu)
@@ -388,9 +420,11 @@ describe('tool rows and command blocks', () => {
       const answer = await left(settled.locator('.message-text').first())
       const row = await left(done.locator('.kind-glyph'))
       const words = await left(done.locator('.process-label'))
+      const objectLeft = await left(done.locator('.process-object'))
       const evidence = await left(done.locator('.command-evidence'))
       expect(row - answer).toBeCloseTo(12, 0)
       expect(words - row).toBeCloseTo(24, 0)
+      expect(objectLeft - row).toBeCloseTo(24, 0)
       expect(evidence - answer).toBeCloseTo(width < 768 ? 12 : 36, 0)
       expect(await done.locator('.argument-list').count()).toBe(0)
       // The command is said once: the opened body repeats it only when the row had to cut it short.
@@ -463,6 +497,62 @@ describe('tool rows and command blocks', () => {
         await page.screenshot({ path: `${OUTPUT}/failed-group-${width}-${theme}.png` })
         throw error
       }
+    }
+  })
+
+  it('aligns every step in a folded work list whether a row has a verb or not', async () => {
+    const setWorkDisplay = (page: Page, value: 'folded' | 'all') =>
+      page.evaluate(mode => {
+        const key = 'latch.preferences'
+        const saved = JSON.parse(localStorage.getItem(key) ?? '{}') as Record<string, unknown>
+        localStorage.setItem(key, JSON.stringify({ ...saved, workDisplay: mode }))
+      }, value)
+    try {
+      await setWorkDisplay(phone, 'folded')
+      await setWorkDisplay(wide, 'folded')
+      for (const [width, height, theme] of [
+        [1440, 900, 'light'],
+        [1440, 900, 'dark'],
+        [768, 1024, 'light'],
+        [390, 844, 'light'],
+        [390, 844, 'dark'],
+      ] as const) {
+        const page = await open(width, height, theme, '折叠步骤的会话')
+        try {
+          const section = page.locator('.steps-row').first()
+          await section.locator('> .process-row').click()
+          const list = section.locator('.reads-rows')
+          await list.getByText('Run manage_task', { exact: true }).waitFor()
+          const left = (locator: ReturnType<Page['locator']>) => locator.evaluate(element => element.getBoundingClientRect().left)
+          const otherRow = list.locator('.tool-card').filter({ hasText: 'Run manage_task' })
+          const plainCmdRow = list.locator('.tool-card').filter({ hasText: 'git grep -n' })
+          const readRow = list.locator('.tool-card[data-kind="read"]').filter({ hasText: 'store.ts' })
+          const monoCmdRow = list.locator('.tool-card.is-command').filter({ hasText: 'git status --short' })
+          const thoughtRow = list.locator('.thinking-toggle').first()
+
+          // No row in the list renders an empty verb span.
+          expect(await list.locator('.process-verb:empty').count()).toBe(0)
+
+          const glyphLeft = await left(readRow.locator('.kind-glyph'))
+          for (const row of [otherRow, plainCmdRow, monoCmdRow]) {
+            expect(await left(row.locator('.kind-glyph'))).toBeCloseTo(glyphLeft, 0)
+          }
+          const expectedTextLeft = glyphLeft + 24
+          expect(await left(otherRow.locator('.process-object'))).toBeCloseTo(expectedTextLeft, 0)
+          expect(await left(plainCmdRow.locator('.process-object'))).toBeCloseTo(expectedTextLeft, 0)
+          expect(await left(readRow.locator('.process-verb'))).toBeCloseTo(expectedTextLeft, 0)
+          expect(await left(monoCmdRow.locator('.process-object'))).toBeCloseTo(expectedTextLeft, 0)
+          expect(await left(thoughtRow.locator('.thinking-label'))).toBeCloseTo(expectedTextLeft, 0)
+          await noHorizontalOverflow(page)
+          await page.screenshot({ path: `${OUTPUT}/folded-align--${width}--${theme}.png`, animations: 'disabled' })
+        } catch (error) {
+          await page.screenshot({ path: `${OUTPUT}/failed-folded-${width}-${theme}.png` })
+          throw error
+        }
+      }
+    } finally {
+      await setWorkDisplay(phone, 'all')
+      await setWorkDisplay(wide, 'all')
     }
   })
 })

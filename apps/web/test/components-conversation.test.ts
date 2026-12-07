@@ -850,6 +850,15 @@ describe('tool rows and command blocks', () => {
     const html = run({ tool: { kind: 'execute', title: 'Run tests' } })
     expect(html).not.toContain('is-command')
     expect(html).not.toContain('sh-command')
+    // A row without a verb must not render an empty verb span inside the flex label (which would add an 8px gap).
+    expect(html).not.toContain('process-verb')
+    const other = renderToStaticMarkup(
+      createElement(ToolCard, {
+        message: tool({ toolName: 'manage_task', state: 'completed', tool: { kind: 'other', title: 'Run manage_task' } }),
+      }),
+    )
+    expect(other).not.toContain('process-verb')
+    expect(other).toContain('<span class="process-object">Run manage_task</span>')
     const step = renderToStaticMarkup(
       createElement(ToolCard, {
         message: tool({ toolName: 'bash', state: 'running', tool: { kind: 'execute', input: '{"command":"pnpm test"}', output: 'ok' } }),

@@ -679,7 +679,7 @@ export const ToolCard = memo(
       <>
         <KindGlyph kind={glyphKind} />
         <StatusWords state={label.verb ? 'row' : 'title'} className="process-label">
-          <span className={command ? 'process-verb sr-only' : 'process-verb'}>{label.verb}</span>
+          {label.verb ? <span className={command ? 'process-verb sr-only' : 'process-verb'}>{label.verb}</span> : null}
           {path ? (
             <span className="process-object is-path">
               {path.folder && (

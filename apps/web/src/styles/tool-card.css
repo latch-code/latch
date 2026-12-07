@@ -136,7 +136,6 @@
 }
 .work-rows .tool-card.is-block > .tool-tray > .tool-card-header,
 .tool-card.is-block > .tool-tray > .tool-card-header {
-  gap: var(--sp-8);
   width: 100%;
   min-height: 36px;
   margin: 0;
@@ -152,9 +151,6 @@
 .command-program {
   color: color-mix(in srgb, var(--syn-function) 65%, var(--ink-2));
   font-weight: 600;
-}
-.tool-card.is-block .process-chevron {
-  margin-left: var(--sp-4);
 }
 /* A command says how long it ran without the pointer: over a second, the duration is what its row has to say. */
 .tool-card.is-command .process-end > .process-time {
