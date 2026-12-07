@@ -169,9 +169,10 @@ import UIKit
         let access = model.currentFileAccess
 
         let turnsToWarm = targetTurns
+        let codeFontSize = UIFontMetrics(forTextStyle: .body).scaledValue(for: 13)
         let task = Task { [weak self, weak model, turnsToWarm] in
             let batch = await Task.detached(priority: .utility) {
-                Self.prepare(turns: turnsToWarm)
+                Self.prepare(turns: turnsToWarm, codeFontSize: codeFontSize)
             }.value
             guard let self, let model, !Task.isCancelled, self.activeSession == session,
                   model.sessionId == session, model.hasContentWindow,
@@ -232,8 +233,8 @@ import UIKit
                 }
             }
 
-            // 5. Pre-render up to 2 upcoming Mermaid diagrams off MainActor into window-bound cache.
-            for source in batch.mermaids.prefix(2) {
+            // 5. Pre-render up to 4 upcoming Mermaid diagrams off MainActor into window-bound cache.
+            for source in batch.mermaids.prefix(4) {
                 guard !Task.isCancelled, self.activeSession == session, lease.valid else { return }
                 let key = "\(dark ? "d" : "l"):\(source.hashValue):\(source.utf8.count)"
                 guard model.cachedMermaid(source: source, dark: dark) == nil, self.mermaidInFlight.insert(key).inserted else { continue }
@@ -265,7 +266,7 @@ import UIKit
             && !lower.hasPrefix("data:") && !lower.hasPrefix("mailto:")
     }
 
-    private nonisolated static func prepare(turns: [PhoneTurn]) -> PreparedTurnBatch {
+    private nonisolated static func prepare(turns: [PhoneTurn], codeFontSize: CGFloat) -> PreparedTurnBatch {
         var parses: [(String, [PhoneRichBlock]?)] = []
         var attachments: [(String, String?)] = []
         var seenAtt = Set<String>()
@@ -302,6 +303,9 @@ import UIKit
                     case let .code(language, code, open, _, _):
                         if language?.lowercased() == "mermaid", !open, !code.isEmpty, seenMermaids.insert(code).inserted {
                             mermaids.append(code)
+                        } else if !open, !code.isEmpty, code.utf8.count <= 65_536 {
+                            let preview = firstLines(code, limit: 18)
+                            _ = CodeHighlight.attributed(PhoneConversation.visible(preview), language: language, size: codeFontSize)
                         }
                     default: break
                     }
@@ -317,6 +321,20 @@ import UIKit
         }
         return PreparedTurnBatch(parses: parses, attachments: attachments, localImages: localImages,
                                  fileCandidates: fileCandidates, mermaids: mermaids)
+    }
+
+    private nonisolated static func firstLines(_ text: String, limit: Int) -> String {
+        let utf8 = text.utf8
+        var seen = 0
+        var idx = utf8.startIndex
+        while idx < utf8.endIndex {
+            if utf8[idx] == 0x0A {
+                seen += 1
+                if seen == limit { return String(text[..<idx]) }
+            }
+            idx = utf8.index(after: idx)
+        }
+        return text
     }
 
     /** Fast scan for Markdown `![...](path)` image references across turns, prioritizing turns near `anchor`. */

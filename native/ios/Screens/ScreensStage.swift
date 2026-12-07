@@ -398,6 +398,8 @@ import UIKit
                 }
             }
             StreamBench.stage(model, long: name == "stream-bench-long")
+        case "scroll-bench":
+            ScrollBench.stage(model)
         case "markdown", "markdown-code", "markdown-prose", "markdown-dense", "markdown-diagram", "markdown-diagram-unsupported":
             if name == "markdown-prose" || name == "markdown-dense" { MarkdownLayoutFixture.recordIfRequested() }
             model.tab = .code; model.sessionId = "ses_review"; model.detail = markdownConversation(scene: name)

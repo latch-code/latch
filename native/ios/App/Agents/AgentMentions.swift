@@ -23,7 +23,9 @@ struct AgentMentionVisit: Hashable {
             guard !Task.isCancelled, model.privateSnapshot.accepts(window), model.generation == host, model.agentAccess == .ready,
                   model.tab == .agents, model.agentPath.first == owner else { return }
             if case let .ready(value) = read, case let .array(items) = value["mentions"] {
-                rows = items.compactMap { PhoneAgentConsultation($0, owner: owner) }; readError = nil
+                let next = items.compactMap { PhoneAgentConsultation($0, owner: owner) }
+                if next != rows { rows = next }
+                if readError != nil { readError = nil }
             } else if read != .loading {
                 readError = "协作记录暂时无法读取"
                 if read == .locked || read == .closed { rows = [] }
@@ -40,7 +42,7 @@ struct AgentConsultations: View {
     @ObservedObject var consultation: AgentMentionSession
 
     var body: some View {
-        let entries = PhoneAgents.entries(model.snapshot, windowOpen: model.hasContentWindow)
+        let entries = consultation.rows.isEmpty ? [] : PhoneAgents.entries(model.snapshot, windowOpen: model.hasContentWindow)
         ForEach(consultation.rows) { row in
             let recipient = entries.first { $0.id == row.target }
             let recipientName = recipient?.name ?? "已移除的 Agent"

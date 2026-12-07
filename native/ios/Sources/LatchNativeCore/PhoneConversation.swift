@@ -204,6 +204,63 @@ public struct PhoneTranscriptTurns: Sendable {
 
 public enum PhoneConversation {
     public static func isLive(_ detail: NativeJSON) -> Bool { !(detail["liveText"].string ?? "").isEmpty || !(detail["liveReasoning"].string ?? "").isEmpty }
+    /**
+     * True when `after` differs from `before` only in fields a pure text/reasoning streaming delta changes (`liveText`,
+     * `liveReasoning`, `cursor`, `sync`, `lastOutputAt`, `summary.updatedAt`, `summary.live.lastEventAt/lastOutputAt`).
+     * Starting or ending live prose or reasoning, or changing messages, status, tools, approvals or plan, returns false.
+     */
+    public static func isBodyOnlyChange(from before: NativeJSON, to after: NativeJSON) -> Bool {
+        guard case let .object(a) = before, case let .object(b) = after else { return false }
+        let aId = a["summary"]?["id"].string, bId = b["summary"]?["id"].string
+        guard let aId, aId == bId else { return false }
+        guard a["sync"]?["instanceId"] == b["sync"]?["instanceId"] else { return false }
+        let aHasText = !(a["liveText"]?.string ?? "").isEmpty
+        let bHasText = !(b["liveText"]?.string ?? "").isEmpty
+        guard aHasText == bHasText else { return false }
+        let aHasReasoningKey = a["liveReasoning"] != nil && a["liveReasoning"] != .null
+        let bHasReasoningKey = b["liveReasoning"] != nil && b["liveReasoning"] != .null
+        let aHasReasoning = !(a["liveReasoning"]?.string ?? "").isEmpty
+        let bHasReasoning = !(b["liveReasoning"]?.string ?? "").isEmpty
+        guard aHasReasoningKey == bHasReasoningKey, aHasReasoning == bHasReasoning else { return false }
+        guard a["liveMessageId"] == b["liveMessageId"] else { return false }
+        guard aHasText || aHasReasoning else { return false }
+
+        let bodyKeys: Set<String> = ["liveText", "liveReasoning", "cursor", "sync", "lastOutputAt", "summary"]
+        for (key, lhs) in a where !bodyKeys.contains(key) {
+            guard let rhs = b[key] else { return false }
+            if key == "messages", case let .array(ma) = lhs, case let .array(mb) = rhs {
+                if ma.count != mb.count { return false }
+                let sameStorage = ma.isEmpty || ma.withUnsafeBufferPointer { p1 in
+                    mb.withUnsafeBufferPointer { p2 in p1.baseAddress == p2.baseAddress }
+                }
+                if !sameStorage && ma != mb { return false }
+            } else if lhs != rhs {
+                return false
+            }
+        }
+        for key in b.keys where !bodyKeys.contains(key) && a[key] == nil { return false }
+
+        guard case let .object(sa) = a["summary"], case let .object(sb) = b["summary"] else { return false }
+        let summaryBodyKeys: Set<String> = ["updatedAt", "live"]
+        for (key, lhs) in sa where !summaryBodyKeys.contains(key) {
+            if sb[key] != lhs { return false }
+        }
+        for key in sb.keys where !summaryBodyKeys.contains(key) && sa[key] == nil { return false }
+
+        switch (sa["live"], sb["live"]) {
+        case (nil, nil), (.null?, .null?), (nil, .null?), (.null?, nil):
+            return true
+        case let (.object(la)?, .object(lb)?):
+            let liveBodyKeys: Set<String> = ["lastEventAt", "lastOutputAt"]
+            for (key, lhs) in la where !liveBodyKeys.contains(key) {
+                if lb[key] != lhs { return false }
+            }
+            for key in lb.keys where !liveBodyKeys.contains(key) && la[key] == nil { return false }
+            return true
+        default:
+            return false
+        }
+    }
     /** ACP may announce a new run before its prompt is recorded. Earlier and imported turns stay settled. */
     public static func liveTurn(last: PhoneTurn?, running: Bool, summary: NativeJSON, submitting: PhoneSubmittingPrompt?) -> PhoneTurn? {
         guard running, let last, submitting?.showsDraft != true, last.user?["turn"]["endedAt"].string == nil, last.user?["imported"].bool != true else { return nil }
@@ -792,7 +849,12 @@ public enum PhoneConversation {
     /** The text with each hidden character drawn as `\u{XXXX}`, as the web marks them. */
     public static func visible(_ text: String) -> String { visible(text, preservingLayout: true) }
     public static func visible(_ text: String, preservingLayout: Bool) -> String {
+        let needsEscape = text.unicodeScalars.contains { scalar in
+            hidden(scalar) || (!preservingLayout && (scalar == "\n" || scalar == "\t" || scalar == "\r"))
+        }
+        guard needsEscape else { return text }
         var result = ""
+        result.reserveCapacity(text.utf8.count)
         for scalar in text.unicodeScalars {
             let layoutControl = !preservingLayout && (scalar == "\n" || scalar == "\t" || scalar == "\r")
             if hidden(scalar) || layoutControl { result += "\\u{" + String(scalar.value, radix: 16, uppercase: true) + "}" } else { result.unicodeScalars.append(scalar) }

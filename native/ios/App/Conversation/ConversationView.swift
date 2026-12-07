@@ -237,7 +237,7 @@ struct ConversationView: View {
         return ConversationReader(session: id, contentEpoch: model.privateSnapshot.epoch,
             offersTurnIndex: canFind && turns.lazy.compactMap(\.user).dropFirst().first != nil, finding: $finding,
             submittedPrompt: submission?.newTurn == true ? submission?.requestId : nil, prepends: model.earlierPrepends,
-            turnIds: turns.map(\.id), live: running,
+            turnIds: { if #available(iOS 18, *) { [] } else { turns.map(\.id) } }(), live: running,
             prefetchEarlier: { model.prefetchEarlier() },
             nearStart: { if model.earlierState == .idle { Task { await model.loadEarlier() } } }) {
             LazyVStack(alignment: .leading, spacing: 20) {
@@ -262,7 +262,7 @@ struct ConversationView: View {
                         Label(crumb.words, systemImage: "arrow.turn.down.right").font(PhoneTheme.caption).foregroundStyle(PhoneTheme.muted).lineLimit(1)
                     }.buttonStyle(.plain).disabled(!crumb.listed).accessibilityHint("返回来源会话")
                 }
-                let returned = PhoneHandoffs.place(PhoneHandoffs.results(model.openHandoffs, sessionId: id), turns: turns)
+                let returned = model.openHandoffs.isEmpty ? [:] : PhoneHandoffs.place(PhoneHandoffs.results(model.openHandoffs, sessionId: id), turns: turns)
                 ForEach(returned[""] ?? []) { ReturnedResultCard(result: $0, sessionId: id) }
                 let proposals = placedProposals(turns)
                 let results = placedResults(turns)
@@ -290,6 +290,7 @@ struct ConversationView: View {
                         actionsDisabled: model.detailCached,
                         index: index, canCite: canCite, reseedNote: live || !model.canRun ? nil : reseedNote, reseedBlocked: reseedBlocked,
                         open: { openFile($0, $1) }).equatable().id(turn.id)
+                        .background(TurnAnchorMarker(turnId: turn.id))
                         .onAppear {
                             model.conversationPrefetcher.noteVisible(index: index, session: id, turns: turns, model: model, dark: colorScheme == .dark)
                         }
@@ -557,7 +558,10 @@ struct ConversationView: View {
     /** This topic's proposals and the 「记住…」 the Host did not keep, each after its turn; none outside 我的 Agent. */
     private func placedProposals(_ turns: [PhoneTurn]) -> [String: [PhoneProposal]] {
         guard let frame, hasContent else { return [:] }
-        return PhoneProposals.place((model.proposals[frame.owner] ?? []) + PhoneProposals.refusals(model.detail), sessionId: id,
+        let pending = model.proposals[frame.owner] ?? []
+        let refusals = PhoneProposals.refusals(model.detail)
+        guard !pending.isEmpty || !refusals.isEmpty else { return [:] }
+        return PhoneProposals.place(pending + refusals, sessionId: id,
             messages: model.detail["messages"].array, turnIds: turns.map(\.id))
     }
     private var effect: String { PhoneProposals.effectWords(model.engineInfo(summary["harnessId"].string)) }
@@ -568,7 +572,7 @@ struct ConversationView: View {
     }
     /** This topic's result cards, each where its run settled; none outside 我的 Agent. */
     private func placedResults(_ turns: [PhoneTurn]) -> [String: [PhoneScheduleResult]] {
-        guard frame != nil, hasContent else { return [:] }
+        guard frame != nil, hasContent, !model.detail["results"].array.isEmpty else { return [:] }
         return PhoneResults.place(PhoneResults.parse(model.detail["results"]), turns: turns)
     }
     private func resultStack(_ results: [PhoneScheduleResult]) -> some View {

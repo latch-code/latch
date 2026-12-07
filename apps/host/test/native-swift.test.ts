@@ -11456,6 +11456,7 @@ S4 -->|是\n继续| End["保留\\n"]`
       ansiChecked: 200,
       carriedChecked: 100,
       deltasChecked: 40,
+      bodyOnlyChecked: 12,
     })
   })
 

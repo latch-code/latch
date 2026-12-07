@@ -203,11 +203,100 @@ func invariantsPropertyFixture() throws -> [String: Any] {
         deltasChecked += 1
     }
 
+    // 6. Property: PhoneConversation.isBodyOnlyChange isolates pure streaming text/reasoning deltas and rejects structural changes.
+    let baseLive = try decodeJSON([
+        "summary": [
+            "id": "s1",
+            "status": "running",
+            "runId": "run-1",
+            "updatedAt": "2026-12-07T00:00:01Z",
+            "live": [
+                "activity": "model",
+                "runId": "run-1",
+                "lastEventAt": "2026-12-07T00:00:01Z",
+                "lastOutputAt": "2026-12-07T00:00:01Z",
+            ],
+        ],
+        "sync": ["instanceId": "inst", "revision": 10, "hostTime": "2026-12-07T00:00:01Z"],
+        "cursor": 10,
+        "lastOutputAt": "2026-12-07T00:00:01Z",
+        "messages": [makeMessageDict("m0")],
+        "approvals": [] as [Any],
+        "plan": [] as [Any],
+        "liveMessageId": "msg-live",
+        "liveText": "hello",
+        "liveReasoning": "thinking",
+    ])
+    let bodyOnlyNext = try decodeJSON([
+        "summary": [
+            "id": "s1",
+            "status": "running",
+            "runId": "run-1",
+            "updatedAt": "2026-12-07T00:00:02Z",
+            "live": [
+                "activity": "model",
+                "runId": "run-1",
+                "lastEventAt": "2026-12-07T00:00:02Z",
+                "lastOutputAt": "2026-12-07T00:00:02Z",
+            ],
+        ],
+        "sync": ["instanceId": "inst", "revision": 11, "hostTime": "2026-12-07T00:00:02Z"],
+        "cursor": 11,
+        "lastOutputAt": "2026-12-07T00:00:02Z",
+        "messages": [makeMessageDict("m0")],
+        "approvals": [] as [Any],
+        "plan": [] as [Any],
+        "liveMessageId": "msg-live",
+        "liveText": "hello world",
+        "liveReasoning": "thinking more",
+    ])
+    guard PhoneConversation.isBodyOnlyChange(from: baseLive, to: bodyOnlyNext) else {
+        throw FixtureStage(name: "body-only-positive")
+    }
+    func mutate(_ src: NativeJSON, _ edit: (inout [String: NativeJSON]) -> Void) -> NativeJSON {
+        var obj = src.object
+        edit(&obj)
+        return .object(obj)
+    }
+    let structuralCases: [(String, NativeJSON)] = [
+        ("start-text", mutate(baseLive) { $0["liveText"] = .string("") }),
+        ("clear-reasoning", mutate(baseLive) { $0["liveReasoning"] = nil }),
+        ("empty-reasoning", mutate(baseLive) { $0["liveReasoning"] = .string("") }),
+        ("live-id", mutate(bodyOnlyNext) { $0["liveMessageId"] = .string("msg-other") }),
+        ("messages-append", mutate(bodyOnlyNext) { $0["messages"] = .array($0["messages"]!.array + [.object(["id": .string("m1"), "role": .string("assistant"), "text": .string("done")])]) }),
+        ("approvals", mutate(bodyOnlyNext) { $0["approvals"] = .array([.object(["id": .string("a1")])]) }),
+        ("plan", mutate(bodyOnlyNext) { $0["plan"] = .array([.object(["content": .string("step"), "status": .string("in_progress")])]) }),
+        ("instance", mutate(bodyOnlyNext) { var s = $0["sync"]!.object; s["instanceId"] = .string("inst-2"); $0["sync"] = .object(s) }),
+        ("status", mutate(bodyOnlyNext) { var s = $0["summary"]!.object; s["status"] = .string("waiting-approval"); $0["summary"] = .object(s) }),
+        ("activity", mutate(bodyOnlyNext) {
+            var s = $0["summary"]!.object
+            var l = s["live"]!.object
+            l["activity"] = .string("tool")
+            s["live"] = .object(l)
+            $0["summary"] = .object(s)
+        }),
+        ("session-id", mutate(bodyOnlyNext) { var s = $0["summary"]!.object; s["id"] = .string("s2"); $0["summary"] = .object(s) }),
+    ]
+    for (name, mutated) in structuralCases {
+        guard !PhoneConversation.isBodyOnlyChange(from: baseLive, to: mutated),
+              !PhoneConversation.isBodyOnlyChange(from: mutated, to: baseLive) else {
+            throw FixtureStage(name: "body-only-negative-\(name)")
+        }
+    }
+    // 7. Property: PhoneConversation.visible fast-path preserves plain text and still marks hidden / layout-control scalars.
+    let plainSample = "你好 Latch 🚀\nLine 2\tindented"
+    guard PhoneConversation.visible(plainSample, preservingLayout: true) == plainSample,
+          PhoneConversation.visible(plainSample, preservingLayout: false) == "你好 Latch 🚀\\u{A}Line 2\\u{9}indented",
+          PhoneConversation.visible("a\u{200B}b\u{202E}c", preservingLayout: true) == "a\\u{200B}b\\u{202E}c" else {
+        throw FixtureStage(name: "visible-fast-path")
+    }
+
     return [
         "shellChecked": shellChecked,
         "ansiChecked": ansiChecked,
         "carriedChecked": carriedChecked,
         "deltasChecked": deltasChecked,
+        "bodyOnlyChecked": structuralCases.count + 1,
         "ok": true,
     ]
 }

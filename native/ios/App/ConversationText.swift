@@ -30,6 +30,50 @@ extension EnvironmentValues {
  * from `MarkdownView` with its links listed apart: a pressed link runs `onLink`, and its long-press preview, menu and
  * drag stay off, so nothing in a reply opens or leaves by itself.
  */
+/** Bounded O(1) measurement cache for TextKit 2 / UILabel layout passes so scroll re-layout never re-measures unchanged text. */
+@MainActor enum ConversationTextSizeCache {
+    private final class Entry: NSObject {
+        let rich: NSAttributedString
+        let size: CGSize
+        init(rich: NSAttributedString, size: CGSize) { self.rich = rich; self.size = size }
+    }
+    private static let cache: NSCache<NSString, Entry> = {
+        let store = NSCache<NSString, Entry>()
+        store.countLimit = 1024
+        return store
+    }()
+    private static var lastCategory: UIContentSizeCategory?
+
+    static func clear() { cache.removeAllObjects() }
+
+    private static func key(rich: NSAttributedString, width: CGFloat, wraps: Bool) -> NSString {
+        let bucket = wraps ? Int((width * 2).rounded()) : -1
+        let ptr = UInt(bitPattern: Unmanaged.passUnretained(rich).toOpaque())
+        return "\(ptr):\(rich.length):\(bucket):\(wraps ? 1 : 0)" as NSString
+    }
+
+    static func lookup(rich: NSAttributedString, width: CGFloat, wraps: Bool) -> CGSize? {
+        let category = UIApplication.shared.preferredContentSizeCategory
+        if lastCategory != category {
+            lastCategory = category
+            cache.removeAllObjects()
+            return nil
+        }
+        guard let hit = cache.object(forKey: key(rich: rich, width: width, wraps: wraps)),
+              hit.rich === rich else { return nil }
+        return hit.size
+    }
+
+    static func store(_ size: CGSize, rich: NSAttributedString, width: CGFloat, wraps: Bool) {
+        let category = UIApplication.shared.preferredContentSizeCategory
+        if lastCategory != category {
+            lastCategory = category
+            cache.removeAllObjects()
+        }
+        cache.setObject(Entry(rich: rich, size: size), forKey: key(rich: rich, width: width, wraps: wraps))
+    }
+}
+
 struct ConversationText: UIViewRepresentable {
     @Environment(\.replyCitation) private var replyCitation
     @Environment(\.codeSideTextSelection) private var sideSelection
@@ -80,12 +124,22 @@ struct ConversationText: UIViewRepresentable {
     }
     func sizeThatFits(_ proposal: ProposedViewSize, uiView: MarkdownTextView, context: Context) -> CGSize? {
         if !wraps {
+            if let rich, let hit = ConversationTextSizeCache.lookup(rich: rich, width: 0, wraps: false) {
+                return hit
+            }
             let size = uiView.attributedText.boundingRect(with: CGSize(width: CGFloat.greatestFiniteMagnitude, height: .greatestFiniteMagnitude),
                 options: [.usesLineFragmentOrigin, .usesFontLeading], context: nil).size
-            return CGSize(width: ceil(size.width) + 2, height: ceil(size.height))
+            let result = CGSize(width: ceil(size.width) + 2, height: ceil(size.height))
+            if let rich { ConversationTextSizeCache.store(result, rich: rich, width: 0, wraps: false) }
+            return result
         }
         guard let width = proposal.width, width > 0, width.isFinite else { return nil }
-        return uiView.sizeThatFits(CGSize(width: width, height: .greatestFiniteMagnitude))
+        if let rich, let hit = ConversationTextSizeCache.lookup(rich: rich, width: width, wraps: true) {
+            return hit
+        }
+        let measured = uiView.sizeThatFits(CGSize(width: width, height: .greatestFiniteMagnitude))
+        if let rich { ConversationTextSizeCache.store(measured, rich: rich, width: width, wraps: true) }
+        return measured
     }
     final class Coordinator: NSObject, UITextViewDelegate {
         var citation: ReplyCitation?

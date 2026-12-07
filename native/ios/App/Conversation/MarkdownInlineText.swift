@@ -31,6 +31,9 @@ final class MarkdownTextView: LocalTextView, @preconcurrency NSTextLayoutManager
             let start = offset(selected.location)
             return NSRange(location: start, length: offset(NSMaxRange(selected)) - start)
         }()
+        if let manager = textLayoutManager, manager.delegate !== self {
+            manager.delegate = self
+        }
         attributedText = rich
         decorations = []
         rich.enumerateAttribute(.inlineDecoration, in: NSRange(location: 0, length: rich.length)) { value, range, _ in
@@ -51,14 +54,11 @@ final class MarkdownTextView: LocalTextView, @preconcurrency NSTextLayoutManager
         } else if selected.location != NSNotFound, selected.location <= rich.length {
             selectedRange = NSRange(location: selected.location, length: 0)
         }
-        if let manager = textLayoutManager {
-            manager.delegate = self
-            manager.invalidateLayout(for: manager.documentRange)
-        }
         setNeedsLayout()
     }
     override init(frame: CGRect, textContainer: NSTextContainer?) {
         super.init(frame: frame, textContainer: textContainer)
+        textLayoutManager?.delegate = self
         registerForTraitChanges([UITraitUserInterfaceStyle.self]) { (view: MarkdownTextView, _) in
             if let manager = view.textLayoutManager { manager.invalidateLayout(for: manager.documentRange) }
             view.setNeedsLayout()

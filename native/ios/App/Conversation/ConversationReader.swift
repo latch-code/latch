@@ -1,11 +1,26 @@
 import LatchNativeCore
 import SwiftUI
+import UIKit
 
 private enum ConversationAnchor: Hashable { case latest }
 
 enum ConversationFindMode: Identifiable {
     case search, questions
     var id: Self { self }
+}
+
+/**
+ * Lightweight observable scroll state read ONLY by streaming reveal pacing (`RevealedMarkdown`) so
+ * 30 Hz character reveal yields automatically while scrolling or reading history above the live tail.
+ */
+@MainActor @Observable final class ConversationScrollActivity {
+    var away = false
+    var scrolling = false
+}
+
+extension EnvironmentValues {
+    @Entry var conversationScrollActivity: ConversationScrollActivity? = nil
+    @Entry var scrollStabilizer: ConversationScrollStabilizer? = nil
 }
 
 struct ConversationReader<Content: View>: View {
@@ -19,7 +34,7 @@ struct ConversationReader<Content: View>: View {
     var prepends = 0
     /** The turns shown; iOS 17 brings the one that was first back to the top after earlier messages join above it. */
     var turnIds: [String] = []
-    /** True while the session is actively streaming at the bottom (suppresses post-prepend height compensation). */
+    /** True while the session is actively streaming at the bottom. */
     var live = false
     /** Called early while scrolling up so the next earlier-message page can prefetch before reaching the top. */
     var prefetchEarlier: (() -> Void)? = nil
@@ -162,11 +177,14 @@ private struct ModernConversationReader<Content: View>: View {
     let openIndex: () -> Void
     @ViewBuilder let content: () -> Content
     private let initialAway: Bool
-    @State private var scrollPosition: ScrollPosition
-    @State private var away: Bool
-    /** The joins whose height the offset has taken up. */
+    private let initialSavedTop: CGFloat?
+    /** True when scrolled far enough away to display the floating 「回到最新」 control. */
+    @State private var showsReturnPill: Bool
+    /** The joins whose height the stabilizer has accounted for. */
     @State private var keptPrepends: Int
     @State private var movement = ReadingMovement()
+    @State private var scrollActivity = ConversationScrollActivity()
+    @State private var stabilizer = ConversationScrollStabilizer()
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     @MainActor init(session: String, offersTurnIndex: Bool, submittedPrompt: String?, prepends: Int, live: Bool,
@@ -185,8 +203,8 @@ private struct ModernConversationReader<Content: View>: View {
         let saved = ConversationScrollMemory.shared.restore(session: session)
         let restoredAway = saved?.away == true
         self.initialAway = restoredAway
-        self._away = State(initialValue: restoredAway)
-        self._scrollPosition = State(initialValue: restoredAway ? ScrollPosition(y: saved?.top ?? 0) : ScrollPosition(edge: .bottom))
+        self.initialSavedTop = restoredAway ? saved?.top : nil
+        self._showsReturnPill = State(initialValue: restoredAway)
         self._keptPrepends = State(initialValue: prepends)
     }
 
@@ -197,35 +215,54 @@ private struct ModernConversationReader<Content: View>: View {
                     content()
                     Color.clear.frame(height: 1).id(ConversationAnchor.latest).accessibilityHidden(true)
                 }
+                .background(ScrollViewStabilizerHost(stabilizer: stabilizer))
                 .environment(\.revealTurn, RevealTurn(session: session) { selectedTurn = $0 })
+                .environment(\.scrollStabilizer, stabilizer)
+                .environment(\.conversationScrollActivity, scrollActivity)
             }
-            .scrollPosition($scrollPosition)
-            .defaultScrollAnchor(initialAway ? .top : .bottom, for: .initialOffset)
-            .defaultScrollAnchor(away ? nil : .bottom, for: .sizeChanges)
+            // Never attach `.defaultScrollAnchor(.bottom, ...)` or `.scrollPosition(edge: .bottom)`:
+            // SwiftUI's HostingScrollView snaps `contentOffset` back to bottom on `contentSize` updates even when
+            // `.for: .sizeChanges` is nil. `ConversationScrollStabilizer` is the single synchronous owner of
+            // initial bottom placement, follow-mode pinning, and reading/prepend anchor compensation.
             .onAppear {
                 keptPrepends = prepends
-                if let saved = ConversationScrollMemory.shared.restore(session: session),
-                   saved.away, movement.lastTop.map({ abs($0 - saved.top) > 4 }) ?? false {
-                    away = true
-                    scrollPosition.scrollTo(y: saved.top)
+                scrollActivity.away = initialAway
+                stabilizer.configure(initialAway: initialAway, restoreTop: initialSavedTop)
+                stabilizer.onStateChanged = { isAway, showPill in
+                    if scrollActivity.away != isAway { scrollActivity.away = isAway }
+                    if showsReturnPill != showPill { showsReturnPill = showPill }
                 }
             }
             .onDisappear {
                 model.readerCoasting = false
-                if let top = movement.lastTop {
-                    ConversationScrollMemory.shared.save(session: session, away: away, top: max(0, top))
+                scrollActivity.scrolling = false
+                let savedAway = stabilizer.isAway
+                let savedTop = stabilizer.currentTop ?? movement.lastTop
+                stabilizer.teardown()
+                if let top = savedTop {
+                    ConversationScrollMemory.shared.save(session: session, away: savedAway, top: max(0, top))
                 }
             }
+            .onChange(of: prepends) { _, next in
+                guard next != keptPrepends else { return }
+                keptPrepends = next
+                stabilizer.markPrependPending()
+            }
             .onScrollPhaseChange { _, phase in
+                let active = phase == .interacting || phase == .decelerating
+                let isTouching = phase == .interacting
                 model.readerCoasting = phase == .decelerating || phase == .animating
-                movement.scrolling = phase == .interacting || phase == .decelerating
-                if phase == .interacting {
+                movement.scrolling = active
+                if scrollActivity.scrolling != active { scrollActivity.scrolling = active }
+                stabilizer.setInteracting(isTouching)
+                if isTouching {
                     movement.jumpingToLatest = false
-                    movement.prependSettleUntil = nil
+                    stabilizer.endProgrammaticJump()
                 } else if phase == .idle, movement.jumpingToLatest {
                     movement.jumpingToLatest = false
-                    if !away, let last = movement.last, !last.isAtEnd {
-                        scrollPosition.scrollTo(edge: .bottom)
+                    stabilizer.endProgrammaticJump()
+                    if !stabilizer.isAway {
+                        stabilizer.scrollToBottom(animated: false)
                     }
                 }
             }
@@ -238,44 +275,23 @@ private struct ModernConversationReader<Content: View>: View {
                         offset: top))
             } action: { old, new in
                 movement.lastTop = new.top
-                // Earlier messages joined above: move down by the height they added, so what was on screen stays anchored.
-                if prepends != keptPrepends, new.height > old.height {
+                if prepends != keptPrepends {
                     keptPrepends = prepends
-                    away = true
-                    movement.prependSettleUntil = .now.advanced(by: .milliseconds(350))
-                    scrollPosition.scrollTo(y: max(0, old.top + new.height - old.height))
+                    stabilizer.markPrependPending()
+                    stabilizer.reconcileBeforeRender()
                     movement.last = new.frame
                     return
                 }
-                // Compensate LazyVStack estimated-height refinements for newly prepended rows during the brief settle window.
-                if let settleUntil = movement.prependSettleUntil {
-                    if ContinuousClock.now >= settleUntil || movement.scrolling == true {
-                        movement.prependSettleUntil = nil
-                    } else if !live, away, new.height > old.height, abs(new.top - old.top) < 2, new.height - old.height < 4000 {
-                        scrollPosition.scrollTo(y: max(0, old.top + new.height - old.height))
-                        movement.last = new.frame
-                        return
-                    }
+                // Predictive prefetch ~2.5 screens ahead and splice seamlessly well before hitting the top wall.
+                // Guard against firing while a prepend compensation is still settling.
+                if new.top < old.top, !stabilizer.hasPendingPrepend {
+                    if new.top < max(new.viewport * 2.5, 1600) { prefetchEarlier?() }
+                    if new.top < max(new.viewport * 0.85, 480) { nearStart?() }
                 }
-                // Predictive prefetch ~2 screens ahead and splice seamlessly well before hitting the top wall.
-                if new.top < old.top {
-                    if new.top < max(new.viewport * 2.0, 1200) { prefetchEarlier?() }
-                    if new.top < max(new.viewport * 0.75, 420) { nearStart?() }
-                }
-                let frame = new.frame
-                if movement.jumpingToLatest {
-                    movement.last = frame
-                    if frame.isAtEnd { movement.jumpingToLatest = false }
-                    return
-                }
-                let position = frame.position(after: movement.last, away: away, scrolling: movement.scrolling)
-                movement.last = frame
-                if away != position.away { away = position.away }
-                // Avoid fighting SwiftUI's `.defaultScrollAnchor(.bottom, for: .sizeChanges)` during live height growth:
-                // only nudge imperatively if significantly drifted while idle with stable content height.
-                if position.followEnd, movement.scrolling == false, old.height == new.height,
-                   new.height - new.viewport - new.top > 36 {
-                    scrollPosition.scrollTo(edge: .bottom)
+                movement.last = new.frame
+                if movement.jumpingToLatest, new.frame.isAtEnd {
+                    movement.jumpingToLatest = false
+                    stabilizer.endProgrammaticJump()
                 }
             }
             .onChange(of: submittedPrompt) { _, request in
@@ -285,13 +301,20 @@ private struct ModernConversationReader<Content: View>: View {
             .onChange(of: selectedTurn) { _, turn in
                 guard let turn else { return }
                 movement.jumpingToLatest = false
-                away = true
+                showsReturnPill = true
+                scrollActivity.away = true
+                stabilizer.setAway(true)
+                stabilizer.suspendForProgrammaticJump()
                 reader.scrollTo(turn, anchor: .top)
                 selectedTurn = nil
+                Task { @MainActor in
+                    try? await Task.sleep(for: .milliseconds(160))
+                    stabilizer.endProgrammaticJump()
+                }
             }
             .clipped()
             .overlay(alignment: .bottom) {
-                ReadingControlsOverlay(away: away, offersTurnIndex: offersTurnIndex, reduceMotion: reduceMotion,
+                ReadingControlsOverlay(away: showsReturnPill, offersTurnIndex: offersTurnIndex, reduceMotion: reduceMotion,
                     openIndex: openIndex,
                     toLatest: { jumpToLatest(animated: true) })
             }
@@ -300,20 +323,667 @@ private struct ModernConversationReader<Content: View>: View {
 
     private func jumpToLatest(animated: Bool) {
         let token = movement.beginJumpToLatest()
-        away = false
-        if animated && !reduceMotion {
-            withAnimation(PhoneMotion.animation(.panel)) {
-                scrollPosition.scrollTo(edge: .bottom)
-            }
-        } else {
-            scrollPosition.scrollTo(edge: .bottom)
-        }
+        showsReturnPill = false
+        scrollActivity.away = false
+        stabilizer.setAway(false)
+        stabilizer.suspendForProgrammaticJump()
+        stabilizer.scrollToBottom(animated: animated && !reduceMotion)
         Task { @MainActor in
             try? await Task.sleep(for: .milliseconds(animated && !reduceMotion ? 320 : 120))
             guard movement.jumpToken == token, movement.jumpingToLatest else { return }
             movement.jumpingToLatest = false
-            if !away, let last = movement.last, !last.isAtEnd {
-                scrollPosition.scrollTo(edge: .bottom)
+            stabilizer.endProgrammaticJump()
+            if !stabilizer.isAway {
+                stabilizer.scrollToBottom(animated: false)
+            }
+        }
+    }
+}
+
+// MARK: - Single-Owner Synchronous UIKit Pre-Commit Scroll Anchor Stabilizer
+
+/**
+ * Single synchronous owner of `UIScrollView.contentOffset` during layout changes.
+ *
+ * - **Follow mode (`!isAway && !isInteracting`)**: keeps the viewport cleanly pinned to the bottom as live
+ *   streaming grows, without relying on SwiftUI's `ScrollPosition(edge: .bottom)` binding.
+ * - **Immediate escape**: the instant the reader touches the screen (`isTracking`/`isDragging`) or scrolls
+ *   upward by even 2 pt (`gap > 2`), auto-follow releases synchronously before the next layout pass so live
+ *   streaming never yanks the reader back to the bottom.
+ * - **Reading / anchored mode (`isAway || isInteracting || pendingPrepends > 0`)**: tracks the topmost visible
+ *   turn's `TurnAnchorMarker` in `UIScrollView` content coordinates. Whenever layout shifts that anchor's `minY`
+ *   (earlier-message prepend, LazyVStack height refinement above viewport, async image/Mermaid/Markdown resize),
+ *   shifts `scrollView.contentOffset.y` synchronously BEFORE CoreAnimation commits the frame (`CFRunLoopObserver`
+ *   ordered immediately before `CA::Transaction::commit`), preserving active drag and deceleration momentum.
+ *   Growth BELOW the anchor (streaming at bottom) has `deltaY == 0` and causes 0.0 pt drift.
+ */
+@MainActor final class ConversationScrollStabilizer {
+    private struct WeakView { weak var view: UIView? }
+    private struct Anchor { let turnId: String; var contentY: CGFloat }
+    private struct PendingRefine { let turnId: String; let oldContentY: CGFloat; var expectedScreenY: CGFloat; var framesLeft: Int }
+
+    private weak var scrollView: UIScrollView?
+    private weak var contentView: UIView?
+    private var contentSizeObs: NSKeyValueObservation?
+    private var boundsObs: NSKeyValueObservation?
+    private var runLoopObserver: CFRunLoopObserver?
+
+    private var markers: [String: WeakView] = [:]
+    private var anchor: Anchor?
+    private var pendingRefine: PendingRefine?
+    private(set) var isAway = false
+    private var isInteracting = false
+    private var isProgrammaticJump = false
+    private var pendingPrepends = 0
+    private var prependBaselineHeight: CGFloat?
+    private var pendingRestoreTop: CGFloat?
+    private var didInitialPin = false
+    private var isAdjustingOffset = false
+    private var isReconciling = false
+    private var needsReconcile = false
+    private var lastContentHeight: CGFloat = 0
+    private var lastViewportHeight: CGFloat = 0
+    private var lastOffsetY: CGFloat = 0
+    private var reportedAway = false
+    private var reportedPill = false
+
+    var hasPendingPrepend: Bool { pendingPrepends > 0 }
+    var currentTop: CGFloat? {
+        guard let sv = scrollView else { return nil }
+        return sv.contentOffset.y + sv.adjustedContentInset.top
+    }
+    var onStateChanged: ((_ away: Bool, _ showPill: Bool) -> Void)?
+
+    private var shouldStabilize: Bool {
+        !isProgrammaticJump && (isAway || isInteracting || pendingPrepends > 0)
+    }
+
+    func configure(initialAway: Bool, restoreTop: CGFloat?) {
+        isAway = initialAway
+        reportedAway = initialAway
+        reportedPill = initialAway
+        pendingRestoreTop = restoreTop
+        if let sv = scrollView, let top = pendingRestoreTop, sv.contentSize.height > 0 {
+            applyRestoreTop(top, to: sv)
+        }
+    }
+
+    func attach(scrollView: UIScrollView, contentView: UIView) {
+        self.contentView = contentView
+        guard self.scrollView !== scrollView else { return }
+        self.scrollView = scrollView
+        lastContentHeight = scrollView.contentSize.height
+        lastViewportHeight = scrollView.bounds.height
+        lastOffsetY = scrollView.contentOffset.y
+
+        if let top = pendingRestoreTop, scrollView.contentSize.height > 0 {
+            applyRestoreTop(top, to: scrollView)
+        } else if !isAway, scrollView.contentSize.height > 0, scrollView.bounds.height > 0 {
+            pinToBottom(scrollView)
+            didInitialPin = true
+            lastOffsetY = scrollView.contentOffset.y
+        }
+
+        contentSizeObs = scrollView.observe(\.contentSize, options: [.old, .new]) { [weak self] _, _ in
+            MainActor.assumeIsolated {
+                self?.scheduleReconcile(immediate: true)
+            }
+        }
+        boundsObs = scrollView.observe(\.bounds, options: [.old, .new]) { [weak self] sv, _ in
+            MainActor.assumeIsolated {
+                self?.handleBoundsChange(sv)
+            }
+        }
+        installPreCommitObserverIfNeeded()
+    }
+
+    func teardown() {
+        contentSizeObs?.invalidate(); contentSizeObs = nil
+        boundsObs?.invalidate(); boundsObs = nil
+        if let observer = runLoopObserver {
+            CFRunLoopRemoveObserver(CFRunLoopGetMain(), observer, .commonModes)
+            runLoopObserver = nil
+        }
+        scrollView = nil
+        contentView = nil
+        markers.removeAll()
+        anchor = nil
+        onStateChanged = nil
+    }
+
+    func register(turnId: String, view: UIView) {
+        markers[turnId] = WeakView(view: view)
+        if pendingRefine?.turnId == turnId {
+            scheduleReconcile(immediate: false)
+        } else if shouldStabilize, anchor == nil {
+            scheduleReconcile(immediate: false)
+        }
+    }
+
+    func unregister(turnId: String, view: UIView) {
+        if markers[turnId]?.view === view {
+            markers.removeValue(forKey: turnId)
+        }
+    }
+
+    func setAway(_ away: Bool) {
+        isAway = away
+        if away {
+            if anchor == nil, let sv = scrollView { captureBestAnchor(in: sv) }
+        } else if !isInteracting && pendingPrepends == 0 {
+            anchor = nil
+        }
+        reportStateIfNeeded(in: scrollView)
+    }
+
+    func setInteracting(_ interacting: Bool) {
+        let wasInteracting = isInteracting
+        isInteracting = interacting
+        if interacting {
+            if let sv = scrollView { captureBestAnchor(in: sv) }
+        } else {
+            if wasInteracting, !isProgrammaticJump, let sv = scrollView, sv.bounds.height > 0 {
+                let minY = -sv.adjustedContentInset.top
+                let maxY = max(minY, sv.contentSize.height - sv.bounds.height + sv.adjustedContentInset.bottom)
+                let overflow = maxY - minY
+                let gap = max(0, maxY - sv.contentOffset.y)
+                if overflow > 1 && gap > 16 {
+                    isAway = true
+                    if anchor == nil { captureBestAnchor(in: sv) }
+                    reportStateIfNeeded(in: sv)
+                }
+            }
+            if !isAway && pendingPrepends == 0 {
+                anchor = nil
+            }
+        }
+    }
+
+    func markPrependPending() {
+        pendingPrepends += 1
+        isAway = true
+        if let sv = scrollView {
+            if prependBaselineHeight == nil {
+                prependBaselineHeight = lastContentHeight > 0 ? lastContentHeight : sv.contentSize.height
+            }
+            if anchor == nil { captureBestAnchor(in: sv) }
+            reportStateIfNeeded(in: sv)
+        }
+        scheduleReconcile(immediate: false)
+    }
+
+    func suspendForProgrammaticJump() {
+        isProgrammaticJump = true
+        pendingPrepends = 0
+        prependBaselineHeight = nil
+        pendingRefine = nil
+        anchor = nil
+    }
+
+    func endProgrammaticJump() {
+        isProgrammaticJump = false
+        if let sv = scrollView {
+            lastContentHeight = sv.contentSize.height
+            lastViewportHeight = sv.bounds.height
+            lastOffsetY = sv.contentOffset.y
+            if isAway { captureBestAnchor(in: sv) }
+        }
+    }
+
+    func scrollToBottom(animated: Bool) {
+        guard let sv = scrollView, sv.bounds.height > 0 else { return }
+        let minY = -sv.adjustedContentInset.top
+        let maxY = max(minY, sv.contentSize.height - sv.bounds.height + sv.adjustedContentInset.bottom)
+        isAdjustingOffset = true
+        defer { isAdjustingOffset = false }
+        sv.setContentOffset(CGPoint(x: sv.contentOffset.x, y: maxY), animated: animated)
+        lastOffsetY = sv.contentOffset.y
+    }
+
+    func contentDidLayout() {
+        scheduleReconcile(immediate: true)
+    }
+
+    func markerDidLayout(_ view: UIView) {
+        guard shouldStabilize else { return }
+        scheduleReconcile(immediate: false)
+    }
+
+    private func applyRestoreTop(_ top: CGFloat, to sv: UIScrollView) {
+        pendingRestoreTop = nil
+        let minY = -sv.adjustedContentInset.top
+        let maxY = max(minY, sv.contentSize.height - sv.bounds.height + sv.adjustedContentInset.bottom)
+        let targetY = min(maxY, max(minY, top - sv.adjustedContentInset.top))
+        isAdjustingOffset = true
+        sv.contentOffset = CGPoint(x: sv.contentOffset.x, y: targetY)
+        isAdjustingOffset = false
+        lastOffsetY = sv.contentOffset.y
+        captureBestAnchor(in: sv)
+    }
+
+    private func installPreCommitObserverIfNeeded() {
+        guard runLoopObserver == nil else { return }
+        // CA::Transaction::commit runs in `.beforeWaiting` at order 2_000_000. Running at 1_999_000
+        // lets SwiftUI finish updating all subview frames first, then adjusts contentOffset before paint.
+        let observer = CFRunLoopObserverCreateWithHandler(
+            kCFAllocatorDefault,
+            CFRunLoopActivity.beforeWaiting.rawValue,
+            true,
+            1_999_000
+        ) { [weak self] _, _ in
+            MainActor.assumeIsolated {
+                guard let self, self.needsReconcile else { return }
+                self.needsReconcile = false
+                self.reconcileBeforeRender(isPreCommit: true)
+            }
+        }
+        if let observer {
+            CFRunLoopAddObserver(CFRunLoopGetMain(), observer, .commonModes)
+            runLoopObserver = observer
+        }
+    }
+
+    private func scheduleReconcile(immediate: Bool) {
+        needsReconcile = true
+        if immediate { reconcileBeforeRender(isPreCommit: false) }
+    }
+
+    private func handleBoundsChange(_ sv: UIScrollView) {
+        guard !isAdjustingOffset, !isReconciling, !isProgrammaticJump, sv.bounds.height > 0 else {
+            lastOffsetY = sv.contentOffset.y
+            lastViewportHeight = sv.bounds.height
+            return
+        }
+        let touching = sv.isTracking || sv.isDragging
+        if touching && !isInteracting {
+            isInteracting = true
+            captureBestAnchor(in: sv)
+        }
+        let viewportChanged = abs(sv.bounds.height - lastViewportHeight) > 0.5
+        let newY = sv.contentOffset.y
+        let curHeight = sv.contentSize.height
+        let contentHeightStable = abs(curHeight - lastContentHeight) < 1.0
+        let maxY = max(-sv.adjustedContentInset.top, curHeight - sv.bounds.height + sv.adjustedContentInset.bottom)
+        let gap = max(0, maxY - newY)
+        let overflow = maxY - (-sv.adjustedContentInset.top)
+
+        if viewportChanged {
+            lastViewportHeight = sv.bounds.height
+            // Keep bottom pinned when keyboard opens/closes in follow mode.
+            if !isAway && !isInteracting && overflow > 1 && gap > 1 {
+                pinToBottom(sv)
+            }
+            lastOffsetY = sv.contentOffset.y
+            reportStateIfNeeded(in: sv)
+            return
+        }
+
+        // Immediate upward-scroll escape from follow mode: always escape during touch/deceleration
+        // even if LazyVStack simultaneously materializes a row and changes contentSize.height.
+        let userScrolling = touching || isInteracting || sv.isDecelerating
+        if !isAway, overflow > 1, (userScrolling || contentHeightStable), newY < lastOffsetY - 1.0, gap > 2 {
+            isAway = true
+            if anchor == nil { captureBestAnchor(in: sv) }
+            reportStateIfNeeded(in: sv)
+        } else if isAway, !touching, !isInteracting, pendingPrepends == 0, contentHeightStable,
+                  newY > lastOffsetY + 0.5, gap <= 20 {
+            // Reader scrolled back down to the bottom: re-enter follow mode.
+            isAway = false
+            anchor = nil
+            reportStateIfNeeded(in: sv)
+        } else if isAway, overflow <= 1 {
+            isAway = false
+            anchor = nil
+            reportStateIfNeeded(in: sv)
+        }
+
+        // Keep pendingRefine aligned with any user scroll motion BEFORE any early return on contentHeight instability.
+        if shouldStabilize, var refine = pendingRefine {
+            let userScrollDelta = newY - lastOffsetY
+            if abs(userScrollDelta) > 0.01 {
+                refine.expectedScreenY -= userScrollDelta
+                pendingRefine = refine
+            }
+        }
+
+        // If layout shifted contentSize right alongside this bounds change, reconcile FIRST before recapturing.
+        if !contentHeightStable {
+            reconcileBeforeRender()
+            return
+        }
+
+        // Pure scroll with stable contentHeight: verify anchor did not shift silently; if it did, compensate!
+        if shouldStabilize {
+            if let current = anchor, let view = markers[current.turnId]?.view, view.window != nil {
+                let frame = view.convert(view.bounds, to: sv)
+                let deltaY = frame.minY - current.contentY
+                if abs(deltaY) > 0.5 && abs(deltaY) < 60_000 {
+                    applyOffsetCompensation(deltaY, to: sv)
+                    anchor = Anchor(turnId: current.turnId, contentY: frame.minY)
+                } else if frame.maxY < sv.bounds.minY + 12 || frame.minY > sv.bounds.maxY - 12 {
+                    captureBestAnchor(in: sv)
+                }
+            } else {
+                captureBestAnchor(in: sv)
+            }
+        }
+        lastOffsetY = sv.contentOffset.y
+        reportStateIfNeeded(in: sv)
+    }
+
+    func reconcileBeforeRender(isPreCommit: Bool = false) {
+        guard !isAdjustingOffset, !isReconciling, let sv = scrollView, sv.bounds.height > 0 else { return }
+        isReconciling = true
+        defer { isReconciling = false }
+        let curHeight = sv.contentSize.height
+        guard curHeight > 0 else { return }
+
+        if let top = pendingRestoreTop {
+            applyRestoreTop(top, to: sv)
+            lastContentHeight = curHeight
+            return
+        }
+
+        if isProgrammaticJump {
+            lastContentHeight = curHeight
+            lastOffsetY = sv.contentOffset.y
+            return
+        }
+
+        // Follow mode: pin cleanly to the bottom as live streaming grows, never fighting user touches.
+        if !shouldStabilize {
+            anchor = nil
+            prependBaselineHeight = nil
+            if !didInitialPin || abs(curHeight - lastContentHeight) > 0.5 || abs(sv.bounds.height - lastViewportHeight) > 0.5 {
+                pinToBottom(sv)
+                didInitialPin = true
+            }
+            lastContentHeight = curHeight
+            lastViewportHeight = sv.bounds.height
+            lastOffsetY = sv.contentOffset.y
+            reportStateIfNeeded(in: sv)
+            return
+        }
+
+        // Reading / Anchored mode: preserve the tracked visible turn's exact screen Y across any layout change above it.
+        if let refine = pendingRefine {
+            if let view = markers[refine.turnId]?.view, view.window != nil, view.bounds.height > 0.5 {
+                let frameInScroll = view.convert(view.bounds, to: sv)
+                // Ignore a stale pooled UIView still sitting at the pre-prepend coordinate.
+                if abs(frameInScroll.minY - refine.oldContentY) > 16 {
+                    let curScreenY = frameInScroll.minY - sv.contentOffset.y
+                    let residual = curScreenY - refine.expectedScreenY
+                    if abs(residual) > 0.5 && abs(residual) < 10_000 {
+                        applyOffsetCompensation(residual, to: sv)
+                    }
+                    anchor = Anchor(turnId: refine.turnId, contentY: frameInScroll.minY)
+                    pendingRefine = nil
+                    lastContentHeight = sv.contentSize.height
+                    lastViewportHeight = sv.bounds.height
+                    lastOffsetY = sv.contentOffset.y
+                    reportStateIfNeeded(in: sv)
+                    return
+                }
+            }
+            if isPreCommit {
+                if refine.framesLeft <= 1 {
+                    pendingRefine = nil
+                } else {
+                    pendingRefine = PendingRefine(turnId: refine.turnId, oldContentY: refine.oldContentY, expectedScreenY: refine.expectedScreenY, framesLeft: refine.framesLeft - 1)
+                    needsReconcile = true
+                }
+            }
+        }
+
+        let baseline = prependBaselineHeight ?? lastContentHeight
+        let deltaH = baseline > 0 ? (curHeight - baseline) : 0
+        var staleMountedDuringPrepend = false
+
+        if let current = anchor,
+           let view = markers[current.turnId]?.view,
+           view.window != nil, view.bounds.height > 0.5 {
+            let frameInScroll = view.convert(view.bounds, to: sv)
+            let newContentY = frameInScroll.minY
+            let deltaY = newContentY - current.contentY
+            if abs(deltaY) > 0.5 && abs(deltaY) < 60_000 {
+                applyOffsetCompensation(deltaY, to: sv)
+                anchor = Anchor(turnId: current.turnId, contentY: newContentY)
+                if pendingPrepends > 0 && abs(deltaY) > 16 {
+                    pendingPrepends = 0
+                    prependBaselineHeight = nil
+                }
+                lastContentHeight = curHeight
+                lastOffsetY = sv.contentOffset.y
+                reportStateIfNeeded(in: sv)
+                return
+            }
+            // During KVO `contentSize` change (before subviews lay out), defer updating `lastContentHeight`
+            // until the `.beforeWaiting` pre-commit barrier so a prepend height delta is never lost and
+            // HostingScrollView's `setContentSize` epilogue never overwrites our compensated offset.
+            if !isPreCommit && abs(curHeight - lastContentHeight) > 0.5 {
+                needsReconcile = true
+                return
+            }
+            if isPreCommit && pendingPrepends > 0 && deltaH > 16 && deltaH < 60_000 {
+                staleMountedDuringPrepend = true
+            } else if frameInScroll.maxY < sv.bounds.minY + 12 || frameInScroll.minY > sv.bounds.maxY - 12 {
+                captureBestAnchor(in: sv)
+            }
+        } else {
+            staleMountedDuringPrepend = true
+        }
+
+        if staleMountedDuringPrepend {
+            if !isPreCommit {
+                needsReconcile = true
+                return
+            }
+            if (pendingPrepends > 0 || anchor != nil), deltaH > 16, deltaH < 60_000 {
+                let savedAnchor = anchor
+                let expectedScreenY = savedAnchor.map { $0.contentY - sv.contentOffset.y }
+                applyOffsetCompensation(deltaH, to: sv)
+                pendingPrepends = 0
+                prependBaselineHeight = nil
+                lastContentHeight = sv.contentSize.height
+                lastOffsetY = sv.contentOffset.y
+                sv.setNeedsLayout()
+                sv.layoutIfNeeded()
+                sv.window?.layoutIfNeeded()
+                if let saved = savedAnchor, let expY = expectedScreenY {
+                    if let view = markers[saved.turnId]?.view, view.window != nil, view.bounds.height > 0.5,
+                       abs(view.convert(view.bounds, to: sv).minY - saved.contentY) > 16 {
+                        let frame = view.convert(view.bounds, to: sv)
+                        let residual = (frame.minY - sv.contentOffset.y) - expY
+                        if abs(residual) > 0.5 && abs(residual) < 10_000 {
+                            applyOffsetCompensation(residual, to: sv)
+                        }
+                        anchor = Anchor(turnId: saved.turnId, contentY: frame.minY)
+                        pendingRefine = nil
+                    } else {
+                        pendingRefine = PendingRefine(turnId: saved.turnId, oldContentY: saved.contentY, expectedScreenY: expY, framesLeft: 6)
+                        needsReconcile = true
+                        captureBestAnchor(in: sv)
+                    }
+                } else {
+                    captureBestAnchor(in: sv)
+                }
+                lastContentHeight = sv.contentSize.height
+                lastViewportHeight = sv.bounds.height
+                lastOffsetY = sv.contentOffset.y
+                reportStateIfNeeded(in: sv)
+                return
+            }
+            captureBestAnchor(in: sv)
+        }
+        lastContentHeight = curHeight
+        lastViewportHeight = sv.bounds.height
+        lastOffsetY = sv.contentOffset.y
+        reportStateIfNeeded(in: sv)
+    }
+
+    private func pinToBottom(_ sv: UIScrollView) {
+        let minY = -sv.adjustedContentInset.top
+        let maxY = max(minY, sv.contentSize.height - sv.bounds.height + sv.adjustedContentInset.bottom)
+        guard abs(sv.contentOffset.y - maxY) > 0.5 else { return }
+        isAdjustingOffset = true
+        sv.contentOffset = CGPoint(x: sv.contentOffset.x, y: maxY)
+        isAdjustingOffset = false
+    }
+
+    private func applyOffsetCompensation(_ deltaY: CGFloat, to sv: UIScrollView) {
+        let minY = -sv.adjustedContentInset.top
+        let maxY = max(minY, sv.contentSize.height - sv.bounds.height + sv.adjustedContentInset.bottom)
+        let targetY = min(maxY, max(minY, sv.contentOffset.y + deltaY))
+        let applied = targetY - sv.contentOffset.y
+        guard abs(applied) > 0.25 else { return }
+
+        isAdjustingOffset = true
+        defer { isAdjustingOffset = false }
+
+        // Direct contentOffset write preserves ongoing deceleration momentum and never cancels scrolling.
+        sv.contentOffset = CGPoint(x: sv.contentOffset.x, y: targetY)
+        if sv.panGestureRecognizer.state == .changed {
+            let translation = sv.panGestureRecognizer.translation(in: sv)
+            sv.panGestureRecognizer.setTranslation(CGPoint(x: translation.x, y: translation.y - applied), in: sv)
+        }
+    }
+
+    private func reportStateIfNeeded(in sv: UIScrollView?) {
+        let showPill: Bool = {
+            guard isAway, let sv, sv.bounds.height > 0 else { return false }
+            let maxY = max(-sv.adjustedContentInset.top, sv.contentSize.height - sv.bounds.height + sv.adjustedContentInset.bottom)
+            return maxY - sv.contentOffset.y > 56
+        }()
+        if reportedAway != isAway || reportedPill != showPill {
+            reportedAway = isAway
+            reportedPill = showPill
+            onStateChanged?(isAway, showPill)
+        }
+    }
+
+    private func captureBestAnchor(in sv: UIScrollView) {
+        let viewport = sv.bounds
+        var bestInside: (id: String, minY: CGFloat)?
+        var bestCrossing: (id: String, minY: CGFloat, overlap: CGFloat)?
+        var deadKeys: [String] = []
+
+        for (id, box) in markers {
+            guard let view = box.view else { deadKeys.append(id); continue }
+            guard view.window != nil, view.bounds.height > 0.5 else { continue }
+            let frame = view.convert(view.bounds, to: sv)
+            guard frame.intersects(viewport) else { continue }
+            if frame.minY >= viewport.minY - 8 && frame.minY <= viewport.maxY - 24 {
+                if bestInside == nil || frame.minY < bestInside!.minY {
+                    bestInside = (id, frame.minY)
+                }
+            } else {
+                let overlap = min(frame.maxY, viewport.maxY) - max(frame.minY, viewport.minY)
+                if bestCrossing == nil || overlap > bestCrossing!.overlap {
+                    bestCrossing = (id, frame.minY, overlap)
+                }
+            }
+        }
+        for key in deadKeys { markers.removeValue(forKey: key) }
+
+        if let picked = bestInside {
+            anchor = Anchor(turnId: picked.id, contentY: picked.minY)
+        } else if let picked = bestCrossing {
+            anchor = Anchor(turnId: picked.id, contentY: picked.minY)
+        }
+    }
+}
+
+private struct ScrollViewStabilizerHost: UIViewRepresentable {
+    let stabilizer: ConversationScrollStabilizer
+
+    func makeUIView(context: Context) -> HostView {
+        let view = HostView()
+        view.backgroundColor = .clear
+        view.isUserInteractionEnabled = false
+        view.stabilizer = stabilizer
+        return view
+    }
+
+    func updateUIView(_ view: HostView, context: Context) {
+        view.stabilizer = stabilizer
+        view.attachIfPossible()
+    }
+
+    final class HostView: UIView {
+        weak var stabilizer: ConversationScrollStabilizer?
+
+        override func didMoveToWindow() {
+            super.didMoveToWindow()
+            attachIfPossible()
+        }
+
+        override func layoutSubviews() {
+            super.layoutSubviews()
+            attachIfPossible()
+            stabilizer?.contentDidLayout()
+        }
+
+        func attachIfPossible() {
+            guard window != nil, let stabilizer else { return }
+            var current = superview
+            while let parent = current {
+                if let sv = parent as? UIScrollView, !(sv is UITextView) {
+                    stabilizer.attach(scrollView: sv, contentView: self)
+                    return
+                }
+                current = parent.superview
+            }
+        }
+    }
+}
+
+/** Zero-cost invisible marker attached behind each turn so `ConversationScrollStabilizer` tracks its exact content Y. */
+struct TurnAnchorMarker: UIViewRepresentable {
+    @Environment(\.scrollStabilizer) private var stabilizer
+    let turnId: String
+
+    func makeUIView(context: Context) -> MarkerView {
+        let view = MarkerView()
+        view.backgroundColor = .clear
+        view.isUserInteractionEnabled = false
+        view.turnId = turnId
+        view.stabilizer = stabilizer
+        return view
+    }
+
+    func updateUIView(_ view: MarkerView, context: Context) {
+        if view.turnId != turnId || view.stabilizer !== stabilizer {
+            view.stabilizer?.unregister(turnId: view.turnId, view: view)
+            view.turnId = turnId
+            view.stabilizer = stabilizer
+        }
+        if view.window != nil {
+            stabilizer?.register(turnId: turnId, view: view)
+        }
+    }
+
+    static func dismantleUIView(_ view: MarkerView, coordinator: ()) {
+        view.stabilizer?.unregister(turnId: view.turnId, view: view)
+        view.stabilizer = nil
+    }
+
+    final class MarkerView: UIView {
+        var turnId = ""
+        weak var stabilizer: ConversationScrollStabilizer?
+
+        override func didMoveToWindow() {
+            super.didMoveToWindow()
+            if window != nil {
+                stabilizer?.register(turnId: turnId, view: self)
+            } else {
+                stabilizer?.unregister(turnId: turnId, view: self)
+            }
+        }
+
+        override func layoutSubviews() {
+            super.layoutSubviews()
+            if window != nil {
+                stabilizer?.markerDidLayout(self)
             }
         }
     }
@@ -385,7 +1055,6 @@ private final class ReadingMovement {
     var scrolling: Bool? = if #available(iOS 18, *) { false } else { nil }
     var jumpingToLatest = false
     var jumpToken = 0
-    var prependSettleUntil: ContinuousClock.Instant?
 
     func beginJumpToLatest() -> Int {
         jumpToken += 1

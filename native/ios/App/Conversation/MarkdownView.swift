@@ -111,12 +111,14 @@ private struct RevealedMarkdown: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.accessibilityVoiceOverEnabled) private var voiceOver
     @Environment(\.scenePhase) private var phase
+    @Environment(\.conversationScrollActivity) private var scrollActivity
 
     private var still: Bool {
         #if LATCH_SCREENS
         if RenderProbe.revealOff { return true }
         #endif
         return !pacing || reduceMotion || voiceOver || phase != .active
+            || (scrollActivity?.away == true) || (scrollActivity?.scrolling == true)
     }
 
     var body: some View {
@@ -435,16 +437,95 @@ enum MarkdownStyle {
         cache.countLimit = 512
         return cache
     }()
-    @MainActor static func clearCache() { proseCache.removeAllObjects() }
+    struct TableCell {
+        let text: NSAttributedString
+        let links: [PhoneRichText.LinkTarget]
+        let needsTextView: Bool
+    }
+    @MainActor private final class TableCacheEntry: NSObject {
+        let table: PhoneRichTable
+        let size: CGFloat
+        let style: Links
+        let header: [TableCell]
+        let rows: [[TableCell]]
+        let widths: [CGFloat]
+        init(table: PhoneRichTable, size: CGFloat, style: Links, header: [TableCell], rows: [[TableCell]], widths: [CGFloat]) {
+            self.table = table; self.size = size; self.style = style
+            self.header = header; self.rows = rows; self.widths = widths
+        }
+    }
+    @MainActor private static let tableCache: NSCache<NSString, TableCacheEntry> = {
+        let cache = NSCache<NSString, TableCacheEntry>()
+        cache.countLimit = 256
+        return cache
+    }()
+    @MainActor static func clearCache() {
+        proseCache.removeAllObjects()
+        tableCache.removeAllObjects()
+        ConversationTextSizeCache.clear()
+        CodeHighlight.clearCache()
+    }
+    @MainActor static func formattedTable(_ table: PhoneRichTable, size fontSize: CGFloat, style linksStyle: Links) -> (header: [TableCell], rows: [[TableCell]], widths: [CGFloat]) {
+        let cacheKey: NSString? = {
+            guard linksStyle.allowsFile == nil else { return nil }
+            var hasher = Hasher()
+            hasher.combine(table)
+            hasher.combine(Int((fontSize * 10).rounded()))
+            hasher.combine(linksStyle.active); hasher.combine(linksStyle.opensFiles); hasher.combine(linksStyle.dark)
+            hasher.combine(linksStyle.knownFiles.count)
+            var filesXor = 0
+            for name in linksStyle.knownFiles { filesXor ^= name.hashValue }
+            hasher.combine(filesXor)
+            return "tbl:\(table.rows.count):\(hasher.finalize())" as NSString
+        }()
+        if let cacheKey, let hit = tableCache.object(forKey: cacheKey),
+           hit.size == fontSize, hit.style == linksStyle, hit.table == table {
+            return (hit.header, hit.rows, hit.widths)
+        }
+        func hasInlineCode(_ attributed: NSAttributedString) -> Bool {
+            var found = false
+            attributed.enumerateAttribute(.inlineCodeSurface, in: NSRange(location: 0, length: attributed.length)) { value, _, stop in
+                if value != nil { found = true; stop.pointee = true }
+            }
+            return found
+        }
+        func formatCells(_ cells: [AttributedString], header: Bool) -> [TableCell] {
+            let font = UIFont.systemFont(ofSize: fontSize, weight: header ? .semibold : .regular)
+            return cells.enumerated().map { column, cell in
+                let formatted = inline(cell, font: font, color: UIColor(header ? PhoneTheme.ink : PhoneTheme.ink2), style: linksStyle)
+                let text = NSMutableAttributedString(attributedString: formatted.text)
+                let align = table.alignments.indices.contains(column) ? table.alignments[column] : .leading
+                let paragraph = NSMutableParagraphStyle()
+                paragraph.alignment = align == .center ? .center : align == .trailing ? .right : .left
+                paragraph.lineSpacing = 3
+                text.addAttribute(.paragraphStyle, value: paragraph, range: NSRange(location: 0, length: text.length))
+                let needsTextView = !formatted.links.isEmpty || hasInlineCode(text)
+                return TableCell(text: text, links: formatted.links, needsTextView: needsTextView)
+            }
+        }
+        let header = formatCells(table.header, header: true)
+        let rows = table.rows.map { formatCells($0, header: false) }
+        let allRows = [header] + rows
+        let count = max(table.alignments.count, allRows.map(\.count).max() ?? 0)
+        var widths = Array(repeating: fontSize * 4, count: count)
+        for row in allRows {
+            for (column, cell) in row.enumerated() {
+                let width = cell.text.boundingRect(with: CGSize(width: CGFloat.greatestFiniteMagnitude, height: .greatestFiniteMagnitude),
+                    options: [.usesLineFragmentOrigin], context: nil).width
+                widths[column] = min(fontSize * 15, max(widths[column], ceil(width) + 2))
+            }
+        }
+        if let cacheKey {
+            tableCache.setObject(TableCacheEntry(table: table, size: fontSize, style: linksStyle, header: header, rows: rows, widths: widths), forKey: cacheKey)
+        }
+        return (header, rows, widths)
+    }
     @MainActor static func prose(_ lines: [PhoneRichLine], size: CGFloat, style linksStyle: Links, ink: UIColor) -> (NSAttributedString, [PhoneRichText.LinkTarget]) {
         let cacheKey: NSString? = {
             guard linksStyle.allowsFile == nil else { return nil }
             var hasher = Hasher()
             hasher.combine(lines.count)
-            for line in lines {
-                hasher.combine(line.depth); hasher.combine(line.quote)
-                hasher.combine(String(line.content.characters))
-            }
+            for line in lines { hasher.combine(line) }
             hasher.combine(Int((size * 10).rounded()))
             hasher.combine(linksStyle.active); hasher.combine(linksStyle.opensFiles); hasher.combine(linksStyle.dark)
             hasher.combine(linksStyle.knownFiles.count)
@@ -636,15 +717,13 @@ struct MarkdownTable: View {
     let onLink: (PhoneRichText.LinkTarget) -> Void
     var body: some View {
         let fontSize = size - 1
-        let header = formatted(table.header, size: fontSize, header: true)
-        let rows = table.rows.map { formatted($0, size: fontSize, header: false) }
-        let widths = columnWidths([header] + rows, fontSize: fontSize)
+        let layout = MarkdownStyle.formattedTable(table, size: fontSize, style: style)
         ScrollView(.horizontal, showsIndicators: false) {
             VStack(alignment: .leading, spacing: 0) {
-                row(header, header: true, widths: widths)
+                row(layout.header, header: true, widths: layout.widths)
                 Rectangle().fill(PhoneTheme.lineStrong).frame(height: 1)
-                ForEach(Array(rows.enumerated()), id: \.offset) { index, cells in
-                    row(cells, header: false, widths: widths)
+                ForEach(Array(layout.rows.enumerated()), id: \.offset) { index, cells in
+                    row(cells, header: false, widths: layout.widths)
                     if index < table.rows.count - 1 { Rectangle().fill(PhoneTheme.line).frame(height: 1) }
                 }
             }.fixedSize()
@@ -654,49 +733,71 @@ struct MarkdownTable: View {
         .contextMenu { Button { LocalClipboard.copy(source) } label: { Label("复制表格", systemImage: "doc.on.doc") } }
         .accessibilityElement(children: .contain).accessibilityLabel("表格，可横向滚动")
     }
-    private func formatted(_ cells: [AttributedString], size: CGFloat, header: Bool) -> [MarkdownStyle.Inline] {
-        let font = UIFont.systemFont(ofSize: size, weight: header ? .semibold : .regular)
-        return cells.enumerated().map { column, cell in
-            let inline = MarkdownStyle.inline(cell, font: font, color: UIColor(header ? PhoneTheme.ink : PhoneTheme.ink2), style: style)
-            let text = NSMutableAttributedString(attributedString: inline.text)
-            let align = table.alignments.indices.contains(column) ? table.alignments[column] : .leading
-            let paragraph = NSMutableParagraphStyle()
-            paragraph.alignment = align == .center ? .center : align == .trailing ? .right : .left
-            paragraph.lineSpacing = 3
-            text.addAttribute(.paragraphStyle, value: paragraph, range: NSRange(location: 0, length: text.length))
-            return (text, inline.links)
-        }
-    }
-    private func row(_ cells: [MarkdownStyle.Inline], header: Bool, widths: [CGFloat]) -> some View {
+    private func row(_ cells: [MarkdownStyle.TableCell], header: Bool, widths: [CGFloat]) -> some View {
         HStack(alignment: .top, spacing: 16) {
             ForEach(widths.indices, id: \.self) { column in
                 if cells.indices.contains(column) {
                     let cell = cells[column]
-                    ConversationText(rich: cell.text, links: cell.links, onLink: onLink)
-                        .frame(width: widths[column]).fixedSize(horizontal: false, vertical: true)
+                    if !cell.needsTextView {
+                        TableCellLabel(rich: cell.text, width: widths[column])
+                            .frame(width: widths[column]).fixedSize(horizontal: false, vertical: true)
+                    } else {
+                        ConversationText(rich: cell.text, links: cell.links, onLink: onLink)
+                            .frame(width: widths[column]).fixedSize(horizontal: false, vertical: true)
+                    }
                 } else {
                     Color.clear.frame(width: widths[column], height: 0)
                 }
             }
         }.padding(.vertical, header ? 6 : 9)
     }
-    /** Measure the same marks and padding the cells draw. */
-    private func columnWidths(_ rows: [[MarkdownStyle.Inline]], fontSize: CGFloat) -> [CGFloat] {
-        let count = max(table.alignments.count, rows.map(\.count).max() ?? 0)
-        var widths = Array(repeating: fontSize * 4, count: count)
-        for row in rows {
-            for (column, cell) in row.enumerated() {
-                let width = cell.text.boundingRect(with: CGSize(width: CGFloat.greatestFiniteMagnitude, height: .greatestFiniteMagnitude),
-                    options: [.usesLineFragmentOrigin], context: nil).width
-                widths[column] = min(fontSize * 15, max(widths[column], ceil(width) + 2))
-            }
-        }
-        return widths
-    }
     private var source: String {
         func line(_ cells: [AttributedString]) -> String { "| " + cells.map { String($0.characters).replacingOccurrences(of: "|", with: "\\|") }.joined(separator: " | ") + " |" }
         let rule = "|" + table.alignments.map { $0 == .center ? ":---:" : $0 == .trailing ? "---:" : "---" }.joined(separator: "|") + "|"
         return ([line(table.header), rule] + table.rows.map(line)).joined(separator: "\n")
+    }
+}
+
+/** Lightweight UILabel table cell avoiding dozens of TextKit 2 UITextView allocations per Markdown table on scroll. */
+private struct TableCellLabel: UIViewRepresentable {
+    let rich: NSAttributedString
+    let width: CGFloat
+
+    func makeCoordinator() -> Coordinator { Coordinator() }
+
+    func makeUIView(context: Context) -> UILabel {
+        let label = UILabel()
+        label.numberOfLines = 0
+        label.lineBreakMode = .byWordWrapping
+        label.backgroundColor = .clear
+        label.isUserInteractionEnabled = false
+        label.setContentCompressionResistancePriority(.required, for: .vertical)
+        return label
+    }
+
+    func updateUIView(_ label: UILabel, context: Context) {
+        if context.coordinator.shown !== rich {
+            context.coordinator.shown = rich
+            label.attributedText = rich
+        }
+        if label.preferredMaxLayoutWidth != width {
+            label.preferredMaxLayoutWidth = width
+        }
+    }
+
+    func sizeThatFits(_ proposal: ProposedViewSize, uiView: UILabel, context: Context) -> CGSize? {
+        let targetWidth = (proposal.width.flatMap { $0.isFinite && $0 > 0 ? $0 : nil }) ?? width
+        if let hit = ConversationTextSizeCache.lookup(rich: rich, width: targetWidth, wraps: true) {
+            return hit
+        }
+        let measured = uiView.sizeThatFits(CGSize(width: targetWidth, height: .greatestFiniteMagnitude))
+        let result = CGSize(width: targetWidth, height: ceil(measured.height))
+        ConversationTextSizeCache.store(result, rich: rich, width: targetWidth, wraps: true)
+        return result
+    }
+
+    final class Coordinator {
+        var shown: NSAttributedString?
     }
 }
 
@@ -714,15 +815,15 @@ struct MarkdownCode: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     private static let fold = 18
     var body: some View {
-        let lines = code.isEmpty ? 0 : code.components(separatedBy: "\n").count
+        let lines = code.isEmpty ? 0 : Self.lineCount(code)
         let long = lines > Self.fold, tail = long && arriving, collapsed = long && !expanded && !arriving
         let shown: String = {
-            let all = code.components(separatedBy: "\n")
-            if tail { return all.suffix(Self.fold - 1).joined(separator: "\n") }
-            if collapsed { return all.prefix(Self.fold).joined(separator: "\n") }
+            if tail { return Self.sliceLines(code, count: Self.fold - 1, fromEnd: true) }
+            if collapsed { return Self.sliceLines(code, count: Self.fold, fromEnd: false) }
             return code
         }()
-        let visible = PhoneConversation.visible(shown), hidden = PhoneConversation.visible(code) != code
+        let visible = PhoneConversation.visible(shown)
+        let hidden = (shown.utf8.count == code.utf8.count ? visible : PhoneConversation.visible(code)) != (shown.utf8.count == code.utf8.count ? shown : code)
         VStack(alignment: .leading, spacing: 0) {
             HStack(spacing: 8) {
                 Text(label).font(.system(.caption, design: .monospaced)).foregroundStyle(PhoneTheme.muted).lineLimit(1)
@@ -765,6 +866,39 @@ struct MarkdownCode: View {
         }
     }
     private var fontSize: CGFloat { _ = sizeCategory; return UIFontMetrics(forTextStyle: .body).scaledValue(for: 13) }
+    private static func lineCount(_ text: String) -> Int {
+        var count = 1
+        for byte in text.utf8 where byte == 0x0A { count += 1 }
+        return count
+    }
+    private static func sliceLines(_ text: String, count: Int, fromEnd: Bool) -> String {
+        guard count > 0 else { return "" }
+        let utf8 = text.utf8
+        if !fromEnd {
+            var seen = 0
+            var idx = utf8.startIndex
+            while idx < utf8.endIndex {
+                if utf8[idx] == 0x0A {
+                    seen += 1
+                    if seen == count { return String(text[..<idx]) }
+                }
+                idx = utf8.index(after: idx)
+            }
+            return text
+        } else {
+            var seen = 0
+            var idx = utf8.endIndex
+            while idx > utf8.startIndex {
+                let prev = utf8.index(before: idx)
+                if utf8[prev] == 0x0A {
+                    seen += 1
+                    if seen == count { return String(text[idx...]) }
+                }
+                idx = prev
+            }
+            return text
+        }
+    }
 }
 
 /** The trailing edge thins out, so a line running past it reads as more to scroll to, as the web's code edge does. */
@@ -861,7 +995,7 @@ struct MarkdownPicture: View {
                         Text(caption).font(PhoneTheme.caption).foregroundStyle(PhoneTheme.muted).lineLimit(1).truncationMode(.middle)
                     }
                     .padding(.horizontal, 12).padding(.vertical, 10)
-                    .frame(minWidth: 180, minHeight: 72, alignment: .leading)
+                    .frame(minWidth: 180, minHeight: 160, alignment: .leading)
                     .background(PhoneTheme.sunken, in: RoundedRectangle(cornerRadius: 12))
                     .overlay(RoundedRectangle(cornerRadius: 12).stroke(PhoneTheme.line, lineWidth: 0.5))
                 }
@@ -893,7 +1027,6 @@ struct MarkdownPicture: View {
                 return
             }
             failed = false; showSpinner = false
-            let started = ContinuousClock.now
             let delay = Task {
                 try? await Task.sleep(for: .milliseconds(300))
                 if !Task.isCancelled { showSpinner = true }
@@ -903,13 +1036,8 @@ struct MarkdownPicture: View {
             guard !Task.isCancelled else { return }
             showSpinner = false
             if let found {
-                if started.duration(to: .now) < .milliseconds(40) {
-                    image = found; imageEpoch = window.epoch; imageRevision = window.pictureRevision
-                } else {
-                    withAnimation(.easeOut(duration: 0.16)) {
-                        image = found; imageEpoch = window.epoch; imageRevision = window.pictureRevision
-                    }
-                }
+                // Avoid animated height transitions inside ScrollView so scroll anchor compensation completes in 1 frame.
+                image = found; imageEpoch = window.epoch; imageRevision = window.pictureRevision
             } else {
                 image = nil; imageEpoch = nil; failed = true
             }

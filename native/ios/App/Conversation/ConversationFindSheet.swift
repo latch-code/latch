@@ -25,7 +25,8 @@ struct ConversationFindSheet: View {
     private var numbered: Bool { PhoneConversation.messageWindow(model.detail) == nil }
     private var transcriptVersion: TranscriptVersion {
         guard available, !term.isEmpty else { return .closed }
-        let detail = model.detail
+        let _ = model.liveStream.revision
+        let detail = model.freshestDetail
         if let revision = detail["sync"]["revision"].integer { return .revision(revision) }
         return .snapshot(messages: detail["messages"], live: detail["liveText"], id: detail["liveMessageId"])
     }
@@ -164,7 +165,7 @@ struct ConversationFindSheet: View {
         signal.yield(())
         for await _ in updates {
             guard !Task.isCancelled, available, term == self.term else { return }
-            let turns = model.transcriptTurns.turns
+            let turns = model.freshestTurns
             let hits = await worker.search(term, turns: turns)
             guard !Task.isCancelled, available, term == self.term else { return }
             result = (term, hits)

@@ -22,6 +22,8 @@ enum CodeHighlight {
         return store
     }()
 
+    static func clearCache() { cache.removeAllObjects() }
+
     private struct Family {
         var line: [String] = []
         var block: [(String, String)] = []

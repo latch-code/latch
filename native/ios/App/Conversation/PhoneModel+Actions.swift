@@ -120,7 +120,8 @@ extension PhoneModel {
         case .delete: deleting = task
         case .copy:
             guard detail["summary"]["id"].string == id else { return }
-            LocalClipboard.copy(PhoneMarkdown.transcript(detail, harness: engineName(runningEngine(detail["summary"]))))
+            let latest = freshestDetail
+            LocalClipboard.copy(PhoneMarkdown.transcript(latest, harness: engineName(runningEngine(latest["summary"]))))
         }
     }
     @discardableResult func rename(_ task: NativeJSON, title: String) async -> Bool {

@@ -13,15 +13,16 @@ private struct DrawerCard<Content: View>: View {
     }
 }
 
-/** As tall as its content up to a limit, then it scrolls; a plain ScrollView would always take the limit. */
+/** As tall as its content up to a limit, then it scrolls; sizes synchronously on Frame 0 with no 0 -> limit jump. */
 struct BoundedScroll<Content: View>: View {
     let limit: CGFloat
     @ViewBuilder var content: Content
-    @State private var height: CGFloat = 0
     var body: some View {
-        ScrollView {
-            content.background(GeometryReader { proxy in Color.clear.onChange(of: proxy.size.height, initial: true) { _, value in height = value } })
-        }.frame(height: min(height, limit))
+        ViewThatFits(in: .vertical) {
+            content.fixedSize(horizontal: false, vertical: true)
+            ScrollView { content }.frame(height: limit)
+        }
+        .frame(maxHeight: limit)
     }
 }
 

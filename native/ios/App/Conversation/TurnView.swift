@@ -104,7 +104,7 @@ struct TurnView: View, Equatable {
                                 case let .group(messages):
                                     SubagentGroupView(messages: messages, frozen: frozen)
                                 case let .work(item):
-                                    WorkRow(item: item, frozen: frozen, person: helper != nil, open: open, scope: fileScope)
+                                    WorkRow(session: session, item: item, frozen: frozen, person: helper != nil, open: open, scope: fileScope)
                                 }
                             }
                             ClippedWorkButtons(session: session, items: items)
@@ -112,10 +112,18 @@ struct TurnView: View, Equatable {
                     }
                 case let .prose(message):
                     VStack(alignment: .leading, spacing: 10) {
-                        if !(message["text"].string ?? "").isEmpty { ReplyMarkdown(session: session, text: message["text"].string ?? "", streaming: running, open: open)
-                            .environment(\.replyCitation, citation(for: message))
-                            .environment(\.codeSideTextSelection, messageSelection(message))
-                            .frame(maxWidth: .infinity, alignment: .leading) }
+                        if running && message["state"].string == "streaming" {
+                            LiveProseMarkdown(session: session, messageId: message["id"].string,
+                                initialText: message["text"].string ?? "", open: open)
+                                .environment(\.replyCitation, citation(for: message))
+                                .environment(\.codeSideTextSelection, messageSelection(message))
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                        } else if !(message["text"].string ?? "").isEmpty {
+                            ReplyMarkdown(session: session, text: message["text"].string ?? "", streaming: running, open: open)
+                                .environment(\.replyCitation, citation(for: message))
+                                .environment(\.codeSideTextSelection, messageSelection(message))
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                        }
                         messageCards(message)
                         ReplyAttachments(message: message, open: open)
                     }
@@ -193,6 +201,30 @@ struct TurnView: View, Equatable {
 }
 
 extension NativeJSON { var path: String { self["path"].string ?? "" } }
+
+/** Leaf view observing only `PhoneLiveStream.text` so streaming deltas redraw this reply without touching ConversationView. */
+private struct LiveProseMarkdown: View {
+    @Environment(\.phoneModel) private var phone
+    let session: String
+    let messageId: String?
+    let initialText: String
+    let open: (String, String?) -> Void
+
+    var body: some View {
+        let text: String = {
+            if let stream = phone.model?.liveStream,
+               stream.sessionId == session,
+               stream.messageId == messageId,
+               !stream.text.isEmpty {
+                return stream.text
+            }
+            return initialText
+        }()
+        if !text.isEmpty {
+            ReplyMarkdown(session: session, text: text, streaming: true, open: open)
+        }
+    }
+}
 
 struct UserBubble: View {
     @Environment(\.phoneContentWindow) private var window
@@ -312,7 +344,7 @@ struct ConsultationReply: View {
                 AgentFace(avatar: avatar, size: 16)
                 Text(PhoneConversation.visible(name)).font(.subheadline.weight(.medium)).foregroundStyle(PhoneTheme.ink)
             }
-            MarkdownView(text: PhoneConversation.visible(expanded || !shortened ? text : String(prefix)), cacheParsedText: false)
+            MarkdownView(text: PhoneConversation.visible(expanded || !shortened ? text : String(prefix)), cacheParsedText: true)
                 .environment(\.codeSideTextSelection, nil)
                 .environment(\.replyCitation, nil)
                 .frame(maxWidth: .infinity, alignment: .leading)
@@ -376,6 +408,7 @@ private struct WorkRow: View {
     static let indent: CGFloat = icon + 8
     @Environment(\.codeSideQuestions) private var side
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    let session: String
     let item: PhoneWorkItem
     let frozen: Bool
     let person: Bool
@@ -389,7 +422,7 @@ private struct WorkRow: View {
         Group {
             switch item {
             case let .thinking(message):
-                ThinkingRowView(message: message, frozen: frozen, person: person)
+                ThinkingRowView(session: session, message: message, frozen: frozen, person: person)
             case let .run(items):
                 let tools = PhoneWorkRuns.tools(items)
                 row(icon: runIcon(tools), words: Text(PhoneWorkRuns.words(tools)), detail: nil, stat: nil, tail: nil, steps: items)
@@ -489,7 +522,7 @@ private struct WorkRow: View {
             } else { heading.frame(minHeight: Self.pitch) }
             if let tail { Text(tail.0).font(PhoneTheme.caption).foregroundStyle(tail.1).lineLimit(2).padding(.leading, Self.indent).padding(.top, -6).padding(.bottom, 6) }
             if expanded && !steps.isEmpty {
-                StepList(items: steps, frozen: frozen, person: person, open: open, scope: scope).padding(.leading, Self.indent)
+                StepList(session: session, items: steps, frozen: frozen, person: person, open: open, scope: scope).padding(.leading, Self.indent)
             } else if expanded {
                 VStack(alignment: .leading, spacing: 6) {
                     if let patch { PatchPreview(patch: patch, scope: scope, open: open).padding(.leading, Self.indent) }
@@ -649,15 +682,23 @@ struct PlanCardView: View {
 
 /** Agent thinking block matching PC's ThinkingRow: auto-opens while live, shows section title + timer, folds on prose. */
 private struct ThinkingRowView: View {
+    let session: String
     let message: NativeJSON
     let frozen: Bool
     let person: Bool
     @State private var userChoice: Bool?
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.phoneModel) private var phone
 
-    private var rawReasoning: String { message["reasoning"].string ?? "" }
     private var streaming: Bool { message["state"].string == "streaming" }
     private var live: Bool { streaming && (message["text"].string ?? "").isEmpty && message["reasoningMs"] == .null }
+    private var rawReasoning: String {
+        if live, let stream = phone.model?.liveStream,
+           stream.sessionId == session, stream.messageId == message["id"].string, !stream.reasoning.isEmpty {
+            return stream.reasoning
+        }
+        return message["reasoning"].string ?? ""
+    }
     private var expanded: Bool { userChoice ?? live }
     private var startedAt: Date? { PhoneTime.parse(message["reasoningStartedAt"]) }
 
@@ -944,6 +985,7 @@ private struct CommandRowView: View {
     }
 }
 private struct StepList: View {
+    let session: String
     let items: [PhoneWorkItem]
     let frozen: Bool
     let person: Bool
@@ -975,7 +1017,7 @@ private struct StepList: View {
     }
     private func rows(_ items: [PhoneWorkItem]) -> some View {
         ForEach(PhoneConversation.keyed(items, key: \.key)) { row in
-            WorkRow(item: row.element, frozen: frozen, person: person, open: open, scope: scope)
+            WorkRow(session: session, item: row.element, frozen: frozen, person: person, open: open, scope: scope)
         }
     }
 }

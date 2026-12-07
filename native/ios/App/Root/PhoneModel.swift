@@ -66,6 +66,41 @@ struct PhoneActionFeedback: Equatable {
     }
 }
 
+/**
+ * Isolated observable stream overlay for pure liveText/liveReasoning deltas.
+ * Only the single active streaming leaf view observes this object, so 10 Hz token deltas never trigger
+ * `PhoneModel.objectWillChange` or re-evaluate ConversationView, AgentChat, PromptComposer, or settled turns.
+ */
+@MainActor @Observable final class PhoneLiveStream {
+    private(set) var sessionId: String?
+    private(set) var messageId: String?
+    private(set) var text: String = ""
+    private(set) var reasoning: String = ""
+    private(set) var revision: UInt64 = 0
+    @ObservationIgnored private(set) var detail: NativeJSON = .null
+
+    func sync(session: String?, detail: NativeJSON) {
+        self.detail = detail
+        guard let session, detail["summary"]["id"].string == session, PhoneConversation.isLive(detail) else {
+            if sessionId != nil { sessionId = nil }
+            if messageId != nil { messageId = nil }
+            if !text.isEmpty { text = "" }
+            if !reasoning.isEmpty { reasoning = "" }
+            if revision != 0 { revision = 0 }
+            return
+        }
+        let id = detail["liveMessageId"].string ?? "live:" + session
+        let nextText = detail["liveText"].string ?? ""
+        let nextReasoning = detail["liveReasoning"].string ?? ""
+        let rev = detail["sync"]["revision"].integer ?? 0
+        if sessionId != session { sessionId = session }
+        if messageId != id { messageId = id }
+        if !text.utf8.elementsEqual(nextText.utf8) { text = nextText }
+        if !reasoning.utf8.elementsEqual(nextReasoning.utf8) { reasoning = nextReasoning }
+        if revision != rev { revision = rev }
+    }
+}
+
 @MainActor final class PhoneModel: ObservableObject {
     @Published var hosts: [RegisteredHost] = []
     var forgettingComputers: Set<String> = []
@@ -104,6 +139,20 @@ struct PhoneActionFeedback: Equatable {
     private enum PendingLinkTarget { case any, running, list }
     private var pendingQuestionLink: (computer: String?, target: PendingLinkTarget, expires: Date)?
     private var preservingCachedFlag = false
+    /** Observable live-stream overlay updated on body-only deltas without firing PhoneModel.objectWillChange. */
+    let liveStream = PhoneLiveStream()
+    /** The newest accepted detail, including body-only streaming deltas held in `liveStream`. */
+    var freshestDetail: NativeJSON {
+        let live = liveStream.detail
+        return live != .null && live["summary"]["id"].string == sessionId ? live : detail
+    }
+    /** Current transcript turns overlaid with the freshest live streaming text/reasoning (for Find & Copy). */
+    var freshestTurns: [PhoneTurn] {
+        var copy = transcriptTurns
+        let newest = freshestDetail
+        if newest != detail { copy.update(newest, earlier: earlier?.messages ?? []) }
+        return copy.turns
+    }
     @Published var detail = NativeJSON.null {
         didSet {
             if !preservingCachedFlag && detailCached { detailCached = false }
@@ -114,6 +163,7 @@ struct PhoneActionFeedback: Equatable {
             subagentStops.observe(detail)
             if let earlier, !earlier.joins(detail) { self.earlier = nil; clearPrefetchedEarlier() }
             transcriptTurns.update(detail, earlier: earlier?.messages ?? [])
+            liveStream.sync(session: detail["summary"]["id"].string, detail: detail)
             if detail == .null {
                 historySourcesCache = nil
                 projectSourceCache = PhoneProjectActivity.SourceCache()
@@ -1172,10 +1222,21 @@ struct PhoneActionFeedback: Equatable {
     }
     /** What an accepted body publication changes: the detail, the list row it projects, attention and the Host's clock. */
     private func showPublishedDetail(_ detail: NativeJSON, session: String) {
+        // Pure streaming text/reasoning delta: update only the leaf `@Observable` overlay so the full
+        // conversation tree, PromptComposer, AgentChat, and settled TurnViews do 0 body evaluations.
+        if !detailCached, self.detail["summary"]["id"].string == session,
+           PhoneConversation.isBodyOnlyChange(from: self.detail, to: detail) {
+            liveStream.sync(session: session, detail: detail)
+            cacheSessionBody(detail, for: session)
+            if let time = PhoneTime.parse(detail["sync"]["hostTime"]) { hostClockOffset = time.timeIntervalSinceNow }
+            let now = Date()
+            if lastConfirmed == nil || now.timeIntervalSince(lastConfirmed!) >= 15 { lastConfirmed = now }
+            return
+        }
         // What was loaded above the window stays through a new read of it, re-keyed by absolute index.
         if let held = earlier {
             replacingDetail = true
-            earlier = held.carried(from: self.detail, into: detail)
+            earlier = held.carried(from: freshestDetail, into: detail)
             replacingDetail = false
         }
         self.detail = detail
@@ -1256,8 +1317,11 @@ struct PhoneActionFeedback: Equatable {
            staged.host == generation, staged.selection == contentGeneration, staged.content == privateSnapshot.epoch,
            staged.session == sessionId, staged.before == request.before, staged.following == request.following {
             prefetchedEarlier = nil
-            for _ in 0..<8 where readerCoasting { try? await Task.sleep(for: .milliseconds(35)) }
-            guard earlierRequest == id, !Task.isCancelled else { return }
+            // On iOS 17 (no UIKit scroll stabilizer), wait briefly for coasting to settle; on iOS 18+ splice immediately.
+            if #unavailable(iOS 18) {
+                for _ in 0..<8 where readerCoasting { try? await Task.sleep(for: .milliseconds(35)) }
+                guard earlierRequest == id, !Task.isCancelled else { return }
+            }
             var shiftedWhileReading = false
             let joined = staged.offer.apply { range in
                 guard current(), readable(), let now = PhoneEarlierMessages.next(detail: detail, held: earlier) else { return false }
@@ -1278,9 +1342,10 @@ struct PhoneActionFeedback: Equatable {
         }
         do {
             let offer = try await read(request.before, request.following)
-            // A join under a coasting or bouncing reader is thrown off its place by that motion: wait briefly for it to settle.
-            for _ in 0..<10 where readerCoasting { try? await Task.sleep(for: .milliseconds(40)) }
-            guard earlierRequest == id, !Task.isCancelled else { return }
+            if #unavailable(iOS 18) {
+                for _ in 0..<10 where readerCoasting { try? await Task.sleep(for: .milliseconds(40)) }
+                guard earlierRequest == id, !Task.isCancelled else { return }
+            }
             var shiftedWhileReading = false
             let joined = offer { range in
                 guard current(), readable(), let now = PhoneEarlierMessages.next(detail: detail, held: earlier) else { return false }

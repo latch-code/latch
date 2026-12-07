@@ -320,7 +320,7 @@ struct TurnActionBar: View {
                     }
                     if let end {
                         Button("复制到这里为止的记录", systemImage: "doc.on.doc") {
-                            LocalClipboard.copy(PhoneMarkdown.transcript(model.detail, harness: model.engineName(model.runningEngine(model.currentSummary)), upTo: end))
+                            LocalClipboard.copy(PhoneMarkdown.transcript(model.freshestDetail, harness: model.engineName(model.runningEngine(model.currentSummary)), upTo: end))
                         }
                     }
                 } label: {

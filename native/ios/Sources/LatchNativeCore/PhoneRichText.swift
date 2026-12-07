@@ -1,15 +1,15 @@
 import Foundation
 
 /** How a list item starts: a bullet, its number, or a task's box. */
-public enum PhoneRichMarker: Equatable, Sendable {
+public enum PhoneRichMarker: Hashable, Sendable {
     case bullet
     case number(Int)
     case task(done: Bool)
 }
 
 /** A line of prose: a paragraph, a heading, a list item's first paragraph or a later paragraph of one. */
-public struct PhoneRichLine: Equatable, Sendable {
-    public enum Kind: Equatable, Sendable {
+public struct PhoneRichLine: Hashable, Sendable {
+    public enum Kind: Hashable, Sendable {
         case paragraph
         case heading(Int)
         case item(PhoneRichMarker)
@@ -25,8 +25,8 @@ public struct PhoneRichLine: Equatable, Sendable {
     public var content: AttributedString
 }
 
-public struct PhoneRichTable: Equatable, Sendable {
-    public enum Alignment: Equatable, Sendable { case leading, center, trailing }
+public struct PhoneRichTable: Hashable, Sendable {
+    public enum Alignment: Hashable, Sendable { case leading, center, trailing }
     public var alignments: [Alignment]
     public var header: [AttributedString]
     public var rows: [[AttributedString]]
