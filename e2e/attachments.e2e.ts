@@ -280,6 +280,88 @@ describe('private attachments through the composer', () => {
         await context.close()
       }
     })
+  it('clears the attachment with the text on send without flashing alone in the composer while refresh is pending', async () => {
+    const context = await browser.newContext({ viewport: { width: 1440, height: 1000 }, locale: 'zh-CN', reducedMotion: 'reduce' })
+    const page = await context.newPage()
+    page.setDefaultTimeout(15_000)
+    try {
+      const owner = await host.enroll({ listener: 'unix' })
+      const { sessionId } = await owner.json<{ sessionId: string }>('tasks', {
+        method: 'POST',
+        body: { prompt: '附件发送清空回归', requestId: randomUUID(), model: { providerId: 'vision', model: 'fixture' } },
+      })
+      await expect.poll(async () => (await owner.json<TaskDetail>(`tasks/${sessionId}`)).summary.status).toBe('idle')
+      await enrollBrowser(page, host, { name: '附件清空', scopes: ['admin'] })
+      await openSession(page, sessionId)
+
+      const input = page.getByRole('textbox', { name: '继续对话', exact: true })
+      await input.waitFor()
+      await page.getByLabel('选择附件', { exact: true }).setInputFiles({ name: 'shot.png', mimeType: 'image/png', buffer: image })
+      const drafts = page.locator('.attachment-drafts').filter({ visible: true })
+      await drafts.locator('.attachment-draft[data-state="ready"]').waitFor()
+      await input.fill('测试附件同步清空')
+
+      let promptAnswered = false
+      let holdRefresh = false
+      let heldRefreshCount = 0
+      let releaseRefresh!: () => void
+      const refreshHeld = new Promise<void>(resolve => {
+        releaseRefresh = resolve
+      })
+      await page.route(`**/link/api/tasks/${sessionId}/prompt`, async route => {
+        const response = await route.fetch()
+        holdRefresh = true
+        await route.fulfill({ response })
+        promptAnswered = true
+      })
+      await page.route('**/link/api/snapshot', async route => {
+        if (!holdRefresh) return route.continue()
+        heldRefreshCount++
+        await refreshHeld
+        return route.continue()
+      })
+
+      // Watch every DOM mutation inside the composer: once the text clears on send, the attachment must never reappear alone.
+      await page.evaluate(() => {
+        const form = document.querySelector('.composer-session form.composer')
+        const textbox = form?.querySelector('[role="textbox"]') as
+          | { cmTile?: { root?: { view?: { state: { doc: { toString(): string } } } } } }
+          | null
+          | undefined
+        if (!form || !textbox) throw new Error('missing session composer')
+        const state = { sawClear: false, loneAttachmentCount: 0 }
+        ;(window as unknown as { __attachWatch?: typeof state }).__attachWatch = state
+        const check = () => {
+          const text = (textbox.cmTile?.root?.view?.state.doc.toString() ?? '').trim()
+          const hasDrafts = form.querySelectorAll('.attachment-draft').length > 0
+          if (!text && !hasDrafts) state.sawClear = true
+          if (state.sawClear && !text && hasDrafts) state.loneAttachmentCount++
+        }
+        new MutationObserver(check).observe(form, { childList: true, subtree: true, characterData: true })
+      })
+
+      await page.locator('.composer-session').getByRole('button', { name: '发送', exact: true }).click()
+      await expect.poll(() => promptAnswered).toBe(true)
+      await expect.poll(() => heldRefreshCount).toBeGreaterThan(0)
+      // Wait for SSE to deliver the accepted message and React to paint while refresh() is still pending.
+      await page.locator('.message-user .message-attachments').getByRole('button', { name: 'shot.png 1 KB', exact: true }).waitFor()
+      await page.evaluate(() => new Promise<void>(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve()))))
+
+      expect(await promptValue(input)).toBe('')
+      expect(await page.locator('.composer-session .attachment-draft').count()).toBe(0)
+      const observed = await page.evaluate(
+        () => (window as unknown as { __attachWatch?: { sawClear: boolean; loneAttachmentCount: number } }).__attachWatch,
+      )
+      expect(observed).toEqual({ sawClear: true, loneAttachmentCount: 0 })
+
+      holdRefresh = false
+      releaseRefresh()
+      await page.getByText('已收到 1 个附件。', { exact: true }).waitFor()
+      expect(await page.locator('.composer-session .attachment-draft').count()).toBe(0)
+    } finally {
+      await context.close()
+    }
+  })
   it('keeps a failed upload and uncertain send retryable, and folds editable long paste', async () => {
     const context = await browser.newContext({ viewport: { width: 1440, height: 1000 }, locale: 'zh-CN' }),
       page = await context.newPage()

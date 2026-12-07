@@ -12,6 +12,7 @@ import {
 } from '../core/api.ts'
 import { AgentCreation, type AgentCreationToken } from '../core/agentCreation.ts'
 import { abandonSubmission, unconfirmedReason } from '../core/sendingMessage.ts'
+import { clearAttachmentTray } from '../hooks/useAttachments.ts'
 import { refusalChangesList, writeOutcome, type WriteOutcome } from './model.ts'
 import { defineCopy } from '../core/i18n.ts'
 
@@ -309,7 +310,7 @@ export function useDelegation(
   useEffect(() => {
     setPending(readPending(key))
   }, [key])
-  const send = async (submission: PendingSubmission): Promise<string | undefined> => {
+  const send = async (submission: PendingSubmission, onAccepted?: (sessionId: string | undefined) => void): Promise<string | undefined> => {
     if (busy.current) return undefined
     busy.current = true
     try {
@@ -327,8 +328,10 @@ export function useDelegation(
       const { path, body } = submissionRequest(submission)
       const result = await api<{ sessionId?: string; memoryRefused?: string }>(path, { method: 'POST', body })
       writePending(key, null)
+      if (submission.customAgentId) clearAttachmentTray(`topic:${submission.customAgentId}`)
       setPending(null)
       if (result.memoryRefused) onMemoryRefused?.(result.memoryRefused)
+      onAccepted?.(result.sessionId)
       await refresh()
       return result.sessionId
     } catch (error) {
@@ -357,9 +360,11 @@ export function useDelegation(
     dismissRefused: () => {
       setRefused(null)
     },
-    start: (submission: Omit<PendingSubmission, 'requestId'> & { customAgentId: string }) =>
-      send({ ...submission, requestId: newRequestId() }),
-    retry: () => (pending ? send(pending) : Promise.resolve(undefined)),
+    start: (
+      submission: Omit<PendingSubmission, 'requestId'> & { customAgentId: string },
+      onAccepted?: (sessionId: string | undefined) => void,
+    ) => send({ ...submission, requestId: newRequestId() }, onAccepted),
+    retry: (onAccepted?: (sessionId: string | undefined) => void) => (pending ? send(pending, onAccepted) : Promise.resolve(undefined)),
     reason,
     /**
      * 放弃这次提交: this device stops waiting for the start's answer and gets its text back. A start the Host did get

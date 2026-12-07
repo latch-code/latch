@@ -210,7 +210,7 @@ interface SharedAttachmentTray {
   jobs: Map<string, { controller: AbortController; promise: Promise<void> }>
   generation: number
   error: string
-  listeners: Set<() => void>
+  listeners: Set<(cleared?: boolean) => void>
 }
 
 const MAX_SHARED_TRAYS = 64
@@ -237,8 +237,8 @@ function getSharedTray(key: string): SharedAttachmentTray {
   return tray
 }
 
-function notifyTray(tray: SharedAttachmentTray): void {
-  for (const listener of tray.listeners) listener()
+function notifyTray(tray: SharedAttachmentTray, cleared = false): void {
+  for (const listener of tray.listeners) listener(cleared)
 }
 
 function resetTray(tray: SharedAttachmentTray, published = false): void {
@@ -250,6 +250,22 @@ function resetTray(tray: SharedAttachmentTray, published = false): void {
   }
   tray.items = []
   tray.error = ''
+  notifyTray(tray, true)
+}
+
+/** Clears one tray whose uploads were handed to a submission (the Host owns them now; no DELETE). */
+export function clearAttachmentTray(trayKey: string): void {
+  const tray = sharedTrays.get(trayKey)
+  if (!tray) return
+  resetTray(tray, true)
+  if (tray.listeners.size === 0) sharedTrays.delete(trayKey)
+}
+
+/** Marks uploaded items in one tray as released on the Host so they can only be removed. */
+export function markAttachmentTrayReleased(trayKey: string, text: string): void {
+  const tray = sharedTrays.get(trayKey)
+  if (!tray) return
+  tray.items = tray.items.map(item => (item.ref ? { ...item, status: 'refused' as const, error: text } : item))
   notifyTray(tray)
 }
 
@@ -362,7 +378,14 @@ export function useAttachments({
   useLayoutEffect(() => {
     const current = activeTray()
     trayRef.current = current
-    const listener = () => setTick(value => value + 1)
+    const listener = (cleared?: boolean) => {
+      if (cleared) {
+        setPreparing(false)
+        setDragging(false)
+        setNote('')
+      }
+      setTick(value => value + 1)
+    }
     current.listeners.add(listener)
     setPreparing(false)
     setDragging(false)
@@ -638,33 +661,35 @@ export function useAttachments({
     const target = trayRef.current
     if (preparing) return
     const current = target.generation
-    setPreparing(true)
     setError('', target)
-    try {
-      await Promise.all([...target.jobs.values()].map(job => job.promise))
+    if (target.jobs.size > 0) {
+      setPreparing(true)
+      try {
+        await Promise.all([...target.jobs.values()].map(job => job.promise))
+      } finally {
+        if (current === target.generation) setPreparing(false)
+      }
       if (current !== target.generation) return
-      if (target.items.some(item => item.status === 'refused')) {
-        setError(COPY.refused, target)
-        return
-      }
-      if (target.items.some(item => item.status !== 'ready' || !item.ref)) {
-        setError(COPY.notReady, target)
-        return
-      }
-      // A Harness that takes files takes every one, natively or by its path; an older one only what it names.
-      if (
-        !caps?.files
-        && target.items.some(item =>
-          item.ref?.kind === 'image' ? !caps?.images : item.ref?.kind === 'file' || !caps?.text || draftSize(item) > caps.textBytes,
-        )
-      ) {
-        setError(caps?.reason ?? COPY.notAccepted, target)
-        return
-      }
-      return target.items.map(item => item.ref!.id)
-    } finally {
-      if (current === target.generation) setPreparing(false)
     }
+    if (target.items.some(item => item.status === 'refused')) {
+      setError(COPY.refused, target)
+      return
+    }
+    if (target.items.some(item => item.status !== 'ready' || !item.ref)) {
+      setError(COPY.notReady, target)
+      return
+    }
+    // A Harness that takes files takes every one, natively or by its path; an older one only what it names.
+    if (
+      !caps?.files
+      && target.items.some(item =>
+        item.ref?.kind === 'image' ? !caps?.images : item.ref?.kind === 'file' || !caps?.text || draftSize(item) > caps.textBytes,
+      )
+    ) {
+      setError(caps?.reason ?? COPY.notAccepted, target)
+      return
+    }
+    return target.items.map(item => item.ref!.id)
   }
   return {
     items,

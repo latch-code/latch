@@ -15,12 +15,18 @@ import {
 import { snapshotAuthority, type useHarness } from '../core/useHarness.ts'
 import { hasFileMention } from '../fileMentions.ts'
 import type { AttachmentRef, FileMention } from '@latch-code/protocol'
-import { clearAllAttachmentTrays, pruneSessionAttachmentTrays, useAttachments } from '../hooks/useAttachments.ts'
+import {
+  clearAllAttachmentTrays,
+  clearAttachmentTray,
+  markAttachmentTrayReleased,
+  pruneSessionAttachmentTrays,
+  useAttachments,
+} from '../hooks/useAttachments.ts'
 import { projectScopeCaption } from '../projects.tsx'
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { writeClipboard } from '@latch-code/ui'
 import type { Approval, SessionConfigOption, TaskDetail, TaskSummary } from '@latch-code/protocol'
-import { api, ApiError, errorMessage, fromInput, inlineError, isUncertain, readPending } from '../core/api.ts'
+import { api, ApiError, errorMessage, fromInput, inlineError, isUncertain, readPending, type PendingSubmission } from '../core/api.ts'
 import { choiceKind, DecisionRequests, retryApprovalOption, settledOutcome, type UncertainChoice } from '../core/approvalDecision.ts'
 import { cancelAnswer, CancelRequests } from '../core/cancelRequest.ts'
 import { checkReasonText, configBody, ConfigRequests, configUncertain, type ConfigRequest } from '../core/configRequest.ts'
@@ -447,6 +453,26 @@ export function useSessionController({
   useEffect(() => {
     if (acceptedStart && !startingChoice) setAcceptedStart(null)
   }, [acceptedStart, startingChoice])
+  const [sessionMentionsById, setSessionMentionsById] = useState<Record<string, FileMention[]>>({})
+  const [newMentions, setNewMentions] = useState<FileMention[]>([])
+  const clearSessionMentions = (sessionId: string) =>
+    setSessionMentionsById(previous => {
+      if (!(sessionId in previous)) return previous
+      const next = { ...previous }
+      delete next[sessionId]
+      return next
+    })
+  // Clear attachments and file mentions on the originating target atomically with draft acceptance, before refresh() waits.
+  const clearSubmissionInputs = (sent: Pick<PendingSubmission, 'sessionId' | 'pluginCreation'>) => {
+    if (sent.pluginCreation) return
+    if (sent.sessionId === undefined) {
+      clearAttachmentTray('new')
+      setNewMentions([])
+      return
+    }
+    clearAttachmentTray(`session:${sent.sessionId}`)
+    clearSessionMentions(sent.sessionId)
+  }
   const submission = useSubmission({
     creating,
     creatorAllowed: creatorAvailable,
@@ -458,7 +484,10 @@ export function useSessionController({
     refresh,
     onSent: (sessionId, sent, { foreground, consumedDraft, startDisplay, memoryRefused }) => {
       if (sent.sessionId !== undefined) clearHomeRefused(sent.sessionId)
-      if (consumedDraft) sessionDrafts.current.remove(sent.sessionId ?? (sent.pluginCreation ? PLUGIN_CREATION_DRAFT : NEW_SESSION_DRAFT))
+      if (consumedDraft) {
+        sessionDrafts.current.remove(sent.sessionId ?? (sent.pluginCreation ? PLUGIN_CREATION_DRAFT : NEW_SESSION_DRAFT))
+        clearSubmissionInputs(sent)
+      }
       if (sent.pluginCreation) setCreator(false)
       // The message went; only its 「记住…」 was not kept, and the Host says why.
       if (memoryRefused) setToast({ text: memoryRefused, tone: 'error' })
@@ -472,7 +501,7 @@ export function useSessionController({
       stopSession(sessionId, cause, { from: 'send', ...(resent ? { prompt: resent.prompt, teamRequest: resent.teamRequest } : {}) }),
     // Not delivered, for certain: the text goes back where it was written, and the released rows say so.
     onReleased: (sent, restored) => {
-      released.current?.(COPY.released)
+      if (!sent.pluginCreation) markAttachmentTrayReleased(sent.sessionId ? `session:${sent.sessionId}` : 'new', COPY.released)
       if (restored || !sent.prompt) return
       const home = sent.sessionId ?? (sent.pluginCreation ? PLUGIN_CREATION_DRAFT : NEW_SESSION_DRAFT)
       if (!sessionDrafts.current.read(home, privateVisible))
@@ -595,8 +624,6 @@ export function useSessionController({
     if (creatorAllowed) setCreator(pendingCreator() !== null)
   }, [creatorAllowed, snapshot.device.id])
   const choice = submission.choice
-  const [sessionMentionsById, setSessionMentionsById] = useState<Record<string, FileMention[]>>({})
-  const [newMentions, setNewMentions] = useState<FileMention[]>([])
   const sessionMentions = inputId ? (sessionMentionsById[inputId] ?? []) : []
   const setSessionMentions = (next: FileMention[] | ((previous: FileMention[]) => FileMention[])) => {
     if (!inputId) return
@@ -614,7 +641,6 @@ export function useSessionController({
   }
   const fileMentions = inputId === null ? newMentions : sessionMentions
   const setFileMentions = inputId === null ? setNewMentions : setSessionMentions
-  const released = useRef<((text: string) => void) | null>(null)
   const attachHarness = selectedId === null ? findHarness(catalog, choice.harnessId ?? catalog?.defaults.harnessId) : harnessInfo
   const effectiveModel = submission.override ?? personalChatModel(snapshot, summary) ?? sessionModel(summary)
   const attachmentModel = selectedId === null ? choice.model : effectiveModel
@@ -696,7 +722,6 @@ export function useSessionController({
     setTeamMode(next)
     return true
   }
-  released.current = attachmentDraft.markReleased
   const sessionQuotes = useRef(new Map<string, { etag: string; marker: string }>())
   const newQuotes = useRef(new Map<string, { etag: string; marker: string }>())
   const quoteSnapshots = inputId === null ? newQuotes : sessionQuotes
@@ -816,10 +841,7 @@ export function useSessionController({
           : canQueue
             ? 'queue'
             : undefined
-    if (await submission.submit(undefined, undefined, followUp, ids, creating ? [] : mentionChoice.refs, creating)) {
-      attachmentDraft.clear()
-      setFileMentions([])
-    }
+    await submission.submit(undefined, undefined, followUp, ids, creating ? [] : mentionChoice.refs, creating)
   }
   const sendSplitDraft = async (
     acceptance?: string,
@@ -835,15 +857,10 @@ export function useSessionController({
     if (!ids || !(await settingsLanded(inputId))) return false
     clearUnverified(inputId)
     const followUp = active ? (canQueue ? 'queue' : undefined) : undefined
-    const ok = await submission.submit(undefined, undefined, followUp, ids, mentionChoice.refs, false, {
+    return submission.submit(undefined, undefined, followUp, ids, mentionChoice.refs, false, {
       ...autoTeam,
       ...(acceptance ? { acceptance } : {}),
     })
-    if (ok) {
-      attachmentDraft.clear()
-      setFileMentions([])
-    }
-    return ok
   }
   const [abandoning, setAbandoning] = useState(false)
   const retryDraft = async () => {
@@ -851,10 +868,7 @@ export function useSessionController({
     if (!held || abandoning) return
     if (!(await settingsLanded(held.sessionId))) return
     // A prompt sent again never took the input's attachments or file references, so its delivery leaves them.
-    if ((await submission.submit(held)) && fromInput(held)) {
-      attachmentDraft.clear()
-      setFileMentions([])
-    }
+    await submission.submit(held)
   }
   /** Requests with attachments this page has already sent once more because their session listed them. */
   const listedRetries = useRef(new Set<string>())
@@ -870,15 +884,7 @@ export function useSessionController({
         listedRetries.current.add(held.requestId)
         // The Host already lists this message. Completing its attachment receipt cannot start another turn.
         if (held.sessionId) await configFlights.current.get(held.sessionId)
-        if ((await submission.submit(held)) && fromInput(held)) {
-          if (held.sessionId === undefined) {
-            newAttachments.clear()
-            setNewMentions([])
-          } else if (held.sessionId === selectedId) {
-            sessionAttachments.clear()
-            setSessionMentions([])
-          }
-        }
+        await submission.submit(held)
         return
       }
       if (!givingUp) return
@@ -886,13 +892,12 @@ export function useSessionController({
     if (!submission.delivered(held)) return
     // A prompt sent again never was the input: what is being written stays, here and as the session's draft.
     if (fromInput(held)) {
-      if (held.sessionId === undefined) {
-        newAttachments.clear()
-        setNewMentions([])
-      } else if (held.sessionId === selectedId) {
-        sessionAttachments.clear()
-        setSessionMentions([])
-      } else if (held.sessionId !== undefined && sessionDrafts.current.read(held.sessionId, privateVisible).trim() === held.prompt.trim())
+      clearSubmissionInputs(held)
+      if (
+        held.sessionId !== undefined
+        && held.sessionId !== inputId
+        && sessionDrafts.current.read(held.sessionId, privateVisible).trim() === held.prompt.trim()
+      )
         // The text waiting as that session's draft is what was just delivered, as a sent message takes it away.
         sessionDrafts.current.remove(held.sessionId)
     }
@@ -957,10 +962,9 @@ export function useSessionController({
       const dropped = submission.abandon()
       if (!dropped) return
       const attached = (pending.attachmentIds?.length ?? 0) > 0
-      if (dropped.restored && (attached || pending.fileRefs?.length)) {
+      if (fromInput(pending) && (attached || pending.fileRefs?.length)) {
         // They were reserved for the request just given up; the Host refuses them for a new one (`attachment-claimed`).
-        attachmentDraft.clear()
-        setFileMentions([])
+        clearSubmissionInputs(pending)
       }
       if (twin)
         setToast({

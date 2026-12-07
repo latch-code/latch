@@ -226,13 +226,22 @@ export function NewTopic({
     revision: JSON.stringify([harness?.status, harness?.attachmentsReported ?? null]),
     locked,
   })
+  const accepted = (sessionId: string | undefined) => {
+    if (!sessionId || !mounted.current) return
+    setDraft('')
+    setWorktree(undefined)
+  }
+  const opened = (sessionId: string | undefined) => {
+    if (!sessionId || !mounted.current) return
+    if (showing ? showing(route.current) : newTopicShowing(route.current, owner)) shell.choose(sessionId)
+  }
   // Back online with this Agent's first message unconfirmed: the same request goes once, and the Host answers it from
   // the chat it recorded if it took the first.
   const wasOffline = useRef(offline)
   useEffect(() => {
     const back = wasOffline.current && !offline
     wasOffline.current = offline
-    if (back && mine && !delegation.sending) void delegation.retry()
+    if (back && mine && !delegation.sending) void delegation.retry(accepted).then(opened)
   }, [offline])
   useEffect(() => {
     if (refused?.code === 'attachment-released' && attachments.items.some(item => item.ref && item.status !== 'refused'))
@@ -259,13 +268,6 @@ export function NewTopic({
               : !harness
                 ? COPY.cannotStart
                 : undefined
-  const opened = (sessionId: string | undefined) => {
-    if (!sessionId || !mounted.current) return
-    attachments.clear()
-    setDraft('')
-    setWorktree(undefined)
-    if (showing ? showing(route.current) : newTopicShowing(route.current, owner)) shell.choose(sessionId)
-  }
   const canAutoTeam =
     supportsAutoTeam(catalog, harness)
     && snapshot.device.dataScope === 'all'
@@ -289,11 +291,14 @@ export function NewTopic({
     const submission = delegationSubmission({ agent, harness, choice, prompt, worktree, inProject: project !== undefined })
     const ids = await attachments.wait()
     if (!ids || !mounted.current) return false
-    const sessionId = await delegation.start({
-      ...submission,
-      ...(autoTeam ? { autoTeam: true, ...autoTeam } : {}),
-      ...(ids.length ? { attachmentIds: ids } : {}),
-    })
+    const sessionId = await delegation.start(
+      {
+        ...submission,
+        ...(autoTeam ? { autoTeam: true, ...autoTeam } : {}),
+        ...(ids.length ? { attachmentIds: ids } : {}),
+      },
+      accepted,
+    )
     opened(sessionId)
     return sessionId !== undefined
   }
@@ -351,7 +356,7 @@ export function NewTopic({
           error={refused ? COPY.refused(refused.message) : ''}
           {...(mine && delegation.reason ? { pendingReason: delegation.reason } : {})}
           onRetry={() => {
-            void delegation.retry().then(opened)
+            void delegation.retry(accepted).then(opened)
           }}
           {...(mine
             ? {
