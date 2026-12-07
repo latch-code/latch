@@ -1,0 +1,244 @@
+import { describe, expect, it } from 'vitest'
+import type { Approval, Message, TaskDetail } from '@latch-code/protocol'
+import { allTaskContent, workTaskContent } from '../src/task-content.ts'
+import { transcriptResponse } from '../src/transcript-page.ts'
+import { NATIVE_JSON, nativeJsonFits, nativeJsonGrowth } from '../src/native-json.ts'
+import { NativeReplay } from '../src/native-replay.ts'
+
+const WINDOW = 393_216
+const source = (messages: Message[], changes: Partial<TaskDetail> = {}): TaskDetail => ({
+  summary: { harnessId: 'fixture', id: 'task', title: 'Task', status: 'running', updatedAt: '2026-12-07T00:00:00.000Z' },
+  messages,
+  approvals: [],
+  liveText: '',
+  cursor: 3,
+  ...changes,
+})
+const reply = (index: number, text = `reply ${index}`): Message => ({ id: `m${index}`, role: index % 2 ? 'assistant' : 'user', text })
+const read = (detail: TaskDetail, query = '', project = allTaskContent) => {
+  const body = transcriptResponse(detail, project, 'host', 5, new URLSearchParams(query), undefined)
+  return { body, value: JSON.parse(body) as TaskDetail & { bodyFormat?: string; following?: string; sessionId?: string } }
+}
+/** An ordinary detail the phone can decode and show, never a page. */
+const ordinary = (detail: TaskDetail, project = allTaskContent) => {
+  const { body, value } = read(detail, '', project)
+  expect(value.bodyFormat).toBeUndefined()
+  expect(Buffer.byteLength(body) + nativeJsonGrowth(value)).toBeLessThanOrEqual(NATIVE_JSON.body)
+  expect(nativeJsonFits(value)).toBe(true)
+  expect(value.summary.id).toBe('task')
+  expect(value.sync).toEqual({ instanceId: 'host', revision: 5 })
+  return { body, value }
+}
+const nested = (depth: number): unknown => (depth === 0 ? 1 : [nested(depth - 1)])
+
+describe('NativeJSON limits', () => {
+  it('matches the Swift decoder at each boundary', () => {
+    // A message sits two containers below the root; its fields at three.
+    expect(nativeJsonFits(nested(48))).toBe(true)
+    expect(nativeJsonFits(nested(49))).toBe(false)
+    expect(nativeJsonFits(nested(46), 2)).toBe(true)
+    expect(nativeJsonFits(nested(47), 2)).toBe(false)
+    const keys = (count: number) => Object.fromEntries(Array.from({ length: count }, (_, index) => [`k${index}`, index]))
+    expect(nativeJsonFits(keys(512))).toBe(true)
+    expect(nativeJsonFits(keys(513))).toBe(false)
+    expect(nativeJsonFits({ ...keys(512), skipped: undefined })).toBe(true)
+    expect(nativeJsonFits(Array(10_000).fill(0))).toBe(true)
+    expect(nativeJsonFits(Array(10_001).fill(0))).toBe(false)
+    expect(nativeJsonFits(Number.MAX_SAFE_INTEGER)).toBe(true)
+    expect(nativeJsonFits(-Number.MAX_SAFE_INTEGER)).toBe(true)
+    expect(nativeJsonFits(2 ** 53)).toBe(false)
+    expect(nativeJsonFits({ ['k'.repeat(256)]: 1 })).toBe(true)
+    expect(nativeJsonFits({ ['字'.repeat(86)]: 1 })).toBe(false)
+    expect(nativeJsonFits('x'.repeat(1_048_576))).toBe(true)
+    expect(nativeJsonFits('字'.repeat(349_526))).toBe(false)
+    expect(nativeJsonFits('a😀b')).toBe(true)
+    expect(nativeJsonFits('a' + String.fromCharCode(0xd800))).toBe(false)
+  })
+
+  it('counts the bytes the phone adds when it writes the detail again', () => {
+    expect([1e-7, 2.5e-9, 1e-10, 0.1, 1e-6, 100, -0].map(nativeJsonGrowth)).toEqual([1, 1, 0, 0, 0, 0, 0])
+    expect(nativeJsonGrowth({ a: [1e-7, { b: 3e-8 }], c: 'x' })).toBe(2)
+    // Under the cap as JSON.stringify writes it, over it as the phone writes it again: shaped, not sent whole.
+    const detail = source([reply(0, 'a'.repeat(990_000))], { results: Array(10_000).fill(1e-7) } as unknown as Partial<TaskDetail>)
+    expect(Buffer.byteLength(JSON.stringify({ ...detail, sync: { instanceId: 'host', revision: 5 } }))).toBeLessThan(NATIVE_JSON.body)
+    const { value } = ordinary(detail)
+    expect(value.messageWindow).toEqual({ start: 0, total: 1 })
+    expect(value.messages[0]).toMatchObject({ id: 'm0', clipped: ['text'] })
+  })
+
+  it('sends a task state the phone cannot decode as a refresh, whatever its size', () => {
+    const publish = (detail: TaskDetail) =>
+      new NativeReplay('instance').publish({ type: 'task-state', instanceId: 'instance', revision: 1, sessionId: 'task', detail }).type
+    expect(publish(source([reply(0)]))).toBe('task-state')
+    expect(publish(source(Array.from({ length: 10_001 }, (_, index) => reply(index, ''))))).toBe('refresh')
+    expect(publish(source([{ ...reply(0), reasoningMs: 2 ** 60 }]))).toBe('refresh')
+  })
+})
+
+describe('native reader window', () => {
+  const approval: Approval = {
+    id: 'approval-1',
+    sessionId: 'task',
+    toolName: 'bash',
+    reason: 'Run the build',
+    arguments: JSON.stringify({ command: 'pnpm build', note: 'n'.repeat(60_000) }),
+    requestedAt: '2026-12-07T00:00:00.000Z',
+  }
+  const question = {
+    id: 'question-1',
+    sessionId: 'task',
+    requestedAt: '2026-12-07T00:00:00.000Z',
+    questions: [{ question: 'Which?', header: 'Pick', options: [{ label: 'A' }, { label: 'B' }] }],
+  } as unknown as NonNullable<TaskDetail['questions']>[number]
+
+  it('shapes heavy live fields of a running session and passes approvals and questions through exactly', () => {
+    const step = { sequence: 1, turnId: 'm0', status: 'completed', toolCalls: 0, bytes: {}, summary: 's'.repeat(40_000) }
+    const detail = source([reply(0), reply(1)], {
+      approvals: [approval],
+      questions: [question],
+      liveText: 'L'.repeat(700_000) + 'LIVE-END',
+      liveReasoning: 'R'.repeat(400_000) + 'REASON-END',
+      contextSteps: Array(8).fill(step),
+      results: Array.from({ length: 40 }, (_, index) => ({ id: `r${index}`, text: 'r'.repeat(4_000) })),
+      fileChanges: {
+        runId: 'run',
+        state: 'watching',
+        files: Array.from({ length: 3_000 }, (_, index) => ({ path: `src/${index}/${'p'.repeat(60)}.ts`, change: 'modified' })),
+      },
+    } as unknown as Partial<TaskDetail>)
+    const projected = allTaskContent(detail)
+    const { body, value } = ordinary(detail)
+    expect(Buffer.byteLength(body)).toBeLessThanOrEqual(WINDOW)
+    expect(value.messages.map(message => message.id)).toEqual(['m0', 'm1'])
+    expect(value.messageWindow).toMatchObject({ start: 0, total: 2 })
+    expect(value.messageWindow!.clipped).toEqual(expect.arrayContaining(['contextSteps', 'results', 'fileChanges', 'liveReasoning']))
+    expect(value).not.toHaveProperty('contextSteps')
+    expect(value.fileChanges).toMatchObject({ runId: 'run', truncated: true })
+    expect(value.liveText.endsWith('LIVE-END')).toBe(true)
+    expect(JSON.stringify(value.approvals)).toBe(JSON.stringify(projected.approvals))
+    expect(JSON.stringify(value.questions)).toBe(JSON.stringify(projected.questions))
+  })
+
+  it('fails as an ordinary error only when what must stay cannot fit, or an approval cannot be decoded', () => {
+    const approvals = (count: number) => Array.from({ length: count }, (_, index) => ({ ...approval, id: `approval-${index}` }))
+    const long = Array.from({ length: 40 }, (_, index) => reply(index, 'w'.repeat(30_000)))
+    // Large pending approvals widen the window instead of giving way.
+    const wide = ordinary(source(long, { approvals: approvals(6) }))
+    expect(JSON.stringify(wide.value.approvals)).toBe(JSON.stringify(allTaskContent(source([], { approvals: approvals(6) })).approvals))
+    expect(wide.value.messages.at(-1)!.id).toBe('m39')
+    expect(() => read(source(long, { approvals: approvals(16) }))).toThrow(
+      expect.objectContaining({ status: 413, code: 'task-state-too-large' }),
+    )
+    const odd = { ...approval, arguments: 'a' + String.fromCharCode(0xdc00) }
+    expect(() => read(source([reply(0)], { approvals: [odd], liveText: 'x'.repeat(1_100_000) }))).toThrow(
+      expect.objectContaining({ status: 413 }),
+    )
+  })
+
+  it('always holds the newest message, clipped to fit with its identity, times and an explicit marker', () => {
+    const tool: Message = {
+      id: 'tool-1',
+      role: 'tool',
+      toolName: 'bash',
+      state: 'completed',
+      createdAt: '2026-12-07T00:00:01.000Z',
+      completedAt: '2026-12-07T00:00:02.000Z',
+      text: 'ran',
+      reasoning: 'why '.repeat(100_000),
+      tool: { kind: 'execute', title: 'Build', input: 'i'.repeat(300_000), output: 'o'.repeat(2_000_000) + 'OUT-END' },
+    }
+    const { value } = ordinary(source([reply(0), tool]))
+    const last = value.messages.at(-1)!
+    expect(last).toMatchObject({ id: 'tool-1', role: 'tool', toolName: 'bash', state: 'completed', createdAt: tool.createdAt })
+    expect(last.clipped).toEqual(expect.arrayContaining(['reasoning', 'input', 'output']))
+    expect(last.tool!.output!.endsWith('OUT-END')).toBe(true)
+    expect(value.messageWindow).toMatchObject({ total: 2 })
+    // The full field stays readable by row.
+    const page = read(source([reply(0), tool]), 'row=1&fields=output').value as unknown as { parts: number; messageId: string }
+    expect(page).toMatchObject({ messageId: 'tool-1' })
+    expect(page.parts).toBe(Math.ceil(2_000_007 / 12_000))
+  })
+
+  it('keeps a long session within the decoder’s array limit', () => {
+    const messages = Array.from({ length: 10_001 }, (_, index) => reply(index, ''))
+    const { value } = ordinary(source(messages))
+    expect(value.messages.length).toBeLessThanOrEqual(10_000)
+    expect(value.messageWindow!.start).toBe(10_001 - value.messages.length)
+    expect(value.messages.at(-1)!.id).toBe('m10000')
+  })
+
+  it('sends a message whose structure the decoder refuses as a stand-in without the offending fields', () => {
+    const wide = Object.fromEntries(Array.from({ length: 513 }, (_, index) => [`k${index}`, index]))
+    const deep: Message = { ...reply(1), tool: { kind: 'other', diffs: nested(60) as never, output: 'kept' } }
+    const broad = { ...reply(2), turn: wide } as unknown as Message
+    const big: Message = { ...reply(3), reasoningMs: 2 ** 60 }
+    const odd: Message = { ...reply(4), text: 'half ' + String.fromCharCode(0xd83d) + ' pair' }
+    const { value } = ordinary(source([reply(0), deep, broad, big, odd]))
+    expect(value.messages.map(message => message.id)).toEqual(['m0', 'm1', 'm2', 'm3', 'm4'])
+    const [, a, b, c, d] = value.messages
+    expect(a).toMatchObject({ clipped: ['details'], tool: { kind: 'other', output: 'kept' } })
+    expect(a!.tool).not.toHaveProperty('diffs')
+    expect(b).toMatchObject({ clipped: ['details'] })
+    expect(b).not.toHaveProperty('turn')
+    expect(c).not.toHaveProperty('reasoningMs')
+    expect(d).toMatchObject({ text: 'half � pair', clipped: ['text'] })
+    expect(value.messageWindow).toEqual({ start: 0, total: 5 })
+  })
+
+  it('reads earlier messages before an index under the same budget, projected for the device', () => {
+    const secret = 'FILE_BODY_SENTINEL_7781'
+    const messages: Message[] = Array.from({ length: 600 }, (_, index) =>
+      index % 3 === 2
+        ? {
+            id: `m${index}`,
+            role: 'tool',
+            toolName: 'edit',
+            state: 'completed',
+            text: secret,
+            tool: {
+              kind: 'edit',
+              title: 'Edit a.txt',
+              locations: ['a.txt'],
+              input: JSON.stringify({ path: 'a.txt', oldText: secret, newText: secret }),
+              output: secret + 'x'.repeat(3_000),
+              diffs: [{ path: 'a.txt', oldText: secret, newText: secret }],
+            },
+          }
+        : reply(index, 'w'.repeat(2_000)),
+    )
+    const detail = source(messages)
+    const range = read(detail, 'before=500')
+    expect(range.value).toMatchObject({
+      bodyFormat: 'messages-v1',
+      sessionId: 'task',
+      following: 'm500',
+      sync: { instanceId: 'host', revision: 5 },
+    })
+    expect(Buffer.byteLength(range.body)).toBeLessThanOrEqual(WINDOW)
+    const { start, total } = range.value.messageWindow!
+    expect(total).toBe(600)
+    expect(start + range.value.messages.length).toBe(500)
+    expect(range.value.messages.length).toBeLessThanOrEqual(256)
+    expect(range.value.messages.at(-1)!.id).toBe('m499')
+    expect(nativeJsonFits(range.value)).toBe(true)
+    expect(read(detail, 'before=500', workTaskContent).body).not.toContain(secret)
+    expect(range.body).toContain(secret)
+    // Reaching the start, and a range that ends at the newest message.
+    expect(read(detail, 'before=3').value).toMatchObject({ messageWindow: { start: 0, total: 600 }, following: 'm3' })
+    expect(read(detail, 'before=600').value).not.toHaveProperty('following')
+    expect(() => read(detail, 'before=601')).toThrow(expect.objectContaining({ status: 409, code: 'transcript-page-changed' }))
+    for (const query of [
+      'before=0',
+      'before=-1',
+      'before=01',
+      'before=5&row=1',
+      'before=5&window=tail',
+      'before=5&part=1',
+      'before=5&fields=details',
+    ])
+      expect(() => read(detail, query), query).toThrow(expect.objectContaining({ status: 400, code: 'transcript-page-invalid' }))
+    // A huge earlier message is clipped in a range as in the window.
+    const huge = source([reply(0), { ...reply(1), text: 'h'.repeat(900_000) }, reply(2)])
+    expect(read(huge, 'before=2').value.messages.map(message => message.clipped ?? [])).toEqual([[], ['text']])
+  })
+})

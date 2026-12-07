@@ -164,13 +164,15 @@ public struct PhoneTranscriptTurns: Sendable {
     /** Counts rebuilds of the settled turns; a streaming delta leaves it alone. */
     public private(set) var settledGeneration = 0
     private var messages: [NativeJSON] = []
+    private var earlier: [NativeJSON] = []
     private var settled: [PhoneTurn] = []
     public init() {}
-    public mutating func update(_ detail: NativeJSON) {
+    /** `earlier`: messages loaded above a windowed detail (`PhoneEarlierMessages`), which join its first message. */
+    public mutating func update(_ detail: NativeJSON, earlier held: [NativeJSON] = []) {
         let next = detail["messages"].array
-        if !Self.shared(next, messages) {
-            messages = next
-            settled = PhoneConversation.turns(next)
+        if !Self.shared(next, messages) || !Self.shared(held, earlier) {
+            messages = next; earlier = held
+            settled = PhoneConversation.turns(held.isEmpty ? next : held + next)
             settledGeneration += 1
             // The streamed reply has no model of its own, so it never moves a switch.
             switches = PhoneConversation.switches(settled)
@@ -213,8 +215,8 @@ public enum PhoneConversation {
         return .object(live)
     }
     /**
-     * A long session read on its newest messages: how many earlier ones the detail leaves out, of how many in all. Nil for
-     * a whole detail, or for a window whose counts do not add up.
+     * A detail the phone did not read whole: how many earlier messages it leaves out, of how many in all. `start` is 0
+     * when only fields or a message were shortened. Nil for a whole detail, or for a window whose counts do not add up.
      */
     public static func messageWindow(_ detail: NativeJSON) -> (start: Int, total: Int)? {
         let window = detail["messageWindow"]

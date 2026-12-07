@@ -18,7 +18,8 @@ public enum PhoneFailures {
         case .invalidRecord, .identityMismatch, .revoked, .storageUnavailable, .forbidden, .contextChanged, .notVerified,
              .resultUnknown, .sessionLost, .terminalOpen:
             return .alert
-        case .unavailable, .busy, .eventOverflow:
+        // Pending approvals answered on the Mac make room again, so a read is worth retrying.
+        case .unavailable, .busy, .eventOverflow, .tooLarge:
             return .notice(retry: retryable)
         case .unsupported, .changedElsewhere, .notStoppable, .declined, .expired:
             return .notice(retry: false)

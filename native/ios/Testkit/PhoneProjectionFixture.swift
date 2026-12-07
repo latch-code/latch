@@ -4,6 +4,14 @@ import Security
 
 /** Reads synthetic Host JSON through the App's own projections, and answers in plain values the test can compare. */
 func phoneProjectionFixture(_ input: [String: Any]) throws -> [String: Any] {
+    if let cases = input["nativeJsonCases"] as? [String] {
+        return ["decoded": cases.map { (try? NativeJSON.decode(Data($0.utf8))) != nil }]
+    }
+    if let cases = input["storedSizes"] as? [String] {
+        return ["stored": cases.map { (try? NativeJSON.decode(Data($0.utf8)).stored().count) ?? -1 }]
+    }
+    // Each piece is a whole Host answer, so the script as a whole may be larger than one answer.
+    if let script = input["earlierScript"] as? [String: Any] { return try earlierMessagesFixture(script) }
     let value = try NativeJSON.decode(JSONSerialization.data(withJSONObject: input))
     if case let .array(cases) = value["forkAccountCases"] {
         let fork = PhoneForkDraft(taskId: "source", upToMessageId: "turn", title: "Source", turn: 1)
@@ -341,4 +349,34 @@ func phoneProjectionFixture(_ input: [String: Any]) throws -> [String: Any] {
         "blocker": PhoneStart.blocker(catalog, choice: choice) ?? "",
         "fields": try fieldValue(.object(PhoneStart.fields(catalog, choice: choice, prompt: "开始"))),
     ]
+}
+
+/** A window, the ranges read above it, and later reads of the window: what stays held and how it joins. */
+private func earlierMessagesFixture(_ script: [String: Any]) throws -> [String: Any] {
+    func json(_ key: String) throws -> NativeJSON {
+        guard let piece = script[key] else { return .null }
+        return try NativeJSON.decode(JSONSerialization.data(withJSONObject: piece))
+    }
+    let session = script["session"] as? String ?? "", instance = script["instance"] as? String ?? ""
+    let tail = try json("tail")
+    var held: PhoneEarlierMessages?, refused: [String] = []
+    for item in script["ranges"] as? [[String: Any]] ?? [] {
+        guard let next = PhoneEarlierMessages.next(detail: tail, held: held), let body = item["value"] else { break }
+        do {
+            let value = try NativeJSON.decode(JSONSerialization.data(withJSONObject: body))
+            let range = try NativeMessageRange(value, session: session, instance: instance, before: next.before,
+                following: item["following"] as? String ?? next.following)
+            held = PhoneEarlierMessages.adding(range, to: held, detail: tail)
+        } catch { refused.append((error as? NativeFailure)?.rawValue ?? "other") }
+    }
+    func carried(_ key: String) throws -> [Int] {
+        try held?.carried(from: tail, into: json(key)).map { [$0.start, $0.messages.count] } ?? []
+    }
+    var turns = PhoneTranscriptTurns()
+    turns.update(tail, earlier: held?.messages ?? [])
+    let ids = (held?.messages ?? []).compactMap { $0["id"].string } + tail["messages"].array.compactMap { $0["id"].string }
+    return ["held": held.map { [$0.start, $0.messages.count] } ?? [], "refused": refused, "next": try carried("next"),
+        "moved": try carried("moved"), "rewound": try carried("rewound"), "whole": try carried("whole"),
+        "contiguous": ids == (0..<ids.count).map { "m\($0)" }, "turns": turns.turns.count,
+        "more": PhoneEarlierMessages.next(detail: tail, held: held)?.before ?? -1]
 }

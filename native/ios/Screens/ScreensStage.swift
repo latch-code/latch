@@ -97,38 +97,56 @@ import UIKit
         await Activity<LatchQuestionAttributes>.activities.first { $0.id == id }?.end(nil, dismissalPolicy: .immediate)
     }
 
-    static func transcript(_ model: PhoneModel, index: Int?, details: Bool, part: Int) {
-        let row = index ?? 347
-        let value: String
-        if row < 0 { value = "会话状态" }
-        else if details { value = "已记录的消息信息" }
-        else if row < 347 { value = "较早的提问" }
-        else {
-            value = switch part {
-            case 0: "第一段原文"
-            case 2: "已到最后一段"
-            default: "列表按最后更新时间排序。打开较早的会话后，仍能找到第一次讨论时记录的决定。\n\n最初的验收记录要求入口在手机和桌面保持一致。下一次核对时，从当时的问题和原话开始。"
-            }
+    /**
+     * The read behind 「更早的消息」 in `conversation-window*`: fixture ranges of 30 numbered messages after 400 ms, so
+     * scrolling up loads through the product's join, prepend and anchor. `failing` fails the second read once.
+     */
+    private static func earlierRead(failing: Bool) -> PhoneModel.EarlierRead {
+        var reads = 0
+        return { before, following in
+            reads += 1
+            try await Task.sleep(for: .milliseconds(400))
+            if failing && reads == 2 { throw NativeFailure.unavailable }
+            let start = max(0, before - 30)
+            let value: NativeJSON = .object([
+                "bodyFormat": .string("messages-v1"), "sessionId": .string("ses_review"),
+                "messages": .array((start..<before).map(numbered)),
+                "messageWindow": .object(["start": .number(Double(start)), "total": .number(Double(windowTotal))]),
+                "following": following.map(NativeJSON.string) ?? .null,
+                "sync": .object(["instanceId": .string("screen"), "revision": .number(12)]),
+            ])
+            let range = try NativeMessageRange(value, session: "ses_review", instance: "screen", before: before, following: following)
+            return { publish in publish(range) }
         }
-        let parts = row == 347 && !details ? 3 : 1
-        let sample: NativeJSON = .object(["bodyFormat": .string("transcript-v1"), "instanceId": .string("screen"),
-            "sessionId": .string("ses_review"), "revision": .number(12), "index": .number(Double(row)), "count": .number(348),
-            "role": .string(row == -1 ? "state" : "assistant"), "fields": .string(details ? "details" : "text"),
-            "part": .number(Double(part)), "parts": .number(Double(parts)),
-            "version": parts == 1 ? .null : .string(String(repeating: "a", count: 64)), "text": .string(value)])
-        if let page = try? NativeTranscriptPage(sample, session: "ses_review", instance: "screen") { model.stageTranscriptPage(page) }
     }
 
-    /** The earlier messages of `conversation-window`: 220 before the newest six, a reply drawn as Markdown. */
-    static func earlier(index: Int, details: Bool, part: Int) -> NativeTranscriptPage? {
-        let user = index % 2 == 0
-        let value = details ? "{\n  \"id\": \"m\(index)\",\n  \"role\": \"\(user ? "user" : "assistant")\",\n  \"createdAt\": \"2026-12-05T09:41:00.000Z\"\n}"
-            : user ? "把 `Provider` 列表折叠后的高度也核对一下。"
-            : "已核对 **Provider 列表**的折叠：\n\n- 收起后保留第一行的标题\n- 展开时恢复上次的滚动位置\n\n改动在 [ProviderList.tsx](file:///Users/me/latch/apps/web/src/ProviderList.tsx) 的 `collapse()` 里。"
+    private static let windowStart = 150, windowTotal = 160
+
+    /** Message `index` of the long session, numbered so a jump in the list shows: prose, steps or a long code block. */
+    private static func numbered(_ index: Int) -> NativeJSON {
+        let label = "消息 \(index + 1)"
+        guard index % 2 == 1 else {
+            return .object(["id": .string("m\(index)"), "role": .string("user"), "text": .string("\(label)：把第 \(index / 2 + 1) 项的折叠高度核对一下。")])
+        }
+        let text = switch (index / 2) % 3 {
+        case 0: "**\(label)**\n\n已核对 Provider 列表的折叠：收起后保留第一行的标题，展开时恢复上次的滚动位置。窄屏下标题换行，右侧的数量不被挤掉。"
+        case 1: "**\(label)**\n\n1. 打开会话列表\n2. 收起「Provider」分组\n3. 旋转到横屏再回到竖屏\n4. 确认分组仍是收起的"
+        default: "**\(label)**\n\n```swift\n" + (1...24).map { "let row\($0) = layout.row(\($0), width: width)  // \(label)" }.joined(separator: "\n") + "\n```"
+        }
+        return .object(["id": .string("m\(index)"), "role": .string("assistant"), "text": .string(text)])
+    }
+
+    /** The whole of the clipped reply in `conversation-clipped-full`, three parts of it. */
+    static func fullText(index: Int, messageId: String, field: NativeTranscriptPage.Field, part: Int) -> NativeTranscriptPage? {
+        let value = switch part {
+        case 0: "列表按最后更新时间排序。打开较早的会话后，仍能找到第一次讨论时记录的决定。"
+        case 1: "\n\n最初的验收记录要求入口在手机和桌面保持一致。下一次核对时，从当时的问题和原话开始。"
+        default: "\n\n以上八项都可以在测试项目里检查。"
+        }
         let sample: NativeJSON = .object(["bodyFormat": .string("transcript-v1"), "instanceId": .string("screen"),
-            "sessionId": .string("ses_review"), "revision": .number(12), "index": .number(Double(index)), "count": .number(226),
-            "role": .string(user ? "user" : "assistant"), "fields": .string(details ? "details" : "text"),
-            "part": .number(0), "parts": .number(1), "version": .null, "text": .string(value)])
+            "sessionId": .string("ses_review"), "revision": .number(12), "index": .number(Double(index)), "count": .number(2),
+            "messageId": .string(messageId), "role": .string("assistant"), "fields": .string(field.rawValue),
+            "part": .number(Double(part)), "parts": .number(3), "version": .string(String(repeating: "a", count: 64)), "text": .string(value)])
         return try? NativeTranscriptPage(sample, session: "ses_review", instance: "screen")
     }
 
@@ -268,9 +286,6 @@ import UIKit
         case "conversation-reference":
             model.tab = .code; model.sessionId = "ses_review"
             model.detail = patched(conversation()) { $0["canReferenceConversation"] = .bool(true) }
-        case "conversation-transcript":
-            model.tab = .code; model.sessionId = "ses_review"; model.detail = .null
-            transcript(model, index: 347, details: false, part: 1)
         case "conversation-sending":
             model.tab = .code; model.sessionId = "ses_review"; model.detail = conversation()
             if let write = try? NativePendingWrite(method: .post, path: "/link/api/tasks/ses_review/prompt", fields: ["prompt": .string("再看一下发送回执")]) {
@@ -609,14 +624,37 @@ import UIKit
             model.tab = .code; model.sessionId = "ses_review"; model.detail = .null; model.verifiedUntil = nil
             model.snapshot = limitedCodex(value, weekly: true)
             if name == "conversation-locked-offline" { stageDisconnected(model) }
-        case "conversation-window-empty":
-            // The newest message alone is past what one read may carry: the conversation shows none, the row reaches them all.
+        case "conversation-window", "conversation-window-earlier", "conversation-window-retry":
+            // A long session: its newest messages as the conversation; scrolling up loads the ones before, 30 at a time.
             model.tab = .code; model.sessionId = "ses_review"
-            model.detail = patched(findConversation()) { $0["messages"] = .array([]); $0["messageWindow"] = .object(["start": .number(226), "total": .number(226)]) }
-        case "conversation-window", "conversation-window-earlier":
-            // A long Antigravity-sized session: the newest messages as the conversation, 220 earlier ones behind a row.
+            model.detail = patched(findConversation()) { detail in
+                detail["messages"] = .array((windowStart..<windowTotal).map(numbered))
+                detail["messageWindow"] = .object(["start": .number(Double(windowStart)), "total": .number(Double(windowTotal))])
+            }
+            model.stagedEarlierRead = earlierRead(failing: name == "conversation-window-retry")
+            if name == "conversation-window-earlier" {
+                // One read already joined above the window; the row stays for the ones before it.
+                let start = windowStart - 30
+                let range = json(#"{"bodyFormat":"messages-v1","sessionId":"ses_review","following":"m150","sync":{"instanceId":"screen","revision":12}}"#)
+                let value = patched(range) {
+                    $0["messages"] = .array((start..<windowStart).map(numbered))
+                    $0["messageWindow"] = .object(["start": .number(Double(start)), "total": .number(Double(windowTotal))])
+                }
+                if let read = try? NativeMessageRange(value, session: "ses_review", instance: "screen", before: windowStart, following: "m150") {
+                    model.stageEarlier(PhoneEarlierMessages.adding(read, to: nil, detail: model.detail))
+                }
+            }
+        case "conversation-clipped", "conversation-clipped-full":
+            // The newest reply alone is longer than one read: its head and tail in place, the whole on demand.
             model.tab = .code; model.sessionId = "ses_review"
-            model.detail = patched(findConversation()) { $0["messageWindow"] = .object(["start": .number(220), "total": .number(226)]) }
+            model.detail = patched(findConversation()) { detail in
+                let reply = "列表按最后更新时间排序。打开较早的会话后，仍能找到第一次讨论时记录的决定。\n\n…\n\n以上八项都可以在测试项目里检查。"
+                detail["messages"] = .array([
+                    .object(["id": .string("checklist-request"), "role": .string("user"), "text": .string("把手机验收的步骤整理给我。")]),
+                    .object(["id": .string("checklist-reply"), "role": .string("assistant"), "text": .string(reply), "clipped": .array([.string("text")])]),
+                ])
+                detail["messageWindow"] = .object(["start": .number(0), "total": .number(2)])
+            }
         case "conversation-loading":
             model.tab = .code; model.sessionId = "ses_review"; model.detail = .null
         case "agents-closed":

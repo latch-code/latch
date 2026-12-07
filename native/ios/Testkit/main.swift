@@ -4,7 +4,7 @@ import CryptoKit
 import Security
 
 // Vitest supplies only synthetic, public vectors through stdin; this target is not part of the App product.
-let data = try FileHandle.standardInput.read(upToCount: 1_048_577) ?? Data()
+let data = try FileHandle.standardInput.read(upToCount: 8 * 1_048_576 + 1) ?? Data()
 
 final class FixtureKeys: NativeIdentityProvider, @unchecked Sendable {
     let connection: SecKey, verification: SecKey
@@ -74,7 +74,8 @@ func fixturePort(_ input: [String: Any]) throws -> UInt16 {
 }
 var stage = "input"
 do {
-    guard data.count <= 1_048_576 else { throw NativeFailure.invalidRecord }
+    // A script may carry several whole Host answers, each up to the 1 MiB a single read allows.
+    guard data.count <= 8 * 1_048_576 else { throw NativeFailure.invalidRecord }
     let input = try JSONSerialization.jsonObject(with: data) as? [String: Any] ?? [:]
     var result: [String: Any] = [:]
     switch input["operation"] as? String {

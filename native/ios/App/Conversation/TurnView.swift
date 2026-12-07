@@ -98,6 +98,7 @@ struct TurnView: View, Equatable {
                                     WorkRow(item: item, frozen: frozen, person: helper != nil, open: open)
                                 }
                             }
+                            ClippedWorkButtons(session: session, items: items)
                         }
                     }
                 case let .prose(message):
@@ -135,6 +136,7 @@ struct TurnView: View, Equatable {
     }
 
     @ViewBuilder private func messageCards(_ message: NativeJSON) -> some View {
+        if message["clipped"] != .null { ClippedMessageButton(session: session, message: message) }
         if let side, side.session == session, let id = message["id"].string {
             CodeSideQuestionInline { $0["kind"].string == "message" && $0["messageId"].string == id }
             let rows = side.rows.filter {

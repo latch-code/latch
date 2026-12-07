@@ -1703,16 +1703,11 @@ public actor NativeWorkspace {
         return stream
     }
 
-    /** A real HTTP read is an offer only: it neither seeds the stream shadow nor advances applied revisions. */
-    public func readBody(for reading: NativeBodyReading) async throws -> NativeBodyUpdate {
-        try await readBodyResult(for: reading).completeUpdate()
-    }
-
-    public func refreshBody(for reading: NativeBodyReading, after notice: NativeBodyNotice) async throws -> NativeBodyUpdate {
-        try await readBodyResult(for: reading, after: notice).completeUpdate()
-    }
-
-    public func readBodyResult(for reading: NativeBodyReading, after notice: NativeBodyNotice? = nil) async throws -> NativeBodyReadResult {
+    /**
+     * A real HTTP read is an offer only: it neither seeds the stream shadow nor advances applied revisions. The Host always
+     * answers with a detail the phone can show; a long one is its newest messages (`messageWindow`).
+     */
+    public func readBody(for reading: NativeBodyReading, after notice: NativeBodyNotice? = nil) async throws -> NativeBodyUpdate {
         let state = try body(reading), current = epoch
         if let notice {
             guard notice.reading == reading.id, state.pending.contains(where: { $0.id == notice.id }),
@@ -1721,57 +1716,54 @@ public actor NativeWorkspace {
         let evidence = try state.authority.issue(lease: state.lease)
         let checkpoint = notice == nil ? nil : try await listCheckpoint()
         guard bodyState === state, epoch == current, state.authority.accepts(evidence) else { try bodyUnavailable(reading) }
-        func offer(_ detail: NativeJSON) throws -> NativeBodyReadResult? {
-            if detail["bodyFormat"].string == "transcript-v1" {
-                let page = try NativeTranscriptPage(detail, session: reading.sessionId, instance: state.instanceId)
-                guard page.index == page.count - 1, !page.details, page.part == 0 else { throw NativeFailure.invalidRecord }
-                return .transcript(NativeTranscriptUpdate(page: page, evidence: evidence))
-            }
-            var check = NativeTaskPublicationGate(instanceId: state.instanceId, sessionId: reading.sessionId)
-            let ticket = check.capture()
-            guard detail["summary"]["id"].string?.utf8.elementsEqual(reading.sessionId.utf8) == true,
-                  detail["sync"]["instanceId"].string?.utf8.elementsEqual(state.instanceId.utf8) == true else { throw NativeFailure.invalidRecord }
-            let candidate: NativeTaskCandidate
-            do { candidate = try NativeTaskCandidate(http: detail) } catch NativeFailure.invalidRecord { return nil }
-            guard check.acceptHTTP(candidate, ticket: ticket) != nil else { throw NativeFailure.invalidRecord }
-            return .complete(try state.offer(NativeBodyUpdate(http: candidate, checkpoint: checkpoint, evidence: evidence), priority: 1))
-        }
-        /** Nil when the response exceeds NativeJSON's limits: a nested array or object can, even under 1 MiB. */
-        func read(_ path: String) async throws -> NativeJSON? {
-            do {
-                let detail = try await getJSON(path, body: true, on: installedTransport, headers: ["x-latch-body": "reader-v1"])
-                guard bodyState === state, epoch == current, state.authority.accepts(evidence) else { try bodyUnavailable(reading) }
-                return detail
-            } catch where (error as? NativeFailure) == .invalidRecord || error is DecodingError {
-                guard bodyState === state, epoch == current, state.authority.accepts(evidence) else { try bodyUnavailable(reading) }
-                return nil
-            }
-        }
-        let path = "/link/api/tasks/" + reading.sessionId
-        if let detail = try await read(path), let result = try offer(detail) { return result }
-        // What this phone cannot hold whole opens on its newest messages; only when those cannot be read either is the
-        // latest message offered page by page.
-        if let detail = try await read(path + "?format=reader-v1&window=tail"), let result = try offer(detail) { return result }
-        return .transcript(try await readTranscript(for: reading, index: nil, details: false, part: 0, version: nil, reason: .unreadable))
+        let detail = try await getJSON("/link/api/tasks/" + reading.sessionId, body: true, on: installedTransport, headers: ["x-latch-body": "reader-v1"])
+        guard bodyState === state, epoch == current, state.authority.accepts(evidence) else { try bodyUnavailable(reading) }
+        // An older Host answers a session it cannot shape with one message's page; this phone shows only conversations.
+        if detail["bodyFormat"] != .null { throw NativeFailure.unsupported }
+        var check = NativeTaskPublicationGate(instanceId: state.instanceId, sessionId: reading.sessionId)
+        let ticket = check.capture()
+        guard detail["summary"]["id"].string?.utf8.elementsEqual(reading.sessionId.utf8) == true,
+              detail["sync"]["instanceId"].string?.utf8.elementsEqual(state.instanceId.utf8) == true else { throw NativeFailure.invalidRecord }
+        let candidate = try NativeTaskCandidate(http: detail)
+        guard check.acceptHTTP(candidate, ticket: ticket) != nil else { throw NativeFailure.invalidRecord }
+        return try state.offer(NativeBodyUpdate(http: candidate, checkpoint: checkpoint, evidence: evidence), priority: 1)
     }
 
-    /** A nil row chooses the latest record, -1 the non-message state. Pages are memory-only and never acknowledged. */
-    public func readTranscript(for reading: NativeBodyReading, index: Int?, details: Bool, part: Int, version: String?,
-                               reason: NativeTranscriptPage.Reason = .large) async throws -> NativeTranscriptUpdate {
+    public func refreshBody(for reading: NativeBodyReading, after notice: NativeBodyNotice) async throws -> NativeBodyUpdate {
+        try await readBody(for: reading, after: notice)
+    }
+
+    /**
+     * The messages just before `before`, for a conversation that holds a window. Memory only: never published, cached or
+     * acknowledged. `following` is the message at `before` the caller holds; a range that does not join it is refused.
+     */
+    public func readEarlier(for reading: NativeBodyReading, before: Int, following: String?) async throws -> NativeReadOffer<NativeMessageRange> {
         let state = try body(reading), current = epoch
         let evidence = try state.authority.issue(lease: state.lease)
-        guard index.map({ (-1...9_999_999_999).contains($0) }) ?? true, (0...9_999_999_999).contains(part),
+        guard (1...9_999_999_999).contains(before) else { throw NativeFailure.invalidRecord }
+        let path = "/link/api/tasks/" + reading.sessionId + "?format=reader-v1&before=" + String(before)
+        let value = try await getJSON(path, body: true, on: installedTransport)
+        guard bodyState === state, epoch == current, state.authority.accepts(evidence) else { try bodyUnavailable(reading) }
+        let range = try NativeMessageRange(value, session: reading.sessionId, instance: state.instanceId, before: before, following: following)
+        return NativeReadOffer(value: range, evidence: evidence)
+    }
+
+    /** One field of one message, page by page, for a message the window sent clipped. Memory only and never acknowledged. */
+    public func readTranscript(for reading: NativeBodyReading, index: Int, messageId: String, field: NativeTranscriptPage.Field,
+                               part: Int, version: String?) async throws -> NativeReadOffer<NativeTranscriptPage> {
+        let state = try body(reading), current = epoch
+        let evidence = try state.authority.issue(lease: state.lease)
+        guard (0...9_999_999_999).contains(index), (0...9_999_999_999).contains(part),
               version.map({ LinkBytes.matches($0, "[a-f0-9]{64}") }) ?? (part == 0) else { throw NativeFailure.invalidRecord }
-        let row = index.map { $0 == -1 ? "state" : String($0) } ?? "latest"
-        let path = "/link/api/tasks/" + reading.sessionId + "?format=reader-v1&row=" + row
-            + "&fields=" + (details ? "details" : "text") + "&part=" + String(part)
+        let path = "/link/api/tasks/" + reading.sessionId + "?format=reader-v1&row=" + String(index)
+            + "&fields=" + field.rawValue + "&part=" + String(part)
         let headers = version.map { ["if-match": "\"" + $0 + "\""] } ?? [:]
         let value = try await getJSON(path, body: true, on: installedTransport, headers: headers)
         guard bodyState === state, epoch == current, state.authority.accepts(evidence) else { try bodyUnavailable(reading) }
-        let page = try NativeTranscriptPage(value, session: reading.sessionId, instance: state.instanceId, reason: reason)
-        guard page.index == (index ?? page.count - 1), page.details == details, page.part == part,
-              version.map({ $0 == page.version }) ?? true else { throw NativeFailure.invalidRecord }
-        return NativeTranscriptUpdate(page: page, evidence: evidence)
+        let page = try NativeTranscriptPage(value, session: reading.sessionId, instance: state.instanceId)
+        guard page.index == index, page.field == field, page.part == part, page.messageId.utf8.elementsEqual(messageId.utf8),
+              version.map({ $0 == page.version }) ?? true else { throw NativeFailure.changedElsewhere }
+        return NativeReadOffer(value: page, evidence: evidence)
     }
 
     /** Each actual frame reaches the shadow before a publication revision can suppress it. */
@@ -2061,6 +2053,7 @@ public actor NativeWorkspace {
         if response.status == 429 { return .busy }
         if code == "subagent-not-stoppable" { return .notStoppable }
         if code == "harness-session-lost" { return .sessionLost }
+        if code == "task-state-too-large" { return .tooLarge }
         if response.status == 401 || response.status == 403 { return .forbidden }
         if response.status == 408 || response.status >= 500 { return .resultUnknown }
         return .unsupported

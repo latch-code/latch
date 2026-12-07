@@ -1,5 +1,6 @@
 import { ResumeLog } from '@latch-code/link-wire'
 import type { ChangeEvent, TaskStateEvent } from '@latch-code/protocol'
+import { nativeJsonFits } from './native-json.ts'
 import { taskTextExceeds } from './task-content.ts'
 
 type Event = ChangeEvent | TaskStateEvent
@@ -15,7 +16,8 @@ export class NativeReplay {
   }
   publish(event: Event): Event {
     let payload = event.type === 'task-state' && taskTextExceeds(event.detail, MAX_EVENT_BYTES) ? undefined : JSON.stringify(event)
-    if (payload === undefined || Buffer.byteLength(payload) > MAX_EVENT_BYTES)
+    // A state the phone's decoder cannot hold is read again as a shaped detail instead.
+    if (payload === undefined || Buffer.byteLength(payload) > MAX_EVENT_BYTES || (event.type === 'task-state' && !nativeJsonFits(event)))
       payload = JSON.stringify({ type: 'refresh', instanceId: event.instanceId, revision: event.revision })
     // Keep an immutable serialization, so a driver cannot mutate retained history after the size check.
     const value = JSON.parse(payload) as Event

@@ -55,9 +55,13 @@ import {
   type FileChangeDetail,
   type HarnessInfo,
   type HostCatalog,
+  type Message,
   type SideQuestionList,
 } from '@latch-code/protocol'
 import { startTestHost } from './helpers/host.ts'
+import { nativeJsonFits, nativeJsonGrowth } from '../src/native-json.ts'
+import { allTaskContent } from '../src/task-content.ts'
+import { transcriptResponse } from '../src/transcript-page.ts'
 import { startNativeHost } from '../src/native.ts'
 import { NativeNetwork } from '../src/native-network.ts'
 import { nativeComparisonCode } from '../src/auth.ts'
@@ -776,6 +780,8 @@ describe.skipIf(process.platform !== 'darwin')('Swift native core interoperabili
       step(1100, 1200, -100), // A larger viewport fits all the text again.
       step(1800, 400, 1400),
       step(900, 400, 1400), // A long reply folds, leaving the old offset past all the content.
+      step(1800, 400, 0, 1), // Scroll up to the row above a window.
+      step(2600, 400, 800), // Earlier messages join above; the place is kept from the bottom.
     ]
     const history = [true, false]
     const latest = [false, false]
@@ -799,6 +805,8 @@ describe.skipIf(process.platform !== 'darwin')('Swift native core interoperabili
         latest,
         latest,
         follow,
+        history,
+        history,
       ],
     })
   })
@@ -4664,7 +4672,7 @@ describe.skipIf(process.platform !== 'darwin')('Swift native core interoperabili
     150_000,
   )
 
-  it('reads the oldest message and the end of a multi-MiB reply across real native streams without publishing or caching an incomplete detail', async () => {
+  it('opens a multi-MiB reply as the conversation with the reply clipped, reads it whole by row, and fails on a stale Host page', async () => {
     const model = { providerId: 'transcript-fixture', model: 'fixture' }
     const host = await startTestHost({
       native: { host: '127.0.0.1', port: 0 },
@@ -4703,14 +4711,29 @@ describe.skipIf(process.platform !== 'darwin')('Swift native core interoperabili
           port: host.host.nativePort,
         })
       }
-      const expected = { first: 'oldest prompt', tail: 'FINISH', parts: 61, state: true, stale: false }
-      // Too large to show beside the rest, the reply leaves an empty window: still the conversation, read page by page.
-      expect(await read()).toEqual({ ...expected, mode: 'window', window: [2, 2], cached: true })
-      // A compact wire response can still exceed NativeJSON's nested width, and so can its window. The explicit page goes
-      // through the real route and says why.
-      nativeBodyScripts.set(sessionId, { details: [{ nested: Array(10_001).fill(0) }], streams: [], opened: [], closed: 0 })
+      // Too large to show beside the rest, the reply comes clipped: still the conversation, the whole of it read by row.
+      expect(await read()).toEqual({
+        mode: 'conversation',
+        window: [0, 2],
+        clipped: ['text'],
+        lastText: 'FINISH',
+        first: 'oldest prompt',
+        tail: 'FINISH',
+        parts: 61,
+        mismatch: 'changedElsewhere',
+        cached: true,
+        stale: false,
+      })
+      // An older Host answers with one message's page; the phone shows its ordinary failure instead of a reader.
+      const page = { bodyFormat: 'transcript-v1', instanceId: 'x', sessionId, revision: 1, index: 1, count: 2, role: 'assistant' }
+      nativeBodyScripts.set(sessionId, {
+        details: [{ ...page, fields: 'text', part: 0, parts: 1, text: 'x' }],
+        streams: [],
+        opened: [],
+        closed: 0,
+      })
       try {
-        expect(await read()).toEqual({ ...expected, mode: 'transcript:unreadable', window: [], cached: false })
+        expect(await read()).toEqual({ mode: 'failed:unsupported' })
       } finally {
         nativeBodyScripts.delete(sessionId)
       }
@@ -4719,7 +4742,7 @@ describe.skipIf(process.platform !== 'darwin')('Swift native core interoperabili
     }
   }, 30_000)
 
-  it('opens a long session and a path-dense one as the conversation instead of the one-message reader', async () => {
+  it('opens a long session and a path-dense one as the conversation, loading earlier messages that survive a re-read', async () => {
     const model = { providerId: 'window-fixture', model: 'fixture' }
     let reply = ''
     const host = await startTestHost({
@@ -4772,17 +4795,238 @@ describe.skipIf(process.platform !== 'darwin')('Swift native core interoperabili
           port: host.host.nativePort,
         })
       }
-      expect(await read(dense)).toEqual({ mode: 'conversation', messages: 2, window: [], lastText: 'PATHS!', before: {}, cached: 2 })
-      const windowed = (await read(long)) as { window: number[]; messages: number; before: object; cached: number }
-      expect(windowed).toMatchObject({ mode: 'conversation', lastText: 'TURN13' })
+      expect(await read(dense)).toEqual({
+        mode: 'conversation',
+        messages: 2,
+        window: [],
+        lastText: 'PATHS!',
+        reads: 0,
+        held: -1,
+        carried: 0,
+        firstText: 'paths',
+        refused: '',
+        cached: 2,
+      })
+      const windowed = (await read(long)) as { window: number[]; messages: number; reads: number; cached: number }
+      // Every earlier message loads in a few reads and stays above the window when it is read again.
+      expect(windowed).toMatchObject({ mode: 'conversation', lastText: 'TURN13', held: 0, carried: 28, firstText: 'turn 0' })
+      expect(windowed).toMatchObject({ refused: 'changedElsewhere' })
       expect(windowed.window[1]).toBe(28)
       expect(windowed.window[0]).toBe(28 - windowed.messages)
       expect(windowed.messages).toBeGreaterThan(0)
+      expect(windowed.reads).toBeGreaterThan(0)
+      // Only the window is cached; what loaded above it stays in memory.
       expect(windowed.cached).toBe(windowed.messages)
-      expect(windowed.before).toEqual({ index: windowed.window[0]! - 1, count: 28, role: windowed.window[0]! % 2 ? 'user' : 'assistant' })
     } finally {
       await host.close()
     }
+  }, 60_000)
+
+  it('decodes in Swift exactly what the Host checker accepts at each NativeJSON boundary', async () => {
+    const nested = (depth: number) => '['.repeat(depth) + '1' + ']'.repeat(depth)
+    const keys = (count: number) => JSON.stringify(Object.fromEntries(Array.from({ length: count }, (_, index) => [`k${index}`, index])))
+    const cases = [
+      nested(48),
+      nested(49),
+      keys(512),
+      keys(513),
+      JSON.stringify(Array(10_000).fill(0)),
+      JSON.stringify(Array(10_001).fill(0)),
+      '9007199254740991',
+      '-9007199254740991',
+      '9007199254740992',
+      '1e300',
+      '0.5',
+      '"\\ud83d\\ude00"',
+      '"\\ud800"',
+      '{"\\udc00":1}',
+      JSON.stringify({ ['k'.repeat(256)]: 1 }),
+      JSON.stringify({ ['k'.repeat(257)]: 1 }),
+      JSON.stringify({ messages: [{ tool: { diffs: JSON.parse(nested(44)) } }] }),
+      JSON.stringify({ messages: [{ tool: { diffs: JSON.parse(nested(45)) } }] }),
+    ]
+    const expected = cases.map(text => nativeJsonFits(JSON.parse(text)))
+    expect(expected).toEqual([
+      true,
+      false,
+      true,
+      false,
+      true,
+      false,
+      true,
+      true,
+      false,
+      false,
+      true,
+      true,
+      false,
+      false,
+      true,
+      false,
+      true,
+      false,
+    ])
+    expect(await invoke({ operation: 'phoneProjection', nativeJsonCases: cases })).toEqual({ decoded: expected })
+  })
+
+  it('writes a detail again no larger than the Host counts for it', async () => {
+    // Exact where Swift and JS differ only in what the Host counts; Swift writes small decimals shorter (1e-06).
+    const exact = [
+      { text: 'é/\b\f\u0001\u2028😀"\\', path: '/a/b' },
+      [1e-7, 2.5e-8, 9.5e-9, -1e-7],
+      { b: 1, a: [true, null, 'x'], nested: { z: 1e-7, y: 'y' } },
+    ]
+    const shorter = [[1e-6, 0.000015, 1e-10, 0.1, -0, 100, 1.5, 9007199254740991]]
+    const values = [...exact, ...shorter]
+    const cases = values.map(value => JSON.stringify(value))
+    const counted = values.map((value, index) => Buffer.byteLength(cases[index]!) + nativeJsonGrowth(value))
+    const { stored } = (await invoke({ operation: 'phoneProjection', storedSizes: cases })) as { stored: number[] }
+    expect(stored.slice(0, exact.length)).toEqual(counted.slice(0, exact.length))
+    for (const [index, size] of stored.entries()) expect(size, cases[index]).toBeLessThanOrEqual(counted[index]!)
+    expect(stored.at(-1)).toBeGreaterThan(0)
+  })
+
+  it('opens every hostile session the Host shapes as a conversation, approvals and questions as sent', async () => {
+    const host = await startTestHost({ native: { host: '127.0.0.1', port: 0 } })
+    let sessionId = ''
+    try {
+      const owner = await host.enroll({ listener: 'unix' })
+      ;({ sessionId } = await owner.json<{ sessionId: string }>('tasks', {
+        method: 'POST',
+        body: { mode: 'chat', prompt: 'Shaped fixture', requestId: randomUUID() },
+      }))
+      await expect.poll(async () => (await owner.json<TaskDetail>(`tasks/${sessionId}`)).summary.status).toBe('idle')
+      const actual = await owner.json<TaskDetail & { sync: { instanceId: string } }>(`tasks/${sessionId}`)
+      const reply = (index: number, text = `reply ${index}`): Message => ({ id: `m${index}`, role: index % 2 ? 'assistant' : 'user', text })
+      const nested = (depth: number): unknown => (depth === 0 ? 1 : [nested(depth - 1)])
+      const approval = {
+        id: 'approval-1',
+        sessionId,
+        toolName: 'bash',
+        reason: 'Run the build',
+        arguments: JSON.stringify({ command: 'pnpm build', note: 'n'.repeat(60_000) }),
+        requestedAt: '2026-12-07T00:00:00.000Z',
+      }
+      const question = {
+        id: 'question-1',
+        sessionId,
+        requestedAt: '2026-12-07T00:00:00.000Z',
+        questions: [{ question: 'Which?', options: [] }],
+      }
+      const base = (messages: Message[], changes: object = {}): TaskDetail =>
+        ({ ...actual, summary: { ...actual.summary, status: 'running' }, messages, approvals: [], liveText: '', ...changes }) as TaskDetail
+      const sessions: TaskDetail[] = [
+        base([reply(0), reply(1)], {
+          approvals: [approval],
+          questions: [question],
+          liveText: 'L'.repeat(1_100_000),
+          liveReasoning: 'R'.repeat(400_000),
+          contextSteps: Array(8).fill({
+            sequence: 1,
+            turnId: 'm0',
+            status: 'completed',
+            toolCalls: 0,
+            bytes: {},
+            note: 's'.repeat(40_000),
+          }),
+        }),
+        base([
+          reply(0),
+          {
+            id: 'tool-1',
+            role: 'tool',
+            text: 'ran',
+            reasoning: 'r'.repeat(300_000),
+            tool: { kind: 'execute', output: 'o'.repeat(2_000_000) },
+          },
+        ]),
+        base(Array.from({ length: 10_001 }, (_, index) => reply(index, ''))),
+        base([
+          reply(0),
+          { ...reply(1), tool: { kind: 'other', diffs: nested(60) as never } },
+          { ...reply(2), turn: Object.fromEntries(Array.from({ length: 513 }, (_, index) => [`k${index}`, index])) } as unknown as Message,
+          { ...reply(3), reasoningMs: 2 ** 60 },
+          { ...reply(4), text: 'half ' + String.fromCharCode(0xd83d) + ' pair' },
+        ]),
+      ]
+      const bodies = sessions.map((detail, index) => {
+        const body = transcriptResponse(detail, allTaskContent, actual.sync.instanceId, 100 + index, new URLSearchParams(), undefined)
+        return JSON.parse(body) as TaskDetail
+      })
+      nativeBodyScripts.set(sessionId, { details: [...bodies, bodies.at(-1)], streams: [], opened: [], closed: 0 })
+      const { invitation } = await owner.json<{ invitation: { payload: string } }>('native/pairings', { method: 'POST', body: {} })
+      const result = (await invoke(
+        {
+          operation: 'nativeWorkspace',
+          bodyScript: 'shaped',
+          reads: bodies.length,
+          sessionId,
+          payload: invitation.payload,
+          port: host.host.nativePort,
+        },
+        60_000,
+      )) as { reads: Array<{ mode: string; window: number[]; last: string; clipped: string[]; approvals: string; questions: string }> }
+      expect(result.reads.map(read => read.mode)).toEqual(bodies.map(() => 'conversation'))
+      expect(result.reads.map(read => read.last)).toEqual(['m1', 'tool-1', 'm10000', 'm4'])
+      expect(result.reads.map(read => read.window[1])).toEqual([2, 2, 10_001, 5])
+      expect(result.reads[1]!.clipped).toEqual(['reasoning', 'output'])
+      expect(JSON.parse(result.reads[0]!.approvals)).toEqual(bodies[0]!.approvals)
+      expect(JSON.parse(result.reads[0]!.questions)).toEqual(bodies[0]!.questions)
+      expect(bodies[0]!.approvals).toEqual(allTaskContent(sessions[0]!).approvals)
+    } finally {
+      nativeBodyScripts.delete(sessionId)
+      await host.close()
+    }
+  }, 90_000)
+
+  it('joins earlier ranges above the window, keeps them through later reads and drops them on a rewind', async () => {
+    const session = 'ses_earlier',
+      instance = 'host-instance'
+    const history = (count: number): TaskDetail => ({
+      summary: { harnessId: 'standard', id: session, title: 'Long', status: 'idle', updatedAt: '2026-12-07T00:00:00.000Z' },
+      messages: Array.from({ length: count }, (_, index) => ({
+        id: `m${index}`,
+        role: index % 2 ? 'assistant' : 'user',
+        text: `${index} ` + 'w'.repeat(1_500),
+      })),
+      approvals: [],
+      liveText: '',
+      cursor: 0,
+    })
+    const read = (count: number, query = '') =>
+      JSON.parse(transcriptResponse(history(count), allTaskContent, instance, 1, new URLSearchParams(query), undefined)) as TaskDetail & {
+        following?: string
+      }
+    const tail = read(700)
+    const ranges: Array<{ value: unknown; following?: string }> = [
+      { value: read(700, `before=${tail.messageWindow!.start}`), following: 'm1' },
+    ]
+    for (let before = tail.messageWindow!.start; before > 0;) {
+      const range = read(700, `before=${before}`)
+      ranges.push({ value: range })
+      before = range.messageWindow!.start
+    }
+    expect(ranges.length).toBeGreaterThan(2)
+    const grown = read(701),
+      moved = read(750)
+    const result = await invoke(
+      {
+        operation: 'phoneProjection',
+        earlierScript: { session, instance, tail, ranges, next: grown, moved, rewound: read(690), whole: read(3) },
+      },
+      30_000,
+    )
+    expect(result).toEqual({
+      held: [0, tail.messageWindow!.start],
+      refused: ['changedElsewhere'],
+      next: [0, grown.messageWindow!.start],
+      moved: [0, moved.messageWindow!.start],
+      rewound: [],
+      whole: [],
+      contiguous: true,
+      turns: 350,
+      more: -1,
+    })
   }, 60_000)
 
   it('publishes native body offers synchronously before committing progress and withdraws old selections and leases', async () => {

@@ -4,11 +4,11 @@ import Security
 
 /** A read response is not a receipt for any pending write. Only the Host's explicit journal state confirms that distinction. */
 public enum NativeReadFailure: Error, Sendable {
-    case agentWriteUnknown, failed, bodyAccessChanged, transcriptRequired
+    case agentWriteUnknown, failed, bodyAccessChanged
 }
 
 public enum NativeFailure: String, Error, LocalizedError, Sendable {
-    case invalidRecord, identityMismatch, expired, unavailable, unsupported, resultUnknown, storageUnavailable, revoked, eventOverflow, forbidden, contextChanged, declined, notVerified, changedElsewhere, terminalOpen, notStoppable, busy, sessionLost
+    case invalidRecord, identityMismatch, expired, unavailable, unsupported, resultUnknown, storageUnavailable, revoked, eventOverflow, forbidden, contextChanged, declined, notVerified, changedElsewhere, terminalOpen, notStoppable, busy, sessionLost, tooLarge
     public var errorDescription: String? {
         switch self {
         case .invalidRecord: "连接资料无法验证。"
@@ -30,6 +30,7 @@ public enum NativeFailure: String, Error, LocalizedError, Sendable {
         case .busy: "请稍后再试。"
         case .notStoppable: "这个子 Agent 已经结束，或它的 Harness 不能单独停止它。"
         case .sessionLost: "这个 Harness 已找不到原来的会话，换个新会话继续"
+        case .tooLarge: "待处理的内容过多，这台设备暂时无法显示。"
         }
     }
 }

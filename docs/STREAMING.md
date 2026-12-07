@@ -291,11 +291,14 @@ Host 从启动起在内存里计数自己发出的字节（[traffic.ts](../apps/
 
 Swift 的选中会话经独立的正文阅读接口接收追加帧；列表流保持完整模式，`events(for:incremental:)` 只在显式传 `true` 时协商。
 
-iPhone 和 iPad 对当前会话的详情读取协商 `reader-v1`。完整详情可在 1 MiB 单流和原生 JSON 结构限制内读取时，沿用正常聊天。超限时，Host 回最新的一段消息（按投影后的内容计，至多 384 KiB），详情带 `messageWindow: { start, total }`；手机照常显示为可回复的聊天，顶部一行「较早的 N 条消息」。设备在 1 MiB 内读不通完整详情时（结构超限，或解码失败）显式请求 `window=tail`，只能与不带 `row` 的读取同用。客户端按 Host 的拼写计大小与缓存（`/` 不转义），否则路径多的正文会被误判超限。
+iPhone 和 iPad 对当前会话的详情读取协商 `reader-v1`。不带 `row` 的读取总是回普通详情，手机总是按对话显示、可回复；Host 不再为它回 `transcript-v1`，旧 Host 回 `transcript-v1` 时手机显示普通的读取失败与重试。完整详情（投影后）按手机重新编码的大小（Swift 把 `1e-7` 写成 `1e-07`，`nativeJsonGrowth`）不超过 1 MiB、10,000 条消息，且通过原生 JSON 的结构检查（`native-json.ts`：深度 48、对象 512 键、键 256 字节、字符串 1 MiB、整数绝对值 2^53−1、无孤立代理项）时原样返回。否则 Host 整形后回最新的一段，带 `messageWindow: { start, total, clipped? }`；`start` 为 0 时也带，复制为 Markdown、「复制到这里为止」、查找标轮次与每秒一次的重读节流都以它为准。大小只按投影后的内容计。客户端按 Host 的拼写计大小与缓存（`/` 不转义）。旧手机的 `window=tail`（以及 `row=state`、`row=latest`）仍收；`window=tail` 总是回整形后带 `messageWindow` 的一段。
 
-较早的消息在聊天上方的面板里逐条阅读：页码可跳往任意较早一条，助手与人的正文按 Markdown 显示，其余字段（含思考、工具与附件信息）在「详情」里。每段最多 12,001 个 UTF-16 单元，相邻页在同一个 Unicode 标量边界切开。窗口内复制为 Markdown 与「复制到这里为止」不出现，查找不标轮次。窗口会话的流帧照旧是 `refresh`，手机重读正文至多每秒一次，取最新一条通知。
+- **非消息字段**先修结构：摘要与排队只把孤立代理项换成 U+FFFD，审批与提问不改一字节，违反即整次读取报 413 `task-state-too-large`；`liveText`、`liveReasoning` 保留末尾；其余违反结构的字段去掉。再控制在 128 KiB 内，按固定顺序让出：`contextSteps`、`contextEvents`、`requestContext`、`usageReport`、`results`、`fileChanges`（保留放得下的前几项并标 `truncated`）、`plan`、`liveReasoning`、`liveText`（两者保留末尾），然后是其余 4 KiB 以上、不必保留的字段，大的先去。让出的字段名写进 `messageWindow.clipped`。仍超出时，必须保留的部分最多把窗口撑到 1 MiB 减去一条消息与余量，再超才报 413。
+- **消息**从最新往前取，单条至多 128 KiB，总量至多 384 KiB（必需字段撑大时随之放宽），至少取最新一条。放不下或结构不合的消息换成替身：同一 `id`、`role`、时间与状态，正文、思考、工具输入与输出保留开头和结尾（中间为 `…`），结构超限的字段去掉，`clipped` 列出缩短的部分（`text`、`reasoning`、`input`、`output`、`details`）。`clipped` 只在响应里出现，不写入存储。
+- **更早的消息**按需读：`?format=reader-v1&before=<index>` 回 `{ bodyFormat: 'messages-v1', sessionId, messages, messageWindow: { start, total }, following?, sync }`，即 `before` 之前至多 256 条中放得进 384 KiB 的最新一段，消息同样可为替身；`following` 是 `before` 处消息的 ID，手机据此确认这一段与手上的内容相接。读取经同一详情权限、私有会话检查与数据范围投影，取自 Host 的完整详情。`before` 不能与 `row`、`window` 同用，为 0 或格式不对回 400 `transcript-page-invalid`，大于消息总数回 409 `transcript-page-changed`。
+- **全文**按 `row=<index>&fields=<text|reasoning|input|output|details>&part=<n>` 读一条消息的一个字段，回 `transcript-v1` 页（带 `messageId`），每段最多 12,001 个 UTF-16 单元，相邻页在同一个 Unicode 标量边界切开；续读须匹配同一记录与投影内容的版本，变化后回 409。普通 Standard 和 ACP 会话按索引只读这一条消息。
 
-只有连最新一段也放不下时（详情的其余字段超限），才在原处逐条阅读最新一条，标「内容过长」或「无法按对话显示」，不能回复；「刷新」和运行结束后自动重试按对话打开。每页经同一详情权限、会话可见性和当前数据范围投影。续读同一字段须匹配该记录与投影内容的版本，变更后可刷新重读。分页只保留屏上的一页，同时继续接收列表更新。换会话、正文窗口关闭或失去读取权限时撤下，不缓存为完整正文、也不确认正文游标。普通 Standard 和 ACP 会话按索引读取一条消息；首开判断大小、查看会话状态、旧插件、分叉和需标注重建起点的历史仍走完整详情。
+手机把读到的更早消息只放在内存里，接在尾窗之上，按绝对索引对齐；尾窗每次重读时保留，重叠部分去掉，衔接不上（缺口、回退、ID 不符或已是完整详情）就丢弃。换会话、正文窗口关闭、失去读取权限、总数变少或 409 时也丢弃。它们不进缓存、不确认正文游标。窗口会话的流帧照旧是 `refresh`，手机重读正文至多每秒一次；Host 发布流帧前同样检查原生 JSON 结构，不合格的状态帧降为 `refresh`。
 
 **投影与发布门。**
 

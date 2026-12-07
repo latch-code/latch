@@ -697,7 +697,15 @@ export interface Message {
   turnId?: string
   /** Tool row: a subagent the harness started for this turn, as it reported it. */
   subagent?: Subagent
+  /**
+   * Response-only, never stored: a native reader's window sent a stand-in of this message with the same identity and
+   * times. The named fields are shortened (head and tail kept), `details` means structured fields were left out. The
+   * whole message stays readable by row.
+   */
+  clipped?: MessageClip[]
 }
+
+export type MessageClip = 'text' | 'reasoning' | 'input' | 'output' | 'details'
 
 export type SubagentWorkspaceMode = 'inherit' | 'branch' | 'share' | 'worktree'
 export type SubagentObservability = 'streamed' | 'envelope'
@@ -937,10 +945,11 @@ export interface TaskDetail {
   summary: TaskSummary
   messages: Message[]
   /**
-   * Only on a native reader's first read of a long session: `messages` holds the newest ones, after `start` earlier
-   * messages of `total`. The earlier ones are read one by one.
+   * Only on a native reader's read of a detail it cannot hold whole: `messages` holds the newest ones, after `start`
+   * earlier messages of `total`, read on demand. Present even with `start` 0: some message or field was shaped, and the
+   * detail is not the complete one. `clipped` names the other fields left out or shortened.
    */
-  messageWindow?: { start: number; total: number }
+  messageWindow?: { start: number; total: number; clipped?: string[] }
   queue?: PromptQueueItem[]
   questions?: AgentQuestion[]
   /** The person's 「记住…」 in this session that the Host did not keep, by the message's request, with why; never the text. */

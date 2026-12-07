@@ -38,7 +38,13 @@ describe('restricted tool presentation', () => {
     original.liveReasoning = 'x'.repeat(1_050_000)
     const page = (q: string, match?: string) =>
       JSON.parse(transcriptResponse(original, workTaskContent, 'host', 4, new URLSearchParams(q), match))
-    expect(page('')).toMatchObject({ index: 1, count: 2, role: 'tool', bodyFormat: 'transcript-v1' })
+    // Live reasoning past what a phone decodes keeps its tail; the conversation itself comes whole.
+    const opened = page('')
+    expect(opened.bodyFormat).toBeUndefined()
+    expect(opened.messages.map((message: Message) => message.id)).toEqual(['first', 'edit-1'])
+    expect(opened.messageWindow).toEqual({ start: 0, total: 2, clipped: ['liveReasoning'] })
+    expect(opened.liveReasoning.length).toBeLessThan(131_072)
+    expect(page('row=1')).toMatchObject({ index: 1, count: 2, role: 'tool', messageId: 'edit-1', bodyFormat: 'transcript-v1' })
     const initial = page('row=0')
     const value = [initial.text]
     for (let i = 1; i < initial.parts; i++) value.push(page('row=0&part=' + i, '"' + initial.version + '"').text)
@@ -90,19 +96,19 @@ describe('restricted tool presentation', () => {
       transcriptResponse(original, allTaskContent, 'host', 7, new URLSearchParams(`row=${all.value.messageWindow!.start - 1}`), undefined),
     )
     expect(earlier).toMatchObject({ bodyFormat: 'transcript-v1', index: all.value.messageWindow!.start - 1, count: 228 })
-    // Asked for directly, a session that fits whole has no window; a window never goes with a row.
+    // Asked for directly, even a session that fits whole is marked as a window; a window never goes with a row.
     const short = source(messages.slice(-4))
     const tail = JSON.parse(transcriptResponse(short, allTaskContent, 'host', 7, new URLSearchParams('window=tail'), undefined))
     expect(tail.messages).toHaveLength(4)
-    expect(tail.messageWindow).toBeUndefined()
+    expect(tail.messageWindow).toEqual({ start: 0, total: 4 })
     expect(() => transcriptResponse(short, allTaskContent, 'host', 7, new URLSearchParams('window=tail&row=1'), undefined)).toThrow()
     expect(() => transcriptResponse(short, allTaskContent, 'host', 7, new URLSearchParams('window=head'), undefined)).toThrow()
-    // A single newest message too large to show leaves an empty window, still a conversation one can reply in.
-    const huge = source([...messages.slice(0, 3), { id: 'huge', role: 'assistant', text: '字'.repeat(400_000) }])
-    expect(JSON.parse(transcriptResponse(huge, allTaskContent, 'host', 7, new URLSearchParams(), undefined))).toMatchObject({
-      messages: [],
-      messageWindow: { start: 4, total: 4 },
-    })
+    // A single newest message too large to show comes as a clipped stand-in, still a conversation one can reply in.
+    const huge = source([...messages.slice(0, 3), { id: 'huge', role: 'assistant', text: '字'.repeat(400_000) + '末', createdAt: 'then' }])
+    const clipped = JSON.parse(transcriptResponse(huge, allTaskContent, 'host', 7, new URLSearchParams(), undefined)) as TaskDetail
+    expect(clipped.messageWindow).toEqual({ start: 0, total: 4 })
+    expect(clipped.messages.at(-1)).toMatchObject({ id: 'huge', role: 'assistant', createdAt: 'then', clipped: ['text'] })
+    expect(clipped.messages.at(-1)!.text).toMatch(/^字+\n\n…\n\n字+末$/u)
   })
 
   it('shows a call named as simulator input with its real arguments unless they have the tool’s exact shape', () => {

@@ -1,12 +1,58 @@
 import { createHash } from 'node:crypto'
-import type { TaskDetail } from '@latch-code/protocol'
+import type { Message, MessageClip, TaskDetail } from '@latch-code/protocol'
 import { AppError } from '@latch-code/sdk'
+import { NATIVE_JSON, nativeJsonFits, nativeJsonGrowth } from './native-json.ts'
 import { taskTextExceeds } from './task-content.ts'
 
 const PAGE_UNITS = 12_000
-const MAX_NATIVE_BODY = 1_048_576
 /** A long session opens on its newest messages. Well below the native cap, because every live update reads it again. */
 const WINDOW_BYTES = 393_216
+/** The rest of the detail; display-only fields give way beyond it. */
+const STATE_BYTES = 131_072
+/** One message; a larger one goes as a clipped stand-in. Beside the rest of the detail it always fits the window. */
+const MESSAGE_BYTES = 131_072
+/** Earlier messages per read: the phone lays out a read at once. */
+const RANGE_MESSAGES = 256
+/** Room for `messageWindow` and the counts in it, which are only known once the window is chosen. */
+const MARKER_BYTES = 512
+/** Swift measures its own re-encoding of the detail against the same cap. */
+const SLACK_BYTES = 16_384
+const FIELDS = ['text', 'details', 'reasoning', 'input', 'output'] as const
+
+/**
+ * Display-only fields in the order they give way. Approvals and questions are never changed: a person approves what
+ * they see, and preview hashes bind it.
+ */
+const SHED = [
+  'contextSteps',
+  'contextEvents',
+  'requestContext',
+  'usageReport',
+  'results',
+  'fileChanges',
+  'plan',
+  'liveReasoning',
+  'liveText',
+] as const
+/** What the phone needs to show the session and act on it correctly; never dropped to make room. */
+const KEPT = new Set([
+  'summary',
+  'messages',
+  'approvals',
+  'questions',
+  'queue',
+  'liveText',
+  'liveReasoning',
+  'liveMessageId',
+  'cursor',
+  'permission',
+  'fileChanges',
+])
+/** Changed only to make a legacy unpaired surrogate decodable; otherwise exactly as sent. */
+const REPAIRABLE = new Set(['summary', 'queue'])
+const UNTOUCHED = new Set(['approvals', 'questions'])
+const MESSAGE_CORE = new Set(['id', 'role', 'text', 'reasoning', 'tool', 'state', 'toolName', 'createdAt', 'startedAt', 'completedAt'])
+const TOOL_CORE = new Set(['kind', 'title', 'input', 'output'])
 
 function invalid(): never {
   throw new AppError(400, 'transcript-page-invalid', '会话记录页码无效。')
@@ -21,6 +67,10 @@ function changed(): never {
   throw new AppError(409, 'transcript-page-changed', '这条记录已变化，请重新打开。')
 }
 
+function tooLarge(): never {
+  throw new AppError(413, 'task-state-too-large', '这个会话的待处理内容过多，暂时无法在这台设备上显示。')
+}
+
 /** A cut in UTF-16 units can land inside a surrogate pair. Both adjacent pages move the cut in the same direction. */
 function boundary(value: string, index: number): number {
   const unit = value.charCodeAt(index),
@@ -28,34 +78,245 @@ function boundary(value: string, index: number): number {
   return unit >= 0xdc00 && unit <= 0xdfff && previous >= 0xd800 && previous <= 0xdbff ? index + 1 : index
 }
 
-/** No index selects the ordinary body or its fallback. A state page contains the non-message fields. */
+/** Sizes as the phone measures them: its own re-encoding, against the same cap. */
+const bytes = (value: unknown) => Buffer.byteLength(JSON.stringify(value) ?? '') + nativeJsonGrowth(value)
+const wellFormed = (value: string) => value.replace(/\p{Surrogate}/gu, '�')
+
+function wellFormedDeep(value: unknown): unknown {
+  if (typeof value === 'string') return wellFormed(value)
+  if (Array.isArray(value)) return value.map(wellFormedDeep)
+  if (value && typeof value === 'object')
+    return Object.fromEntries(Object.entries(value).map(([key, item]) => [wellFormed(key), wellFormedDeep(item)]))
+  return value
+}
+
+/** At most `units` UTF-16 units: the head and the tail, or only the tail, cut on scalar boundaries. */
+function clip(value: string, units: number, keep: 'both' | 'tail'): string {
+  if (value.length <= units) return wellFormed(value)
+  if (keep === 'tail') return wellFormed(value.slice(boundary(value, value.length - units)))
+  const half = Math.floor(units / 2)
+  return wellFormed(value.slice(0, boundary(value, half)) + '\n\n…\n\n' + value.slice(boundary(value, value.length - half)))
+}
+
+/** No index selects the ordinary body. A state page contains the non-message fields. */
 export function transcriptRow(query: URLSearchParams): number | 'latest' | undefined {
   const row = query.get('row')
   return row === null || row === 'state' ? undefined : row === 'latest' ? 'latest' : pageNumber(row)
 }
 
 /**
- * The newest messages that fit beside the rest of the detail, as an ordinary detail. `messageWindow.start` counts the
- * earlier messages left out; they stay readable one by one. Undefined when even the rest of the detail does not fit.
+ * A message as a phone reads it inside the window: whole when it fits `budget` and NativeJSON, otherwise a stand-in
+ * with the same identity and times, its long strings clipped (head and tail) and structured fields that do not fit
+ * left out. `clipped` names what changed; the full message stays readable by row. Never persisted.
  */
-function tailWindow(shown: TaskDetail, sync: { instanceId: string; revision: number }): string | undefined {
-  const total = shown.messages.length
-  let used = Buffer.byteLength(JSON.stringify({ ...shown, messages: [], messageWindow: { start: total, total }, sync }))
-  if (used > WINDOW_BYTES) return undefined
-  let start = total
-  while (start > 0) {
-    const size = Buffer.byteLength(JSON.stringify(shown.messages[start - 1])) + 1
-    if (used + size > WINDOW_BYTES) break
-    used += size
-    start--
+function sentMessage(message: Message, budget: number): { value: Message; size: number } {
+  const size = bytes(message)
+  if (size <= budget && nativeJsonFits(message, 2)) return { value: message, size }
+  for (const units of [16_384, 4_096, 1_024, 256]) {
+    const marks = new Set<MessageClip>()
+    const fit = (text: string, mark: MessageClip) => {
+      const next = clip(text, units, 'both')
+      if (next !== text) marks.add(mark)
+      return next
+    }
+    const value: Message = { ...message, id: clip(message.id, 1_024, 'both'), text: fit(message.text, 'text') }
+    if (message.reasoning !== undefined) value.reasoning = fit(message.reasoning, 'reasoning')
+    if (message.tool) {
+      const tool = { ...message.tool }
+      if (tool.input !== undefined) tool.input = fit(tool.input, 'input')
+      if (tool.output !== undefined) tool.output = fit(tool.output, 'output')
+      for (const key of Object.keys(tool) as Array<keyof typeof tool>)
+        if (!nativeJsonFits(tool[key], 4)) {
+          delete tool[key]
+          marks.add('details')
+        }
+      value.tool = tool
+    }
+    for (const key of Object.keys(value) as Array<keyof Message>)
+      if (key !== 'id' && key !== 'role' && !nativeJsonFits(value[key], 3)) {
+        delete value[key]
+        marks.add('details')
+      }
+    // The last attempt makes room by leaving out structured fields, largest first.
+    if (units === 256) {
+      const optional = (Object.keys(value) as Array<keyof Message>)
+        .filter(key => !MESSAGE_CORE.has(key))
+        .map(key => [key, bytes(value[key])] as const)
+        .sort((a, b) => b[1] - a[1])
+      for (const [key] of optional) {
+        if (bytes(value) + MARKER_BYTES <= budget) break
+        delete value[key]
+        marks.add('details')
+      }
+      if (value.tool && bytes(value) + MARKER_BYTES > budget) {
+        value.tool = Object.fromEntries(Object.entries(value.tool).filter(([key]) => TOOL_CORE.has(key)))
+        marks.add('details')
+      }
+    }
+    const shown = { ...value, clipped: [...(marks.size ? marks : new Set<MessageClip>(['details']))] }
+    const measured = bytes(shown)
+    if (measured <= budget) return { value: shown, size: measured }
   }
-  const window = start > 0 ? { messageWindow: { start, total } } : {}
-  return JSON.stringify({ ...shown, messages: shown.messages.slice(start), ...window, sync })
+  // Only long identity or timing strings are left: the bare message still says who wrote it and when.
+  const short = (value: string | undefined) => (value !== undefined && value.length <= 64 ? wellFormed(value) : undefined)
+  const bare: Message = {
+    id: clip(message.id, 256, 'both'),
+    role: message.role,
+    text: clip(message.text, 256, 'both'),
+    clipped: [
+      'text',
+      'details',
+      ...(message.reasoning ? (['reasoning'] as const) : []),
+      ...(message.tool?.input ? (['input'] as const) : []),
+      ...(message.tool?.output ? (['output'] as const) : []),
+    ],
+  }
+  for (const key of ['state', 'createdAt', 'startedAt', 'completedAt', 'toolName'] as const) {
+    const value = short(message[key])
+    if (value !== undefined) Object.assign(bare, { [key]: value })
+  }
+  return { value: bare, size: bytes(bare) }
 }
 
 /**
- * The first open returns the usual detail when it fits, otherwise its newest messages (`window=tail` asks for those
- * directly), and a page of the latest message only when neither fits. Other reads project only the requested row.
+ * The rest of the detail within its budget. Display-only fields give way in a fixed order, live text keeps its tail;
+ * approvals and questions come through exactly as projected, or the read fails.
+ */
+function shapedState(shown: TaskDetail, total: number, sync: object) {
+  const state: Record<string, unknown> = { ...shown, messages: [] }
+  const clipped: string[] = []
+  for (const [key, value] of Object.entries(state)) {
+    if (key === 'messages' || nativeJsonFits(value, 1)) continue
+    if (UNTOUCHED.has(key)) tooLarge()
+    if (REPAIRABLE.has(key)) {
+      const repaired = wellFormedDeep(value)
+      if (!nativeJsonFits(repaired, 1)) tooLarge()
+      state[key] = repaired
+    } else if (key === 'liveText' || key === 'liveReasoning') {
+      state[key] = clip(value as string, NATIVE_JSON.stringBytes / 4, 'tail')
+      clipped.push(key)
+    } else {
+      delete state[key]
+      clipped.push(key)
+    }
+  }
+  const size = () => bytes({ ...state, sync }) + MARKER_BYTES + bytes(clipped)
+  let used = size()
+  for (const key of SHED) {
+    if (used <= STATE_BYTES) break
+    const value = state[key]
+    if (value === undefined) continue
+    if (key === 'liveText' || key === 'liveReasoning') {
+      // Each UTF-16 unit is at least one byte on the wire: dropping as many units as bytes over is enough.
+      const text = value as string
+      if (!text) continue
+      state[key] = clip(text, Math.max(0, text.length - (used - STATE_BYTES) - 64), 'tail')
+    } else if (key === 'fileChanges') {
+      const changes = value as NonNullable<TaskDetail['fileChanges']>
+      const room = STATE_BYTES - (used - bytes(changes))
+      let spent = bytes({ ...changes, files: [], truncated: true })
+      const files: typeof changes.files = []
+      for (const file of changes.files) {
+        spent += bytes(file) + 1
+        if (spent > room) break
+        files.push(file)
+      }
+      state.fileChanges = { ...changes, files, truncated: true }
+    } else delete state[key]
+    clipped.push(key)
+    used = size()
+  }
+  if (used > STATE_BYTES) {
+    const large = Object.keys(state)
+      .filter(key => !KEPT.has(key))
+      .map(key => [key, bytes(state[key])] as const)
+      .filter(([, size]) => size >= 4_096)
+      .sort((a, b) => b[1] - a[1])
+    for (const [key] of large) {
+      if (used <= STATE_BYTES) break
+      delete state[key]
+      clipped.push(key)
+      used = size()
+    }
+  }
+  // Still over: what must stay may grow the window up to what the phone decodes, the newest message keeping its room.
+  if (used > NATIVE_JSON.body - MESSAGE_BYTES - SLACK_BYTES) tooLarge()
+  return { state, clipped: [...new Set(clipped)], used, budget: Math.max(WINDOW_BYTES, used + MESSAGE_BYTES) }
+}
+
+/**
+ * The newest messages that fit beside the rest of the detail, as an ordinary detail. Always at least the newest
+ * message, clipped if needed. `messageWindow` marks it partial even when `start` is 0.
+ */
+function tailWindow(shown: TaskDetail, sync: { instanceId: string; revision: number }): string {
+  const total = shown.messages.length
+  const { state, clipped, used: base, budget } = shapedState(shown, total, sync)
+  let used = base
+  const taken: Message[] = []
+  for (let index = total - 1; index >= 0 && taken.length < NATIVE_JSON.items; index--) {
+    const { value, size } = sentMessage(shown.messages[index]!, MESSAGE_BYTES)
+    if (taken.length && used + size + 1 > budget) break
+    taken.push(value)
+    used += size + 1
+  }
+  taken.reverse()
+  const messageWindow = { start: total - taken.length, total, ...(clipped.length ? { clipped } : {}) }
+  return JSON.stringify({ ...state, messages: taken, messageWindow, sync })
+}
+
+/**
+ * The messages just before `before`, newest kept, under the window's budget. `following` names the message at
+ * `before`, so a reader can tell whether this range joins what it holds.
+ */
+function earlierRange(
+  detail: TaskDetail,
+  project: (detail: TaskDetail) => TaskDetail,
+  before: number,
+  sync: { instanceId: string; revision: number },
+): string {
+  const total = detail.messages.length
+  if (before > total) changed()
+  const from = Math.max(0, before - RANGE_MESSAGES)
+  // Sizes count only what this device may see.
+  const shown = project({
+    summary: detail.summary,
+    messages: detail.messages.slice(from, before),
+    approvals: [],
+    liveText: '',
+    cursor: detail.cursor,
+  }).messages
+  const following = detail.messages[before]?.id
+  const head = { bodyFormat: 'messages-v1', sessionId: detail.summary.id }
+  let used = bytes({ ...head, messages: [], messageWindow: { start: before, total }, following, sync }) + MARKER_BYTES
+  const taken: Message[] = []
+  for (let index = shown.length - 1; index >= 0; index--) {
+    const { value, size } = sentMessage(shown[index]!, MESSAGE_BYTES)
+    if (taken.length && used + size + 1 > WINDOW_BYTES) break
+    taken.push(value)
+    used += size + 1
+  }
+  taken.reverse()
+  return JSON.stringify({
+    ...head,
+    messages: taken,
+    messageWindow: { start: before - taken.length, total },
+    ...(following !== undefined ? { following } : {}),
+    sync,
+  })
+}
+
+function messageField(message: Message, field: (typeof FIELDS)[number]): string {
+  if (field === 'text') return message.text
+  if (field === 'reasoning') return message.reasoning ?? ''
+  if (field === 'input') return message.tool?.input ?? ''
+  if (field === 'output') return message.tool?.output ?? ''
+  const { text: _text, ...details } = message
+  return JSON.stringify(details, null, 2)
+}
+
+/**
+ * Without a row: the usual detail when the phone can hold it whole, otherwise its newest messages with the rest shaped
+ * to fit; `before` reads the messages before an index. Never a page. A row reads one field of one message page by page.
  */
 export function transcriptResponse(
   detail: TaskDetail,
@@ -70,22 +331,29 @@ export function transcriptResponse(
   const fields = query.get('fields') ?? 'text'
   const part = pageNumber(query.get('part') ?? '0')
   const tail = query.get('window')
-  if (fields !== 'text' && fields !== 'details') invalid()
-  if (tail !== null && (tail !== 'tail' || row !== null)) invalid()
+  const before = query.get('before')
+  if (!(FIELDS as readonly string[]).includes(fields)) invalid()
+  if (tail !== null && (tail !== 'tail' || row !== null || before !== null)) invalid()
+  if (before !== null && row !== null) invalid()
   if (!row && (part || fields !== 'text' || match)) invalid()
   const count = selected?.count ?? detail.messages.length
+  const sync = { instanceId, revision }
+  if (before !== null) {
+    const index = pageNumber(before)
+    if (index === 0) invalid()
+    return earlierRange(detail, project, index, sync)
+  }
   if (row === null) {
     // Size decisions must only depend on content the device is allowed to see.
     const shown = project(detail)
-    const sync = { instanceId, revision }
-    if (tail === null && count <= 10_000 && !taskTextExceeds(shown, MAX_NATIVE_BODY)) {
-      const body = JSON.stringify({ ...shown, sync })
-      if (Buffer.byteLength(body) <= MAX_NATIVE_BODY) return body
+    if (tail === null && count <= NATIVE_JSON.items && !taskTextExceeds(shown, NATIVE_JSON.body)) {
+      const whole = { ...shown, sync }
+      const body = JSON.stringify(whole)
+      if (Buffer.byteLength(body) + nativeJsonGrowth(whole) <= NATIVE_JSON.body && nativeJsonFits(whole)) return body
     }
-    const windowed = tailWindow(shown, sync)
-    if (windowed !== undefined) return windowed
+    return tailWindow(shown, sync)
   }
-  const index = selected?.index ?? (row === 'state' ? -1 : row === null || row === 'latest' ? count - 1 : pageNumber(row))
+  const index = selected?.index ?? (row === 'state' ? -1 : row === 'latest' ? count - 1 : pageNumber(row))
   if (index >= count) changed()
   let value: string, identity: string, role: string
   if (index < 0) {
@@ -95,8 +363,7 @@ export function transcriptResponse(
     role = 'state'
   } else {
     const message = project({ ...detail, messages: [detail.messages[selected ? 0 : index]!], approvals: [] }).messages[0]!
-    const { text, ...details } = message
-    value = fields === 'text' ? text : JSON.stringify(details, null, 2)
+    value = messageField(message, fields as (typeof FIELDS)[number])
     identity = message.id
     role = message.role
   }
@@ -125,6 +392,7 @@ export function transcriptResponse(
     index,
     count,
     role,
+    ...(index >= 0 ? { messageId: identity } : {}),
     fields,
     part,
     parts,

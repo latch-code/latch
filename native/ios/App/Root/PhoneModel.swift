@@ -72,7 +72,8 @@ struct PhoneActionFeedback: Equatable {
             detailCached = false
             if detail != .null { detailFailed = nil }
             subagentStops.observe(detail)
-            transcriptTurns.update(detail)
+            if let earlier, !earlier.joins(detail) { self.earlier = nil }
+            transcriptTurns.update(detail, earlier: earlier?.messages ?? [])
             if detail == .null { projectSourceCache = PhoneProjectActivity.SourceCache() }
             else if PhoneProjectActivity.offered(snapshot), PhoneAgentChat.owner(detail["summary"]) != nil {
                 projectSourceCache.observe(detail["messages"], replacing: oldValue["messages"])
@@ -87,9 +88,20 @@ struct PhoneActionFeedback: Equatable {
     @Published var detailCached = false
     /** The session whose content could not be read, with the Mac still in reach. */
     @Published var detailFailed: String?
-    @Published private(set) var transcriptPage: NativeTranscriptPage?
-    @Published private(set) var transcriptLoading = false
-    private var transcriptRequest = UUID()
+    /** Messages loaded above a windowed detail as the person scrolls up. Memory only; they always join `detail`. */
+    @Published private(set) var earlier: PhoneEarlierMessages? {
+        didSet { if !replacingDetail { transcriptTurns.update(detail, earlier: earlier?.messages ?? []) } }
+    }
+    /** The turns are rebuilt once, when the new detail arrives with what stays above it. */
+    private var replacingDetail = false
+    @Published private(set) var earlierState = PhoneEarlierState.idle
+    /** A clipped message opened whole over the conversation. */
+    @Published var fullText: PhoneFullText?
+    /** Counts prepends, so the reader keeps the person's place while the content above grows. */
+    @Published private(set) var earlierPrepends = 0
+    /** Set by the reader while it moves by itself after a touch or a jump. */
+    var readerCoasting = false
+    private var earlierRequest = UUID()
     @Published var previewProgress: PhonePreviewProgress?
     var previewJob: UUID?
     @Published var sessionId: String? {
@@ -135,7 +147,7 @@ struct PhoneActionFeedback: Equatable {
         return reconnectPresentation.permitsRequests(connected: connected, transportValid: installedTransport?.valid == true)
     }
     #if LATCH_SCREENS
-    func stageTranscriptPage(_ page: NativeTranscriptPage) { transcriptPage = page }
+    func stageEarlier(_ value: PhoneEarlierMessages?) { earlier = value; earlierPrepends += 1 }
     func stageReconnect() { _ = reconnectPresentation.begin() }
     func stagePublishedDetail(_ detail: NativeJSON, session: String) { showPublishedDetail(detail, session: session) }
     #endif
@@ -772,7 +784,7 @@ struct PhoneActionFeedback: Equatable {
     }
     /** Selection changes withdraw App candidates immediately; the old handles can only close their own Core reader. */
     func clearBodyReading() {
-        transcriptRequest = UUID(); transcriptPage = nil; transcriptLoading = false
+        earlierRequest = UUID(); earlier = nil; earlierState = .idle; fullText = nil
         let previous = bodyRead, opening = bodyOpening
         bodyRead = nil; bodyOpening = nil
         previous?.cancelPending(); opening?.task.cancel()
@@ -822,10 +834,7 @@ struct PhoneActionFeedback: Equatable {
                 // Adopting changed scopes takes content down synchronously, before the body's assignment.
                 guard self.bodyIsCurrent(context) else { return false }
             }
-            if let detail = value.detail {
-                guard self.transcriptPage == nil else { return false }
-                self.showPublishedDetail(detail, session: context.session)
-            }
+            if let detail = value.detail { self.showPublishedDetail(detail, session: context.session) }
             return true
         }) else { return false }
         try await context.workspace.applied(receipt)
@@ -833,6 +842,12 @@ struct PhoneActionFeedback: Equatable {
     }
     /** What an accepted body publication changes: the detail, the list row it projects, attention and the Host's clock. */
     private func showPublishedDetail(_ detail: NativeJSON, session: String) {
+        // What was loaded above the window stays through a new read of it, re-keyed by absolute index.
+        if let held = earlier {
+            replacingDetail = true
+            earlier = held.carried(from: self.detail, into: detail)
+            replacingDetail = false
+        }
         self.detail = detail
         // A publication that leaves the row as it was keeps the list's shelves and does not redraw it.
         if let projected = PhoneSessions.projectedCurrentSummary(snapshot: snapshot, detail: detail, sessionId: session, cached: false) {
@@ -846,85 +861,84 @@ struct PhoneActionFeedback: Equatable {
     @discardableResult func readSelectedBody(_ selected: String, workspace: NativeWorkspace) async throws -> Bool {
         let context = try await bodyContext(selected, workspace: workspace)
         guard !Task.isCancelled, bodyIsCurrent(context) else { throw CancellationError() }
-        if transcriptPage?.sessionId == selected { return true }
-        return try await applyBodyResult(workspace.readBodyResult(for: context.reading), context: context)
-    }
-    @discardableResult private func applyBodyResult(_ result: NativeBodyReadResult, context: PhoneBodyRead) async throws -> Bool {
-        switch result {
-        case let .complete(update):
-            _ = try await publishBody(update, context: context)
-            return bodyIsCurrent(context)
-        case let .transcript(update):
-            guard transcriptPage == nil, applyTranscript(update, context: context) else { return false }
-            // Switch a body stream that just outgrew its budget to metadata. An initial open starts its own list stream.
-            if context.source != nil { startEvents(listOnly: true) }
-            return true
-        }
-    }
-    private func applyTranscript(_ update: NativeTranscriptUpdate, context: PhoneBodyRead) -> Bool {
-        update.apply { page in
-            guard bodyIsCurrent(context), PhoneSessions.mayReadBody(snapshot: snapshot, sessionId: context.session),
-                  page.revision >= (detail["sync"]["revision"].integer ?? 0),
-                  page.revision >= (transcriptPage?.revision ?? 0) else { return false }
-            detail = .null; detailFailed = nil; transcriptPage = page
-            return true
-        }
-    }
-    func openTranscriptRow(index: Int?, details: Bool = false, part: Int = 0, version: String? = nil) async {
-        #if LATCH_SCREENS
-        if staged, ScreensStage.scene == "conversation-transcript" { ScreensStage.transcript(self, index: index, details: details, part: part); return }
-        #endif
-        guard let context = bodyRead, bodyIsCurrent(context), transcriptPage != nil else { return }
-        let request = UUID(); transcriptRequest = request; transcriptLoading = true
-        defer { if transcriptRequest == request { transcriptLoading = false } }
-        do {
-            let update = try await context.workspace.readTranscript(for: context.reading, index: index, details: details, part: part, version: version)
-            guard request == transcriptRequest, !Task.isCancelled else { return }
-            _ = applyTranscript(update, context: context)
-        } catch {
-            guard request == transcriptRequest, bodyIsCurrent(context), !(error is CancellationError) else { return }
-            if [NativeFailure.expired, .forbidden, .revoked, .unsupported].contains(error as? NativeFailure)
-                || (error as? NativeReadFailure) == .bodyAccessChanged { clearPrivateContent() }
-            report(error, retry: { @MainActor [weak self] in await self?.openTranscriptRow(index: index, details: details, part: part, version: version) })
-        }
+        _ = try await publishBody(workspace.readBody(for: context.reading), context: context)
+        return bodyIsCurrent(context)
     }
     /**
-     * 刷新 in the one-message reader, and a run that has ended: reads the session again and goes back to the conversation
-     * when it can be shown now; otherwise the newest page stays.
+     * The messages before what the conversation shows, as the person reaches its top. They join above it in memory only:
+     * never published, cached or acknowledged. A history changed underneath drops what was loaded.
      */
-    func retryConversation() async {
+    /** One read of the messages before `before`; the returned offer publishes the range only while its read is current. */
+    typealias EarlierRead = (_ before: Int, _ following: String?) async throws -> (@MainActor ((NativeMessageRange) -> Bool) -> Bool)
+    #if LATCH_SCREENS
+    /** A stage replaces only the network read; joining, prepending and anchoring stay the product's. */
+    var stagedEarlierRead: EarlierRead?
+    #endif
+
+    func loadEarlier() async {
+        guard earlierState != .loading, let request = PhoneEarlierMessages.next(detail: detail, held: earlier) else { return }
+        let read: EarlierRead, current: () -> Bool, readable: () -> Bool
         #if LATCH_SCREENS
-        if staged { return }
+        if staged {
+            guard let stagedEarlierRead else { return }
+            (read, current, readable) = (stagedEarlierRead, { true }, { true })
+        } else {
+            guard let source = earlierSource() else { return }
+            (read, current, readable) = source
+        }
+        #else
+        guard let source = earlierSource() else { return }
+        (read, current, readable) = source
         #endif
-        guard let context = bodyRead, bodyIsCurrent(context), transcriptPage?.sessionId == context.session else { return }
-        let request = UUID(); transcriptRequest = request; transcriptLoading = true
-        defer { if transcriptRequest == request { transcriptLoading = false } }
+        let id = UUID(); earlierRequest = id; earlierState = .loading
         do {
-            let result = try await context.workspace.readBodyResult(for: context.reading)
-            guard request == transcriptRequest, !Task.isCancelled, bodyIsCurrent(context) else { return }
-            switch result {
-            case .complete:
-                // Cleared in the same turn as the detail is assigned, so nothing in between is drawn.
-                transcriptPage = nil
-                try await applyBodyResult(result, context: context)
-                if transcriptPage == nil, bodyIsCurrent(context) { startEvents() }
-            case let .transcript(update): _ = applyTranscript(update, context: context)
+            let offer = try await read(request.before, request.following)
+            // A join under a coasting or bouncing reader is thrown off its place by that motion: wait for it to end.
+            for _ in 0..<40 where readerCoasting { try? await Task.sleep(for: .milliseconds(50)) }
+            guard earlierRequest == id, !Task.isCancelled else { return }
+            let joined = offer { range in
+                guard current(), readable(), let now = PhoneEarlierMessages.next(detail: detail, held: earlier), now.before == request.before,
+                      let next = PhoneEarlierMessages.adding(range, to: earlier, detail: detail) else { return false }
+                earlier = next; earlierPrepends += 1
+                return true
             }
+            earlierState = joined ? .idle : .failed
         } catch {
-            guard request == transcriptRequest, bodyIsCurrent(context), !(error is CancellationError) else { return }
-            if transcriptPage == nil, detail == .null { detailFailed = context.session }
-            report(error, retry: { @MainActor [weak self] in await self?.retryConversation() })
+            guard earlierRequest == id, current(), !(error is CancellationError) else { return }
+            if (error as? NativeFailure) == .changedElsewhere { earlier = nil }
+            if [NativeFailure.expired, .forbidden, .revoked].contains(error as? NativeFailure)
+                || (error as? NativeReadFailure) == .bodyAccessChanged { clearPrivateContent(); return }
+            earlierState = .failed
         }
     }
-    /** One earlier message of a long session for the sheet over the conversation, which itself stays as it is. */
-    func readEarlier(index: Int, details: Bool = false, part: Int = 0, version: String? = nil) async throws -> NativeTranscriptPage? {
+    /** The Host read for the open body window: current while that window lasts, readable while this device may read it. */
+    private func earlierSource() -> (EarlierRead, () -> Bool, () -> Bool)? {
+        guard let context = bodyRead, bodyIsCurrent(context), detail["summary"]["id"].string == context.session else { return nil }
+        let read: EarlierRead = { before, following in
+            let offer = try await context.workspace.readEarlier(for: context.reading, before: before, following: following)
+            return { publish in offer.apply(to: publish) }
+        }
+        return (read, { [weak self] in self?.bodyIsCurrent(context) == true },
+                { [weak self] in self.map { PhoneSessions.mayReadBody(snapshot: $0.snapshot, sessionId: context.session) } ?? false })
+    }
+    /** Where a shown message sits in the whole session, for reading it by row. */
+    func absoluteIndex(of messageId: String) -> Int? {
+        let tail = detail["messages"].array, held = earlier?.messages ?? []
+        guard let window = PhoneConversation.messageWindow(detail) else { return nil }
+        if let position = tail.firstIndex(where: { $0["id"].string == messageId }) { return window.start + position }
+        if let earlier, let position = held.firstIndex(where: { $0["id"].string == messageId }) { return earlier.start + position }
+        return nil
+    }
+    /** One page of a field of a clipped message, for the sheet that shows it whole. Memory only. */
+    func readFullText(index: Int, messageId: String, field: NativeTranscriptPage.Field, part: Int, version: String?) async throws -> NativeTranscriptPage? {
         #if LATCH_SCREENS
-        if staged { return ScreensStage.earlier(index: index, details: details, part: part) }
+        if staged { return ScreensStage.fullText(index: index, messageId: messageId, field: field, part: part) }
         #endif
         guard let context = bodyRead, bodyIsCurrent(context) else { throw NativeFailure.expired }
-        let update = try await context.workspace.readTranscript(for: context.reading, index: index, details: details, part: part, version: version)
+        let offer = try await context.workspace.readTranscript(for: context.reading, index: index, messageId: messageId,
+            field: field, part: part, version: version)
         var page: NativeTranscriptPage?
-        _ = update.apply { value in
+        _ = offer.apply { value in
             guard bodyIsCurrent(context), PhoneSessions.mayReadBody(snapshot: snapshot, sessionId: context.session) else { return false }
             page = value
             return true
@@ -967,9 +981,9 @@ struct PhoneActionFeedback: Equatable {
                     context.windowRead = .now
                     let update = try await PhoneUnlock.retryBodyRead(current: {
                         !Task.isCancelled && self.bodyIsCurrent(context) && context.pendingGeneration == pending && context.sourceId == source
-                    }) { try await context.workspace.readBodyResult(for: context.reading, after: notice) }
+                    }) { try await context.workspace.readBody(for: context.reading, after: notice) }
                     guard !Task.isCancelled, bodyIsCurrent(context) else { return }
-                    try await applyBodyResult(update, context: context)
+                    _ = try await publishBody(update, context: context)
                     await refreshControlPending()
                 }
             } catch { if !Task.isCancelled { await failBodyRead(error, context: context, source: source) } }
@@ -998,8 +1012,8 @@ struct PhoneActionFeedback: Equatable {
             guard PhoneSessions.mayReadBody(snapshot: snapshot, sessionId: selected) else { detailFailed = selected; return }
             let next = try await bodyContext(selected, workspace: context.workspace)
             next.repaired = repaired
-            let update = try await context.workspace.readBodyResult(for: next.reading)
-            try await applyBodyResult(update, context: next)
+            let update = try await context.workspace.readBody(for: next.reading)
+            _ = try await publishBody(update, context: next)
             if bodyIsCurrent(next) { startEvents() }
         } catch {
             guard generation == host, streamGeneration == streamId, sessionId == selected,
@@ -1064,7 +1078,7 @@ struct PhoneActionFeedback: Equatable {
         refreshTask?.cancel(); refreshTask = nil; refreshId = nil; pendingEvent = nil
         streamGeneration = UUID()
         guard let workspace, let transport = installedTransport, !hold.holding, !restoringTransport else { return }
-        let current = generation, selected = !listOnly && transcriptPage == nil && verifiedUntil != nil && !waitingForSessionList ? sessionId : nil, streamId = streamGeneration
+        let current = generation, selected = !listOnly && verifiedUntil != nil && !waitingForSessionList ? sessionId : nil, streamId = streamGeneration
         eventTask = Task {
             var streamLease: BodyLease?
             var selectedBody: PhoneBodyRead?
@@ -1182,9 +1196,9 @@ struct PhoneActionFeedback: Equatable {
                     do {
                         let full = try await PhoneUnlock.retryBodyRead(current: {
                             !Task.isCancelled && self.bodyIsCurrent(context) && context.pendingGeneration == pending && context.sourceId == sourceId
-                        }) { try await context.workspace.readBodyResult(for: context.reading) }
+                        }) { try await context.workspace.readBody(for: context.reading) }
                         guard !Task.isCancelled, bodyIsCurrent(context) else { return }
-                        try await applyBodyResult(full, context: context)
+                        _ = try await publishBody(full, context: context)
                     } catch { if !Task.isCancelled { await failBodyRead(error, context: context, source: sourceId) } }
                 }
             }
@@ -1822,9 +1836,6 @@ struct PhoneActionFeedback: Equatable {
             windowOpen: windowOpen && !withdraw) else { return false }
         let previousSources = workItemsShown ? snapshot["tasks"].array : []
         snapshot = PhoneSessions.projectingCurrentSummary(snapshot: projected, detail: detail, sessionId: sessionId, cached: detailCached)
-        if let page = transcriptPage, !PhoneSessions.mayReadBody(snapshot: snapshot, sessionId: page.sessionId) {
-            clearBodyReading(); detailFailed = page.sessionId
-        }
         reconcileWorkSources(previousSources)
         if live {
             updateQuestionAttention()

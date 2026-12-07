@@ -60,21 +60,12 @@ final class NativeBodyAuthority: @unchecked Sendable {
     }
 }
 
-/** An oversized full read offers its first page along this separate path. It cannot produce an applied receipt. */
-public struct NativeTranscriptUpdate: Sendable {
-    let page: NativeTranscriptPage
+/** A read beside the body: earlier messages or one field's page. It can never produce an applied receipt. */
+public struct NativeReadOffer<Value: Sendable>: Sendable {
+    let value: Value
     let evidence: NativeBodyEvidence
-    @MainActor public func apply(to publish: (NativeTranscriptPage) -> Bool) -> Bool {
-        evidence.authority.whileCurrent(evidence) { publish(page) } ?? false
-    }
-}
-
-public enum NativeBodyReadResult: Sendable {
-    case complete(NativeBodyUpdate), transcript(NativeTranscriptUpdate)
-
-    func completeUpdate() throws -> NativeBodyUpdate {
-        guard case let .complete(update) = self else { throw NativeReadFailure.transcriptRequired }
-        return update
+    @MainActor public func apply(to publish: (Value) -> Bool) -> Bool {
+        evidence.authority.whileCurrent(evidence) { publish(value) } ?? false
     }
 }
 

@@ -2,62 +2,101 @@ import Foundation
 import LatchNativeCore
 
 /**
- * The first read of a session the phone cannot hold whole: its newest messages as an ordinary detail when they fit, the
- * latest message page by page otherwise. Either way every message stays readable, the oldest and each part of the last.
+ * The first read of a session the phone cannot hold whole: always the conversation, its newest message clipped when it
+ * alone is too long, and every character of it readable field by field. A stale Host's page is a failure, not a reader.
  */
 @MainActor func bodyTranscriptFixture(_ workspace: NativeWorkspace, id: String) async throws -> [String: Any] {
     let reading = try await workspace.beginBody(id)
-    var mode = "", window: [Int] = [], last: NativeTranscriptPage?
-    switch try await workspace.readBodyResult(for: reading) {
-    case let .complete(update):
-        guard let applied = reading.publication.apply(update, to: { _ in true }) else { throw NativeFailure.invalidRecord }
-        try await workspace.applied(applied)
-        let range = PhoneConversation.messageWindow(update.detail)
-        mode = "window"; window = range.map { [$0.start, $0.total] } ?? []
-        _ = try await workspace.readTranscript(for: reading, index: nil, details: false, part: 0, version: nil).apply { last = $0; return true }
-    case let .transcript(update):
-        mode = "transcript"
-        _ = update.apply { last = $0; mode += $0.reason == .unreadable ? ":unreadable" : ":large"; return true }
-    }
-    guard let last, last.parts > 1 else { throw NativeFailure.invalidRecord }
-    let earliest = try await workspace.readTranscript(for: reading, index: 0, details: false, part: 0, version: nil)
-    var first = "", tail = "", state = ""
-    _ = earliest.apply { first = $0.text; return true }
-    let final = try await workspace.readTranscript(for: reading, index: last.index, details: false, part: last.parts - 1, version: last.version)
-    _ = final.apply { tail = String($0.text.suffix(6)); return true }
-    let meta = try await workspace.readTranscript(for: reading, index: -1, details: false, part: 0, version: nil)
-    _ = meta.apply { state = $0.text; return true }
-    let cached = try await workspace.cachedDetail(id)
-    await workspace.endBody(reading)
-    let stale = final.apply { _ in true }
-    return ["mode": mode, "window": window, "first": first, "tail": tail, "parts": last.parts, "state": state.contains("\"summary\""),
-        "cached": cached.map { PhoneConversation.messageWindow($0) != nil } ?? false, "stale": stale]
-}
-
-/**
- * A long session and one dense with paths, as an agent session reads: both open as the conversation. The long one holds
- * its newest messages and reads the one before them; the dense one comes whole although Swift's own encoder writes each
- * `/` as `\/`.
- */
-@MainActor func bodyWindowFixture(_ workspace: NativeWorkspace, id: String) async throws -> [String: Any] {
-    let reading = try await workspace.beginBody(id)
-    guard case let .complete(update) = try await workspace.readBodyResult(for: reading) else {
+    let update: NativeBodyUpdate
+    do { update = try await workspace.readBody(for: reading) } catch {
         await workspace.endBody(reading)
-        return ["mode": "transcript"]
+        return ["mode": "failed:" + ((error as? NativeFailure)?.rawValue ?? "other")]
     }
     guard let applied = reading.publication.apply(update, to: { _ in true }) else { throw NativeFailure.invalidRecord }
     try await workspace.applied(applied)
     let messages = update.detail["messages"].array, range = PhoneConversation.messageWindow(update.detail)
-    var before: [String: Any] = [:]
-    if let range, range.start > 0 {
-        _ = try await workspace.readTranscript(for: reading, index: range.start - 1, details: false, part: 0, version: nil).apply { page in
-            before = ["index": page.index, "count": page.count, "role": page.role]; return true
-        }
+    guard let range, let last = messages.last, let lastId = last["id"].string else { throw NativeFailure.invalidRecord }
+    let fields = NativeTranscriptPage.fields(of: last)
+    var first: NativeTranscriptPage?, page: NativeTranscriptPage?, tail = ""
+    let index = range.start + messages.count - 1
+    _ = try await workspace.readTranscript(for: reading, index: index, messageId: lastId, field: .text, part: 0, version: nil).apply { page = $0; return true }
+    guard let page, page.parts > 1 else { throw NativeFailure.invalidRecord }
+    let final = try await workspace.readTranscript(for: reading, index: index, messageId: lastId, field: .text, part: page.parts - 1, version: page.version)
+    _ = final.apply { tail = String($0.text.suffix(6)); return true }
+    if let firstId = (range.start == 0 ? messages.first : nil)?["id"].string {
+        _ = try await workspace.readTranscript(for: reading, index: 0, messageId: firstId, field: .text, part: 0, version: nil).apply { first = $0; return true }
     }
+    // A page asked for under the wrong message is refused rather than shown.
+    var mismatch = ""
+    do { _ = try await workspace.readTranscript(for: reading, index: index, messageId: "other", field: .text, part: 0, version: nil) }
+    catch { mismatch = (error as? NativeFailure)?.rawValue ?? "other" }
+    let cached = try await workspace.cachedDetail(id)
+    await workspace.endBody(reading)
+    let stale = final.apply { _ in true }
+    return ["mode": "conversation", "window": [range.start, range.total], "clipped": fields.map(\.rawValue),
+        "lastText": String((last["text"].string ?? "").suffix(6)), "first": first?.text ?? "", "tail": tail, "parts": page.parts,
+        "mismatch": mismatch, "cached": cached.map { PhoneConversation.messageWindow($0) != nil } ?? false, "stale": stale]
+}
+
+/**
+ * A long session and one dense with paths, as an agent session reads: both open as the conversation. The long one holds
+ * its newest messages, loads the ones before them on demand, and keeps them through a later read of the window; the dense
+ * one comes whole although Swift's own encoder writes each `/` as `\/`.
+ */
+@MainActor func bodyWindowFixture(_ workspace: NativeWorkspace, id: String) async throws -> [String: Any] {
+    let reading = try await workspace.beginBody(id)
+    let update = try await workspace.readBody(for: reading)
+    guard let applied = reading.publication.apply(update, to: { _ in true }) else { throw NativeFailure.invalidRecord }
+    try await workspace.applied(applied)
+    let detail = update.detail
+    let messages = detail["messages"].array, range = PhoneConversation.messageWindow(detail)
+    var held: PhoneEarlierMessages?, reads = 0, refused = ""
+    while let next = PhoneEarlierMessages.next(detail: detail, held: held) {
+        let offer = try await workspace.readEarlier(for: reading, before: next.before, following: next.following)
+        _ = offer.apply { held = PhoneEarlierMessages.adding($0, to: held, detail: detail); return true }
+        reads += 1
+        if held == nil || reads > 8 { throw NativeFailure.invalidRecord }
+    }
+    // A range that does not end at the held message is refused.
+    if let range, range.start > 1 {
+        do { _ = try await workspace.readEarlier(for: reading, before: range.start - 1, following: messages.first?["id"].string) }
+        catch { refused = (error as? NativeFailure)?.rawValue ?? "other" }
+    }
+    // The same window read again keeps everything loaded above it.
+    let again = try await workspace.readBody(for: reading)
+    let carried = held?.carried(from: detail, into: again.detail)
+    var turns = PhoneTranscriptTurns()
+    turns.update(again.detail, earlier: carried?.messages ?? [])
     let cached = try await workspace.cachedDetail(id)
     await workspace.endBody(reading)
     return ["mode": "conversation", "messages": messages.count, "window": range.map { [$0.start, $0.total] } ?? [],
-        "lastText": String((messages.last?["text"].string ?? "").suffix(6)), "before": before, "cached": cached?["messages"].array.count ?? 0]
+        "lastText": String((messages.last?["text"].string ?? "").suffix(6)), "reads": reads, "held": held?.start ?? -1,
+        "carried": carried.map { $0.messages.count + again.detail["messages"].array.count } ?? 0,
+        "firstText": String((turns.turns.first?.user?["text"].string ?? "")), "refused": refused,
+        "cached": cached?["messages"].array.count ?? 0]
+}
+
+/** Each read answer the Host shaped for a hostile session, as the phone takes it: a conversation, or why not. */
+@MainActor func bodyShapedFixture(_ workspace: NativeWorkspace, id: String, reads: Int) async throws -> [String: Any] {
+    let reading = try await workspace.beginBody(id)
+    var results: [[String: Any]] = []
+    for _ in 0..<reads {
+        do {
+            let update = try await workspace.readBody(for: reading)
+            guard let applied = reading.publication.apply(update, to: { _ in true }) else { results.append(["mode": "refused"]); continue }
+            try await workspace.applied(applied)
+            let detail = update.detail, messages = detail["messages"].array
+            let window = PhoneConversation.messageWindow(detail)
+            results.append(["mode": "conversation", "window": window.map { [$0.start, $0.total] } ?? [], "messages": messages.count,
+                "last": messages.last?["id"].string ?? "", "clipped": messages.last.map { NativeTranscriptPage.fields(of: $0).map(\.rawValue) } ?? [],
+                "approvals": try String(decoding: NativeJSON.array(detail["approvals"].array).stored(), as: UTF8.self),
+                "questions": try String(decoding: NativeJSON.array(detail["questions"].array).stored(), as: UTF8.self)])
+        } catch {
+            results.append(["mode": "failed:" + ((error as? NativeFailure)?.rawValue ?? "\(type(of: error))")])
+        }
+    }
+    await workspace.endBody(reading)
+    return ["reads": results]
 }
 
 @MainActor func bodyConnectionFixture(_ workspace: NativeWorkspace, keys: FixtureKeys, id: String,

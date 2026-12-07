@@ -25,8 +25,6 @@ struct ConversationView: View {
     @State private var readingPanel: SessionFilesContext?
     /** 按文字重建 from the stop row of a session its Harness lost. */
     @State private var rebuilding = false
-    /** The earlier messages of a long session, read one by one over the conversation. */
-    @State private var earlier: EarlierMessages?
     @Environment(\.horizontalSizeClass) private var width
     @AppStorage(PhoneFaceID.key) private var faceID = false
     private var summary: NativeJSON { model.currentSummary }
@@ -50,10 +48,6 @@ struct ConversationView: View {
             if hasContent {
                 if let work { workTranscript(work) }
                 else { transcript }
-            }
-            else if let page = model.transcriptPage, page.sessionId == id, model.hasContentWindow,
-                    work.map({ model.workStamp($0.itemId) == $0.stamp && model.workDestinationAllowed(.source($0.source), itemId: $0.itemId) }) ?? true {
-                TranscriptPageView(page: page)
             }
             else if model.waitingForTappedSession && !model.offline {
                 PhoneStateView.loading(model.connected ? "正在读取会话列表" : "正在连接")
@@ -101,13 +95,13 @@ struct ConversationView: View {
         .sheet(isPresented: $rebuilding, onDismiss: { model.openPendingImport() }) { RebuildLostSheet(summary: hasContent ? model.detail["summary"] : summary).presentationCornerRadius(28) }
         // The handoffs this session is part of, read again when the snapshot says they changed.
         .task(id: [id, PhoneHandoffs.involved(model.snapshot, sessionId: id), model.verifiedUntil == nil ? "closed" : "open"]) { await model.loadHandoffs(id) }
-        .sheet(item: $earlier) { EarlierMessagesSheet(earlier: $0) }
+        .sheet(item: $model.fullText) { FullTextSheet(request: $0) }
         .onChange(of: model.verifiedUntil) { _, value in
             // The field goes with the content; its keyboard must not outlive it and hold the dock halfway up the screen.
-            if value == nil { preview = nil; panelPreview = nil; filePanel = nil; earlier = nil; PhoneKeyboard.dismiss() }
+            if value == nil { preview = nil; panelPreview = nil; filePanel = nil; model.fullText = nil; PhoneKeyboard.dismiss() }
         }
-        .onChange(of: model.contentGeneration) { _, _ in preview = nil; finding = nil; earlier = nil; cancelFile() }
-        .onChange(of: model.privateSnapshot.epoch) { _, _ in preview = nil; finding = nil; earlier = nil }
+        .onChange(of: model.contentGeneration) { _, _ in preview = nil; finding = nil; model.fullText = nil; cancelFile() }
+        .onChange(of: model.privateSnapshot.epoch) { _, _ in preview = nil; finding = nil; model.fullText = nil }
         .onChange(of: canFind) { _, available in if !available { finding = nil } }
         .onChange(of: model.filesContext(id)) { _, current in
             if let filePanel, filePanel.context != current { self.filePanel = nil; panelPreview = nil; cancelFile() }
@@ -116,7 +110,7 @@ struct ConversationView: View {
         #if LATCH_SCREENS
         .onAppear {
             if model.staged, ScreensStage.conversationFindQuery != nil, canFind { finding = .search }
-            if model.staged, ScreensStage.scene == "conversation-window-earlier" { earlier = EarlierMessages(session: id, start: 220) }
+            if model.staged, ScreensStage.scene == "conversation-clipped-full" { model.fullText = PhoneFullText(session: id, message: model.detail["messages"].array.last ?? .null) }
         }
         #endif
     }
@@ -234,10 +228,11 @@ struct ConversationView: View {
         let harnesses = model.snapshot["catalog"]["harnesses"].array
         return ConversationReader(session: id, contentEpoch: model.privateSnapshot.epoch,
             offersTurnIndex: canFind && turns.lazy.compactMap(\.user).dropFirst().first != nil, finding: $finding,
-            submittedPrompt: submission?.newTurn == true ? submission?.requestId : nil) {
+            submittedPrompt: submission?.newTurn == true ? submission?.requestId : nil, prepends: model.earlierPrepends,
+            turnIds: turns.map(\.id), nearStart: { if model.earlierState == .idle { Task { await model.loadEarlier() } } }) {
             LazyVStack(alignment: .leading, spacing: 20) {
-                if let window = PhoneConversation.messageWindow(model.detail), window.start > 0 {
-                    EarlierMessagesRow(count: window.start) { earlier = EarlierMessages(session: id, start: window.start) }
+                if let next = PhoneEarlierMessages.next(detail: model.detail, held: model.earlier) {
+                    EarlierMessagesRow(count: next.before, state: model.earlierState) { Task { await model.loadEarlier() } }
                 }
                 if !model.workItemsShown, model.tab == .code, let itemId = summary["itemId"].string, let item = model.workItem(itemId) {
                     Button {
@@ -472,11 +467,11 @@ struct ConversationView: View {
                 .padding(.leading, 16).padding(.trailing, 8).frame(minHeight: 52)
                 .background(PhoneTheme.raised, in: Capsule()).overlay(Capsule().strokeBorder(PhoneTheme.lineStrong))
                 .padding(.horizontal, 12).padding(.bottom, 8)
-            } else if model.transcriptPage == nil || running {
+            } else {
                 QuotaLimitLine(harnessId: model.runningEngine(summary) ?? "")
                 // A stop needs no window, so it stays in reach while the content is closed.
                 PromptComposer(drafts: model.heldDrafts, dictation: dictation, draftId: id, placeholder: frame.map { PhoneAgentChat.placeholder($0.entry.name) }, gate: rebuiltInto != nil ? "已按文字重建为新会话 · 这个会话只能查看"
-                    : model.transcriptPage != nil ? "逐条阅读时不能回复" : hasContent || !model.connected ? inputReason : PromptComposer.closedWindow,
+                    : hasContent || !model.connected ? inputReason : PromptComposer.closedWindow,
                     editsOffline: !model.connected && rebuiltInto == nil && frame == nil && model.tab == .code && !model.workItemsShown
                         && PhoneConversation.keepsOfflineEditor(summary: summary, permission: model.detail["permission"], device: model.snapshot["device"], bodyOpen: hasContent && model.hasContentWindow),
                     engine: engine, person: frame != nil, agent: frame,
@@ -742,23 +737,40 @@ private struct HeaderTitle: View {
     }
 }
 
-/** Above a long session's newest messages: how many came before, and the way to read them. */
+/** Above a long session's newest messages: loads the ones before them as the reader nears it, or when tapped. */
 private struct EarlierMessagesRow: View {
     let count: Int
-    let open: () -> Void
+    let state: PhoneEarlierState
+    let load: () -> Void
     var body: some View {
-        Button(action: open) {
+        Button(action: load) {
             HStack(spacing: PhoneSpace.s) {
-                Image(systemName: "arrow.up.to.line").font(.footnote.weight(.semibold)).accessibilityHidden(true)
-                Text("较早的 \(count) 条消息").font(.subheadline.weight(.medium)).monospacedDigit()
+                switch state {
+                case .loading: ProgressView().controlSize(.small).accessibilityHidden(true)
+                case .failed: Image(systemName: "arrow.clockwise").font(.footnote.weight(.semibold)).accessibilityHidden(true)
+                case .idle: Image(systemName: "arrow.up").font(.footnote.weight(.semibold)).accessibilityHidden(true)
+                }
+                Text(state == .failed ? "更早的消息 · 重试" : "更早的消息").font(.subheadline.weight(.medium))
             }
-            .foregroundStyle(PhoneTheme.ink2)
+            .foregroundStyle(state == .failed ? PhoneTheme.amber : PhoneTheme.ink2)
             .padding(.horizontal, PhoneSpace.page).frame(minHeight: 44)
             .background(PhoneTheme.bubble, in: Capsule())
             .contentShape(Capsule())
         }
         .buttonStyle(.plain).frame(maxWidth: .infinity)
-        .accessibilityHint("逐条阅读较早的消息")
+        .disabled(state == .loading)
+        .accessibilityValue("\(count) 条")
+        .modifier(LoadsWhileVisible(state: state, load: load))
+    }
+}
+
+/** iOS 17 has no scroll position to go by: the row loads the next part when it comes into view. */
+private struct LoadsWhileVisible: ViewModifier {
+    let state: PhoneEarlierState
+    let load: () -> Void
+
+    func body(content: Content) -> some View {
+        if #available(iOS 18, *) { content } else { content.onAppear { if state == .idle { load() } } }
     }
 }
 

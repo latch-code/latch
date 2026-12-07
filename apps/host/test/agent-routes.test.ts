@@ -1314,6 +1314,13 @@ test('通用 reaches only a device that may read it, and any session it reached 
   expect(JSON.stringify(seen.at(-1))).toContain('GENERAL RULES')
   expect((await owner.json<TaskDetail>(`tasks/${mine.sessionId}`)).summary).toMatchObject({ agentPrivate: true })
   expect((await work.request(`tasks/${mine.sessionId}`)).status).toBe(403)
+  // A phone's read of earlier messages follows the same private-session rule.
+  expect((await work.request(`tasks/${mine.sessionId}?format=reader-v1&before=1`)).status).toBe(403)
+  expect(await owner.json(`tasks/${mine.sessionId}?format=reader-v1&before=1`)).toMatchObject({
+    bodyFormat: 'messages-v1',
+    sessionId: mine.sessionId,
+    messageWindow: { start: 0 },
+  })
   const refused = await work.request(`tasks/${mine.sessionId}/prompt`, {
     method: 'POST',
     body: { prompt: 'Back', requestId: randomUUID() },

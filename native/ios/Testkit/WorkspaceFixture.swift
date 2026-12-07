@@ -202,6 +202,9 @@ import LatchNativeCore
         if input["bodyScript"] as? String == "window", let id = input["sessionId"] as? String {
             return try await bodyWindowFixture(workspace, id: id)
         }
+        if input["bodyScript"] as? String == "shaped", let id = input["sessionId"] as? String, let reads = input["reads"] as? Int {
+            return try await bodyShapedFixture(workspace, id: id, reads: reads)
+        }
         if input["bodyScript"] as? String == "cadence", let id = input["sessionId"] as? String {
             return try await bodyCadenceFixture(workspace, id: id)
         }

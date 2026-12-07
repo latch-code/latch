@@ -15,6 +15,12 @@ struct ConversationReader<Content: View>: View {
     let offersTurnIndex: Bool
     @Binding var finding: ConversationFindMode?
     var submittedPrompt: String? = nil
+    /** Changes each time earlier messages join above; what is on screen then keeps its place. */
+    var prepends = 0
+    /** The turns shown; iOS 17 brings the one that was first back to the top after earlier messages join above it. */
+    var turnIds: [String] = []
+    /** Called as the reader moves up to within a few rows of the first message shown. */
+    var nearStart: (() -> Void)? = nil
     @ViewBuilder var content: Content
     @Namespace private var viewport
     @State private var away = false
@@ -27,7 +33,7 @@ struct ConversationReader<Content: View>: View {
         Group {
             if #available(iOS 18, *) {
                 ModernConversationReader(session: session, offersTurnIndex: offersTurnIndex, submittedPrompt: submittedPrompt,
-                    selectedTurn: $selectedTurn, openIndex: openIndex, content: { content })
+                    prepends: prepends, nearStart: nearStart, selectedTurn: $selectedTurn, openIndex: openIndex, content: { content })
             } else {
                 legacyBody
             }
@@ -71,6 +77,11 @@ struct ConversationReader<Content: View>: View {
                 }
                 .coordinateSpace(name: viewport)
                 .defaultScrollAnchor(away ? nil : .bottom)
+                // iOS 17 sets no offset: the turn that was first comes back to the top, near where it was.
+                .onChange(of: turnIds.first) { previous, _ in
+                    guard away, let previous else { return }
+                    reader.scrollTo(previous, anchor: .top)
+                }
                 .onChange(of: submittedPrompt) { _, request in
                     guard request != nil else { return }
                     jumpToLatest(reader, animated: false)
@@ -137,11 +148,16 @@ private struct ModernConversationReader<Content: View>: View {
     let session: String
     let offersTurnIndex: Bool
     let submittedPrompt: String?
+    let prepends: Int
+    let nearStart: (() -> Void)?
+    @EnvironmentObject private var model: PhoneModel
     @Binding var selectedTurn: String?
     let openIndex: () -> Void
     @ViewBuilder let content: () -> Content
     @State private var scrollPosition = ScrollPosition(edge: .bottom)
     @State private var away = false
+    /** The joins whose height the offset has taken up. */
+    @State private var keptPrepends = 0
     @State private var movement = ReadingMovement()
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
@@ -157,7 +173,10 @@ private struct ModernConversationReader<Content: View>: View {
             .scrollPosition($scrollPosition)
             .defaultScrollAnchor(.bottom, for: .initialOffset)
             .defaultScrollAnchor(away ? nil : .bottom, for: .sizeChanges)
+            .onAppear { keptPrepends = prepends }
+            .onDisappear { model.readerCoasting = false }
             .onScrollPhaseChange { _, phase in
+                model.readerCoasting = phase == .decelerating || phase == .animating
                 movement.scrolling = phase == .interacting || phase == .decelerating
                 if phase == .interacting {
                     movement.jumpingToLatest = false
@@ -168,12 +187,23 @@ private struct ModernConversationReader<Content: View>: View {
                     }
                 }
             }
-            .onScrollGeometryChange(for: PhoneTranscriptFrame.self) { geometry in
-                PhoneTranscriptFrame(
-                    contentHeight: geometry.contentSize.height,
-                    viewportHeight: geometry.containerSize.height,
-                    offset: geometry.contentOffset.y + geometry.contentInsets.top)
-            } action: { _, frame in
+            .onScrollGeometryChange(for: ReaderScroll.self) { geometry in
+                ReaderScroll(height: geometry.contentSize.height, top: geometry.contentOffset.y + geometry.contentInsets.top,
+                    frame: PhoneTranscriptFrame(
+                        contentHeight: geometry.contentSize.height,
+                        viewportHeight: geometry.containerSize.height,
+                        offset: geometry.contentOffset.y + geometry.contentInsets.top))
+            } action: { old, new in
+                // Earlier messages joined above: move down by the height they added, so what was on screen stays near.
+                if prepends != keptPrepends, new.height > old.height {
+                    keptPrepends = prepends
+                    scrollPosition.scrollTo(y: old.top + new.height - old.height)
+                    movement.last = new.frame
+                    return
+                }
+                // Asked for by position, never by what is laid out: a join leaves the reader far below this line.
+                if new.top < old.top, new.top < 240 { nearStart?() }
+                let frame = new.frame
                 if movement.jumpingToLatest {
                     movement.last = frame
                     if frame.isAtEnd { movement.jumpingToLatest = false }
@@ -296,6 +326,12 @@ private final class ReadingMovement {
         jumpingToLatest = true
         return jumpToken
     }
+}
+
+private struct ReaderScroll: Equatable {
+    let height: CGFloat
+    let top: CGFloat
+    let frame: PhoneTranscriptFrame
 }
 
 private enum TranscriptGeometry: PreferenceKey {
