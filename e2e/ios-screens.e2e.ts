@@ -96,7 +96,7 @@ const WORK_DECISION_WORDS = new Map<string, { summary: string; action: string; a
  * its setting.
  */
 const TYPE_SIZES: Record<string, string> = { a1: 'UICTContentSizeCategoryAccessibilityM', a3: 'UICTContentSizeCategoryAccessibilityXL' }
-const LARGE_TYPE_SCENES = ['inbox-pinned', 'conversation-held-choices', 'approval-more', 'work-question'].flatMap(scene =>
+const LARGE_TYPE_SCENES = ['inbox-pinned', 'conversation-held-choices', 'approval-more', 'approval-note', 'work-question'].flatMap(scene =>
   Object.keys(TYPE_SIZES).map(size => `type-${size}-${scene}`),
 )
 /** Words each large-type scene must still show once, whole: labels that clip or truncate are not read back. */
@@ -104,6 +104,7 @@ const LARGE_TYPE_WORDS: Record<string, string[]> = {
   'inbox-pinned': ['等你处理', '置顶'],
   'conversation-held-choices': ['gpt-5.5-mini'],
   'approval-more': ['需要你允许', '拒绝'],
+  'approval-note': ['拒绝说明', '拒绝并发送'],
   'work-question': ['想问你'],
 }
 const typeScene = (scene: string) => /^type-(a\d)-(.+)$/.exec(scene)
@@ -173,6 +174,7 @@ const SCENES = [
   'prompt-queue',
   'clearing',
   'approval-more',
+  'approval-note',
   'approval-hidden',
   'fork',
   'rename',

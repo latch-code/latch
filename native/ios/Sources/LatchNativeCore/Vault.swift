@@ -73,6 +73,8 @@ struct NativeSnapshotWrite: Sendable {
     let instance: String
     let revision: UInt64
     let bytes: Data
+    /** The projection without `hostTime`, which every read changes: equal content means the stored copy still holds. */
+    var content: NativeJSON = .null
 }
 
 /** Authenticated ciphertext only. Body reads require the original, live App-opening lease, including offline reads. */
@@ -92,6 +94,10 @@ public actor EncryptedVault {
     private var storedSnapshotOrder: UInt64 = 0
     private var snapshotFloor: (instance: String, revision: UInt64)?
     private var snapshotFloorLoaded = false
+    /** What the stored snapshot says and when it was written, by this actor; nil when it may differ from the file. */
+    private var storedSnapshot: (content: NativeJSON, at: ContinuousClock.Instant)?
+    /** A stored copy with unchanged content is rewritten after this, so its `hostTime` (offline 「上次确认」) stays recent. */
+    static let snapshotRefreshInterval = Duration.seconds(300)
     /** In-memory directory index validated against the vault directory's nanosecond mtime. */
     private var fileIndex: [String: Int]?
     private var assetOrder: [String] = []
@@ -123,7 +129,7 @@ public actor EncryptedVault {
         self.key = SymmetricKey(data: key)
     }
     deinit { Darwin.close(fd) }
-    public func lock() { key = nil }
+    public func lock() { key = nil; storedSnapshot = nil }
 
     public func storeMetadata(_ data: Data, name: String) throws { try store(data, name: name, body: false) }
     public func metadata(name: String) throws -> Data? { try read(name: name, body: false) }
@@ -142,7 +148,7 @@ public actor EncryptedVault {
     }
 
     /** The actor can receive newer writes before older callers cross their await. Check and replace in one turn. */
-    func storeSnapshot(_ write: NativeSnapshotWrite) throws {
+    func storeSnapshot(_ write: NativeSnapshotWrite, force: Bool = false) throws {
         guard write.order >= snapshotOrder, write.order != storedSnapshotOrder else { return }
         snapshotOrder = write.order
         if !snapshotFloorLoaded {
@@ -155,15 +161,20 @@ public actor EncryptedVault {
         if let floor = snapshotFloor, floor.instance == write.instance, floor.revision > write.revision {
             throw NativeFailure.invalidRecord
         }
+        if !force, write.content != .null, let stored = storedSnapshot, let floor = snapshotFloor,
+           floor.instance == write.instance, floor.revision == write.revision,
+           stored.at.duration(to: .now) < Self.snapshotRefreshInterval, stored.content == write.content { return }
         do {
             try store(write.bytes, name: "snapshot", body: false)
         } catch {
             // A known superseded public projection must not serve as the fallback for a failed save.
+            storedSnapshot = nil
             try? remove(name: "snapshot", body: false)
             throw error
         }
         snapshotFloor = (write.instance, write.revision)
         storedSnapshotOrder = write.order
+        storedSnapshot = write.content == .null ? nil : (write.content, .now)
     }
     public func storeBody(_ data: Data, name: String, lease: BodyLease) throws {
         try lease.requireValid(); try store(data, name: name, body: true); try lease.requireValid()
@@ -192,6 +203,7 @@ public actor EncryptedVault {
     }
     public func remove(name: String, body: Bool) throws {
         let path = try filename(name, body: body)
+        if path == "meta-snapshot.lcache" { storedSnapshot = nil }
         try validate()
         if unlinkat(fd, path, 0) != 0 && errno != ENOENT { throw NativeFailure.storageUnavailable }
         guard fsync(fd) == 0 else { throw NativeFailure.storageUnavailable }
@@ -293,7 +305,15 @@ public actor EncryptedVault {
         let data = Data([1]) + combined
         let (files, bytes) = try usage(replacing: name)
         guard files < Self.maximumFiles, bytes + data.count <= Self.maximumTotal else { throw NativeFailure.storageUnavailable }
-        try writeSealed(data, filename: name)
+        try writeSealed(data, filename: name, syncDirectory: !Self.replaceable(name))
+    }
+    /**
+     * Files whose rename may be lost in a crash, leaving the previous copy: an older event cursor only replays from further
+     * back, and an older or missing body copy is read again. Pending writes, profiles and the list copy stay durable; a
+     * removal always syncs the directory, which also makes these renames durable.
+     */
+    static func replaceable(_ filename: String) -> Bool {
+        filename == "meta-event-cursors.lcache" || filename.hasPrefix("body-detail-")
     }
     private func storeAssetFile(_ plaintext: Data, filename name: String) throws {
         try validate()
@@ -324,11 +344,12 @@ public actor EncryptedVault {
             refreshMtime()
         }
         guard assetFiles < Self.maximumAssetFiles, assetBytes + data.count <= Self.maximumAssetBytes else { return }
-        try writeSealed(data, filename: name)
+        // A lost asset rename only means fetching the picture again.
+        try writeSealed(data, filename: name, syncDirectory: false)
         assetOrder.removeAll { $0 == name }
         assetOrder.append(name)
     }
-    private func writeSealed(_ data: Data, filename name: String) throws {
+    private func writeSealed(_ data: Data, filename name: String, syncDirectory: Bool) throws {
         let temporary = ".cache-" + UUID().uuidString
         let file = openat(fd, temporary, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0o600)
         guard file >= 0 else { throw NativeFailure.storageUnavailable }
@@ -347,7 +368,7 @@ public actor EncryptedVault {
         }
         guard fsync(file) == 0 else { throw NativeFailure.storageUnavailable }
         try validate()
-        guard renameat(fd, temporary, fd, name) == 0, fsync(fd) == 0 else { throw NativeFailure.storageUnavailable }
+        guard renameat(fd, temporary, fd, name) == 0, !syncDirectory || fsync(fd) == 0 else { throw NativeFailure.storageUnavailable }
         fileIndex?[name] = data.count
         refreshMtime()
         try validate()

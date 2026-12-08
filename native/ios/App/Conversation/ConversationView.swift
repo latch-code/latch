@@ -49,6 +49,11 @@ struct ConversationView: View {
         if frame != nil, hasContent, PhoneHelperSpeech.permission(model.detail, harness: model.engineInfo(summary["harnessId"].string))?.blocked == true { return "权限没确认，暂不能发送" }
         return nil
     }
+    /** A rejection's note is input to this session's model: offered only where this phone may type into it now. */
+    private var noteHarness: NativeJSON? {
+        guard inputReason == nil, PhoneHistory.rebuiltFrom(model.snapshot["tasks"].array, taskId: id) == nil else { return nil }
+        return model.engineInfo(summary["harnessId"].string)
+    }
     var body: some View {
         Group {
             if hasContent {
@@ -463,7 +468,7 @@ struct ConversationView: View {
                     } else if let record = focus.target.record(in: model.detail) {
                         if focus.target.approval {
                             if focus.reject { Text("核对请求后，可在下方拒绝这次操作。").font(PhoneTheme.caption) }
-                            ApprovalDrawer(approval: record, total: 1).id(focus.target.id).transition(.identity)
+                            ApprovalDrawer(approval: record, total: 1, noteHarness: noteHarness).id(focus.target.id).transition(.identity)
                         } else {
                             QuestionDrawer(question: record, sessionId: id, total: 1, asker: engine).id(focus.target.id)
                         }
@@ -473,7 +478,7 @@ struct ConversationView: View {
                     Button("查看会话中的其他事项") { model.decisionFocus = nil }.buttonStyle(PhoneActionStyle(.quiet))
                 } else if PhoneSessions.presentsApprovalFirst(summary, detail: model.detail), let approval = model.detail["approvals"].array.first {
                     // A security surface appears and leaves where it stands: no slide, no fade (DESIGN.md).
-                    ApprovalDrawer(approval: approval, total: model.detail["approvals"].array.count).transition(.identity)
+                    ApprovalDrawer(approval: approval, total: model.detail["approvals"].array.count, noteHarness: noteHarness).transition(.identity)
                 } else if let question = model.detail["questions"].array.first {
                     QuestionDrawer(question: question, sessionId: id, total: model.detail["questions"].array.count, asker: engine)
                         .transition(PhoneMotion.rise(reduce: reduceMotion))

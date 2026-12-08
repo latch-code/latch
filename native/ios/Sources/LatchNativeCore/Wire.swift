@@ -60,9 +60,25 @@ public enum LinkBytes {
         for i in 0..<max(a.count, b.count) { difference |= Int((i < a.count ? a[i] : 0) ^ (i < b.count ? b[i] : 0)) }
         return difference == 0
     }
+    /** Whether the first match of `pattern` in the ASCII `value` is all of it, the pattern compiled once per process. */
     public static func matches(_ value: String, _ pattern: String) -> Bool {
-        guard value.utf8.allSatisfy({ $0 < 128 }), let range = value.range(of: pattern, options: .regularExpression) else { return false }
-        return range == value.startIndex..<value.endIndex
+        guard value.utf8.allSatisfy({ $0 < 128 }), let expression = Patterns.shared.expression(pattern) else { return false }
+        let whole = NSRange(location: 0, length: value.utf8.count)
+        return expression.rangeOfFirstMatch(in: value, range: whole) == whole
+    }
+    private final class Patterns: @unchecked Sendable {
+        static let shared = Patterns()
+        private let lock = NSLock()
+        private var compiled: [String: NSRegularExpression] = [:]
+        func expression(_ pattern: String) -> NSRegularExpression? {
+            lock.lock(); defer { lock.unlock() }
+            if let known = compiled[pattern] { return known }
+            guard let expression = try? NSRegularExpression(pattern: pattern) else { return nil }
+            // A few patterns carry numbers (a byte range): start over rather than keep every one.
+            if compiled.count >= 256 { compiled.removeAll(keepingCapacity: true) }
+            compiled[pattern] = expression
+            return expression
+        }
     }
     public static func base64url(_ value: Data) -> String {
         value.base64EncodedString().replacingOccurrences(of: "+", with: "-").replacingOccurrences(of: "/", with: "_").replacingOccurrences(of: "=", with: "")

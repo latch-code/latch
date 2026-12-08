@@ -59,6 +59,11 @@ public struct PhoneRichStream: Sendable {
     /** UTF-8 bytes of `text` that `head` covers; the next parse starts there. */
     public let cut: Int
     let head: [PhoneRichBlock]
+    /**
+     * How many leading `blocks` lie before the cut: a parse that grows from this one starts with them, the last perhaps
+     * marked as a fence still arriving.
+     */
+    public var settled: Int { head.count }
     let headNesting: Int
     let headFence: PhoneRichText.FenceScan
     init(text: String, blocks: [PhoneRichBlock]?, clean: Int = 0, cut: Int = 0, head: [PhoneRichBlock] = [], headNesting: Int = 0,

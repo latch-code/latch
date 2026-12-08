@@ -76,10 +76,11 @@ enum CodeHighlight {
         }
     }
 
-    static func attributed(_ code: String, language: String?, size: CGFloat) -> NSAttributedString {
+    static func attributed(_ code: String, language: String?, size: CGFloat, cached: Bool = true) -> NSAttributedString {
         let lang = (language ?? "").trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        let key = cacheKey(code: code, language: lang, size: size)
-        if let hit = cache.object(forKey: key), hit.size == size, hit.language == lang, hit.code.utf8.elementsEqual(code.utf8) {
+        // Code still arriving is new every frame: it is neither looked up nor kept.
+        let key = cached ? cacheKey(code: code, language: lang, size: size) : nil
+        if let key, let hit = cache.object(forKey: key), hit.size == size, hit.language == lang, hit.code.utf8.elementsEqual(code.utf8) {
             return hit.rich
         }
         let font = UIFont.monospacedSystemFont(ofSize: size, weight: .regular)
@@ -89,23 +90,23 @@ enum CodeHighlight {
         if ["diff", "patch"].contains(lang) {
             diff(result, code)
         } else if shellLangs.contains(lang) {
-            let highlighted = shellLine(code, size: size)
-            store(key: key, code: code, language: lang, size: size, rich: highlighted)
+            let highlighted = shellLine(code, size: size, cached: cached)
+            if let key { store(key: key, code: code, language: lang, size: size, rich: highlighted) }
             return highlighted
         } else if ["md", "markdown"].contains(lang) {
             markdownSource(result, code)
         } else if let family = family(lang) {
             scanFamily(result, code, family: family)
         }
-        store(key: key, code: code, language: lang, size: size, rich: result)
+        if let key { store(key: key, code: code, language: lang, size: size, rich: result) }
         return result
     }
 
     /** Shell command highlighting matching web's `ShellLine` (`shellTokens`). */
-    static func shellLine(_ command: String, size: CGFloat, boldProgram: Bool = true) -> NSAttributedString {
+    static func shellLine(_ command: String, size: CGFloat, boldProgram: Bool = true, cached: Bool = true) -> NSAttributedString {
         let lang = boldProgram ? "__shell_bold" : "__shell"
-        let key = cacheKey(code: command, language: lang, size: size)
-        if let hit = cache.object(forKey: key), hit.size == size, hit.language == lang, hit.code.utf8.elementsEqual(command.utf8) {
+        let key = cached ? cacheKey(code: command, language: lang, size: size) : nil
+        if let key, let hit = cache.object(forKey: key), hit.size == size, hit.language == lang, hit.code.utf8.elementsEqual(command.utf8) {
             return hit.rich
         }
         let font = UIFont.monospacedSystemFont(ofSize: size, weight: .regular)
@@ -134,7 +135,7 @@ enum CodeHighlight {
                 .paragraphStyle: style,
             ]))
         }
-        store(key: key, code: command, language: lang, size: size, rich: result)
+        if let key { store(key: key, code: command, language: lang, size: size, rich: result) }
         return result
     }
 

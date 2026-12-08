@@ -492,6 +492,20 @@ import UIKit
             }
         case "approval-more":
             model.tab = .code; model.sessionId = "ses_wait"; model.detail = json(approvalText)
+        case "approval-note":
+            // 拒绝并说明… opened on the approval (ApprovalDrawer stages its note): the draft in the input stays as it was.
+            model.tab = .code; model.sessionId = "ses_wait"; model.detail = json(approvalText)
+            model.snapshot = patched(model.snapshot) { object in
+                var catalog = object["catalog"]!.object
+                catalog["harnesses"] = .array(catalog["harnesses"]!.array.map { harness in
+                    guard harness["id"].string == "codex" else { return harness }
+                    return patched(harness) { $0["capabilities"] = patched(harness["capabilities"]) {
+                        $0["permission"] = patched(harness["capabilities"]["permission"]) { $0["rejectionNote"] = .bool(true) }
+                    } }
+                })
+                object["catalog"] = .object(catalog)
+            }
+            model.heldDrafts.set("先看 nio 的发布说明", for: "ses_wait", opening: model.heldDrafts.opening, permitted: true)
         case "approval-hidden":
             model.tab = .code; model.sessionId = "ses_wait"
             model.detail = json(approvalText.replacingOccurrences(of: "\"locations\":[\"native/ios/Package.swift\"]}", with: "\"locations\":[\"native/ios/Package\u{200B}.swift\"]}")

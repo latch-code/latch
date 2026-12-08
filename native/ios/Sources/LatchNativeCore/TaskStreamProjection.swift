@@ -148,8 +148,9 @@ public struct NativeTaskStreamProjection: Sendable {
     public mutating func receive(type: String, data: Data) -> NativeTaskStreamResult {
         guard type == "task-state" || type == "task-delta" else { return .ignore }
         // JSONDecoder rejects invalid UTF-8 and unpaired surrogate escapes; no replacement character becomes a baseline.
-        guard let value = try? NativeJSON.decode(data) else { return .repair }
-        if type == "task-state" { return full(value) }
+        guard let read = try? NativeJSON.measured(data) else { return .repair }
+        let value = read.value
+        if type == "task-state" { return full(value, storedBound: read.storedBound) }
         guard let delta = TaskDelta(value) else { return .repair }
         guard TaskStreamCheck.same(delta.instanceId, instanceId), TaskStreamCheck.same(delta.sessionId, sessionId) else { return .ignore }
         guard let previous = baseline, TaskStreamCheck.same(delta.stamp.subscriptionId, previous.stamp.subscriptionId) else { return .repair }
@@ -210,7 +211,7 @@ public struct NativeTaskStreamProjection: Sendable {
         return .candidate(candidate)
     }
 
-    private mutating func full(_ value: NativeJSON) -> NativeTaskStreamResult {
+    private mutating func full(_ value: NativeJSON, storedBound: Int?) -> NativeTaskStreamResult {
         guard value["type"].string == "task-state", let instance = value["instanceId"].string,
               let session = value["sessionId"].string, let revision = value["revision"].integer,
               TaskStreamCheck.detail(value["detail"], sessionId: session) else { return .repair }
@@ -220,7 +221,16 @@ public struct NativeTaskStreamProjection: Sendable {
         if let time = value["hostTime"].string { sync["hostTime"] = .string(time) }
         detail["sync"] = .object(sync)
         let next = NativeJSON.object(detail)
-        guard let exact = TaskStreamCheck.boundedData(next) else { return .repair }
+        // The envelope's type, instanceId, sessionId, revision and hostTime outweigh the `sync` made from them, so the
+        // stored detail is no longer than the bound on the whole event. Every other bound held when the event was read,
+        // except the key added to `detail`. Only near the size limit is the detail encoded and read back.
+        let encodedBytes: Int
+        if let storedBound, storedBound <= NativeJSON.maximumBytes, detail.count <= NativeJSON.maximumKeys {
+            encodedBytes = storedBound
+        } else {
+            guard let exact = TaskStreamCheck.boundedData(next) else { return .repair }
+            encodedBytes = exact.count
+        }
         let candidate = NativeTaskCandidate(detail: next, instanceId: instance, sessionId: session, revision: revision)
         guard let acknowledged = value.object["stream"] else { reset(); return .candidate(candidate) }
         guard let stamp = TaskStreamStamp(acknowledged) else { return .repair }
@@ -230,7 +240,7 @@ public struct NativeTaskStreamProjection: Sendable {
             guard revision >= previous.candidate.revision else { return .repair }
         }
         baseline = Baseline(candidate: candidate, stamp: stamp, textBytes: next["liveText"].string!.utf8.count,
-            reasoningBytes: next["liveReasoning"].string.map { $0.utf8.count }, encodedBytes: exact.count)
+            reasoningBytes: next["liveReasoning"].string.map { $0.utf8.count }, encodedBytes: encodedBytes)
         return .candidate(candidate)
     }
 }

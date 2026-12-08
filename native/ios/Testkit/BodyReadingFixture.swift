@@ -168,6 +168,25 @@ import LatchNativeCore
     return ["lateOpeningRejected": rejected, "currentReaderApplied": applied]
 }
 
+/** An applied cursor stays off the event path: it reaches the vault on the coalescing timer, or when the opening closes. */
+@MainActor func cursorCoalescingFixture(_ workspace: NativeWorkspace, vault: EncryptedVault, id: String, scheduled: Bool,
+    reopen: () throws -> EncryptedVault) async throws -> [String: Any] {
+    let reading = try await workspace.beginBody(id), stream = try await workspace.events(for: reading, incremental: true)
+    var iterator = stream.events.makeAsyncIterator()
+    guard let foreign = try await iterator.next(), case .ignore = try await workspace.receive(foreign, from: stream, for: reading),
+          let current = try await iterator.next(), case .hostState = try await workspace.receive(current, from: stream, for: reading),
+          let body = try await iterator.next(), case let .update(update) = try await workspace.receive(body, from: stream, for: reading),
+          let receipt = reading.publication.apply(update, to: { _ in true }) else { throw NativeFailure.invalidRecord }
+    try await workspace.applied(receipt)
+    let onEventPath = try await vault.metadata(name: "event-cursors")
+    if scheduled { try await Task.sleep(for: .seconds(2)) }
+    let beforeClose = try await vault.metadata(name: "event-cursors")
+    await workspace.endBody(reading); await workspace.closeOpening()
+    let stored = try await reopen().metadata(name: "event-cursors").map { try NativeJSON.decode($0) }
+    return ["heldOffEventPath": onEventPath == nil, "writtenBeforeClose": beforeClose != nil,
+        "cursor": stored?.array.first?["cursor"]["sequence"].integer ?? 0]
+}
+
 @MainActor func bodyOrderingFixture(_ workspace: NativeWorkspace, vault: EncryptedVault, id: String, mode: String) async throws -> [String: Any] {
     let reading = try await workspace.beginBody(id), stream = try await workspace.events(for: reading, incremental: true)
     var iterator = stream.events.makeAsyncIterator()
@@ -176,9 +195,9 @@ import LatchNativeCore
               let current = try await iterator.next(), case let .hostState(state) = try await workspace.receive(current, from: stream, for: reading),
               let body = try await iterator.next(), case let .update(update) = try await workspace.receive(body, from: stream, for: reading),
               let receipt = reading.publication.apply(update, to: { _ in true }) else { throw NativeFailure.invalidRecord }
-        let before = try await vault.metadata(name: "event-cursors")
+        let before = try await workspace.storedCursors(vault)
         try await workspace.applied(receipt)
-        let after = try await vault.metadata(name: "event-cursors").map { try NativeJSON.decode($0) }
+        let after = try await workspace.storedCursors(vault).map { try NativeJSON.decode($0) }
         let value = try NativeJSON.decode(state.data)
         await workspace.endBody(reading); await workspace.closeOpening()
         return ["foreignIgnored": true, "state": value["state"].string ?? "", "noLifecycleAck": before == nil,
@@ -196,7 +215,7 @@ import LatchNativeCore
                   let receipt = reading.publication.apply(update, to: { value in text = value.detail?["liveText"].string ?? ""; return true }) else { throw NativeFailure.invalidRecord }
             try await workspace.applied(receipt)
         }
-        let before = try await vault.metadata(name: "event-cursors")
+        let before = try await workspace.storedCursors(vault)
         let update = try await refresh.value
         let list = NativeListPublication()
         var shown = NativeJSON.null
@@ -214,7 +233,7 @@ import LatchNativeCore
             return list.apply(checkpoint, on: checkpoint.transport) { shown = $0; return true }
         }) else { throw NativeFailure.invalidRecord }
         try await workspace.applied(receipt)
-        let cursor = try await vault.metadata(name: "event-cursors").map { try NativeJSON.decode($0) }
+        let cursor = try await workspace.storedCursors(vault).map { try NativeJSON.decode($0) }
         let elapsed = start.duration(to: .now).components
         await workspace.endBody(reading); await workspace.closeOpening()
         return ["cursorHeld": before == nil, "metadataOnly": onlyMetadata, "text": text,
@@ -292,7 +311,7 @@ import LatchNativeCore
         let sameRevisionHTTP = try await workspace.readBody(for: reading)
         priority = priority && reading.publication.apply(sameRevisionHTTP) { _ in true } == nil
     }
-    let data = try await vault.metadata(name: "event-cursors")
+    let data = try await workspace.storedCursors(vault)
     let cursor = try data.map { try NativeJSON.decode($0) }.flatMap { $0.array.first?["cursor"]["sequence"].integer }
     let cache = try await workspace.cachedDetail(id)
     await workspace.endBody(reading)
@@ -318,9 +337,9 @@ import LatchNativeCore
     guard let event = try await iterator.next(),
           case let .notice(notice) = try await workspace.receive(event, from: stream, for: reading) else { throw NativeFailure.invalidRecord }
     let update = try await workspace.refreshBody(for: reading, after: notice)
-    let before = try await vault.metadata(name: "event-cursors")
+    let before = try await workspace.storedCursors(vault)
     let rejected = reading.publication.apply(update) { _ in false } == nil
-    let cursorAfterRefusal = try await vault.metadata(name: "event-cursors"), cacheAfterRefusal = try await workspace.cachedDetail(id)
+    let cursorAfterRefusal = try await workspace.storedCursors(vault), cacheAfterRefusal = try await workspace.cachedDetail(id)
     let untouched = cursorAfterRefusal == before && cacheAfterRefusal == nil
     var nestedRejected = false, assignments = 0
     guard let receipt = reading.publication.apply(update, to: { value in
@@ -328,13 +347,13 @@ import LatchNativeCore
         guard value.detail?["summary"]["id"].string == id, value.snapshot?["instanceId"].string != nil else { return false }
         assignments += 1; return true
     }) else { throw NativeFailure.invalidRecord }
-    let cursorBeforeReceipt = try await vault.metadata(name: "event-cursors"), cacheBeforeReceipt = try await workspace.cachedDetail(id)
+    let cursorBeforeReceipt = try await workspace.storedCursors(vault), cacheBeforeReceipt = try await workspace.cachedDetail(id)
     let beforeReceipt = cursorBeforeReceipt == before && cacheBeforeReceipt == nil
     try await workspace.applied(receipt)
-    let cursor = try await vault.metadata(name: "event-cursors")
+    let cursor = try await workspace.storedCursors(vault)
     let cached = try await workspace.cachedDetail(id)
     try await workspace.applied(receipt)
-    let repeatedReceipt = try await vault.metadata(name: "event-cursors") == cursor
+    let repeatedReceipt = try await workspace.storedCursors(vault) == cursor
     var oldAckRefused = false
     do { try await workspace.acknowledge(event, from: stream, sessionId: id, appliedRevision: update.detail["sync"]["revision"].integer ?? 0) }
     catch { oldAckRefused = true }

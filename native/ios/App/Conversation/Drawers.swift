@@ -27,6 +27,34 @@ struct BoundedScroll<Content: View>: View {
 }
 
 /**
+ * Text as tall as it is up to a limit, then it scrolls. Unlike `BoundedScroll` it never grows past its text when a drawer
+ * offers more room, so a one-line prompt stays one line.
+ */
+private struct CappedScroll<Content: View>: View {
+    let limit: CGFloat
+    @ViewBuilder var content: Content
+    var body: some View {
+        CappedHeight(limit: limit) {
+            content.fixedSize(horizontal: false, vertical: true).hidden().accessibilityHidden(true)
+            ScrollView { content.frame(maxWidth: .infinity, alignment: .leading) }.scrollBounceBehavior(.basedOnSize)
+        }
+    }
+}
+
+/** Measures the first view at the offered width and gives the second that height, capped. */
+private struct CappedHeight: Layout {
+    let limit: CGFloat
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        guard let measure = subviews.first else { return .zero }
+        let natural = measure.sizeThatFits(ProposedViewSize(width: proposal.width, height: nil))
+        return CGSize(width: proposal.width ?? natural.width, height: min(natural.height, limit))
+    }
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        for subview in subviews { subview.place(at: bounds.origin, proposal: ProposedViewSize(bounds.size)) }
+    }
+}
+
+/**
  * Above the composer: what is asked, and the answers this phone really has, as the web offers them: 拒绝 and one allow,
  * the other choices under 更多. What this phone's scopes do not cover says so plainly.
  */
@@ -37,8 +65,14 @@ struct ApprovalDrawer: View {
     let approval: NativeJSON
     let total: Int
     var context: PhoneDecisionContext? = nil
+    /** The open session's Harness, given only where this phone may type into that session: 拒绝 may then carry a note. */
+    var noteHarness: NativeJSON? = nil
     @State private var details = false
     @State private var stopTaps = 0
+    /** Written here on the approval, never taken from the input's draft; gone with the approval. */
+    @State private var note = PhoneRejectionNote()
+    @State private var noteFocused = false
+    @State private var noteSending: String?
     /** Cache only for the diff projection currently in view. */
     @State private var counted: (diffs: NativeJSON, stat: PhoneDiffStat?)?
     var body: some View {
@@ -58,7 +92,12 @@ struct ApprovalDrawer: View {
         let stat = counted?.diffs == diffValue && diffPaths.count == paths.count && Set(diffPaths) == Set(paths) ? counted?.stat : nil
         let hasDetails = planText == nil && (arguments != nil || !diffs.isEmpty || patchText != nil || (!fileEdit && locations.count > 1))
         let id = approval["id"].string
-        let rejecting = id.map { model.controlsInFlight.contains(PhoneModel.approvalPath($0)) } ?? false
+        let rejecting = (id != nil && noteSending == id) || (id.map { model.controlsInFlight.contains(PhoneModel.approvalPath($0)) } ?? false)
+        let offersNote = noteHarness.map { PhoneRejectionNote.offered(approval, harness: $0, mayType: model.canRun) } ?? false
+        let noting = offersNote && note.isOpen(for: id)
+        let carried = noting ? note.note(rejecting: id) : nil
+        // A write whose result is unknown holds back the next one, the note's included, until it is settled.
+        let uncertain = !model.pending.isEmpty || model.controlPending != .null
         let stopping = context.map { model.controlsInFlight.contains(PhoneModel.cancelPath($0.sessionId)) } ?? model.stoppingCurrent
         let stopContext = context ?? model.currentStopContext
         DrawerCard {
@@ -164,16 +203,41 @@ struct ApprovalDrawer: View {
             if !model.connected { Text("Mac 不在线，连上后可以处理").font(PhoneTheme.caption).foregroundStyle(PhoneTheme.muted) }
             else {
                 if let line = gate.refusal { Text(line).font(PhoneTheme.caption).foregroundStyle(PhoneTheme.muted) }
+                if noting {
+                    VStack(alignment: .leading, spacing: 4) {
+                        HStack {
+                            Text("拒绝说明").font(PhoneTheme.caption).foregroundStyle(PhoneTheme.muted)
+                            Spacer()
+                            Button("取消") { note.end() }.font(.subheadline).foregroundStyle(PhoneTheme.ink2)
+                                .frame(minHeight: 44).contentShape(Rectangle()).buttonStyle(.plain).disabled(rejecting)
+                        }
+                        ZStack(alignment: .topLeading) {
+                            LocalTextEditor(text: $note.text, placeholder: "拒绝并说明改做什么…", maximumLines: 4, focused: $noteFocused)
+                            if note.text.isEmpty { PromptHint(text: "拒绝并说明改做什么…") }
+                        }
+                        .padding(10).background(PhoneTheme.sunken, in: RoundedRectangle(cornerRadius: 12)).disabled(rejecting)
+                        // Focus is refused in the update that inserts the editor, and while the 更多 menu is still closing.
+                        .task {
+                            try? await Task.sleep(for: .milliseconds(400))
+                            noteFocused = true
+                        }
+                        if let problem = note.problem(for: id) { Text(problem).font(PhoneTheme.caption).foregroundStyle(PhoneTheme.amber) }
+                    }
+                }
                 let actions = typeSize.isAccessibilitySize ? AnyLayout(VStackLayout(alignment: .leading, spacing: 8))
                     : AnyLayout(HStackLayout(spacing: 8))
                 actions {
-                    if !gate.more.isEmpty, let id {
+                    let notable = offersNote && !noting && !uncertain
+                    if !gate.more.isEmpty || notable, let id {
                         Menu {
+                            if notable { Button("拒绝并说明…") { openNote(id, hidden: gate.hidden) } }
                             ForEach(gate.more) { choice in
                                 Button(choice.label) { Task { await model.decide(id, option: choice.id, allows: choice.allows, context: context) } }
                             }
-                            Button("停止这一轮") { if let stopContext { stopTaps += 1; Task { await model.stop(context: stopContext) } } }
-                                .disabled(stopContext == nil || stopping)
+                            if !gate.more.isEmpty {
+                                Button("停止这一轮") { if let stopContext { stopTaps += 1; Task { await model.stop(context: stopContext) } } }
+                                    .disabled(stopContext == nil || stopping)
+                            }
                         } label: {
                             Label("更多审批选项", systemImage: "ellipsis").labelStyle(.iconOnly)
                                 .font(.subheadline.weight(.semibold)).foregroundStyle(PhoneTheme.ink)
@@ -183,9 +247,18 @@ struct ApprovalDrawer: View {
                         }.buttonStyle(.plain).disabled(rejecting || stopping)
                     }
                     // A stop on its way answers this request too, so a rejection could only be told it came second.
-                    let rejectLabel = rejecting ? "正在拒绝…" : (planText != nil ? "继续规划" : "拒绝")
+                    let rejectLabel = rejecting ? "正在拒绝…" : planText != nil ? "继续规划" : carried != nil ? "拒绝并发送" : "拒绝"
                     let allowLabel = planText != nil ? "按计划执行" : gate.allowLabel
-                    button(rejectLabel, prominent: false) { if let id { Task { await model.reject(id, context: context) } } }.disabled(rejecting || stopping)
+                    button(rejectLabel, prominent: false) {
+                        guard let id else { return }
+                        // The note goes only while it is open for this approval and can go; otherwise this is a plain 拒绝.
+                        if let carried {
+                            noteSending = id
+                            Task { await model.reject(id, note: carried, context: context); if noteSending == id { noteSending = nil } }
+                        } else {
+                            Task { await model.reject(id, context: context) }
+                        }
+                    }.disabled(rejecting || stopping || carried != nil && !model.pending.isEmpty)
                     if gate.canAllow {
                         button(allowLabel, prominent: !gate.hidden) { if let id { Task { await model.allow(id, option: gate.allowOption, context: context) } } }
                             .accessibilityLabel(gate.riskClause.map { allowLabel + "，" + $0 } ?? allowLabel)
@@ -202,6 +275,13 @@ struct ApprovalDrawer: View {
         .task(id: diffValue) { counted = (diffValue, PhoneConversation.diffStat(tool, requireComplete: true)) }
         .task(id: id) { details = gate.hidden }
         .onChange(of: gate.hidden) { _, hidden in if hidden { details = true } }
+        .onChange(of: id) { _, showing in note.follow(showing: showing, offered: offersNote) }
+        .onChange(of: offersNote) { _, offered in note.follow(showing: id, offered: offered) }
+        #if LATCH_SCREENS
+        .onAppear {
+            if model.staged, ScreensStage.scene == "approval-note", offersNote, let id { openNote(id, hidden: gate.hidden); note.text = "改用 2.103，别动 Package.resolved" }
+        }
+        #endif
     }
     private func argumentText(_ text: String) -> some View {
         PagedConversationText(text: text, initial: .first)
@@ -210,6 +290,13 @@ struct ApprovalDrawer: View {
         Button(action: action) {
             Text(title).fixedSize(horizontal: false, vertical: true).frame(maxWidth: .infinity)
         }.buttonStyle(PhoneActionStyle(prominent ? .primary : .secondary))
+    }
+    /** 拒绝并说明…: an empty note of its own, focused once its editor is in place. */
+    private func openNote(_ id: String, hidden: Bool) {
+        note.begin(id)
+        // Room for the note and the keyboard: what is being refused stays above it, its marked characters too.
+        if !hidden { details = false }
+        noteFocused = false
     }
 }
 
@@ -221,6 +308,8 @@ struct QuestionDrawer: View {
     /** Who asks: the session's Harness, by the name the list shows. */
     let asker: String
     var work: PhoneWorkDecisionContext? = nil
+    /** About three lines of the prompt at any text size before it scrolls. */
+    @ScaledMetric(relativeTo: .caption) private var promptLimit: CGFloat = 60
     @State private var page = 0
     @State private var choices: [String: Set<String>] = [:]
     @State private var other: [String: String] = [:]
@@ -245,8 +334,11 @@ struct QuestionDrawer: View {
                     }.buttonStyle(.plain)
                 }
             }
-            if let prompt = question["prompt"].string, !prompt.isEmpty, page == 0 { Text(PhoneConversation.visible(prompt)).font(PhoneTheme.caption).foregroundStyle(PhoneTheme.muted).lineLimit(3)
-                .fixedSize(horizontal: false, vertical: true) }
+            if let prompt = question["prompt"].string, !prompt.isEmpty, page == 0 {
+                CappedScroll(limit: promptLimit) {
+                    Text(PhoneConversation.visible(prompt)).font(PhoneTheme.caption).foregroundStyle(PhoneTheme.muted)
+                }
+            }
             Text(PhoneConversation.visible(item["label"].string ?? "")).font(.subheadline.weight(.medium)).foregroundStyle(PhoneTheme.ink)
             BoundedScroll(limit: 240) {
                 VStack(alignment: .leading, spacing: 6) {
@@ -263,8 +355,12 @@ struct QuestionDrawer: View {
                     }
                 }
             }
-            if !mayEditAnswers && model.connected {
+            if !model.connected {
+                Text("Mac 不在线，连上后可以提交").font(PhoneTheme.caption).foregroundStyle(PhoneTheme.muted)
+                    .fixedSize(horizontal: false, vertical: true)
+            } else if !mayEditAnswers {
                 Text("回答需要运行权限").font(PhoneTheme.caption).foregroundStyle(PhoneTheme.muted)
+                    .fixedSize(horizontal: false, vertical: true)
             }
             HStack {
                 Spacer()
@@ -273,7 +369,7 @@ struct QuestionDrawer: View {
                         .disabled(mayEditAnswers && !answered(item))
                 } else if mayEditAnswers {
                     Button("提交回答") { answer() }.buttonStyle(PhoneActionStyle(.primary))
-                        .disabled(!items.allSatisfy(answered) || model.busy || question["state"].string != "pending" || !model.canRun)
+                        .disabled(!model.connected || !items.allSatisfy(answered) || model.busy || question["state"].string != "pending" || !model.canRun)
                 }
             }
         }

@@ -826,6 +826,8 @@ struct PhoneActionFeedback: Equatable {
             heldReadyAttachments = nil
         }
         eventTask?.cancel(); refreshTask?.cancel(); expiryTask?.cancel(); initialListTask?.cancel(); cancelReconnect()
+        // The process may not come back from the background: the stream's progress goes to the vault now.
+        if let workspace { Task { await workspace.flushCursors() } }
         proximityTask?.cancel(); proximityTask = nil; cancelUpgrade()
         streamGeneration = UUID(); stopWatching(forget: false)
         cancelPreview(); clearPrivateContent(); verifiedUntil = nil
@@ -1076,7 +1078,10 @@ struct PhoneActionFeedback: Equatable {
     func refreshControlPending() async {
         guard let workspace else { return }
         let current = generation
-        do { let value = try await workspace.pendingControl(); if generation == current { controlPending = value ?? .null } }
+        do {
+            let value = try await workspace.pendingControl() ?? .null
+            if generation == current, value != controlPending { controlPending = value }
+        }
         catch { if generation == current { report(error, retry: { @MainActor [weak self] in await self?.refreshControlPending() }) } }
     }
     func retryControl(path expectedPath: String? = nil, run expectedRun: String? = nil, whileCurrent: () -> Bool = { true }) async {
@@ -1278,8 +1283,13 @@ struct PhoneActionFeedback: Equatable {
         }
         updateQuestionAttention()
         if let time = PhoneTime.parse(detail["sync"]["hostTime"]) { hostClockOffset = time.timeIntervalSinceNow }
+        noteHeard()
+    }
+    /** The Mac answered just now: 「上次确认」 moves on, at most every few seconds; a cached Host clock ahead of ours is replaced. */
+    private func noteHeard() {
         let now = Date()
-        if lastConfirmed == nil || now.timeIntervalSince(lastConfirmed!) >= 5 { lastConfirmed = now }
+        if let last = lastConfirmed, abs(now.timeIntervalSince(last)) < 5 { return }
+        lastConfirmed = now
     }
     /** HTTP and stream candidates use one publication floor; a completed fetch is not consumption evidence. */
     @discardableResult func readSelectedBody(_ selected: String, workspace: NativeWorkspace) async throws -> Bool {
@@ -1599,6 +1609,15 @@ struct PhoneActionFeedback: Equatable {
                     if try await workspace.accepts(event, from: stream, sessionId: selected) {
                         timeline.recordOnce(.firstEvent)
                         if event.type == "heartbeat" || openedAt.duration(to: .now) >= .seconds(15) { eventRetryAttempt = 0 }
+                        if event.type == "heartbeat" {
+                            // A heartbeat changes nothing to read again. Its cursor moves on only once nothing before it
+                            // waits to be applied; otherwise the next event's acknowledgement covers it.
+                            noteHeard()
+                            if pendingEvent == nil, refreshTask == nil, let applied = snapshot["revision"].integer {
+                                try? await workspace.acknowledge(event, from: stream, sessionId: selected, appliedRevision: applied)
+                            }
+                            continue
+                        }
                         if event.type == "host-state" { hostNotice = PhoneHostNotice.parse(event.data) }
                         if event.type == "refresh", let payload = try? NativeJSON.decode(event.data) {
                             scheduleBookRefresh(
@@ -1701,6 +1720,7 @@ struct PhoneActionFeedback: Equatable {
                     guard !Task.isCancelled, bodyIsCurrent(context), streamGeneration == streamId else { return }
                     timeline.recordOnce(.firstEvent)
                     if event.type == "heartbeat" || openedAt.duration(to: .now) >= .seconds(15) { eventRetryAttempt = 0 }
+                    if event.type == "heartbeat" { noteHeard() }
                     switch result {
                     case let .update(update): queueBody(update, context: context)
                     case let .notice(notice):
@@ -2350,10 +2370,15 @@ struct PhoneActionFeedback: Equatable {
             if waitingForSessionList { sessionId = nil }
             clearPrivateContent(); heldDrafts.clear()
         }
-        guard let projected = privateSnapshot.adopt(value, captured: withdraw ? privateSnapshot.epoch : captured ?? privateSnapshot.epoch,
+        // Adopted on a copy: an unchanged window state must not publish the model again on every list read.
+        var adopting = privateSnapshot
+        guard let projected = adopting.adopt(value, captured: withdraw ? privateSnapshot.epoch : captured ?? privateSnapshot.epoch,
             windowOpen: windowOpen && !withdraw) else { return false }
+        if adopting.confirmed != privateSnapshot.confirmed { privateSnapshot = adopting }
         let previousSources = workItemsShown ? snapshot["tasks"].array : []
-        snapshot = PhoneSessions.projectingCurrentSummary(snapshot: projected, detail: detail, sessionId: sessionId, cached: detailCached)
+        let next = PhoneSessions.projectingCurrentSummary(snapshot: projected, detail: detail, sessionId: sessionId, cached: detailCached)
+        // A reading that moved only the Host's clock keeps the list, its caches and every view drawn from it.
+        if !PhoneSessions.sameListing(next, snapshot) { snapshot = next }
         reconcileWorkSources(previousSources)
         if live {
             updateQuestionAttention()
@@ -2362,8 +2387,8 @@ struct PhoneActionFeedback: Equatable {
         }
         if let hostTime = PhoneTime.parse(value["hostTime"]) {
             // A cached list is old by definition: it says when it was true, not what the Host's clock reads now.
-            if live { hostClockOffset = hostTime.timeIntervalSinceNow; lastConfirmed = Date() } else { lastConfirmed = hostTime }
-        } else if live { lastConfirmed = Date() }
+            if live { hostClockOffset = hostTime.timeIntervalSinceNow; noteHeard() } else { lastConfirmed = hostTime }
+        } else if live { noteHeard() }
         if live, let computer = selectedHost?.id {
             QuotaWidgetWriter.note(snapshot["catalog"], computer: computer, hostNow: hostNow(), hostOffset: hostClockOffset)
         }

@@ -511,6 +511,13 @@ extension PhoneModel {
         case nil: break
         }
     }
+    /**
+     * 拒绝 with the note written for it on the approval. A note is input to the model, so it goes as a write, checked as
+     * typing is; never as the free control a plain 拒绝 is.
+     */
+    func reject(_ id: String, note: String, context: PhoneDecisionContext? = nil) async {
+        await decision(allows: false, path: Self.approvalPath(id), fields: ["decision": .string("reject"), "note": .string(note)], context: context)
+    }
     func allow(_ id: String, option: String?, context: PhoneDecisionContext? = nil) async {
         var fields: [String: NativeJSON] = ["decision": .string("allow")]
         if let option { fields["optionId"] = .string(option) }

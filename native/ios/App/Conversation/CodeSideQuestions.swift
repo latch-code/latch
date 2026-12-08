@@ -277,8 +277,10 @@ struct CodeSideQuestionsModifier: ViewModifier {
                     let answered = pending.filter { write in value["questions"].array.contains { PhoneSideQuestions.matches($0, write: write) } }
                     for write in answered { try? await workspace.settlePending(write.requestId) }
                     guard !Task.isCancelled, window == stamp else { return }
-                    pending.removeAll { write in answered.contains { $0.requestId == write.requestId } }
-                    listing = value; loaded = stamp
+                    // Each poll assigns only what changed, so an unchanged listing does not redraw the transcript around it.
+                    if !answered.isEmpty { pending.removeAll { write in answered.contains { $0.requestId == write.requestId } } }
+                    if listing != value { listing = value }
+                    if loaded != stamp { loaded = stamp }
                     restoreForm(stamp)
                     if recipient?.window == stamp, selectedTarget(stamp) == nil { recipient = nil }
                     let waiting = !pending.isEmpty || value["questions"].array.contains { $0["status"].string == "running" }

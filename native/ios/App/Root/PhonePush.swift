@@ -148,8 +148,9 @@ import UserNotifications
     static let declineAction = "latch.review-rejection"
     func launch() {
         let actions = [
-            UNNotificationAction(identifier: "latch.review-approval", title: "批准", options: [.foreground, .authenticationRequired]),
-            UNNotificationAction(identifier: Self.declineAction, title: "拒绝", options: [.foreground, .authenticationRequired])
+            // Each opens the request in the App to read first; neither decides from the notification.
+            UNNotificationAction(identifier: "latch.review-approval", title: "核对并批准", options: [.foreground, .authenticationRequired]),
+            UNNotificationAction(identifier: Self.declineAction, title: "核对并拒绝", options: [.foreground, .authenticationRequired])
         ]
         UNUserNotificationCenter.current().setNotificationCategories([
             UNNotificationCategory(identifier: Self.approvalCategory, actions: actions, intentIdentifiers: [], options: [])

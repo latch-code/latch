@@ -94,15 +94,49 @@ public enum PhoneRichReveal {
 
     /** The blocks that `units` characters reach, the last one cut at a character; blocks not yet reached are left out. */
     public static func prefix(_ blocks: [PhoneRichBlock], units budget: Int) -> [PhoneRichBlock] {
-        var left = budget, out: [PhoneRichBlock] = []
-        for block in blocks {
-            guard left > 0 else { break }
-            let size = units(block)
-            if size <= left { out.append(block); left -= size; continue }
-            out.append(cut(block, to: left))
-            break
+        Measure(blocks).prefix(blocks, units: budget)
+    }
+
+    /**
+     * A parse's blocks counted once, so that a reveal frame finds the block it has reached by search and cuts only that
+     * one, instead of counting every character again at 30 frames a second.
+     */
+    public struct Measure: Sendable {
+        /** Where each block's units end, counted from the parse's start. */
+        public let ends: [Int]
+        public init(_ blocks: [PhoneRichBlock]) {
+            var total = 0
+            ends = blocks.map { total += PhoneRichReveal.units($0); return total }
         }
-        return out
+        /** `blocks` whose first `count` are equal to the blocks `earlier` measured: only the blocks after them are counted. */
+        public init(_ blocks: [PhoneRichBlock], keeping count: Int, of earlier: Measure) {
+            var ends = Array(earlier.ends.prefix(max(0, min(count, blocks.count))))
+            ends.reserveCapacity(blocks.count)
+            var total = ends.last ?? 0
+            for block in blocks[ends.count...] { total += PhoneRichReveal.units(block); ends.append(total) }
+            self.ends = ends
+        }
+        public var total: Int { ends.last ?? 0 }
+        private func start(_ index: Int) -> Int { index == 0 ? 0 : ends[index - 1] }
+
+        /** How many blocks `units` reaches: each that starts before it, the last cut when it ends past it. */
+        public func reached(_ units: Int) -> Int {
+            var low = 0, high = ends.count
+            while low < high {
+                let middle = (low + high) / 2
+                if start(middle) < units { low = middle + 1 } else { high = middle }
+            }
+            return low
+        }
+
+        /** `PhoneRichReveal.prefix` of `blocks`, the parse measured here, from the block at `first` on. */
+        public func prefix(_ blocks: [PhoneRichBlock], units: Int, from first: Int = 0) -> [PhoneRichBlock] {
+            let count = reached(units)
+            guard count > first else { return [] }
+            var out = Array(blocks[first..<count])
+            if ends[count - 1] > units { out[out.count - 1] = PhoneRichReveal.cut(blocks[count - 1], to: units - start(count - 1)) }
+            return out
+        }
     }
 
     private static func cut(_ block: PhoneRichBlock, to count: Int) -> PhoneRichBlock {

@@ -89,7 +89,7 @@ import LatchNativeCore
             _ = try await workspace.snapshot()
             let prefetched = try await workspace.prefetchDetail(session)
             let cachedAfterPrefetch = try await workspace.cachedDetail(session)
-            let cursorsUntouchedByPrefetch = (try? await vault.metadata(name: "event-cursors")) == nil
+            let cursorsUntouchedByPrefetch = (try? await workspace.storedCursors(vault)) == nil
             let reading = try await workspace.beginBody(session)
             let first = try await workspace.readBody(for: reading)
             guard let receipt = reading.publication.apply(first, to: { _ in true }) else { throw NativeFailure.invalidRecord }
@@ -306,6 +306,11 @@ import LatchNativeCore
         }
         if let mode = input["bodyScript"] as? String, ["scope", "scope-no-view"].contains(mode), let id = input["sessionId"] as? String {
             return try await bodyScopeFixture(workspace, vault: vault, lease: lease, keys: keys, id: id, mode: mode)
+        }
+        if let mode = input["bodyScript"] as? String, ["cursor-close", "cursor-scheduled"].contains(mode), let id = input["sessionId"] as? String {
+            return try await cursorCoalescingFixture(workspace, vault: vault, id: id, scheduled: mode == "cursor-scheduled") {
+                try EncryptedVault(directory: directory, key: vaultKey, binding: invitation.hostId)
+            }
         }
         if let mode = input["bodyScript"] as? String, let id = input["sessionId"] as? String {
             return try await bodyOrderingFixture(workspace, vault: vault, id: id, mode: mode)

@@ -63,7 +63,8 @@ struct MarkdownView: View {
     @ViewBuilder private func content(_ parse: MarkdownCache.Parse?) -> some View {
         if let parse, let blocks = parse.blocks {
             // The same view settled or streaming, so a reply that ends keeps its pieces (and a code card its fold).
-            RevealedMarkdown(text: parse.text, blocks: blocks, pacing: paced && streaming, streaming: streaming, size: scaled, style: inlineStyle,
+            RevealedMarkdown(text: parse.text, blocks: blocks, settled: parse.settled, pacing: paced && streaming, streaming: streaming,
+                size: scaled, style: inlineStyle,
                 ink: ink, inert: inert, open: open, allowsFile: allowsFile,
                 equatableScope: allowsFile == nil && cacheParsedText ? equatableScope : nil, follow: follow)
         } else if parse != nil {
@@ -97,6 +98,7 @@ struct MarkdownView: View {
 private struct RevealedMarkdown: View {
     let text: String
     let blocks: [PhoneRichBlock]
+    let settled: Int
     let pacing: Bool
     let streaming: Bool
     let size: CGFloat
@@ -126,10 +128,14 @@ private struct RevealedMarkdown: View {
         let _ = pacing ? RenderProbe.note("reveal") : ()
         let probeStart = RenderProbe.now
         #endif
-        let shown = pacing && clock.started ? PhoneRichReveal.prefix(blocks, units: clock.shown) : blocks
-        let pieces = MarkdownPiece.group(shown)
+        let layout = clock.layout(blocks, settled: settled)
+        let pieces = pacing && clock.started ? layout.pieces(revealing: clock.shown) : layout.pieces
         #if LATCH_SCREENS
         let _ = pacing ? RenderProbe.spent("reveal", since: probeStart) : ()
+        let _ = clock.check(layout)
+        // The screens build checks each frame against grouping the whole cut parse again.
+        let _ = pacing && clock.started && pieces != MarkdownPiece.group(PhoneRichReveal.prefix(blocks, units: clock.shown))
+            ? RenderProbe.note("reveal.mismatch") : ()
         #endif
         VStack(alignment: .leading, spacing: 12) {
             ForEach(pieces) { piece in
@@ -141,7 +147,7 @@ private struct RevealedMarkdown: View {
             }
         }
         .onChange(of: pacing ? text : "", initial: true) { _, _ in
-            if pacing { clock.receive(text: text, blocks: blocks, still: still) }
+            if pacing { clock.receive(text: text, units: clock.layout(blocks, settled: settled).measure.total, still: still) }
         }
         .onChange(of: still) { _, now in if now { clock.settle() } }
     }
@@ -166,11 +172,34 @@ private struct RevealedMarkdown: View {
     @ObservationIgnored private var pacer = PhoneRevealPacer()
     @ObservationIgnored private var text = ""
     @ObservationIgnored private var link: CADisplayLink?
+    @ObservationIgnored private var measured: RevealLayout?
 
-    func receive(text: String, blocks: [PhoneRichBlock], still: Bool) {
+    /** The parse's layout, made once per parse from the one before: a frame reads it again with only the shown count changed. */
+    func layout(_ blocks: [PhoneRichBlock], settled: Int) -> RevealLayout {
+        if let measured, measured.holds(blocks) { return measured }
+        let next = RevealLayout(blocks, settled: settled, after: measured)
+        measured = next
+        #if LATCH_SCREENS
+        unchecked = true
+        #endif
+        return next
+    }
+
+    #if LATCH_SCREENS
+    @ObservationIgnored private var unchecked = false
+    /** The screens build checks each new layout, once, against one made without the layout before it. */
+    func check(_ layout: RevealLayout) {
+        guard unchecked else { return }
+        unchecked = false
+        if layout.kept > 0 { RenderProbe.note("layout.kept") }
+        if !layout.matches(RevealLayout(layout.blocks, settled: 0, after: nil)) { RenderProbe.note("layout.mismatch") }
+    }
+    #endif
+
+    func receive(text: String, units: Int, still: Bool) {
         let continuing = started && text.utf8.starts(with: self.text.utf8)
         self.text = text
-        pacer.receive(PhoneRichReveal.units(blocks), continuing: continuing, at: CACurrentMediaTime())
+        pacer.receive(units, continuing: continuing, at: CACurrentMediaTime())
         if still { pacer.settle() }
         publish()
         if !started { started = true }
@@ -237,24 +266,26 @@ private struct MarkdownPieceView: View, Equatable {
             && a.ink.isEqual(b.ink) && a.inert == b.inert
     }
     var body: some View {
+        // The piece still arriving is new every frame: it stays out of the caches that keep settled text drawn.
+        let settled = !(streaming && last)
         switch piece.kind {
         case let .prose(lines):
             #if LATCH_SCREENS
             let probeStart = RenderProbe.now
             #endif
-            let (rich, links) = MarkdownStyle.prose(lines, size: size, style: style, ink: ink)
+            let (rich, links) = MarkdownStyle.prose(lines, size: size, style: style, ink: ink, cached: settled)
             #if LATCH_SCREENS
             let _ = RenderProbe.spent(streaming ? "prose.live" : "prose.settled", since: probeStart)
             #endif
-            ConversationText(rich: rich, links: links, onLink: follow).frame(maxWidth: .infinity, alignment: .leading)
+            ConversationText(rich: rich, links: links, onLink: follow, cachesSize: settled).frame(maxWidth: .infinity, alignment: .leading)
         case let .code(language, code, open):
             if language?.lowercased() == "mermaid", !open, !inert {
                 MermaidDiagramView(source: code)
             } else {
-                MarkdownCode(code: code, language: language, arriving: open && streaming && last)
+                MarkdownCode(code: code, language: language, arriving: open && streaming && last, cached: settled)
             }
         case let .table(table):
-            MarkdownTable(table: table, size: size, style: style, onLink: follow)
+            MarkdownTable(table: table, size: size, style: style, onLink: follow, cached: settled)
         case .rule:
             Rectangle().fill(PhoneTheme.line).frame(height: 1).padding(.vertical, 6)
         case let .image(source, alt):
@@ -279,7 +310,8 @@ private struct MarkdownPieceView: View, Equatable {
     }
     /** The streamed prefixes last parsed here, newest first: a reply, its thoughts and a member's reply can stream at once. */
     private static var streams: [PhoneRichStream] = []
-    struct Parse { let text: String; let blocks: [PhoneRichBlock]?; var streamed = false }
+    /** `settled`: a streamed parse's leading blocks that lie before its cut (`PhoneRichStream.settled`). */
+    struct Parse { let text: String; let blocks: [PhoneRichBlock]?; var streamed = false; var settled = 0 }
     struct Key: Equatable { let text: NSString; let streaming: Bool }
     /** Text this short is parsed where it is drawn; longer text only by `parse`, off the main thread. */
     private static let inline = 12_000
@@ -290,7 +322,7 @@ private struct MarkdownPieceView: View, Equatable {
         let bytes = text.utf8.count
         if streaming {
             if let same = streams.first(where: { $0.text.utf8.count == bytes && $0.text.utf8.elementsEqual(text.utf8) }) {
-                return Parse(text: same.text, blocks: same.blocks, streamed: true)
+                return Parse(text: same.text, blocks: same.blocks, streamed: true, settled: same.settled)
             }
             let prior = prior(of: text)
             guard bytes - (prior?.cut ?? 0) <= inline else { return nil }
@@ -302,7 +334,7 @@ private struct MarkdownPieceView: View, Equatable {
             RenderProbe.parsed(bytes: bytes - (prior?.cut ?? 0), nanoseconds: DispatchTime.now().uptimeNanoseconds - begin)
             #endif
             remember(next)
-            return Parse(text: text, blocks: next.blocks, streamed: true)
+            return Parse(text: text, blocks: next.blocks, streamed: true, settled: next.settled)
         }
         guard bytes <= inline else { return nil }
         let parse = Parse(text: text, blocks: PhoneRichText.blocks(text))
@@ -315,7 +347,7 @@ private struct MarkdownPieceView: View, Equatable {
      */
     static func streamed(_ text: String) -> Parse? {
         let bytes = text.utf8.count
-        return streams.first { $0.text.utf8.count == bytes && $0.text.utf8.elementsEqual(text.utf8) }.map { Parse(text: $0.text, blocks: $0.blocks, streamed: true) }
+        return streams.first { $0.text.utf8.count == bytes && $0.text.utf8.elementsEqual(text.utf8) }.map { Parse(text: $0.text, blocks: $0.blocks, streamed: true, settled: $0.settled) }
     }
     static func store(_ parse: Parse) {
         let key = parse.text as NSString
@@ -338,7 +370,7 @@ private struct MarkdownPieceView: View, Equatable {
         RenderProbe.parsed(bytes: text.utf8.count - (prior?.cut ?? 0), nanoseconds: DispatchTime.now().uptimeNanoseconds - begin)
         #endif
         remember(next)
-        return Parse(text: text, blocks: next.blocks, streamed: true)
+        return Parse(text: text, blocks: next.blocks, streamed: true, settled: next.settled)
     }
     /** The parse this text grew from: the whole of its text is the start of this one. */
     private static func prior(of text: String) -> PhoneRichStream? {
@@ -369,7 +401,7 @@ struct MarkdownPiece: Identifiable, Equatable {
      * prose into a table, so neither its words nor its place would keep a code card's fold with that card.
      */
     var id = ""
-    private var tag: String {
+    fileprivate var tag: String {
         switch kind {
         case .prose: "prose"
         case .code: "code"
@@ -378,30 +410,125 @@ struct MarkdownPiece: Identifiable, Equatable {
         case .image: "image"
         }
     }
-    static func group(_ blocks: [PhoneRichBlock]) -> [MarkdownPiece] {
-        var pieces = grouped(blocks), counts: [String: Int] = [:]
-        for index in pieces.indices {
-            let tag = pieces[index].tag, ordinal = counts[tag, default: 0]
+    static func group(_ blocks: [PhoneRichBlock]) -> [MarkdownPiece] { grouping(blocks[...]).pieces }
+    /**
+     * The pieces, and for each block the index of the piece it is drawn in. A run of prose lines is collected, then wrapped
+     * once. `counts` and `first` carry on from the pieces of the blocks before these: how many of each kind, how many in all.
+     */
+    static func grouping(_ blocks: ArraySlice<PhoneRichBlock>, counts: [String: Int] = [:], first: Int = 0)
+        -> (pieces: [MarkdownPiece], owner: [Int], counts: [String: Int]) {
+        var pieces: [MarkdownPiece] = [], owner: [Int] = [], lines: [PhoneRichLine] = [], counts = counts
+        owner.reserveCapacity(blocks.count)
+        func add(_ kind: Kind, quote: Int, depth: Int) {
+            var piece = MarkdownPiece(kind: kind, quote: quote, depth: depth)
+            let tag = piece.tag, ordinal = counts[tag, default: 0]
             counts[tag] = ordinal + 1
-            pieces[index].id = tag + ":" + String(ordinal)
+            piece.id = tag + ":" + String(ordinal)
+            pieces.append(piece)
         }
-        return pieces
-    }
-    private static func grouped(_ blocks: [PhoneRichBlock]) -> [MarkdownPiece] {
-        var pieces: [MarkdownPiece] = []
+        func flush() {
+            guard let first = lines.first else { return }
+            add(.prose(lines), quote: first.quote, depth: 0); lines = []
+        }
         for block in blocks {
+            if case let .text(line) = block {
+                if let first = lines.first, first.quote != line.quote { flush() }
+                lines.append(line); owner.append(first + pieces.count)
+                continue
+            }
+            flush()
+            owner.append(first + pieces.count)
             switch block {
-            case let .text(line):
-                if case var .prose(lines) = pieces.last?.kind, pieces.last?.quote == line.quote {
-                    lines.append(line); pieces[pieces.count - 1].kind = .prose(lines)
-                } else { pieces.append(MarkdownPiece(kind: .prose([line]), quote: line.quote, depth: 0)) }
-            case let .code(language, text, open, depth, quote): pieces.append(MarkdownPiece(kind: .code(language: language, text: text, open: open), quote: quote, depth: depth))
-            case let .table(table): pieces.append(MarkdownPiece(kind: .table(table), quote: table.quote, depth: 0))
-            case let .rule(quote): pieces.append(MarkdownPiece(kind: .rule, quote: quote, depth: 0))
-            case let .image(source, alt, depth, quote): pieces.append(MarkdownPiece(kind: .image(source: source, alt: alt), quote: quote, depth: depth))
+            case .text: break
+            case let .code(language, text, open, depth, quote): add(.code(language: language, text: text, open: open), quote: quote, depth: depth)
+            case let .table(table): add(.table(table), quote: table.quote, depth: 0)
+            case let .rule(quote): add(.rule, quote: quote, depth: 0)
+            case let .image(source, alt, depth, quote): add(.image(source: source, alt: alt), quote: quote, depth: depth)
             }
         }
-        return pieces
+        flush()
+        return (pieces, owner, counts)
+    }
+}
+
+/**
+ * One parse measured and grouped once. A reveal frame keeps the pieces before the one it has reached as they are, so they
+ * compare equal at once and are not drawn again, and groups only that piece's blocks with the last of them cut: the
+ * same pieces as grouping the whole cut parse.
+ */
+private struct RevealLayout {
+    let blocks: [PhoneRichBlock]
+    let settled: Int
+    let measure: PhoneRichReveal.Measure
+    let pieces: [MarkdownPiece]
+    /** Leading blocks carried over from the layout before. */
+    let kept: Int
+    /** Per block, its piece; per piece, its first block; how many pieces of each kind. */
+    private let owner: [Int], starts: [Int], counts: [String: Int]
+
+    /**
+     * A streamed parse keeps the blocks before its cut, the same storage as in the parse before, so comparing them is
+     * quick; blocks after the cut are parsed again and are not compared. Those found equal keep their counts and every
+     * piece that ends before the last of them; the rest is measured and grouped.
+     */
+    init(_ blocks: [PhoneRichBlock], settled: Int, after previous: RevealLayout?) {
+        self.blocks = blocks
+        self.settled = settled
+        var kept = 0
+        if let previous {
+            let bound = min(settled, previous.settled, blocks.count, previous.blocks.count)
+            while kept < bound, blocks[kept] == previous.blocks[kept] { kept += 1 }
+        }
+        self.kept = kept
+        guard let previous, kept > 0 else {
+            measure = PhoneRichReveal.Measure(blocks)
+            (pieces, owner, counts) = MarkdownPiece.grouping(blocks[...])
+            var starts: [Int] = []
+            for (index, piece) in owner.enumerated() where piece == starts.count { starts.append(index) }
+            self.starts = starts
+            return
+        }
+        // The piece holding the last kept block may go on past it: it is grouped again from its first block.
+        let piece = previous.owner[kept - 1], from = previous.starts[piece]
+        var counts = previous.counts
+        for dropped in previous.pieces[piece...] {
+            let left = counts[dropped.tag, default: 0] - 1
+            counts[dropped.tag] = left > 0 ? left : nil
+        }
+        let rest = MarkdownPiece.grouping(blocks[from...], counts: counts, first: piece)
+        measure = PhoneRichReveal.Measure(blocks, keeping: kept, of: previous.measure)
+        pieces = Array(previous.pieces[..<piece]) + rest.pieces
+        owner = Array(previous.owner[..<from]) + rest.owner
+        self.counts = rest.counts
+        var starts = Array(previous.starts[..<piece])
+        for (offset, owner) in rest.owner.enumerated() where owner == starts.count { starts.append(from + offset) }
+        self.starts = starts
+    }
+
+    #if LATCH_SCREENS
+    func matches(_ other: RevealLayout) -> Bool {
+        pieces == other.pieces && measure.ends == other.measure.ends && owner == other.owner && starts == other.starts && counts == other.counts
+    }
+    #endif
+
+    /** The same parse: its blocks are this layout's storage, which the layout keeps alive. */
+    func holds(_ other: [PhoneRichBlock]) -> Bool {
+        blocks.count == other.count && blocks.withUnsafeBufferPointer { mine in
+            other.withUnsafeBufferPointer { $0.baseAddress == mine.baseAddress }
+        }
+    }
+
+    func pieces(revealing units: Int) -> [MarkdownPiece] {
+        let count = measure.reached(units)
+        guard count > 0 else { return [] }
+        let last = count - 1, piece = owner[last]
+        if measure.ends[last] <= units, last + 1 == blocks.count || owner[last + 1] != piece {
+            return piece + 1 == pieces.count ? pieces : Array(pieces[...piece])
+        }
+        let reached = MarkdownPiece.group(measure.prefix(blocks, units: units, from: starts[piece]))
+        guard reached.count == 1, var tail = reached.first else { return MarkdownPiece.group(measure.prefix(blocks, units: units)) }
+        tail.id = pieces[piece].id
+        return Array(pieces[..<piece]) + [tail]
     }
 }
 
@@ -465,9 +592,10 @@ enum MarkdownStyle {
         ConversationTextSizeCache.clear()
         CodeHighlight.clearCache()
     }
-    @MainActor static func formattedTable(_ table: PhoneRichTable, size fontSize: CGFloat, style linksStyle: Links) -> (header: [TableCell], rows: [[TableCell]], widths: [CGFloat]) {
+    @MainActor static func formattedTable(_ table: PhoneRichTable, size fontSize: CGFloat, style linksStyle: Links,
+                                          cached: Bool = true) -> (header: [TableCell], rows: [[TableCell]], widths: [CGFloat]) {
         let cacheKey: NSString? = {
-            guard linksStyle.allowsFile == nil else { return nil }
+            guard cached, linksStyle.allowsFile == nil else { return nil }
             var hasher = Hasher()
             hasher.combine(table)
             hasher.combine(Int((fontSize * 10).rounded()))
@@ -520,9 +648,10 @@ enum MarkdownStyle {
         }
         return (header, rows, widths)
     }
-    @MainActor static func prose(_ lines: [PhoneRichLine], size: CGFloat, style linksStyle: Links, ink: UIColor) -> (NSAttributedString, [PhoneRichText.LinkTarget]) {
+    @MainActor static func prose(_ lines: [PhoneRichLine], size: CGFloat, style linksStyle: Links, ink: UIColor,
+                                 cached: Bool = true) -> (NSAttributedString, [PhoneRichText.LinkTarget]) {
         let cacheKey: NSString? = {
-            guard linksStyle.allowsFile == nil else { return nil }
+            guard cached, linksStyle.allowsFile == nil else { return nil }
             var hasher = Hasher()
             hasher.combine(lines.count)
             for line in lines { hasher.combine(line) }
@@ -715,9 +844,11 @@ struct MarkdownTable: View {
     let size: CGFloat
     let style: MarkdownStyle.Links
     let onLink: (PhoneRichText.LinkTarget) -> Void
+    /** Off while its rows still arrive: each frame's table is new and stays out of the caches. */
+    var cached = true
     var body: some View {
         let fontSize = size - 1
-        let layout = MarkdownStyle.formattedTable(table, size: fontSize, style: style)
+        let layout = MarkdownStyle.formattedTable(table, size: fontSize, style: style, cached: cached)
         ScrollView(.horizontal, showsIndicators: false) {
             VStack(alignment: .leading, spacing: 0) {
                 row(layout.header, header: true, widths: layout.widths)
@@ -739,10 +870,10 @@ struct MarkdownTable: View {
                 if cells.indices.contains(column) {
                     let cell = cells[column]
                     if !cell.needsTextView {
-                        TableCellLabel(rich: cell.text, width: widths[column])
+                        TableCellLabel(rich: cell.text, width: widths[column], cachesSize: cached)
                             .frame(width: widths[column]).fixedSize(horizontal: false, vertical: true)
                     } else {
-                        ConversationText(rich: cell.text, links: cell.links, onLink: onLink)
+                        ConversationText(rich: cell.text, links: cell.links, onLink: onLink, cachesSize: cached)
                             .frame(width: widths[column]).fixedSize(horizontal: false, vertical: true)
                     }
                 } else {
@@ -762,6 +893,7 @@ struct MarkdownTable: View {
 private struct TableCellLabel: UIViewRepresentable {
     let rich: NSAttributedString
     let width: CGFloat
+    var cachesSize = true
 
     func makeCoordinator() -> Coordinator { Coordinator() }
 
@@ -787,12 +919,12 @@ private struct TableCellLabel: UIViewRepresentable {
 
     func sizeThatFits(_ proposal: ProposedViewSize, uiView: UILabel, context: Context) -> CGSize? {
         let targetWidth = (proposal.width.flatMap { $0.isFinite && $0 > 0 ? $0 : nil }) ?? width
-        if let hit = ConversationTextSizeCache.lookup(rich: rich, width: targetWidth, wraps: true) {
+        if cachesSize, let hit = ConversationTextSizeCache.lookup(rich: rich, width: targetWidth, wraps: true) {
             return hit
         }
         let measured = uiView.sizeThatFits(CGSize(width: targetWidth, height: .greatestFiniteMagnitude))
         let result = CGSize(width: targetWidth, height: ceil(measured.height))
-        ConversationTextSizeCache.store(result, rich: rich, width: targetWidth, wraps: true)
+        if cachesSize { ConversationTextSizeCache.store(result, rich: rich, width: targetWidth, wraps: true) }
         return result
     }
 
@@ -809,6 +941,8 @@ struct MarkdownCode: View {
     let code: String
     let language: String?
     var arriving = false
+    /** Off while the card still arrives: each frame's code is new and stays out of the caches. */
+    var cached = true
     @State private var expanded = false
     @State private var copied = false
     @Environment(\.sizeCategory) private var sizeCategory
@@ -841,7 +975,8 @@ struct MarkdownCode: View {
             }.padding(.leading, 12).padding(.trailing, 2).frame(minHeight: 44)
             if tail { Text("前 \(lines - Self.fold + 1) 行已收起").font(.caption).foregroundStyle(PhoneTheme.muted).padding(.horizontal, 12).padding(.bottom, 2) }
             ScrollView(.horizontal, showsIndicators: false) {
-                ConversationText(rich: CodeHighlight.attributed(visible, language: language, size: fontSize), wraps: false)
+                ConversationText(rich: CodeHighlight.attributed(visible, language: language, size: fontSize, cached: cached), wraps: false,
+                    cachesSize: cached)
                     .padding(.horizontal, 12).padding(.top, 2).padding(.bottom, 12)
             }.scrollBounceBehavior(.basedOnSize, axes: .horizontal).mask(EdgeFade())
             if long && !arriving {

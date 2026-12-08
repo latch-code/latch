@@ -78,8 +78,10 @@ struct ConversationText: UIViewRepresentable {
     @Environment(\.replyCitation) private var replyCitation
     @Environment(\.codeSideTextSelection) private var sideSelection
     init(text: String = "", monospaced: Bool = false, size: CGFloat = 16, rich: NSAttributedString? = nil,
-         links: [PhoneRichText.LinkTarget] = [], onLink: ((PhoneRichText.LinkTarget) -> Void)? = nil, wraps: Bool = true) {
+         links: [PhoneRichText.LinkTarget] = [], onLink: ((PhoneRichText.LinkTarget) -> Void)? = nil, wraps: Bool = true,
+         cachesSize: Bool = true) {
         self.text = text; self.monospaced = monospaced; self.size = size; self.rich = rich; self.links = links; self.onLink = onLink; self.wraps = wraps
+        self.cachesSize = cachesSize
     }
     var text: String = ""
     var monospaced = false
@@ -90,6 +92,8 @@ struct ConversationText: UIViewRepresentable {
     var onLink: ((PhoneRichText.LinkTarget) -> Void)? = nil
     /** Off for code: the lines keep their width and the caller scrolls sideways. */
     var wraps = true
+    /** Off for text still arriving: each frame's text is new, and its sizes would push settled ones out of the cache. */
+    var cachesSize = true
     func makeCoordinator() -> Coordinator { Coordinator() }
     func makeUIView(context: Context) -> MarkdownTextView {
         let view = MarkdownTextView(usingTextLayoutManager: true)
@@ -123,25 +127,32 @@ struct ConversationText: UIViewRepresentable {
         view.display(NSAttributedString(string: text, attributes: [.font: font, .foregroundColor: UIColor.label]))
     }
     func sizeThatFits(_ proposal: ProposedViewSize, uiView: MarkdownTextView, context: Context) -> CGSize? {
+        let width: CGFloat
+        if wraps {
+            guard let proposed = proposal.width, proposed > 0, proposed.isFinite else { return nil }
+            width = proposed
+        } else { width = 0 }
+        if let rich {
+            if cachesSize, let hit = ConversationTextSizeCache.lookup(rich: rich, width: width, wraps: wraps) { return hit }
+            // Text still arriving keeps only its own last measure, outside the shared cache.
+            if !cachesSize, let last = context.coordinator.measured, last.rich === rich, last.width == width { return last.size }
+        }
+        let result: CGSize
         if !wraps {
-            if let rich, let hit = ConversationTextSizeCache.lookup(rich: rich, width: 0, wraps: false) {
-                return hit
-            }
             let size = uiView.attributedText.boundingRect(with: CGSize(width: CGFloat.greatestFiniteMagnitude, height: .greatestFiniteMagnitude),
                 options: [.usesLineFragmentOrigin, .usesFontLeading], context: nil).size
-            let result = CGSize(width: ceil(size.width) + 2, height: ceil(size.height))
-            if let rich { ConversationTextSizeCache.store(result, rich: rich, width: 0, wraps: false) }
-            return result
+            result = CGSize(width: ceil(size.width) + 2, height: ceil(size.height))
+        } else {
+            result = uiView.sizeThatFits(CGSize(width: width, height: .greatestFiniteMagnitude))
         }
-        guard let width = proposal.width, width > 0, width.isFinite else { return nil }
-        if let rich, let hit = ConversationTextSizeCache.lookup(rich: rich, width: width, wraps: true) {
-            return hit
+        if let rich {
+            if cachesSize { ConversationTextSizeCache.store(result, rich: rich, width: width, wraps: wraps) }
+            else { context.coordinator.measured = (rich, width, result) }
         }
-        let measured = uiView.sizeThatFits(CGSize(width: width, height: .greatestFiniteMagnitude))
-        if let rich { ConversationTextSizeCache.store(measured, rich: rich, width: width, wraps: true) }
-        return measured
+        return result
     }
     final class Coordinator: NSObject, UITextViewDelegate {
+        var measured: (rich: NSAttributedString, width: CGFloat, size: CGSize)?
         var citation: ReplyCitation?
         var sideSelection: CodeSideTextSelection?
         func textView(_ textView: UITextView, editMenuForTextIn range: NSRange, suggestedActions: [UIMenuElement]) -> UIMenu? {

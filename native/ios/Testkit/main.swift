@@ -86,6 +86,9 @@ do {
         stage = "reconnect"
         result = try await runNativeReconnect(input)
     case "http2StreamOpening": result = try http2StreamOpeningFixture()
+    case "linkMatches": result = try linkMatchesFixture(data)
+    case "listStorage": result = try await listStorageFixture()
+    case "nativeJSONParity": result = try nativeJSONParityFixture()
     case "reconnectRules":
         stage = "reconnect-rules"
         result = try await runReconnectRules()
@@ -111,6 +114,8 @@ do {
     case "phoneRichText": result = try phoneRichTextFixture(data)
     case "phoneRichStream": result = try phoneRichStreamFixture(data)
     case "phoneReveal": result = try phoneRevealFixture(data)
+    case "revealMeasure": result = try revealMeasureFixture(data)
+    case "rejectionNote": result = try rejectionNoteFixture(data)
     case "phoneFailures": result = try phoneFailuresFixture(data)
     case "phoneListUndo": result = try phoneListUndoFixture(data)
     case "phoneTranscriptTurns": result = try phoneTranscriptTurnsFixture(data)

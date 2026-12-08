@@ -34,9 +34,15 @@ public enum NativeJSON: Codable, Sendable, Equatable {
     public var integer: UInt64? {
         if case let .number(value) = self, value >= 0, value.rounded(.down) == value, value <= Double(LinkBytes.maximumInteger) { return UInt64(value) }; return nil
     }
+    /** Read in one pass; what that pass does not vouch for goes through `JSONDecoder` and `init(from:)`, which decide. */
     public static func decode(_ data: Data) throws -> NativeJSON {
+        try measured(data).value
+    }
+    /** The value and, when the single pass read it, an upper bound on the size of its `stored()` spelling. */
+    static func measured(_ data: Data) throws -> (value: NativeJSON, storedBound: Int?) {
         guard data.count <= 1_048_576 else { throw NativeFailure.invalidRecord }
-        return try JSONDecoder().decode(Self.self, from: data)
+        if let read = NativeJSONReader.read(data) { return (read.value, read.storedBound) }
+        return (try JSONDecoder().decode(Self.self, from: data), nil)
     }
     public func encoded() throws -> Data {
         let encoder = JSONEncoder(); encoder.outputFormatting = [.sortedKeys]
@@ -202,9 +208,17 @@ public actor NativeWorkspace {
         let cursor: NativeEventCursor
         let revision: UInt64
     }
+    /**
+     * Applied cursors take effect in memory at once and reach the vault coalesced, off the event path. A lost write only
+     * resumes from an older cursor: the Host replays its canonical full events after it, which the publication gate
+     * filters by revision, or asks for a checkpoint, so a transcript never gains a gap or a duplicate.
+     */
     private var cursors: [AppliedCursor] = []
     private var cursorsLoaded = false
     private var cursorTail: Task<Void, Never>?
+    private var cursorsDirty = false
+    private var cursorFlush: Task<Void, Never>?
+    static let cursorFlushDelay = Duration.milliseconds(1500)
     private var detailRevisions: [String: UInt64] = [:]
     private var detailOrder: [String] = []
     private var appliedRevisions: [String: UInt64] = [:]
@@ -2125,9 +2139,7 @@ public actor NativeWorkspace {
             var next = cursors.filter { $0.selection != selected }
             next.append(AppliedCursor(selection: selected, cursor: cursor, revision: applied))
             if next.count > 16 { next.removeFirst(next.count - 16) }
-            try await vault.storeMetadata(JSONEncoder().encode(next), name: "event-cursors")
-            guard bodyState === state, state.streamAttempt == intent, epoch == current, state.lease.valid else { throw NativeFailure.expired }
-            cursors = next; appliedRevisions[selected] = applied
+            noteCursors(next); appliedRevisions[selected] = applied
             if appliedRevisions.count > 16 { appliedRevisions = Dictionary(uniqueKeysWithValues: cursors.map { ($0.selection, $0.revision) }) }
         }
         state.persisted(through: last.ordinal)
@@ -2209,17 +2221,40 @@ public actor NativeWorkspace {
             var next = cursors.filter { $0.selection != selected }
             next.append(AppliedCursor(selection: selected, cursor: cursor, revision: applied))
             if next.count > 16 { next.removeFirst(next.count - 16) }
-            try await vault.storeMetadata(JSONEncoder().encode(next), name: "event-cursors")
-            guard stream.epoch == epoch else { throw NativeFailure.unavailable }; cursors = next
+            guard stream.epoch == epoch else { throw NativeFailure.unavailable }
+            noteCursors(next)
         }
         appliedRevisions[selected] = applied
         if appliedRevisions.count > 16 { appliedRevisions = Dictionary(uniqueKeysWithValues: cursors.map { ($0.selection, $0.revision) }) }
     }
+    /** A forgotten cursor leaves the vault at once; resuming from it would only ask for the same checkpoint again. */
     private func removeCursor(_ selected: String) async throws {
         try await loadCursors()
-        let next = cursors.filter { $0.selection != selected }
-        try await vault.storeMetadata(JSONEncoder().encode(next), name: "event-cursors")
-        cursors = next; appliedRevisions.removeValue(forKey: selected)
+        cursors = cursors.filter { $0.selection != selected }; appliedRevisions.removeValue(forKey: selected)
+        cursorsDirty = true
+        try await writeCursors()
+    }
+    private func noteCursors(_ next: [AppliedCursor]) {
+        cursors = next; cursorsDirty = true
+        guard cursorFlush == nil else { return }
+        cursorFlush = Task { [weak self] in
+            try? await Task.sleep(for: Self.cursorFlushDelay)
+            guard !Task.isCancelled else { return }
+            await self?.flushCursors(scheduled: true)
+        }
+    }
+    /** Writes the applied cursors now, in order behind every cursor change already asked for; a locked vault keeps them for later. */
+    public func flushCursors() async { await flushCursors(scheduled: false) }
+    private func flushCursors(scheduled: Bool) async {
+        if !scheduled { cursorFlush?.cancel() }
+        cursorFlush = nil
+        try? await serializeCursor { try await self.writeCursors() }
+    }
+    private func writeCursors() async throws {
+        guard cursorsDirty, revocation == nil else { return }
+        cursorsDirty = false
+        do { try await vault.storeMetadata(JSONEncoder().encode(cursors), name: "event-cursors") }
+        catch { cursorsDirty = true; throw error }
     }
     private func loadCursors() async throws {
         guard !cursorsLoaded else { return }
@@ -2251,12 +2286,14 @@ public actor NativeWorkspace {
             // The regular writer may still be crossing to the vault. Flush the last accepted projection before locking it.
             var cacheSafe = revocation == nil
             if let lastSnapshot, cacheSafe {
-                do { try await vault.storeSnapshot(lastSnapshot) }
+                // Forced: an unchanged list skipped while connected is stored here with its newest `hostTime`.
+                do { try await vault.storeSnapshot(lastSnapshot, force: true) }
                 catch {
                     do { try await vault.remove(name: "snapshot", body: false) }
                     catch { cacheSafe = false }
                 }
             }
+            await flushCursors()
             await vault.lock()
             return cacheSafe
         }
@@ -2317,11 +2354,13 @@ public actor NativeWorkspace {
            (revision <= self.revision && read < acceptedRead) || (installing && revision < self.revision) {
             return acceptedSnapshot
         }
-        let bytes = try listMetadata(value).encoded()
+        let projection = listMetadata(value)
+        let bytes = try projection.encoded()
         try adoptCheckpoint(value)
         acceptedRead = read
         snapshotOrder += 1
-        let write = NativeSnapshotWrite(order: snapshotOrder, instance: instance, revision: revision, bytes: bytes)
+        var content = projection.object; content.removeValue(forKey: "hostTime")
+        let write = NativeSnapshotWrite(order: snapshotOrder, instance: instance, revision: revision, bytes: bytes, content: .object(content))
         acceptedSnapshot = write
         return write
     }

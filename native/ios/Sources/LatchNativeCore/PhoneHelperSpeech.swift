@@ -45,7 +45,7 @@ public enum PhoneHelperSpeech {
         let text: String
         if stopping || phase == "cancelling" { text = "在停下" }
         else if !detail["questions"].array.isEmpty || !detail["approvals"].array.isEmpty || phase == "approval" { text = "等你点头" }
-        else if phase == "starting" { text = "在准备" }
+        else if phase == "starting" || phase == "tracking" { text = "在准备" }
         else if phase == "tool" || phase == "command" {
             let call = PhoneConversation.turns(detail["messages"].array).last?.replies.last { $0["role"].string == "tool" && $0["state"].string == "running" }
             text = tool(call ?? .object(["toolName": detail["activity"]["toolName"]]))

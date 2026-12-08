@@ -723,24 +723,44 @@ private struct ShelfHeader: View {
 /** The same connection status and recovery action precede each Code list. */
 struct CodeConnectionRow: View {
     @EnvironmentObject private var model: PhoneModel
+    @State private var direct: DirectAttempt?
+    private enum DirectAttempt { case working, failed }
+    /** What the computer's verified address book says of its ways in, read once each time it goes offline. */
+    @State private var ways: (lan: Bool, noRelay: Bool)?
     var body: some View {
         Group {
             if let notice = model.hostNotice {
                 HostNoticeBanner(words: notice.words(computer: model.selectedHost.map(model.computerName) ?? "Mac")).plainRow()
             } else if model.offline {
-                HStack(spacing: 10) {
-                    Image(systemName: "wifi.slash").font(.subheadline).foregroundStyle(PhoneTheme.amberIcon)
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text((model.selectedHost.map(model.computerName) ?? "Mac") + " 不在线")
-                            .font(.subheadline.weight(.medium)).foregroundStyle(PhoneTheme.ink)
-                        if let at = model.lastConfirmed {
-                            Text("上次在线 " + PhoneTime.message(at)).font(.caption).foregroundStyle(PhoneTheme.muted)
+                let host = model.selectedHost
+                let lan = ways?.lan == true, noRelay = ways?.noRelay == true
+                VStack(alignment: .leading, spacing: 0) {
+                    HStack(spacing: 10) {
+                        Image(systemName: "wifi.slash").font(.subheadline).foregroundStyle(PhoneTheme.amberIcon)
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text((host.map(model.computerName) ?? "Mac") + " 不在线")
+                                .font(.subheadline.weight(.medium)).foregroundStyle(PhoneTheme.ink)
+                            if noRelay { Text("未配置中继").font(.caption).foregroundStyle(PhoneTheme.amber) }
+                            if direct == .failed {
+                                Text("局域网地址没有连上").font(.caption).foregroundStyle(PhoneTheme.muted)
+                            } else if let at = model.lastConfirmed {
+                                Text("上次在线 " + PhoneTime.message(at)).font(.caption).foregroundStyle(PhoneTheme.muted)
+                            }
                         }
+                        Spacer(minLength: 4)
+                        Button { model.retryConnection() } label: {
+                            PhoneActionLabel("重试").font(.subheadline.weight(.medium)).frame(minWidth: 44).contentShape(Rectangle())
+                        }.buttonStyle(.borderless).foregroundStyle(PhoneTheme.ink)
                     }
-                    Spacer(minLength: 4)
-                    Button { model.retryConnection() } label: {
-                        PhoneActionLabel("重试").font(.subheadline.weight(.medium)).frame(minWidth: 44).contentShape(Rectangle())
-                    }.buttonStyle(.borderless).foregroundStyle(PhoneTheme.ink)
+                    if lan, let host {
+                        Button {
+                            direct = .working
+                            Task { direct = await model.reconnectUsingBook(host) ? nil : .failed }
+                        } label: {
+                            Text("用 Mac 的局域网地址重连").font(.subheadline).frame(minHeight: 44, alignment: .leading).contentShape(Rectangle())
+                        }.buttonStyle(.borderless).foregroundStyle(PhoneTheme.ink).disabled(direct == .working)
+                            .padding(.leading, 30)
+                    }
                 }
                 .padding(.horizontal, 12).padding(.vertical, 4)
                 .background(PhoneTheme.bubble, in: RoundedRectangle(cornerRadius: 12)).plainRow()
@@ -750,6 +770,12 @@ struct CodeConnectionRow: View {
                     Text("正在连接…").font(.subheadline).foregroundStyle(PhoneTheme.muted)
                 }.plainRow()
             }
+        }
+        .onChange(of: model.offline) { _, _ in if direct == .failed { direct = nil } }
+        .onChange(of: model.offline ? model.selectedHost?.id : nil, initial: true) { _, id in
+            // Only what the verified book says, checked once rather than at every redraw: no book, no claim about its ways in.
+            let book = id == nil ? nil : model.selectedHost?.device.currentAddressBook()
+            ways = book.map { (lan: !NativeDirectEndpoint.signed($0).isEmpty, noRelay: NativeRelayOrder.available($0).isEmpty) }
         }
     }
 }

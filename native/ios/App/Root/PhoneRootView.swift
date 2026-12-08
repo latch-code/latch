@@ -17,6 +17,9 @@ struct PhoneRootView: View {
         #endif
         return !(model.hosts.isEmpty && model.selectedHost == nil)
     }
+    private var removedTitle: LocalizedStringKey {
+        UIDevice.current.userInterfaceIdiom == .pad ? "这台 Mac 已移除这台 iPad" : "这台 Mac 已移除这台 iPhone"
+    }
     var body: some View {
         Group {
             switch model.storeState {
@@ -89,7 +92,7 @@ struct PhoneRootView: View {
             }
         }
         .sheet(isPresented: $quota) { UsageSheet().environmentObject(model) }
-        .alert("这台 Mac 已移除这台 iPhone", isPresented: $model.removedByMac) {
+        .alert(removedTitle, isPresented: $model.removedByMac) {
             Button("好") {}
         } message: { Text("需要时在 Mac 上重新扫码。") }
         .alert("暂时无法完成", isPresented: Binding(get: { model.error != nil }, set: { if !$0 { model.error = nil } })) {

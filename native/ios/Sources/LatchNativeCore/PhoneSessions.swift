@@ -191,6 +191,13 @@ public enum PhoneSessions {
         summary["teamOf"] = listed.object["teamOf"]
         return .object(summary)
     }
+    /** Two list readings that differ at most in `hostTime`, which every read of an unchanged list moves. */
+    public static func sameListing(_ left: NativeJSON, _ right: NativeJSON) -> Bool {
+        guard case let .object(a) = left, case let .object(b) = right else { return left == right }
+        guard a.count == b.count, (a["hostTime"] == nil) == (b["hostTime"] == nil) else { return false }
+        for (key, value) in a where key != "hostTime" { guard b[key] == value else { return false } }
+        return true
+    }
     /** A displayed body may update its existing list row without inventing a metadata revision or adding hidden rows. */
     public static func projectingCurrentSummary(snapshot: NativeJSON, detail: NativeJSON, sessionId: String?, cached: Bool) -> NativeJSON {
         projectedCurrentSummary(snapshot: snapshot, detail: detail, sessionId: sessionId, cached: cached) ?? snapshot

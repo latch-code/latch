@@ -236,7 +236,7 @@ private struct HarnessAccountRow: View {
 private struct PhoneHostDetail: View {
     private enum Removal {
         case disconnect, forget
-        var action: String { self == .disconnect ? "断开" : "移除" }
+        var action: String { self == .disconnect ? "解除配对" : "移除" }
     }
     @EnvironmentObject private var model: PhoneModel
     @Environment(\.dismiss) private var dismiss
@@ -277,13 +277,13 @@ private struct PhoneHostDetail: View {
             if !connectingHere {
                 Section {
                     if connectedHere {
-                        Button("断开这台 Mac", role: .destructive) { removal = .disconnect }.disabled(working)
+                        Button("解除配对", role: .destructive) { removal = .disconnect }.disabled(working)
                     } else {
                         Button("从这台设备移除", role: .destructive) { removal = .forget }
                             .disabled(working || model.busy || row == nil)
                     }
                 } footer: {
-                    if failed == .disconnect { Text("没有断开。连上这台 Mac 后再试一次。") }
+                    if failed == .disconnect { Text("没有解除配对。连上这台 Mac 后再试一次。") }
                     else if failed == .forget, row != nil { Text("未能完成移除。请根据当前连接状态重试。") }
                 }
             }

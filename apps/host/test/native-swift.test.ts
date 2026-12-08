@@ -50,6 +50,7 @@ import {
   NOT_ACCEPTED_5XX,
   TEAM_RETURN_HEADING,
   pairRoute,
+  rejectionNote,
   type AppSnapshot,
   type TaskDetail,
   type CustomAgent,
@@ -2467,6 +2468,75 @@ describe.skipIf(process.platform !== 'darwin')('Swift native core interoperabili
       rootHash: directory.rootHash,
       hash: directory.hash,
     })
+  })
+  it('keeps an unchanged list reading and its stored copy, and stores a changed one or the last one at close', async () => {
+    expect(await invoke({ operation: 'listStorage' })).toEqual({
+      clockOnlySame: true,
+      taskChangeSame: false,
+      clockDroppedSame: false,
+      extraKeySame: false,
+      unchangedKept: true,
+      keptOlderClock: true,
+      forcedWritten: true,
+      forcedClock: true,
+      sameRevisionChangeWritten: true,
+      newRevisionWritten: true,
+      rewrittenAfterRemoval: true,
+    })
+  })
+  it('reads wire JSON in one pass exactly as JSONDecoder would, and hands it everything else', async () => {
+    const result = await invoke({ operation: 'nativeJSONParity' }, 60_000)
+    const read = 'read/accepted',
+      decoderAccepted = 'decoder/accepted',
+      rejected = 'decoder/rejected'
+    expect(result.named).toEqual({
+      array10000: read,
+      array10001: rejected,
+      badNumbers: rejected,
+      barePoint: rejected,
+      bom: decoderAccepted,
+      boolAndNumber: read,
+      depth48Array: read,
+      depth48Object: read,
+      depth49Array: rejected,
+      depth49Object: rejected,
+      duplicateKeys: decoderAccepted,
+      empty: rejected,
+      equivalentKeys: decoderAccepted,
+      escapes: read,
+      formFeedSpace: rejected,
+      highThenLetter: rejected,
+      invalidUTF8: rejected,
+      key256: read,
+      key257: rejected,
+      keys512: read,
+      keys513: rejected,
+      loneHigh: rejected,
+      loneLow: rejected,
+      maxInteger: read,
+      overLimit: rejected,
+      overflow: rejected,
+      pastInteger: rejected,
+      pastIntegerFraction: rejected,
+      plusNumber: rejected,
+      rawControl: rejected,
+      spellings: read,
+      stringAtLimit: read,
+      subnormal: decoderAccepted,
+      surrogatePair: read,
+      surrogateUTF8: rejected,
+      topScalar: read,
+      trailing: rejected,
+      underflow: rejected,
+      utf16: decoderAccepted,
+      whitespace: read,
+      zeros: rejected,
+    })
+    expect(result.mismatches).toEqual([])
+    expect(result.boundViolations).toEqual([])
+    expect(result.cases).toBeGreaterThan(370_000)
+    // A valid document is handed over only for a duplicate key or a number spelling JSONDecoder reads its own way.
+    expect(result.readGenerated as number).toBeGreaterThan((result.validGenerated as number) * 0.95)
   })
   it('matches padding cells and every fragmented small-cell boundary with the shared wire vector', async () => {
     const { padding } = JSON.parse(await readFile(join(root, 'packages/testkit/vectors/link-v1.json'), 'utf8')) as {
@@ -5596,6 +5666,69 @@ describe.skipIf(process.platform !== 'darwin')('Swift native core interoperabili
     30_000,
   )
 
+  it.each(['cursor-close', 'cursor-scheduled'] as const)(
+    'keeps an applied cursor off the event path and stores it coalesced or at close: %s',
+    async mode => {
+      const host = await startTestHost({ native: { host: '127.0.0.1', port: 0 } })
+      let sessionId = ''
+      try {
+        const owner = await host.enroll({ listener: 'unix' })
+        ;({ sessionId } = await owner.json<{ sessionId: string }>('tasks', {
+          method: 'POST',
+          body: { mode: 'chat', prompt: 'Native cursor fixture', requestId: randomUUID() },
+        }))
+        await expect.poll(async () => (await owner.json<{ summary: { status: string } }>(`tasks/${sessionId}`)).summary.status).toBe('idle')
+        const actual = await owner.json<{ sync: { instanceId: string; revision: number } }>(`tasks/${sessionId}`)
+        const snapshot = await owner.json<{ revision: number }>('snapshot')
+        const vectors = JSON.parse(await readFile(join(root, 'packages/testkit/vectors/task-delta-v1.json'), 'utf8')) as {
+          streams: Array<{ actions: Array<{ frame: Record<string, unknown> }> }>
+        }
+        const base = vectors.streams[0]!.actions[0]!.frame as Record<string, unknown> & {
+          detail: { summary: Record<string, unknown> }
+          stream: Record<string, unknown>
+        }
+        const instanceId = actual.sync.instanceId
+        base.detail.summary.id = sessionId
+        const lifecycle = { type: 'host-state', instanceId, state: 'awake', at: '2026-11-14T00:00:00.000Z' }
+        const frames: Array<Record<string, unknown>> = [
+          { ...lifecycle, instanceId: 'another-host' },
+          lifecycle,
+          { ...base, instanceId, sessionId, revision: snapshot.revision + 21, stream: { ...base.stream, stateSeq: 1 } },
+        ]
+        const script = {
+          details: [{ ...base.detail, liveText: 'Old HTTP body', sync: { instanceId, revision: actual.sync.revision } }],
+          streams: [
+            frames.map(
+              (frame, index) =>
+                `${frame.type === 'host-state' ? '' : `id: ${instanceId}:${index + 1}\n`}event: ${frame.type}\ndata: ${JSON.stringify(frame)}\n\n`,
+            ),
+          ],
+          opened: [] as Array<{ delta: string | string[] | undefined; resume: boolean }>,
+          closed: 0,
+        }
+        nativeBodyScripts.set(sessionId, script)
+        const { invitation } = await owner.json<{ invitation: { payload: string } }>('native/pairings', { method: 'POST', body: {} })
+        expect(
+          await invoke({
+            operation: 'nativeWorkspace',
+            bodyScript: mode,
+            sessionId,
+            payload: invitation.payload,
+            port: host.host.nativePort,
+          }),
+        ).toEqual({
+          heldOffEventPath: true,
+          writtenBeforeClose: mode === 'cursor-scheduled',
+          cursor: 3,
+        })
+      } finally {
+        nativeBodyScripts.delete(sessionId)
+        await host.close()
+      }
+    },
+    30_000,
+  )
+
   it('discards a native stream probe after its reading intent changed and never probes explicit expiry', async () => {
     expect(await invoke({ operation: 'phoneStreamRecovery' })).toEqual({
       actions: ['contentExpired', 'eventOverflow', 'reconnect'],
@@ -6287,6 +6420,41 @@ describe.skipIf(process.platform !== 'darwin')('Swift native core interoperabili
     expect(result.refusal).toBe('Flaky Agent 启动失败：进程退出（退出码 1）')
     expect(result.bare).toEqual([true, true])
   })
+  it('keeps a rejection note apart from the draft on the phone and checks it as the Host does', async () => {
+    const vectors = JSON.parse(await readFile(join(root, 'packages/testkit/vectors/security-v1.json'), 'utf8')) as {
+      escapePreviewText: { input: string }[]
+    }
+    const notes = [
+      ...vectors.escapePreviewText.map(item => item.input),
+      '',
+      ' \n\t ',
+      '  \r\n改用 rebase\r\n  ',
+      'a\rb\r\nc',
+      '﻿换个办法﻿',
+      '换个办法\u0085',
+      '　全角空格　',
+      ' 分隔 ',
+      'tab\tinside',
+      '👨‍💻 ❤️ 1️⃣',
+      'lone‍joiner',
+      'é́́́',
+      'é́́́́',
+      '字'.repeat(500),
+      '字'.repeat(501),
+      ` ${'字'.repeat(500)}\n`,
+      '😀'.repeat(500),
+    ]
+    const result = await invoke({ operation: 'rejectionNote', notes })
+    // Open on its own approval only, closed by 取消 or the approval going, never for a plan or where typing is refused.
+    expect(result.mismatches).toEqual([])
+    // What the phone would send is exactly what the Host takes; what the Host refuses the phone never sends.
+    expect(result.checked).toEqual(
+      notes.map(text => {
+        const note = rejectionNote(text)
+        return note === null ? { problem: true } : note === undefined ? {} : { note }
+      }),
+    )
+  })
   it('bounds phone diagrams and preserves line breaks inside native flowchart labels', async () => {
     const flow = String.raw`flowchart TD
 S0["1. 入口接收\nChatCompletions 校验身份与会话"] --> S4{有无动作\n进入分支}
@@ -6510,6 +6678,60 @@ S4 -->|是\n继续| End["保留\\n"]`
     // Text that does not continue the last is shown whole at once; the first total too.
     expect(replaced[0]![1]).toBe(500)
     expect(replaced.find(([at]) => at >= 200)?.[1]).toBe(30)
+  })
+  it('cuts a reveal frame from blocks counted once exactly as counting every block again, from any block on, and carries counts across streamed parses', async () => {
+    const texts = [
+      '第一段，**粗体** 与 `code`，还有 [链接](https://a.example/x)。\n\n## 二级标题\n\n- 一\n- 二 ~~删去~~\n\n后文。',
+      '家人 👨‍👩‍👧‍👦 与旗 🇯🇵🇨🇳，带变音的 é 和 é，表情 👍🏽。',
+      '前文\n\n```swift\nlet a = 1\nlet b = 2\n```\n\n| 列 | 值 |\n|---|---|\n| a | 1 |\n| b | 2 |\n\n---\n\n收尾 _斜体_',
+      '图：\n\n```mermaid\ngraph TD\nA-->B\n```\n\n正文',
+      '空代码：\n\n```\n\n```\n\n```js\n\n```\n\n> 引用一\n> 引用二\n>> 更深\n\n1. 甲\n   - 乙\n2. 丙\n\n![图](a.png)\n\n- [x] 完成\n- [ ] 未完\n\n```\n\n```',
+      Array.from({ length: 12 }, (_, index) => `第 ${index} 段：${'字'.repeat(index * 3)} **重点 ${index}**`).join('\n\n'),
+    ]
+    const result = await invoke({ operation: 'revealMeasure', texts })
+    expect(result.mismatches).toEqual([])
+    expect(result.checked).toBeGreaterThan(400)
+    expect(result.zeroUnitBlocks).toBeGreaterThan(0)
+    expect(result.keptBlocks).toBeGreaterThan(1000)
+  })
+  it('matches wire patterns compiled once exactly as a fresh regular-expression search, first match against the whole value', async () => {
+    const patterns = [
+      '[A-Za-z0-9_-]{22}',
+      '[A-Za-z0-9_-]*',
+      '[a-f0-9]{64}',
+      'dev_[A-Za-z0-9_-]{22}',
+      '[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?',
+      '[a-fA-F0-9]{1,8}(;[\\x20-\\x7e]*)?',
+      'https://([a-z0-9.-]{1,253}|\\[[a-f0-9:]{2,45}\\])(:[0-9]{1,5})?/?',
+      'bytes 0-99/[0-9]+',
+      'a|ab',
+      '[0-9.]+',
+    ]
+    const values = [
+      '',
+      'a',
+      'ab',
+      'A'.repeat(22),
+      'A'.repeat(23),
+      `dev_${'x'.repeat(22)}`,
+      'f'.repeat(64),
+      'ab-',
+      '-ab',
+      'ffff;x y',
+      'https://[fe80::1]:443/',
+      'https://a.example',
+      'bytes 0-99/100',
+      'bytes 0-99/',
+      '1.2',
+      '\n',
+      'a\n',
+      'aé',
+      ' a',
+    ]
+    const result = await invoke({ operation: 'linkMatches', patterns, values })
+    expect(result.mismatches).toEqual([])
+    expect(result.checked).toBe(2 * patterns.length * values.length)
+    expect(result.matched).toBeGreaterThan(10)
   })
   it('stops the person only for trust, identity, storage and unknown results, and offers 重试 only for a transient failure of a repeatable call', async () => {
     const alerts = [
