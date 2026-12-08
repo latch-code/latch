@@ -271,24 +271,26 @@ export function BlockedList({ blocked, onDismiss }: { blocked: Blocked | undefin
   )
 }
 
-/** Whether a state has anything to read: a line where the person acted, or what the sheet leaves out while it is open. */
-const hasLine = (view: ConfirmationView) =>
-  view.phase === 'failed'
-  || view.phase === 'paused'
-  || (view.phase === 'waiting' && ((view.ticket.warnings ?? []).length > 0 || detailsLeftOut(view.ticket).length > 0))
+/** Whether a state has a line: where to confirm while the sheet is open, or why a request did not run. */
+const hasLine = (view: ConfirmationView) => view.phase === 'failed' || view.phase === 'paused' || view.phase === 'waiting'
 
 /**
- * What one state shows. Waiting and sending have no line of their own: the button that asked shows them. With `list` a
- * refusal while sessions run names every one of them, one row each, instead of the first and a count.
+ * What one state shows. While the sheet is open: where to confirm, 取消 to take the request back (a hidden or missed
+ * sheet otherwise holds the button for minutes), then what the sheet leaves out. Sending has no line: the button that
+ * asked shows it. With `list` a refusal while sessions run names every one of them, one row each, instead of the first
+ * and a count.
  */
 export function ConfirmationContent({
   view,
   actions,
   list = false,
+  waitingWords = true,
 }: {
   view: ConfirmationView
   actions: ConfirmationActions
   list?: boolean
+  /** Off where the place already says where to confirm in a line of its own: only 取消 is added. */
+  waitingWords?: boolean
 }): ReactNode {
   if (view.phase === 'failed')
     return (
@@ -318,6 +320,12 @@ export function ConfirmationContent({
   if (view.phase !== 'waiting') return null
   return (
     <>
+      <div className="confirm-waiting">
+        {waitingWords && <StatusWord tone="waiting">{COPY.waiting}</StatusWord>}
+        <Button size="xs" variant="ghost" className="confirm-cancel" onClick={actions.cancel}>
+          {COPY.cancel}
+        </Button>
+      </div>
       <ConfirmationWarnings ticket={view.ticket} />
       <DetailsLeftOut ticket={view.ticket} />
     </>
@@ -342,10 +350,10 @@ function ConfirmationStatus({ view }: { view: ConfirmationView | undefined }) {
 }
 
 /**
- * The local confirmation where the action happened, with nothing of its own to look at: the button that asked shows
- * pending and the system sheet is the only window. While `active` (the place has a request in flight) it takes the
- * confirmation that request starts. A request that did not run, or could not start, leaves one line here. The gate is
- * the Host and the system sheet, never this element.
+ * The local confirmation where the action happened: the button that asked shows pending, and a line says to confirm in
+ * the system sheet, with 取消. While `active` (the place has a request in flight) it takes the confirmation that request
+ * starts. A request that did not run, or could not start, leaves one line here. The gate is the Host and the system
+ * sheet, never this element.
  */
 export function InlineConfirm({
   active,

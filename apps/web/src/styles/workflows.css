@@ -207,6 +207,15 @@
 .palette-row-sub:has(> .palette-row-path-end) {
   display: flex;
 }
+/* A worktree's branch after the project: quiet like it, and the part of the row that gives way after the title. */
+.palette-row > .branch-name.palette-row-branch {
+  flex: 0 1 auto;
+  max-width: 30%;
+  color: var(--faint);
+  font-family: var(--mono);
+  font-size: var(--fs-caption);
+  line-height: var(--lh-caption);
+}
 .palette-row-path-start,
 .palette-row-path-end {
   flex: 0 1 auto;

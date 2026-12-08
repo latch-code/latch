@@ -8,6 +8,7 @@ import {
   hostNoticeCopy,
   noticeOf,
   parseHostState,
+  refusesOnlySession,
   type ConnectionFailure,
 } from '../src/core/hostState.ts'
 import { computerLabel } from '../src/core/securityCopy.ts'
@@ -218,5 +219,27 @@ describe('the connection banner says only what the page knows', () => {
     expect(connectionFailure(new ApiError(503, 'host-closing', '正在关闭'))).toEqual({ kind: 'unreachable' })
     expect(connectionFailure(new ApiError(502, 'cert-changed', '证书已变化'))).toEqual({ kind: 'refused', message: '证书已变化' })
     expect(connectionFailure(new ApiError(502, 'wrong-host', '不是这台电脑'))).toEqual({ kind: 'refused', message: '不是这台电脑' })
+  })
+})
+
+describe('a failed read is the open session’s only while the Host answers the rest', () => {
+  it('keeps a refusal or error of the Host on one session’s read at that session', () => {
+    expect(refusesOnlySession(new ApiError(403, 'scope-required', '这台设备没有这个权限。'), true)).toBe(true)
+    expect(refusesOnlySession(new ApiError(404, 'not-found', '没有这个会话'), true)).toBe(true)
+    expect(refusesOnlySession(new ApiError(409, 'conflict', '冲突'), true)).toBe(true)
+    expect(refusesOnlySession(new ApiError(500, 'internal', '出错'), true)).toBe(true)
+  })
+
+  it('leaves no answer, a lapsed credential and a gateway’s word on the Host to the connection', () => {
+    expect(refusesOnlySession(new TypeError('Failed to fetch'), true)).toBe(false)
+    expect(refusesOnlySession(new ApiError(401, 'unauthorized', '需要重新连接'), true)).toBe(false)
+    expect(refusesOnlySession(new ApiError(502, 'host-unavailable', '连不上'), true)).toBe(false)
+    expect(refusesOnlySession(new ApiError(502, 'cert-changed', '证书已变化'), true)).toBe(false)
+    expect(refusesOnlySession(new ApiError(503, 'host-stopping', '正在停止'), true)).toBe(false)
+    expect(refusesOnlySession(new ApiError(504, 'timeout', '超时'), true)).toBe(false)
+  })
+
+  it('leaves any failure to the connection when the listing itself was not answered', () => {
+    expect(refusesOnlySession(new ApiError(403, 'scope-required', '这台设备没有这个权限。'), false)).toBe(false)
   })
 })

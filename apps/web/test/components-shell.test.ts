@@ -348,7 +348,7 @@ describe('the sidebar foot and the computer name', () => {
         ...(onCreateProject ? { onCreateProject } : {}),
       }),
     )
-  const phoneList = (snapshot: AppSnapshot) =>
+  const phoneList = (snapshot: AppSnapshot, search = '') =>
     renderToStaticMarkup(
       createElement(PhoneSessionList, {
         snapshot,
@@ -356,7 +356,7 @@ describe('the sidebar foot and the computer name', () => {
         selectedId: null,
         isUnread: () => false,
         cancelling: new Set<string>(),
-        search: '',
+        search,
         onSearch: noop,
         searchRef: { current: null },
         searching: false,
@@ -386,6 +386,28 @@ describe('the sidebar foot and the computer name', () => {
     expect(phone).toContain('<span class="phone-list-host-name">studio-mini</span>')
     expect(phone.indexOf('phone-list-host')).toBeLessThan(phone.indexOf('<h1>会话</h1>'))
     expect(phone).not.toContain('同步最新状态')
+  })
+
+  it('finds phone rows by project and branch, and draws a branch keeping the end that tells worktrees apart', () => {
+    const base = snapshotOf('unix')
+    const snapshot: AppSnapshot = {
+      ...base,
+      catalog: { ...base.catalog!, workspaces: [{ id: 'site', name: 'website', path: '/Users/me/site' }] },
+      tasks: [
+        session({ id: 'tree', title: '修侧栏', worktree: { branch: 'fix/sidebar-history-scroll' } }),
+        session({ id: 'site', title: '改首页', workspaceId: 'site' }),
+        session({ id: 'other', title: '别的' }),
+      ],
+    }
+    const byBranch = phoneList(snapshot, 'history-scroll')
+    expect(byBranch).toContain('修侧栏')
+    expect(byBranch).not.toContain('改首页')
+    expect(byBranch).toMatch(
+      /<span class="middle-ellipsis branch-name"><span class="middle-ellipsis-head">fix\/sidebar<\/span><span class="middle-ellipsis-tail">-history-scroll<\/span><\/span>/u,
+    )
+    const byProject = phoneList(snapshot, 'WEBSITE')
+    expect(byProject).toContain('改首页')
+    expect(byProject).not.toContain('修侧栏')
   })
 
   it('does not name it in the Latch app on that Mac', () => {

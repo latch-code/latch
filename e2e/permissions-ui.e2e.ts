@@ -1,4 +1,4 @@
-import { chromium, type Browser, type Locator, type Page } from '@playwright/test'
+import { chromium, type Browser, type Locator, type Page, type Request } from '@playwright/test'
 import { randomUUID } from 'node:crypto'
 import { mkdir, readFile, writeFile } from 'node:fs/promises'
 import { join, resolve } from 'node:path'
@@ -79,13 +79,23 @@ describe('permission states in a browser', () => {
     await testHost?.close()
   })
 
-  /** A Latch 内置 card: 拒绝 asks what to do instead in the composer, and the second 拒绝 rejects without a note. */
+  /** 拒绝 on the card refuses at once and carries no note: a note is only what is written after 拒绝并说明…. */
   async function rejectWithoutNote(card: Locator): Promise<void> {
     await card.getByRole('button', { name: '拒绝', exact: true }).click()
   }
   async function open(sessionId: string): Promise<void> {
     await page.locator(`[data-task-id="${sessionId}"]`).click()
     await page.locator('.transcript-content').waitFor()
+  }
+  /** The note a rejection carries: its own form in the input's place, opened from 更多 › 拒绝并说明…. */
+  const noteForm = () => page.getByRole('form', { name: '拒绝说明', exact: true })
+  const noteInput = () => noteForm().getByRole('textbox', { name: '拒绝并说明改做什么…', exact: true })
+  async function openNote(card: Locator): Promise<void> {
+    await card.getByRole('button', { name: '更多', exact: true }).click()
+    await page.getByRole('menu', { name: '更多', exact: true }).getByRole('menuitem', { name: '拒绝并说明…', exact: true }).click()
+    await noteInput().waitFor()
+    // The note takes the keys as it opens, even after the menu hands focus back to its trigger.
+    await expect.poll(() => noteInput().evaluate(element => element.contains(document.activeElement))).toBe(true)
   }
   const detail = (id: string) => local.json<TaskDetail>(`tasks/${encodeURIComponent(id)}`)
   /** A session whose tool the Host classifies as high risk, once its approval waits. */
@@ -136,39 +146,81 @@ describe('permission states in a browser', () => {
     await page.screenshot({ path: `${OUTPUT}/r2-rejected-record.png`, fullPage: true, animations: 'disabled' })
   })
 
-  it('turns 拒绝 into 拒绝并发送 while typing, and hands what was written to Latch 内置 with the rejection', async () => {
+  it('keeps a draft out of every decision, and hands Latch 内置 only the note written after 拒绝并说明…', async () => {
+    // A session that has answered once, so a draft can be written before its next turn asks.
     const { sessionId } = await remote.json<{ sessionId: string }>('tasks', {
       method: 'POST',
-      body: { prompt: '生成需要审批的报告', requestId: randomUUID(), mode: 'agent', model: { providerId: 'demo', model: 'demo' } },
+      body: { prompt: '你好', requestId: randomUUID(), mode: 'agent', model: { providerId: 'demo', model: 'demo' } },
     })
-    await expect.poll(async () => (await detail(sessionId)).approvals.length).toBe(1)
+    const idle = () => expect.poll(async () => (await detail(sessionId)).summary.status).toBe('idle')
+    await idle()
     await open(sessionId)
+    const composer = page.getByRole('textbox', { name: '继续对话', exact: true })
+    await composer.fill('下一条消息')
     const card = page.locator('[data-approval-id]')
-    await card.getByRole('button', { name: '拒绝', exact: true }).waitFor()
-    const note = page.getByRole('textbox', { name: '拒绝并说明改做什么…', exact: true })
-    expect(await note.getAttribute('aria-placeholder')).toBe('拒绝并说明改做什么…')
+    /** Another device asks for the next report: its approval waits here, over the draft. */
+    const ask = async () => {
+      await remote.json(`tasks/${sessionId}/prompt`, { body: { prompt: '生成需要审批的报告', requestId: randomUUID() } })
+      await expect.poll(async () => (await detail(sessionId)).approvals.length).toBe(1)
+      await card.getByRole('button', { name: '拒绝', exact: true }).waitFor()
+      await expect.poll(() => card.getAttribute('data-arming')).toBeNull()
+    }
+    const settled = async () => {
+      const { messages } = await detail(sessionId)
+      return {
+        decision: messages.filter(message => message.role === 'tool').at(-1)?.tool?.decision,
+        reply: messages.filter(message => message.role === 'assistant').at(-1)?.text ?? '',
+      }
+    }
+
+    // The draft is never a note: 拒绝 stays 拒绝 over it, and allowing leaves it as it was.
+    await ask()
+    expect(await card.getByRole('button', { name: '拒绝并发送', exact: true }).count()).toBe(0)
+    expect(await promptValue(composer)).toBe('下一条消息')
+    await card.getByRole('button', { name: '允许', exact: true }).click()
+    await idle()
+    expect((await settled()).decision).toMatchObject({ outcome: 'allowed' })
+    expect(await promptValue(composer)).toBe('下一条消息')
+
+    // 拒绝 refuses without it, and leaves it too.
+    await ask()
+    await rejectWithoutNote(card)
+    await idle()
+    const plain = await settled()
+    expect(plain.decision).toMatchObject({ outcome: 'rejected' })
+    expect(plain.reply).not.toContain('收到你的说明')
+    expect(await promptValue(composer)).toBe('下一条消息')
+
+    // 更多 › 拒绝并说明…: an empty note of its own in the input's place; 拒绝 becomes 拒绝并发送 once it has words.
+    await ask()
+    await openNote(card)
+    expect(await promptValue(noteInput())).toBe('')
+    expect(await noteInput().getAttribute('aria-placeholder')).toBe('拒绝并说明改做什么…')
     // Enter with nothing written decides nothing.
-    await note.press('Enter')
+    await noteInput().press('Enter')
     expect((await detail(sessionId)).approvals).toHaveLength(1)
-    await note.fill('改写到 docs/ 下')
+    await noteInput().fill('改写到 docs/ 下')
     await card.getByRole('button', { name: '拒绝并发送', exact: true }).waitFor()
     await page.screenshot({ path: `${OUTPUT}/reject-note-typing.png`, fullPage: true, animations: 'disabled' })
-    await note.press('Enter')
-    await expect.poll(async () => (await detail(sessionId)).summary.status).toBe('idle')
-    const settled = await detail(sessionId)
-    expect(settled.messages.find(message => message.role === 'tool')?.tool?.decision).toMatchObject({ outcome: 'rejected' })
-    expect(settled.messages.filter(message => message.role === 'assistant').at(-1)?.text).toContain('收到你的说明：「改写到 docs/ 下」')
+    await noteInput().press('Enter')
+    await idle()
+    const noted = await settled()
+    expect(noted.decision).toMatchObject({ outcome: 'rejected' })
+    expect(noted.reply).toContain('收到你的说明：「改写到 docs/ 下」')
+    expect(noted.reply).not.toContain('下一条消息')
     await page.getByText(/收到你的说明：「改写到 docs\/ 下」/u).waitFor()
-    // What was written went with the rejection, not into the draft.
-    const composer = page.getByRole('textbox', { name: '继续对话', exact: true })
+    // Only the note went: its form is gone, and the draft under it is back as it was.
+    await noteForm().waitFor({ state: 'detached' })
     await composer.waitFor()
-    expect(await promptValue(composer)).toBe('')
+    expect(await promptValue(composer)).toBe('下一条消息')
+    // Nothing of the draft was sent as a message either.
+    expect((await detail(sessionId)).messages.some(message => message.role === 'user' && message.text?.includes('下一条消息'))).toBe(false)
   })
 
   const activeKeys = async (card: Locator, name: string) =>
     (await card.getByRole('button', { name, exact: true }).getAttribute('aria-keyshortcuts')) ?? ''
 
-  it('keeps approval buttons compact while shortcuts follow focus and input rejection keeps its note', async () => {
+  it('keeps approval buttons compact while shortcuts follow focus, and a note leaves on Esc or 取消 without refusing', async () => {
     const { sessionId } = await remote.json<{ sessionId: string }>('tasks', {
       method: 'POST',
       body: { prompt: '生成需要审批的报告', requestId: randomUUID(), mode: 'agent', model: { providerId: 'demo', model: 'demo' } },
@@ -185,11 +237,16 @@ describe('permission states in a browser', () => {
         .evaluateAll(buttons => buttons.map(button => button.firstChild?.textContent ?? '')),
     ).toEqual(['更多', '拒绝', '允许'])
     // Focus in the empty input: Esc refuses, ⌘⏎ would send there, so 允许 has no cap.
-    const note = page.getByRole('textbox', { name: '拒绝并说明改做什么…', exact: true })
-    await note.focus()
+    const composer = page.getByRole('textbox', { name: '继续对话', exact: true })
+    await composer.focus()
     expect(await activeKeys(card, '拒绝')).toBe('Escape')
     expect(await activeKeys(card, '允许')).toBe('')
     expect(await card.locator('.ui-button-keys').count()).toBe(0)
+    // Esc there belongs to the approval, so the stop button does not offer Esc Esc while it waits.
+    const stop = page.locator('form.composer:visible').getByRole('button', { name: '停止', exact: true })
+    await stop.waitFor()
+    expect(await stop.evaluate(button => button.nextElementSibling?.getAttribute('role'))).toBe('tooltip')
+    expect(await stop.evaluate(button => button.nextElementSibling?.textContent)).toBe('停止')
     const allow = card.getByRole('button', { name: '允许', exact: true })
     const before = await allow.boundingBox()
     expect(
@@ -212,12 +269,40 @@ describe('permission states in a browser', () => {
     await page.screenshot({ path: `${OUTPUT}/approval-caps-focused-dark.png`, animations: 'disabled' })
     await card.screenshot({ path: `${OUTPUT}/approval-clean-dark.png`, animations: 'disabled' })
     await page.emulateMedia({ colorScheme: 'light' })
-    // Writing what to do instead: 拒绝 sends it, Esc does not refuse, and the send key in the input rejects with the note.
-    await note.fill('只列出文件名')
+    // A note being written: 拒绝 sends it, and neither Esc nor ⌘⏎ has a cap.
+    await openNote(card)
+    await noteInput().fill('只列出文件名')
     await card.getByRole('button', { name: '拒绝并发送', exact: true }).waitFor()
     expect(await activeKeys(card, '拒绝并发送')).toBe('')
     expect(await activeKeys(card, '允许')).toBe('')
-    await note.press('Enter')
+    // Esc leaves the note and refuses nothing; the input is back in its place. A decision would be sent as the key is
+    // handled, so none has gone once the note's form is gone.
+    const decisions: string[] = []
+    const decided = (request: Request) => {
+      if (request.method() === 'POST' && /\/api\/approvals\//u.test(request.url())) decisions.push(request.url())
+    }
+    page.on('request', decided)
+    try {
+      await noteInput().press('Escape')
+      await noteForm().waitFor({ state: 'detached' })
+      await card.getByRole('button', { name: '拒绝', exact: true }).waitFor()
+      await composer.waitFor()
+      // Opened again, it starts empty, and 取消 closes it the same way.
+      await openNote(card)
+      expect(await promptValue(noteInput())).toBe('')
+      await noteInput().fill('不发了')
+      await noteForm().getByRole('button', { name: '取消', exact: true }).click()
+      await noteForm().waitFor({ state: 'detached' })
+      await composer.waitFor()
+    } finally {
+      page.off('request', decided)
+    }
+    expect(decisions).toEqual([])
+    expect((await detail(sessionId)).approvals).toHaveLength(1)
+    // The note's own 拒绝并发送 refuses with it.
+    await openNote(card)
+    await noteInput().fill('只列出文件名')
+    await noteForm().getByRole('button', { name: '拒绝并发送', exact: true }).click()
     await expect.poll(async () => (await detail(sessionId)).summary.status).toBe('idle')
     const settled = await detail(sessionId)
     expect(settled.messages.find(message => message.role === 'tool')?.tool?.decision).toMatchObject({ outcome: 'rejected' })

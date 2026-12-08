@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react'
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent, type ReactNode } from 'react'
 import { FolderTree, Redo2 } from 'lucide-react'
 import type { ChangedFile, ChangeList, Message, NotRestoredFile, ReviewNote, TaskSummary, TurnChanges } from '@latch-code/protocol'
 import {
@@ -68,6 +68,7 @@ import {
   type ScopeChoice,
 } from './model.ts'
 import { useChanges, type ChangesActions, type ChangesResult } from './useChanges.ts'
+import { useCoarsePointer } from '../../breakpoints.ts'
 import { useReviewNotes } from './useReviewNotes.ts'
 import { noteTally, sameFile } from './notes.ts'
 import { NoteCard, NotesFoot, type NoteWriting } from './ReviewNotes.tsx'
@@ -117,6 +118,9 @@ const COPY = defineCopy(
     fileActions: (value1: string | number) => `${value1} 的操作`,
     refresh: '点按刷新',
     running: '运行中 · 点按刷新',
+    /** The same with a mouse or trackpad. */
+    refreshClick: '点击刷新',
+    runningClick: '运行中 · 点击刷新',
     interrupted: '这一轮中断了 · 对比到此刻',
     view: '查看',
     otherSession: '另一个会话也在改这里',
@@ -206,6 +210,8 @@ const COPY = defineCopy(
     fileActions: (value1: string | number) => `Actions for ${value1}`,
     refresh: 'Refresh',
     running: 'Running · press to refresh',
+    refreshClick: 'Refresh',
+    runningClick: 'Running · click to refresh',
     interrupted: 'Turn interrupted · showing changes so far',
     view: 'View',
     otherSession: 'Another session is changing this folder too',
@@ -556,7 +562,12 @@ function Receipt({ result, engine }: { result: ChangesResult; engine: string }) 
   )
 }
 
-function TreeRows({
+/**
+ * The changed files as a tree with one tab stop: ↑↓ move, Home and End go to the ends, → opens a folder or steps into
+ * it, ← closes it or steps out to the folder above, and Enter or Space does what a click does (a file's diff, a folder
+ * open or shut). Moving does not select: the diff stays where it is until a row is pressed.
+ */
+export function TreeRows({
   files,
   selected,
   rootNames,
@@ -575,10 +586,71 @@ function TreeRows({
   const rows = useMemo(() => treeRows(files, closed, rootNames), [files, closed, rootNames])
   const scroller = useRef<HTMLDivElement>(null)
   const [view, setView] = useState({ top: 0, height: 800 })
+  // The row the keys last reached, for as long as the selection it was reached under holds.
+  const [reached, setReached] = useState<{ id: string; under: string | undefined }>()
+  const focusNext = useRef<string | undefined>(undefined)
   const windowed = rows.length >= WINDOW_TREE_FROM
   const ROW = 24
   const first = windowed ? Math.max(0, Math.floor(view.top / ROW) - 20) : 0
   const last = windowed ? Math.min(rows.length, Math.ceil((view.top + view.height) / ROW) + 20) : rows.length
+  const shown = rows.slice(first, last)
+  // The one tab stop is on a drawn row: one scrolled out of the window leaves it to the next best.
+  const stop =
+    [reached?.under === selected ? reached?.id : undefined, selected].find(id => id !== undefined && shown.some(row => row.id === id))
+    ?? shown[0]?.id
+  useLayoutEffect(() => {
+    const id = focusNext.current
+    if (id === undefined) return
+    const item = [...(scroller.current?.querySelectorAll<HTMLElement>('[role="treeitem"]') ?? [])].find(
+      element => element.dataset.rowId === id,
+    )
+    if (!item) return
+    focusNext.current = undefined
+    item.focus()
+  })
+  const reach = (id: string) => {
+    if (reached?.id !== id || reached.under !== selected) setReached({ id, under: selected })
+  }
+  const moveTo = (index: number) => {
+    const at = Math.max(0, Math.min(rows.length - 1, index))
+    const row = rows[at]
+    if (!row) return
+    reach(row.id)
+    focusNext.current = row.id
+    const box = scroller.current
+    // A windowed row far from the view is not drawn yet: scroll it in first, and focus follows once it is.
+    if (windowed && box) {
+      if (at * ROW < box.scrollTop) box.scrollTop = at * ROW
+      else if ((at + 1) * ROW > box.scrollTop + box.clientHeight) box.scrollTop = (at + 1) * ROW - box.clientHeight
+      setView({ top: box.scrollTop, height: box.clientHeight })
+    }
+  }
+  const setOpen = (id: string, open: boolean) => {
+    const next = new Set(closed)
+    if (open) next.delete(id)
+    else next.add(id)
+    setClosed(next)
+  }
+  const keydown = (event: KeyboardEvent<HTMLButtonElement>, index: number) => {
+    if (event.altKey || event.ctrlKey || event.metaKey || event.shiftKey || event.nativeEvent.isComposing) return
+    const row = rows[index]
+    if (!row) return
+    if (event.key === 'ArrowDown') moveTo(index + 1)
+    else if (event.key === 'ArrowUp') moveTo(index - 1)
+    else if (event.key === 'Home') moveTo(0)
+    else if (event.key === 'End') moveTo(rows.length - 1)
+    else if (event.key === 'ArrowRight') {
+      if (row.kind === 'folder' && !row.open) setOpen(row.id, true)
+      else if (row.kind === 'folder' && rows[index + 1]?.depth === row.depth + 1) moveTo(index + 1)
+    } else if (event.key === 'ArrowLeft') {
+      if (row.kind === 'folder' && row.open) setOpen(row.id, false)
+      else {
+        const parent = rows.findLastIndex((item, at) => at < index && item.depth < row.depth)
+        if (parent >= 0) moveTo(parent)
+      }
+    } else return
+    event.preventDefault()
+  }
   return (
     <div
       ref={scroller}
@@ -589,20 +661,26 @@ function TreeRows({
         if (windowed) setView({ top: event.currentTarget.scrollTop, height: event.currentTarget.clientHeight })
       }}>
       <div style={windowed ? { paddingTop: first * ROW, paddingBottom: (rows.length - last) * ROW } : undefined}>
-        {rows.slice(first, last).map(row =>
+        {shown.map((row, offset) =>
           row.kind === 'folder' ? (
             <button
               type="button"
               key={row.id}
               role="treeitem"
+              aria-level={row.depth + 1}
               aria-expanded={row.open}
+              data-row-id={row.id}
+              tabIndex={row.id === stop ? 0 : -1}
               className="changes-tree-row"
               style={{ paddingInlineStart: 6 + row.depth * 12 }}
+              onFocus={() => {
+                reach(row.id)
+              }}
+              onKeyDown={event => {
+                keydown(event, first + offset)
+              }}
               onClick={() => {
-                const next = new Set(closed)
-                if (row.open) next.add(row.id)
-                else next.delete(row.id)
-                setClosed(next)
+                setOpen(row.id, !row.open)
               }}>
               <ChevronRightGlyph
                 className="changes-chevron"
@@ -621,9 +699,18 @@ function TreeRows({
               <button
                 type="button"
                 role="treeitem"
-                aria-current={selected === row.id || undefined}
+                aria-level={row.depth + 1}
+                aria-selected={selected === row.id}
+                data-row-id={row.id}
+                tabIndex={row.id === stop ? 0 : -1}
                 className="changes-tree-row"
                 style={{ paddingInlineStart: 6 + row.depth * 12 + 18 }}
+                onFocus={() => {
+                  reach(row.id)
+                }}
+                onKeyDown={event => {
+                  keydown(event, first + offset)
+                }}
                 onClick={() => {
                   onSelect(row.file)
                 }}>
@@ -636,12 +723,14 @@ function TreeRows({
               </span>
               {undoable(row.file) && (
                 <>
+                  {/* Reached by Tab from its own row only, so the tree stays one stop. */}
                   <IconButton
                     size="xs"
                     icon={UndoGlyph}
                     label={COPY.undoPath(row.file.path)}
                     tooltip={COPY.undoFile}
                     className="changes-tree-undo"
+                    tabIndex={row.id === stop ? 0 : -1}
                     onClick={() => {
                       onUndo(row.file)
                     }}
@@ -678,12 +767,18 @@ function LineFor({
   knownSession?: ((id: string) => boolean) | undefined
   onRefresh: () => void
 }) {
+  const coarse = useCoarsePointer()
   switch (line.kind) {
     case 'running':
       return (
-        <button type="button" className="changes-line changes-line-button" data-tone="muted" title={COPY.refresh} onClick={onRefresh}>
+        <button
+          type="button"
+          className="changes-line changes-line-button"
+          data-tone="muted"
+          title={coarse ? COPY.refresh : COPY.refreshClick}
+          onClick={onRefresh}>
           <Spinner size={12} />
-          <span className="changes-line-text">{COPY.running}</span>
+          <span className="changes-line-text">{coarse ? COPY.running : COPY.runningClick}</span>
         </button>
       )
     case 'interrupted':
@@ -797,7 +892,9 @@ function ReadableChanges({
     summary,
     choice,
     offline,
+    true,
   )
+  const coarse = useCoarsePointer()
   const stagingView = git?.kind === 'staging'
   const staging = useStaging(summary.id, `${summary.status}:${summary.runId ?? ''}:${revision}`, offline, stagingView, stagingWrites)
   const stagingPending = staging.busy !== undefined || staging.unknown !== undefined
@@ -1221,7 +1318,7 @@ function ReadableChanges({
               type="button"
               className="changes-line changes-line-button"
               data-tone="muted"
-              title={COPY.refresh}
+              title={coarse ? COPY.refresh : COPY.refreshClick}
               onClick={() => {
                 void reload()
               }}>

@@ -269,6 +269,20 @@ button.phone-list-host:focus-visible {
   text-overflow: ellipsis;
   white-space: nowrap;
 }
+/* With a branch the line is laid out in parts: the Harness stays whole, the branch's middle gives way, then what follows. */
+.phone-row-meta-branch {
+  display: flex;
+}
+.phone-row-meta-branch > .phone-row-meta-part {
+  flex: none;
+  white-space: pre;
+}
+.phone-row-meta-branch > .phone-row-meta-part:last-child:not(:first-child) {
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
 
 /* Nothing to list: what is missing in text2, one line in text3 and, with no session at all, 新建会话. Left-aligned. */
 .phone-empty {

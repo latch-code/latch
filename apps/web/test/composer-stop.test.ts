@@ -103,3 +103,53 @@ describe('the notices over the composer', () => {
     expect(card.match(/role="alert"/g)).toHaveLength(2)
   })
 })
+
+describe('a draft while a run is active', () => {
+  const base = {
+    textareaRef: { current: null },
+    variant: 'session' as const,
+    label: 'Continue',
+    placeholder: 'Continue',
+    onDraft: noop,
+    pending: null,
+    sending: false,
+    error: '',
+    onRetry: noop,
+    canSend: true,
+    onSubmit: noop,
+    onQueue: noop,
+    sendKey: 'enter' as const,
+    coarse: false,
+    controls: null,
+    run: { cancel: 'idle' as const, onCancel: noop },
+  }
+  const fileRefs = { enabled: true, harnessId: 'standard', refs: [{ root: 'w', path: 'src/a.ts' }], onRefs: noop }
+  /** The slot's one control, and the words of its tooltip. */
+  const slot = (html: string) => {
+    const from = html.indexOf('class="composer-slot"')
+    return html.slice(from, html.indexOf('</div>', from))
+  }
+
+  it('keeps the send in the slot, held, with why, when the running turn cannot take it', () => {
+    for (const [props, reason] of [
+      [{ draft: '顺便看看 @src/a.ts', queueable: true, steerable: true, fileMentions: fileRefs }, '本轮结束后才能发送文件引用'],
+      [{ draft: '下一句' }, '本轮结束后才能发送'],
+    ] as const) {
+      const html = slot(renderToStaticMarkup(createElement(Composer, { ...base, ...props })))
+      expect(html).not.toContain('aria-label="停止"')
+      expect(html).toContain('aria-label="发送"')
+      expect(html).toContain('aria-disabled="true"')
+      expect(html).toContain(reason)
+    }
+  })
+
+  it('offers the delivery a turn can take, and stop with nothing written', () => {
+    expect(slot(renderToStaticMarkup(createElement(Composer, { ...base, draft: '下一句', queueable: true })))).toContain('排队')
+    expect(slot(renderToStaticMarkup(createElement(Composer, { ...base, draft: '' })))).toContain('aria-label="停止"')
+  })
+
+  it('offers Esc Esc on stop only where Esc stops', () => {
+    expect(slot(renderToStaticMarkup(createElement(Composer, { ...base, draft: '' })))).toContain('<kbd>Esc Esc</kbd>')
+    expect(slot(renderToStaticMarkup(createElement(Composer, { ...base, draft: '', approvalWaits: true })))).not.toContain('Esc Esc')
+  })
+})

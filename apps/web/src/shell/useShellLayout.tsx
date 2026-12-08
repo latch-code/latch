@@ -3323,6 +3323,8 @@ export function useShellLayout({ harness, snapshot }: { harness: Harness; snapsh
     canStart,
     startIn,
     connectionProblem,
+    /** Why the open session could not be read while the Host answers; shown at that session, never as the connection. */
+    sessionError: harness.sessionError,
     frozenAt,
     changesLink,
     openToolDiff,

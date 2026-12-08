@@ -1,9 +1,9 @@
 /*
- * The local confirmation in place (InlineConfirm), a security surface with nothing of its own while the system sheet is
- * open: the button that asked shows pending. A request that did not run, or could not start, leaves one inline notice
- * where the person acted. The Host's warnings stay in view while the sheet is open, and so do the details a system
- * form's sentence leaves out. What decides whether these can be seen and read is pinned, as for every security surface
- * (security.css).
+ * The local confirmation in place (InlineConfirm), a security surface: while the system sheet is open the button that
+ * asked shows pending and one line says where to confirm, with 取消. A request that did not run, or could not start,
+ * leaves one inline notice where the person acted. The Host's warnings stay in view while the sheet is open, and so do
+ * the details a system form's sentence leaves out. What decides whether these can be seen and read is pinned, as for
+ * every security surface (security.css).
  */
 .inline-confirm[data-secure] {
   display: grid !important;
@@ -16,6 +16,15 @@
 section.inline-confirm[data-secure] {
   margin-top: var(--sp-8);
   background: transparent !important;
+}
+.confirm-waiting {
+  display: flex !important;
+  align-items: center;
+  gap: var(--sp-8);
+  min-height: 24px;
+}
+.confirm-cancel {
+  margin-left: auto;
 }
 .confirm-warnings {
   list-style: none;

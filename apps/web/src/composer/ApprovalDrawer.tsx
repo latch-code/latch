@@ -365,8 +365,12 @@ export interface ApprovalDrawerProps {
   canRetry?: ((choice: UncertainChoice) => boolean) | undefined
   /** Reads the session from the Host again: the one step left when an unknown choice cannot be retried here. */
   onCheck?: (() => Promise<unknown>) | undefined
-  /** When the composer supports a rejection note, whether rejecting will send it. */
+  /** While a note is being written for the shown request, whether rejecting will send it. */
   rejectWithNote?: boolean | undefined
+  /** 更多 › 拒绝并说明…: opens the note a rejection of the shown request carries. */
+  onRejectWithNote?: (() => void) | undefined
+  /** A note for the shown request is being written: Esc there leaves the note and refuses nothing. */
+  noting?: boolean | undefined
   onStop?: (() => void) | undefined
   onInspectSubagent?: ((subagentId: string) => void) | undefined
   /** Whether this device can widen a third-party plugin tool's persistent trust level on Mac. */
@@ -401,6 +405,8 @@ export function ApprovalDrawer({
   canRetry,
   onCheck,
   rejectWithNote,
+  onRejectWithNote,
+  noting = false,
   onStop,
   onInspectSubagent,
   canTrustPluginTool = false,
@@ -444,6 +450,8 @@ export function ApprovalDrawer({
       canRetry={canRetry}
       onCheck={onCheck}
       rejectWithNote={rejectWithNote}
+      onRejectWithNote={onRejectWithNote}
+      noting={noting}
       onStop={onStop}
       onInspectSubagent={onInspectSubagent}
       canTrustPluginTool={canTrustPluginTool}
@@ -472,6 +480,8 @@ function ApprovalPanel({
   canRetry,
   onCheck,
   rejectWithNote,
+  onRejectWithNote,
+  noting,
   onStop,
   onInspectSubagent,
   canTrustPluginTool,
@@ -502,6 +512,8 @@ function ApprovalPanel({
   canRetry?: ((choice: UncertainChoice) => boolean) | undefined
   onCheck?: (() => Promise<unknown>) | undefined
   rejectWithNote?: boolean | undefined
+  onRejectWithNote?: (() => void) | undefined
+  noting: boolean
   onStop?: (() => void) | undefined
   onInspectSubagent?: ((subagentId: string) => void) | undefined
   canTrustPluginTool: boolean
@@ -600,8 +612,8 @@ function ApprovalPanel({
   }, [numbered, reject, allow, approval, gate, onDecide])
   // Content that may read as something else, or a choice in doubt, keeps the broadest choices out of reach.
   const offerMore = !hidden && uncertain === undefined
-  // ⌘⏎ allows only while the card is ready, and Esc refuses only then.
-  const escapes = armed && !running && !uncertain && reject !== undefined && (presentation !== 'workbench' || places.inCard)
+  // ⌘⏎ allows only while the card is ready, and Esc refuses only then; while a note is written, Esc leaves the note.
+  const escapes = armed && !running && !uncertain && !noting && reject !== undefined && (presentation !== 'workbench' || places.inCard)
   useEscapeRefuses(escapes, card, () => {
     if (reject) choose(reject)
   })
@@ -646,6 +658,16 @@ function ApprovalPanel({
   }
   const offerPluginTrust = Boolean(approval.plugin && allow && !hidden && !uncertain && approval.risk === 'R2')
   const menuItems: MenuItem[] = [
+    ...(reject && onRejectWithNote && !noting && !uncertain && !plan
+      ? [
+          {
+            id: '~note',
+            label: APPROVAL_COPY.rejectWithNote,
+            ...(running ? { disabledReason: APPROVAL_COPY.moreBusy } : {}),
+            onSelect: onRejectWithNote,
+          },
+        ]
+      : []),
     ...(offerMore
       ? more.map(option => ({
           id: option.id,

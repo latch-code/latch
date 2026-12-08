@@ -61,6 +61,11 @@ const COPY = defineCopy(
 
 export interface BrowserNotificationView extends NotificationPreferences {
   permission?: NotificationPermission
+  /**
+   * A decision came while the page was in the background and the browser was never asked for permission: the page may
+   * offer to turn notifications on, from a press (`enableFromOffer`).
+   */
+  offer?: boolean
 }
 
 interface StoredBrowserPreferences {
@@ -222,12 +227,15 @@ export function createBrowserNotifications(storageKey: string, env: BrowserNotif
   const stateListeners = new Set<(view: BrowserNotificationView) => void>()
   const openListeners = new Set<(sessionId: string, approvalId?: string) => void>()
   const now = env.now ?? Date.now
+  /** A decision was missed in the background with permission never asked; only in memory, so a reload asks no sooner. */
+  let missed = false
 
   const view = (): BrowserNotificationView => {
     const supported = env.supported()
     const permission = supported ? env.permission() : undefined
     const denied = permission === 'denied'
     return {
+      ...(missed && permission === 'default' && state.consent === 'unasked' ? { offer: true } : {}),
       completion: denied ? false : state.preferences.completion,
       failure: denied ? false : state.preferences.failure,
       approval: denied ? false : state.preferences.approval,
@@ -259,7 +267,7 @@ export function createBrowserNotifications(storageKey: string, env: BrowserNotif
     }
   }
 
-  return {
+  const controller = {
     get(): Promise<BrowserNotificationView> {
       return Promise.resolve(view())
     },
@@ -301,6 +309,25 @@ export function createBrowserNotifications(storageKey: string, env: BrowserNotif
         preferences: { completion: patch.completion, failure: nextFailure, approval: patch.approval, title: patch.title, sound: nextSound },
         consent: 'accepted',
       })
+    },
+    /**
+     * The in-page offer's press: asks the browser (this must run inside the press, before anything is awaited) and turns
+     * on the three event switches if it allows. The title switch keeps its value, off unless the person chose it.
+     */
+    enableFromOffer(): Promise<BrowserNotificationView | undefined> {
+      missed = false
+      return controller.set({
+        completion: true,
+        failure: true,
+        approval: true,
+        title: state.preferences.title,
+        sound: state.preferences.sound,
+      })
+    },
+    /** The offer closed: not asked again on this device until the person turns notifications on in settings. */
+    declineOffer(): BrowserNotificationView {
+      missed = false
+      return persistAndPublish({ ...state, consent: 'declined' })
     },
     async test(): Promise<boolean> {
       if (!env.supported()) return false
@@ -349,6 +376,18 @@ export function createBrowserNotifications(storageKey: string, env: BrowserNotif
       if (context.appFocused && context.visibleSessionId) {
         retractWhere((_id, entry) => entry.sessionId === context.visibleSessionId)
       }
+      if (
+        !missed
+        && !context.appFocused
+        && state.consent === 'unasked'
+        && env.supported()
+        && env.permission() === 'default'
+        && step.fresh.some(item => item.category === 'decision')
+      ) {
+        missed = true
+        const current = view()
+        for (const listener of stateListeners) listener(current)
+      }
       if (!env.supported() || env.permission() !== 'granted') return
       for (const item of step.fresh) {
         if (context.appFocused) continue
@@ -393,6 +432,7 @@ export function createBrowserNotifications(storageKey: string, env: BrowserNotif
       retractWhere(() => true)
     },
   }
+  return controller
 }
 
 const controllers = new Map<string, ReturnType<typeof createBrowserNotifications>>()

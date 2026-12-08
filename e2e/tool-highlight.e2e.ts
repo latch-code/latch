@@ -271,17 +271,47 @@ describe('read output highlighting', () => {
     await row('run').locator('.syn-keyword').first().waitFor()
   })
 
-  it('stays plain beyond the limit, and bounds the spans of what it colours', async () => {
+  it('draws only the ends of a very long output until it opens, then stays plain beyond the limit and bounds its spans', async () => {
     const large = 'let x = 1;\n'.repeat(20_000)
     const long = 'let x = 1;\n'.repeat(5000)
     await open()
     await show(detail(turn([read('big', 'a.rs', large), read('long', 'b.rs', long)]), true))
     await expand('big')
     await expand('long')
+    // Past 400 lines the box draws the first 200 and the last 100, and says how many lie between; find and copy read
+    // the output's own text, so the gap's words are not in it.
+    const output = row('long').locator('.tool-output')
+    const gap = output.locator('.tool-output-gap')
+    await gap.waitFor({ state: 'attached' })
+    expect(await gap.getAttribute('data-gap')).toMatch(/^4,?700 行已收起$/u)
     await row('long').locator('.syn-keyword').first().waitFor()
+    expect(await output.locator('.syn-keyword', { hasText: 'let' }).count()).toBe(300)
+    expect(await output.textContent()).toBe('let x = 1;\n'.repeat(200).slice(0, -1) + 'let x = 1;\n'.repeat(100))
+    // Opened whole: every line is in the page, and colour stops at its bound.
+    await row('long')
+      .getByRole('button', { name: /^展开全部/u })
+      .click()
+    await gap.waitFor({ state: 'detached' })
+    await expect.poll(() => output.locator('.syn-keyword', { hasText: 'let' }).count()).toBe(1000)
+    expect(await output.textContent()).toBe(long)
+    // Beyond the highlighter's limit, the whole output is plain.
+    await row('big')
+      .getByRole('button', { name: /^展开全部/u })
+      .click()
+    await row('big').locator('.tool-output-gap').waitFor({ state: 'detached' })
+    expect(await row('big').locator('.tool-output').textContent()).toBe(large)
     expect(await row('big').locator('[class^="syn-"]').count()).toBe(0)
-    expect(await row('long').locator('.syn-keyword', { hasText: 'let' }).count()).toBe(1000)
-    expect(await row('long').locator('.tool-output').textContent()).toBe(long)
+  })
+
+  it('colours nothing of an output beyond the limit while only its ends are drawn', async () => {
+    const large = 'let x = 1;\n'.repeat(20_000)
+    await open()
+    await show(detail(turn([read('big', 'a.rs', large), read('ok', 'b.rs', RUST)]), true))
+    await expand('big')
+    await expand('ok')
+    await row('big').locator('.tool-output-gap').waitFor({ state: 'attached' })
+    await row('ok').locator('.syn-keyword').first().waitFor()
+    expect(await row('big').locator('[class^="syn-"]').count()).toBe(0)
   })
 
   it("colours a reply's fences written with a short name or an attribute", async () => {

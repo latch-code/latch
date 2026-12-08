@@ -59,6 +59,9 @@ const COPY = defineCopy(
     waitForSubmit: '等待这次提交完成',
     writeFirst: '输入内容后发送',
     sendAfterTurn: '本轮完成后发送',
+    heldAfterTurn: '本轮结束后才能发送',
+    refsAfterTurn: '本轮结束后才能发送文件引用',
+    attachmentsAfterTurn: '本轮结束后才能发送附件',
     insertCommand: '插入命令',
     cancelSend: '取消发送',
     steerHint: '追加到正在运行的这一轮',
@@ -103,6 +106,9 @@ const COPY = defineCopy(
     waitForSubmit: 'Wait for this submission',
     writeFirst: 'Enter a message to send',
     sendAfterTurn: 'Send after this turn',
+    heldAfterTurn: 'Can be sent after this turn',
+    refsAfterTurn: 'File references can be sent after this turn',
+    attachmentsAfterTurn: 'Attachments can be sent after this turn',
     insertCommand: 'Insert command',
     cancelSend: 'Cancel send',
     steerHint: 'Add to the running turn',
@@ -173,9 +179,9 @@ export interface ConfigUnknownState {
  * and the status line as its last row. It starts one line high. The input stays editable while a run is active so the next message can be drafted; a Host that supports queues
  * accepts the next input for later. Its ring turns line-strong with focus inside, never blue. The send slot is a neutral
  * ink key, never blue: an arrow (a soft fill while there is nothing to send, still focusable with its reason as its
- * tooltip), the chosen delivery action while a run can take the draft, or the stop
- * circle, which is never red and steps back while an
- * approval waits. A device that may only watch sees a dashed, sunken frame with a lock and the reason instead of the
+ * tooltip), the chosen delivery action while a run can take the draft, that arrow held with why while a run cannot (a
+ * file reference, attachments it does not take, a Harness that does not queue), or the stop circle, which is never red
+ * and steps back while an approval waits. A device that may only watch sees a dashed, sunken frame with a lock and the reason instead of the
  * input; the drawers and the stop button stay.
  */
 export function Composer({
@@ -223,6 +229,7 @@ export function Composer({
   readOnly,
   readOnlyReason,
   answer,
+  approvalWaits = false,
   meta,
   usage,
   drawers,
@@ -236,8 +243,9 @@ export function Composer({
   over,
   queueable = false,
   steerable = false,
+  attachmentsHeld = false,
   queueTray,
-  queueEditForm,
+  inPlaceForm,
   attachments,
   attachmentMenu,
   fileMentions,
@@ -252,8 +260,11 @@ export function Composer({
   queueable?: boolean
   /** The running turn can take this draft immediately. */
   steerable?: boolean
+  /** The running turn would take this draft without its attachments: why it waits, when it does. */
+  attachmentsHeld?: boolean
   queueTray?: ReactNode
-  queueEditForm?: ReactNode
+  /** A form in the input's place, over the draft it leaves untouched: a queued message's edit, or a rejection's note. */
+  inPlaceForm?: ReactNode
   agentMentions?: AgentMentions | undefined
   sideQuestionMentions?: MentionMembers | undefined
   sideQuestionEditor?: ReactNode
@@ -340,11 +351,15 @@ export function Composer({
   /** Why it only reads, behind the label's Hint. */
   readOnlyReason?: string
   /**
-   * The input answers what a drawer waits on, so what is written goes there and not to the queue. `reject`: an approval;
-   * the slot stays the stop circle, and Enter sends only with text. `question`: with text the slot is send; with none it
-   * stays the stop circle, since nothing else stops a run that waits on a question.
+   * The input answers what a drawer waits on, so what is written goes there and not to the queue: a question, whose slot
+   * is send with text; with none it stays the stop circle, since nothing else stops a run that waits on a question.
    */
-  answer?: { kind: 'reject' | 'question'; onSubmit: () => void }
+  answer?: { kind: 'question'; onSubmit: () => void }
+  /**
+   * An approval waits in the drawer above: Esc is its (it refuses once, and never over written text), so here Esc never
+   * counts toward stopping and the stop button does not offer it.
+   */
+  approvalWaits?: boolean
   /** The footer's right side, before send: 「⋯」. */
   meta?: ReactNode
   /**
@@ -464,7 +479,7 @@ export function Composer({
   // stays unknown and the recovery bar takes the dock's place.
   const hideFormForPending = pendingInTranscript && pending !== null && !sending
   const showDictation =
-    dictationScope !== undefined && readOnly === undefined && answer === undefined && !queueEditForm && !hideFormForPending
+    dictationScope !== undefined && readOnly === undefined && answer === undefined && !inPlaceForm && !hideFormForPending
   const dictation = useComposerDictation(textareaRef, dictationScope, showDictation && !locked)
   const dictating = dictation.phase !== undefined
   const deferDeliveryPreview = useRef(false)
@@ -497,6 +512,16 @@ export function Composer({
     && answer === undefined
     && typedAction === undefined
     && readOnly === undefined
+  // A draft the running turn cannot take now: its send stands in the slot, held, with why, and the draft stays.
+  const heldDraft =
+    !sending && !rounding && !!run && !empty && !queueDraft && answer === undefined && typedAction === undefined && readOnly === undefined
+  const heldReason = !heldDraft
+    ? undefined
+    : fileMentions?.refs.length
+      ? COPY.refsAfterTurn
+      : attachmentsHeld && attachments?.items.length
+        ? COPY.attachmentsAfterTurn
+        : COPY.heldAfterTurn
   const localAction = typedAction && actions?.find(action => action.name === typedAction.name)
   const actionBlock = typedAction ? (localAction?.unavailable ?? (!localAction?.run ? COPY.actionUnavailable : undefined)) : undefined
   const sendable =
@@ -672,7 +697,10 @@ export function Composer({
     }
     if (event.key === 'Escape' && escapeIsLeftover(event)) return
     // Esc belongs to the approval drawer while one waits (it refuses once), or to the text just written.
-    if (event.key === 'Escape' && answer?.kind === 'reject') return
+    if (event.key === 'Escape' && approvalWaits) {
+      escapeAt.current.at = 0
+      return
+    }
     if (event.key === 'Escape' && run?.cancel === 'idle') {
       const now = performance.now()
       if (escapeAt.current.at && escapeAt.current.run === run.id && now - escapeAt.current.at <= 500) {
@@ -748,12 +776,12 @@ export function Composer({
     ?? peerBlock
     ?? (addressed ? undefined : blockReason)
     ?? round?.reason
-    ?? (locked ? COPY.waitForSubmit : empty ? COPY.writeFirst : queueDraft && !steerable ? COPY.sendAfterTurn : undefined)
+    ?? (locked ? COPY.waitForSubmit : empty ? COPY.writeFirst : (heldReason ?? (queueDraft && !steerable ? COPY.sendAfterTurn : undefined)))
 
   // The toolbar has one action slot. A draft replaces Stop with its send action until it is cleared.
   const answering = answer?.kind === 'question' && !empty
   const choosing = typedAction !== undefined
-  const stopInSlot = !!run && !sending && !queueDraft && !answering && !choosing && !rounding
+  const stopInSlot = !!run && !sending && !queueDraft && !heldDraft && !answering && !choosing && !rounding
   const slot = attachments?.preparing
     ? 'cancel-prepare'
     : stopInSlot
@@ -856,7 +884,7 @@ export function Composer({
           {COPY.cancelSend}
         </Button>
       ) : slot === 'stop' && run ? (
-        <StopButton run={run} stepBack={stepBack} />
+        <StopButton run={run} stepBack={stepBack} escapeStops={!approvalWaits} />
       ) : chords ? (
         <FollowUpButton
           defaultQueue={defaultQueue}
@@ -1055,7 +1083,7 @@ export function Composer({
       )}
       <DrawerStack className="composer-drawers">{drawers}</DrawerStack>
       {dictating && run && <VoiceRunBar run={run} />}
-      {queueEditForm ?? (
+      {inPlaceForm ?? (
         <form
           ref={commandAnchor}
           hidden={hideFormForPending || !!sideQuestionEditor}
@@ -1253,10 +1281,14 @@ function FollowUpButton({
  * an approval waits. While the stop is being confirmed it turns and takes no presses. When its outcome is unknown it
  * stays the square and stops again when pressed; the bar above says so, with 重试, once.
  */
-function StopButton({ run, stepBack }: { run: RunState; stepBack: boolean }) {
+function StopButton({ run, stepBack, escapeStops }: { run: RunState; stepBack: boolean; escapeStops: boolean }) {
   const cancelling = run.cancel === 'cancelling'
   return (
-    <Tooltip side="bottom" content={cancelling ? COPY.stopping : COPY.stop} shortcut={cancelling ? undefined : 'Esc Esc'} describe={false}>
+    <Tooltip
+      side="bottom"
+      content={cancelling ? COPY.stopping : COPY.stop}
+      shortcut={cancelling || !escapeStops ? undefined : 'Esc Esc'}
+      describe={false}>
       <button
         type="button"
         className="send-button stop-button"

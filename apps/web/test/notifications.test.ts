@@ -65,6 +65,70 @@ function createHarness(initialPermission: NotificationPermission = 'granted') {
 }
 
 describe('browser notifications', () => {
+  const decisionFeed = (sequence: number): HostNotificationsView => ({
+    sequence,
+    activeIds: [`apr:${sequence}`],
+    items: [
+      {
+        seq: sequence,
+        eventId: `apr:${sequence}`,
+        category: 'decision',
+        kind: 'approval',
+        at: '2026-12-08T10:00:00.000Z',
+        active: true,
+        sessionId: 'sess-bg',
+        targetId: `a${sequence}`,
+      },
+    ],
+  })
+
+  it('offers notifications once a decision came in the background and the browser was never asked, and asks only from the offer', async () => {
+    const harness = createHarness('default')
+    harness.setRequestOutcome('granted')
+    const controller = createBrowserNotifications('latch.test.offer', harness.env)
+    const views: Array<boolean | undefined> = []
+    controller.subscribeState(view => views.push(view.offer))
+    controller.observe({ notifications: { sequence: 1, activeIds: [], items: [] } }, { appFocused: false, visibleSessionId: null })
+    // A decision while the page is in front is seen there: nothing to offer.
+    controller.observe({ notifications: decisionFeed(2) }, { appFocused: true, visibleSessionId: null })
+    expect((await controller.get()).offer).toBeUndefined()
+    controller.observe({ notifications: decisionFeed(3) }, { appFocused: false, visibleSessionId: null })
+    expect((await controller.get()).offer).toBe(true)
+    expect(views).toEqual([true])
+    // Seeing the decision never asks the browser by itself.
+    expect(harness.requestCalls()).toBe(0)
+
+    const enabled = await controller.enableFromOffer()
+    expect(harness.requestCalls()).toBe(1)
+    expect(enabled).toMatchObject({
+      approval: true,
+      completion: true,
+      failure: true,
+      title: false,
+      consent: 'accepted',
+      permission: 'granted',
+    })
+    expect(enabled?.offer).toBeUndefined()
+  })
+
+  it('says the browser refused, and stops offering once the person closes the offer', async () => {
+    const refused = createHarness('default')
+    refused.setRequestOutcome('denied')
+    const blocked = createBrowserNotifications('latch.test.offer-denied', refused.env)
+    blocked.observe({ notifications: { sequence: 1, activeIds: [], items: [] } }, { appFocused: false, visibleSessionId: null })
+    blocked.observe({ notifications: decisionFeed(2) }, { appFocused: false, visibleSessionId: null })
+    expect(await blocked.enableFromOffer()).toMatchObject({ approval: false, permission: 'denied', consent: 'declined' })
+
+    const harness = createHarness('default')
+    const controller = createBrowserNotifications('latch.test.offer-closed', harness.env)
+    controller.observe({ notifications: { sequence: 1, activeIds: [], items: [] } }, { appFocused: false, visibleSessionId: null })
+    controller.observe({ notifications: decisionFeed(2) }, { appFocused: false, visibleSessionId: null })
+    expect(controller.declineOffer()).toMatchObject({ consent: 'declined' })
+    controller.observe({ notifications: decisionFeed(3) }, { appFocused: false, visibleSessionId: null })
+    expect((await controller.get()).offer).toBeUndefined()
+    expect(harness.requestCalls()).toBe(0)
+  })
+
   it('requests browser permission on explicit opt-in and reflects denied permissions accurately', async () => {
     const harness = createHarness('default')
     harness.setRequestOutcome('granted')

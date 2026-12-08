@@ -847,7 +847,8 @@ export function PluginWriteFeedback({
           {view.phase === 'paused' && view.reason === 'blocked' ? (
             <BlockedLine blocked={view.blocked} canOpen={false} onDismiss={busy ? undefined : flow.actions.dismiss} />
           ) : (
-            <ConfirmationContent view={view} actions={flow.actions} />
+            // The line above already says where to confirm: the confirmation adds only its 取消.
+            <ConfirmationContent view={view} actions={flow.actions} waitingWords={false} />
           )}
         </>
       )}

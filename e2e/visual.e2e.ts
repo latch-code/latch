@@ -1562,13 +1562,18 @@ describe('visual capture of the real product', () => {
         requests.push(route.request().postDataJSON())
         await route.abort('connectionreset')
       })
-      // Typing says what to do instead: 拒绝 becomes 拒绝并发送, and the text goes with it.
-      const answerBox = target.getByRole('textbox', { name: '拒绝并说明改做什么…', exact: true })
-      await answerBox.fill('先写到草稿目录')
+      // 更多 › 拒绝并说明… opens a note in the input's place: once it has words, 拒绝 becomes 拒绝并发送.
+      await choices.click()
+      await target.getByRole('menuitem', { name: '拒绝并说明…', exact: true }).click()
+      const noteForm = target.getByRole('form', { name: '拒绝说明', exact: true })
+      await noteForm.getByRole('textbox', { name: '拒绝并说明改做什么…', exact: true }).fill('先写到草稿目录')
       await r1.getByRole('button', { name: '拒绝并发送', exact: true }).waitFor()
       await settleMotion(target)
-      await recorder.capture(target, viewport, 'approval-r1-note', 'typing turns 拒绝 into 拒绝并发送')
-      await answerBox.fill('')
+      await recorder.capture(target, viewport, 'approval-r1-note', 'a rejection note turns 拒绝 into 拒绝并发送')
+      // 取消 closes the note without refusing; 拒绝 then refuses without one.
+      await noteForm.getByRole('button', { name: '取消', exact: true }).click()
+      await noteForm.waitFor({ state: 'detached' })
+      expect(requests).toEqual([])
       await r1.getByRole('button', { name: '拒绝', exact: true }).click()
       await r1.getByText('「拒绝」的结果未知', { exact: true }).waitFor()
       // 重试 is the one clear action: no blue.

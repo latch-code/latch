@@ -165,6 +165,22 @@ describe('session list', () => {
     expect(filterSessions(tasks, 'all', ' 周报 ').map(item => item.id)).toEqual(['chat'])
     expect(filterSessions(tasks, 'archived', '周报').map(item => item.id)).toEqual(['archived'])
   })
+  it('finds a session by its project’s name and by its branch as well as by its title', () => {
+    const tasks = [
+      task('site', at(23), { title: '改首页', workspaceId: 'website', branch: 'main' }),
+      task('tree', at(23), { title: '修侧栏', cwd: '/Users/me/code/latch-app/docs/guide', worktree: { branch: 'fix/Sidebar-scroll' } }),
+      task('chat', at(23), { mode: 'chat', title: '聊聊网站' }),
+    ]
+    const found = (query: string) => filterSessions(tasks, 'all', query, undefined, workspaces).map(item => item.id)
+    expect(found('WEBSITE')).toEqual(['site'])
+    expect(found('文档')).toEqual(['tree'])
+    // A worktree's branch counts where the Host has not read one for the session itself.
+    expect(found('sidebar-scroll')).toEqual(['tree'])
+    expect(found('main')).toEqual(['site'])
+    expect(found('网站')).toEqual(['chat'])
+    // Without the projects, only titles and branches are known.
+    expect(filterSessions(tasks, 'all', 'website').map(item => item.id)).toEqual([])
+  })
 })
 
 describe('session row status', () => {
@@ -359,6 +375,7 @@ describe('session row status', () => {
     })
     expect(rowMeta(died, { kind: 'failed' }, undefined)).toBe('1 条结果未知')
     expect(rowMeta(task('a', at(23)), { kind: 'running' }, undefined)).toBeUndefined()
+    expect(rowMeta(task('a', at(23), { worktree: { branch: 'fix/tree' } }), { kind: 'running' }, undefined)).toBe('fix/tree')
     // The sidebar's second line adds only the results nobody can vouch for, never the branch.
     expect(unknownNote(summary, { kind: 'running' })).toBeUndefined()
     expect(unknownNote(died, { kind: 'failed' })).toBe('1 条结果未知')
@@ -476,7 +493,8 @@ describe('stepping through the list', () => {
 
   it('keeps sessions in place under the archive and a search, where nothing moves to 等你处理', () => {
     expect(ids([], 'archived')).toEqual(['asks-archived'])
-    expect(ids([], 'all', 'site')).toEqual(['site'])
+    // The project's name finds both of its sessions; the one that waits stays on the project's shelf.
+    expect(ids([], 'all', 'site')).toEqual(['site', 'asks'])
   })
 
   it('wraps, and enters from the matching end when the open session is not listed', () => {

@@ -126,15 +126,8 @@ export function ReturnedResult({
           </ul>
         )}
         {draft && handoff.targetSessionId ? (
-          // A new draft replaces the edits made to the last one.
-          <DeliveryDraft
-            key={draft.hash}
-            sessionId={handoff.targetSessionId}
-            draft={draft}
-            access={delivery}
-            actions={actions}
-            heading={!!result}
-          />
+          // A newer draft replaces texts nobody edited; edited ones stay, and the newer one is offered beside them.
+          <DeliveryDraft sessionId={handoff.targetSessionId} draft={draft} access={delivery} actions={actions} heading={!!result} />
         ) : (
           <div className="handoff-result-actions">{actions}</div>
         )}

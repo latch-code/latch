@@ -31,7 +31,6 @@ import {
 } from '@latch-code/ui'
 import { api, ApiError, inlineError, isUncertain } from '../core/api.ts'
 import { useInlineConfirmation, withConfirmation } from '../core/confirmations.ts'
-import { CONFIRMATION_COPY } from '../core/securityCopy.ts'
 import { ConfirmationContent } from '../components/InlineConfirm.tsx'
 import { TerminalFillButton } from '../components/TerminalFillButton.tsx'
 import type { DeviceAccess } from '../core/permissions.ts'
@@ -1655,11 +1654,6 @@ function AddRelay({
       )}
       {confirmation && (
         <div className="inline-confirm" data-secure="">
-          {awaitingConfirmation && (
-            <InlineNotice tone="warn" secure>
-              {CONFIRMATION_COPY.waiting}
-            </InlineNotice>
-          )}
           <ConfirmationContent view={confirmation.view} actions={confirmation.actions} />
         </div>
       )}

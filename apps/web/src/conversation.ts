@@ -1691,8 +1691,8 @@ export function livePhase(detail: TaskDetail, opts: LivePhaseOptions): LivePhase
   if (activity?.phase === 'tool') return { kind: 'tool', text: activity.toolName ? COPY.executing(activity.toolName) : COPY.executingTool }
   if (detail.liveText) return { kind: 'reply' }
   if (detail.liveReasoning) return { kind: 'thinking' }
-  // Compared as a string: the Host records the project's files before the prompt goes out, a phase an older protocol lacks.
-  if ((activity?.phase as string | undefined) === 'tracking') return { kind: 'tracking' }
+  // The Host records the project's files before the prompt goes out.
+  if (activity?.phase === 'tracking') return { kind: 'tracking' }
   if (activity?.phase === 'starting') {
     const since = parseTime(activity.since)
     return { kind: 'starting', slow: since !== undefined && opts.hostNow - since >= 10_000 }

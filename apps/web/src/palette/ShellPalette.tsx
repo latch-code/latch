@@ -40,7 +40,7 @@ import { SessionRowGlyph, SessionStatus, statusLabel } from '../components/Sessi
 import { relativeTime } from '../format.ts'
 import { currentShell } from '../core/shell.ts'
 import { BACKDROP_CHOICES, DENSITY_CHOICES, MOTION_CHOICES, backdropLevel, setPreference, toggleWorkView } from '../preferences.ts'
-import { movedFrom, projectOf, rowStatus } from '../sessions.ts'
+import { movedFrom, projectOf, rowStatus, sessionBranch } from '../sessions.ts'
 import { sectionLabel, settingsSections } from '../settings/SettingsPage.tsx'
 import { paletteSettingsSections, settingsKeywords } from '../settings/search.ts'
 import type { ShellState } from '../shell/useShellLayout.tsx'
@@ -217,7 +217,8 @@ export function ShellPalette({ shell }: { shell: ShellState }) {
       const owner = task.agent ? customAgents?.find(item => item.id === task.agent?.customAgentId) : undefined
       const agent = task.agent ? (owner?.name ?? 'Agent') : undefined
       const sub = [project?.name, agent, task.archived ? COPY.archived : ''].filter(Boolean).join(' · ')
-      const keywords = [project?.name, agent].filter(Boolean).join(' ')
+      const branch = sessionBranch(task)
+      const keywords = [project?.name, agent, branch].filter(Boolean).join(' ')
       // As its sidebar row: the state on the icon's corner, and the state's words or how long ago it changed at the end.
       const status = rowStatus(task, { unread: task.id !== selectedId && unread(task), stopping: stopping.has(task.id), frozen })
       const time = relativeTime(task.updatedAt, at)
@@ -227,6 +228,7 @@ export function ShellPalette({ shell }: { shell: ShellState }) {
         codeSession: spaces && !task.agent,
         label: task.title || COPY.untitled,
         ...(sub ? { sub } : {}),
+        ...(branch ? { branch } : {}),
         ...(keywords ? { keywords } : {}),
         icon: task.agent ? <AgentAvatar avatar={owner?.avatar ?? 'unknown'} size={16} /> : <SessionRowGlyph status={status} mark={mark} />,
         trail: (

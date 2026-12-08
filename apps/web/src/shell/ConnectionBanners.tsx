@@ -4,6 +4,7 @@ import { hostNeedsStart } from '../core/shellLifecycle.ts'
 import { Banner } from '../components/Banner.tsx'
 import { Button, Hint, Icon, IconButton, InlineNotice, CloseGlyph, RefreshGlyph } from '@latch-code/ui'
 import { restartLatch } from './UpdateCheck.tsx'
+import { NotificationOffer } from './NotificationOffer.tsx'
 import type { ShellState } from './useShellLayout.tsx'
 import { defineCopy } from '../core/i18n.ts'
 
@@ -26,9 +27,24 @@ const COPY = defineCopy(
   },
 )
 
-/** The connection and the Host itself: over the open conversation, or at the top of a phone's list. */
+/**
+ * The connection and the Host itself, then a browser's offer to turn its notifications on: over the open conversation,
+ * or at the top of a phone's list.
+ */
 export function ConnectionBanners({ shell }: { shell: ShellState }) {
-  const { access, audit, connectionProblem, shellHost, hostProblem, connectionTitle, connectionText, resync, connection, oldHost } = shell
+  const {
+    access,
+    audit,
+    connectionProblem,
+    shellHost,
+    hostProblem,
+    connectionTitle,
+    connectionText,
+    resync,
+    connection,
+    oldHost,
+    snapshot,
+  } = shell
   return (
     <>
       <Banner show={Boolean(connectionProblem)}>
@@ -100,6 +116,7 @@ export function ConnectionBanners({ shell }: { shell: ShellState }) {
           {DEVICE_PERMISSION_COPY.legacyHost}
         </InlineNotice>
       </Banner>
+      <NotificationOffer deviceId={snapshot.device.id} hidden={Boolean(connectionProblem)} />
     </>
   )
 }

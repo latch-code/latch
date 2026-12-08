@@ -7,7 +7,7 @@ import type { EnrolledResult } from './enrollment.ts'
 import { backoffDelay, connectEventStream, type EventStreamConnection } from './eventStream.ts'
 import { frameGate } from './frameGate.ts'
 import { bodyOnlyChange, LiveDetail } from './liveDetail.ts'
-import { connectionFailure, noticeOf, parseHostState, type ConnectionFailure, type HostNotice } from './hostState.ts'
+import { connectionFailure, noticeOf, parseHostState, refusesOnlySession, type ConnectionFailure, type HostNotice } from './hostState.ts'
 import { hostView } from './permissions.ts'
 import { observeHostTime } from './hostClock.ts'
 import {
@@ -125,6 +125,11 @@ export function useHarness(startAtHome = false) {
   const [auth, setAuth] = useState<AuthState | null>(null)
   const [pageError, setPageError] = useState<{ cause: unknown } | null>(null)
   const [failure, setFailure] = useState<ConnectionFailure | null>(null)
+  /** The Host refused or failed one session's read while answering the rest: shown at that session, not as the connection. */
+  const [sessionRefusal, setSessionRefusal] = useState<{ sessionId: string; cause: unknown } | null>(null)
+  const settleSessionRead = useCallback((sessionId: string) => {
+    setSessionRefusal(refusal => (refusal?.sessionId === sessionId ? null : refusal))
+  }, [])
   const [loading, setLoading] = useState(true)
   const [connection, setConnectionState] = useState<ConnectionStatus>('connecting')
   const connectionRef = useRef<ConnectionStatus>('connecting')
@@ -316,6 +321,7 @@ export function useHarness(startAtHome = false) {
       forgetStoredDrafts(location.origin)
       renewal.stop()
       setAuth(state)
+      setSessionRefusal(null)
       publishSnapshot(null, true)
       publishDetail(null)
       restoredDevice.current = null
@@ -365,6 +371,7 @@ export function useHarness(startAtHome = false) {
           request.current = controller
           let adoptedController: AbortController | null = null
           let listingSucceeded = false
+          let detailSession: string | null = null
           try {
             // Overlap a listed session's read with the listing. Only the fresh listing can authorize publication.
             const prefetch = readSelection.current
@@ -511,6 +518,7 @@ export function useHarness(startAtHome = false) {
                   : undefined
                 // Older Hosts, an earlier revision, a missing task, or changed authority need a read after the listing.
                 let nextRead: { detail: TaskDetail; etag?: string } | null
+                detailSession = detailTicket.sessionId
                 try {
                   nextRead =
                     early && detailOwnsSummary(next, early.detail) && listed
@@ -525,6 +533,7 @@ export function useHarness(startAtHome = false) {
                   throw cause
                 }
                 if (!alive.current || !guard.current.current(detailTicket)) continue
+                settleSessionRead(detailTicket.sessionId)
                 const nextDetail = nextRead?.detail ?? null
                 if (nextRead?.etag) guard.current.rememberEtag(detailTicket.sessionId, nextRead.etag)
                 // Missing while a Harness is off, starting or failed to list is not a deletion: only a whole listing
@@ -566,7 +575,10 @@ export function useHarness(startAtHome = false) {
                 if (holdForDetail)
                   publishSnapshot(mergeTaskSnapshot(next, latestDetail.current.cached ? null : latestDetail.current.detail), currentResync)
                 if (detailTicket.sessionId === null) publishDetail(null)
-                else if (unchanged) setConfirmedDetailRead({ sessionId: detailTicket.sessionId, pass })
+                else if (unchanged) {
+                  setConfirmedDetailRead({ sessionId: detailTicket.sessionId, pass })
+                  settleSessionRead(detailTicket.sessionId)
+                }
               }
               synchronized = true
               syncRetryAttempt.current = 0
@@ -575,18 +587,13 @@ export function useHarness(startAtHome = false) {
             }
           } catch (cause) {
             if (!alive.current || controller.signal.aborted) continue
-            const detailOnlyRefusal =
-              listingSucceeded
-              && cause instanceof ApiError
-              && cause.status !== 401
-              && cause.status !== 502
-              && cause.status !== 503
-              && cause.status !== 504
-              && activeStream.current?.stream.open === true
-            if (detailOnlyRefusal) {
-              // Listing succeeded on this pass; a single-session refusal must not drop the whole app into reconnecting.
-              setPageError({ cause })
+            if (detailSession !== null && refusesOnlySession(cause, listingSucceeded)) {
+              // The Host answered this pass: the connection holds, and the session says why.
+              setSessionRefusal({ sessionId: detailSession, cause })
               synchronized = true
+              syncRetryAttempt.current = 0
+              const active = activeStream.current
+              if (active && guard.current.current(active.ticket) && active.stream.open && isOnline()) setConnection('connected')
               continue
             }
             synchronized = false
@@ -632,7 +639,18 @@ export function useHarness(startAtHome = false) {
       })
       return running.current
     },
-    [clearSyncRetry, publishDetail, publishNotice, publishRemoval, publishSnapshot, setConnection, signOut, renewal, storeSelection],
+    [
+      clearSyncRetry,
+      publishDetail,
+      publishNotice,
+      publishRemoval,
+      publishSnapshot,
+      setConnection,
+      signOut,
+      renewal,
+      storeSelection,
+      settleSessionRead,
+    ],
   )
 
   /** Reloads state after something this page did, as a change it follows. */
@@ -1166,7 +1184,10 @@ export function useHarness(startAtHome = false) {
     loading,
     connection,
     hostNotice,
+    /** The connection's failure: no answer, or the Host refusing the page as a whole. */
     error: pageError ? errorMessage(pageError.cause) : '',
+    /** Why the open session could not be read, while the Host answers otherwise. */
+    sessionError: sessionRefusal !== null && sessionRefusal.sessionId === selectedId ? errorMessage(sessionRefusal.cause) : '',
     failure,
     removed,
     resyncs,

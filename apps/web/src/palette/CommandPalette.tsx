@@ -2,7 +2,7 @@ import { useEffect, useMemo, useRef, useState, type KeyboardEvent } from 'react'
 import { FileCode, TextSearch } from 'lucide-react'
 import type { ContextFileOpenTarget, FileContext, SearchHit } from '@latch-code/protocol'
 import { Hint, Icon, Kbd, Modal, SearchField, Tooltip } from '@latch-code/ui'
-import { useCutText } from '../components/MiddleEllipsis.tsx'
+import { BranchName, useCutText } from '../components/MiddleEllipsis.tsx'
 import { overlayDismissed } from '../escapeGrace.ts'
 import { useFileSearch } from '../hooks/useFileSearch.ts'
 import { useSessionSearch } from '../hooks/useSessionSearch.ts'
@@ -280,7 +280,7 @@ export function CommandPalette({
                 id={`palette-${row.id}`}
                 aria-selected={selected === row}
                 aria-label={row.label}
-                aria-description={[row.sub, row.description].filter(Boolean).join(' · ') || undefined}
+                aria-description={[row.sub, row.branch, row.description].filter(Boolean).join(' · ') || undefined}
                 tabIndex={-1}
                 key={row.id}
                 className="palette-row"
@@ -299,6 +299,7 @@ export function CommandPalette({
                   <Marked text={row.label} mark={row.mark} />
                 </span>
                 {row.sub && <RowSub sub={row.sub} path={row.subIsPath === true} />}
+                {row.branch && <BranchName branch={row.branch} title className="palette-row-branch" />}
                 {row.shortcut && <span className="palette-row-keys">{row.shortcut}</span>}
                 {!row.shortcut && row.trail && <span className="palette-row-trail">{row.trail}</span>}
               </button>

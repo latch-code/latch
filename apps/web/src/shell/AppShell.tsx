@@ -123,7 +123,7 @@ export function AppShell({ harness, snapshot }: { harness: Harness; snapshot: Ap
     unread,
     sessionMenu,
     gate,
-    noteComposer,
+    rejectionNote,
     conversationEpoch,
     viewport,
     phone,
@@ -493,7 +493,7 @@ export function AppShell({ harness, snapshot }: { harness: Harness; snapshot: Ap
                     }}
                     onDropCapture={event => {
                       attachmentDraft.setDragging(false)
-                      if (catalog?.features?.attachments === true && gate.kind === 'open' && !noteComposer)
+                      if (catalog?.features?.attachments === true && gate.kind === 'open' && !rejectionNote?.open)
                         dropAttachments(event, attachmentDraft)
                       else if ([...event.dataTransfer.types].includes('Files')) event.preventDefault()
                     }}
@@ -858,7 +858,6 @@ export function AppShell({ harness, snapshot }: { harness: Harness; snapshot: Ap
     questionSource !== undefined
     && canAskQuestion
     && gate.kind === 'open'
-    && !noteComposer
     && !shell.approvals.length
     && !shell.current?.questions?.length
     && shell.sessionBlock === undefined

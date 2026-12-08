@@ -121,6 +121,23 @@ export function connectionFailure(cause: unknown): ConnectionFailure {
 }
 
 /**
+ * Whether a failed read concerns only the open session, so it is shown there and the connection stays as it is: the
+ * listing on the same pass was answered, and the Host itself then refused or failed that session's read. No answer, a
+ * lapsed credential (401, which signs out) or a gateway's word on the Host (502–504) is the connection's.
+ */
+export function refusesOnlySession(cause: unknown, listingAnswered: boolean): boolean {
+  return (
+    listingAnswered
+    && cause instanceof ApiError
+    && cause.status >= 400
+    && cause.status !== 401
+    && cause.status !== 502
+    && cause.status !== 503
+    && cause.status !== 504
+  )
+}
+
+/**
  * The connection banner's title and its one optional line, from what the page really knows and nothing more: the
  * browser says it has no network (`offline`), the Host announced why it stopped (`notice`), the desktop shell knows the
  * Host process (`hostProblem`), the Host answered with an error, or requests simply got no answer, which says nothing

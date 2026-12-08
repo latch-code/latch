@@ -2,15 +2,16 @@ import { useState } from 'react'
 import type { Approval } from '@latch-code/protocol'
 import { rejectionNoteFor } from '../core/approvalDecision.ts'
 import { removeAgentAnswers } from '../core/sessionDrafts.ts'
-import { APPROVAL_COPY } from '../core/securityCopy.ts'
+import { createDraftStore, useDraftSelect, type DraftStore } from '../hooks/draftStore.ts'
 
 /**
- * While an approval waits, what is typed in the composer is what to do instead: 拒绝 becomes 拒绝并发送, and the rejection
- * carries the text. It stays an ordinary draft of the session until then, and comes back if the rejection did not go
- * through, so an approval settled elsewhere loses nothing. An agent's ask cannot carry text, and neither can an older
- * Host: there 拒绝 stays 拒绝 and the text goes with the next message. Text that cannot go never stands in the way of
- * refusing: the button stays 拒绝 and leaves it in the input, and only Enter, which sends the text, says why it cannot.
- * Nothing here decides anything the person did not press; the Host checks the note.
+ * Refusing with a note is a mode the person opens from the approval (拒绝并说明…): only what is written after that is
+ * the note, in a text of its own, so the input's draft is never a note, never sent with a rejection and never cleared by
+ * one. The mode belongs to the approval it was opened for and closes when that approval stops showing; Esc or 取消 close
+ * it too, and the draft is still there. A note that cannot go (too long, hidden characters) never stands in the way of
+ * refusing: 拒绝 stays 拒绝, and only the note's own send says why. An agent's ask cannot carry text, and neither can an
+ * older Host: there the mode is not offered. Nothing here decides anything the person did not press; the Host checks the
+ * note.
  */
 export interface NoteContext {
   /** The open session. */
@@ -21,21 +22,28 @@ export interface NoteContext {
   harnessTakesNote: boolean
 }
 
-/** What the composer does while an approval can take a note. */
-export interface ComposerNote {
-  placeholder: string
-  /** Whether pressing reject also sends the input note. */
-  rejectWithNote: boolean
-  error: string
-  submit: () => void
+/** Writing a note to go with refusing the approval the drawer shows. */
+export interface RejectionNoteMode {
+  /** The note is being written: its form stands in the input's place. */
+  open: boolean
+  /** The note can go: 拒绝 becomes 拒绝并发送. */
+  ready: boolean
+  /** Opens the mode with an empty note. */
+  begin: () => void
+  /** Closes it; the note goes with it, the draft stays. */
+  end: () => void
+  /** The note's own text, apart from the input's draft. */
+  store: DraftStore
+  /** Refuses with the note; returns why it cannot go, or nothing when it went or there is nothing to send. */
+  submit: () => string | undefined
 }
 
-/** Whether a rejection of this approval can carry what was typed. */
+/** Whether a rejection of this approval can carry a note. */
 export function takesNote(approval: Approval, context: NoteContext): boolean {
   return context.harnessTakesNote && context.mayType && approval.sessionId === context.selectedId
 }
 
-/** The rejection to send, or why what was typed cannot go with it. */
+/** The rejection to send, or why the note cannot go with it. */
 export function rejectionFor(
   approval: Approval,
   optionId: string | undefined,
@@ -52,43 +60,51 @@ export function useRejectionNote(
   context: NoteContext & {
     /** The approval the drawer shows. */
     approval: Approval | undefined
-    draft: string
-    clearDraft: () => void
-    /** Puts back a note whose rejection did not go through, without overwriting what was written since. */
-    restoreDraft: (sessionId: string, text: string) => void
     /** Resolves false when the rejection definitely did not take effect. */
     decide: (approval: Approval, optionId: string | undefined, note: string | undefined) => Promise<boolean>
     /** The option 拒绝 sends for this approval. */
     rejectOption: (approval: Approval) => string | undefined
   },
-): { reject: (approval: Approval, optionId: string | undefined) => void; composer?: ComposerNote } {
-  const [problemDraft, setProblemDraft] = useState<string | null>(null)
-  const send = (approval: Approval, optionId: string | undefined, note: string | undefined) => {
-    setProblemDraft(null)
-    const text = context.draft
-    if (note) context.clearDraft()
-    void context.decide(approval, optionId, note).then(taken => {
-      if (note && !taken) context.restoreDraft(approval.sessionId, text)
-    })
-  }
-  const reject = (approval: Approval, optionId: string | undefined) => {
-    const rejection = rejectionFor(approval, optionId, context.draft, context)
-    send(approval, optionId, 'problem' in rejection ? undefined : rejection.note)
-  }
+): { reject: (approval: Approval, optionId: string | undefined) => void; note?: RejectionNoteMode } {
+  const [store] = useState(createDraftStore)
+  const [openFor, setOpenFor] = useState<string | null>(null)
   const { approval } = context
-  if (!approval || !takesNote(approval, context)) return { reject }
-  const written = rejectionFor(approval, undefined, context.draft, context)
+  const offered = approval !== undefined && takesNote(approval, context)
+  const open = offered && openFor === approval.id
+  // Another approval showing, another session, or a device that may no longer type: the mode does not come back with it.
+  if (openFor !== null && !open) setOpenFor(null)
+  const noteOf = (target: Approval, text: string) => {
+    const rejection = rejectionFor(target, undefined, text, context)
+    return 'note' in rejection ? rejection.note : undefined
+  }
+  // Only while the mode is open does the note's text render this hook, and then only as it turns sendable or not.
+  const ready = useDraftSelect(store, text => open && approval !== undefined && noteOf(approval, text) !== undefined)
+  /** 拒绝 from the drawer (its button or Esc): with the note only while the mode is open for this approval. */
+  const reject = (target: Approval, optionId: string | undefined) => {
+    const note = openFor === target.id && takesNote(target, context) ? noteOf(target, store.get()) : undefined
+    void context.decide(target, optionId, note)
+  }
+  if (!offered) return { reject }
   return {
     reject,
-    composer: {
-      placeholder: APPROVAL_COPY.rejectPlaceholder,
-      rejectWithNote: 'note' in written && !!written.note,
-      error: problemDraft === context.draft && 'problem' in written ? written.problem : '',
+    note: {
+      open,
+      ready,
+      store,
+      begin: () => {
+        store.set('')
+        setOpenFor(approval.id)
+      },
+      end: () => {
+        setOpenFor(null)
+        store.set('')
+      },
       submit: () => {
-        const option = context.rejectOption(approval)
-        const rejection = rejectionFor(approval, option, context.draft, context)
-        if ('problem' in rejection) setProblemDraft(context.draft)
-        else if (rejection.note) send(approval, option, rejection.note)
+        if (!open) return undefined
+        const rejection = rejectionFor(approval, context.rejectOption(approval), store.get(), context)
+        if ('problem' in rejection) return rejection.problem
+        if (rejection.note) void context.decide(approval, rejection.optionId, rejection.note)
+        return undefined
       },
     },
   }

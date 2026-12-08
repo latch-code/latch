@@ -126,16 +126,17 @@ export function Hint({
 
 export type ToastTone = 'neutral' | 'error'
 const TOAST_GLYPH = { neutral: InfoGlyph, error: CircleX } as const
-/** How long a toast stays unless told otherwise; a failure has more to read. */
-const TOAST_MS = { neutral: 2200, error: 6000 } as const
+/** How long a toast stays unless told otherwise; a failure stays until it is closed. */
+const TOAST_MS = { neutral: 2200, error: null } as const
 
 /**
  * A toast: a 36px floating pill, 13/18 text after a 14px glyph in its tone. Only for what happened elsewhere (「已由
  * 「iPhone」处理」) or failed; a local action that succeeded shows its result in place instead. It goes after 2.2 seconds
- * (a failure after 6) unless `duration` is null; the time stops while a mouse is over it or focus is inside, and starts
- * again in full when both have left. A failure with `onDismiss` also has 关闭. `placement="bottom"` puts it at the bottom
- * centre of the window; otherwise the caller does. The caller keeps it `leaving` for `MOTION.enterExit` after it goes
- * (or while another takes its place): it fades out, out of reach, and its time no longer runs.
+ * unless `duration` says otherwise (null: never by itself); the time stops while a mouse is over it or focus is inside,
+ * and starts again in full when both have left. A failure stays until it is closed: with `onDismiss` it has 关闭, and
+ * Escape with focus inside closes it too. `placement="bottom"` puts it at the bottom centre of the window; otherwise the
+ * caller does. The caller keeps it `leaving` for `MOTION.enterExit` after it goes (or while another takes its place): it
+ * fades out, out of reach, and its time no longer runs.
  */
 export function Toast({
   tone = 'neutral',
@@ -185,6 +186,12 @@ export function Toast({
       onFocus={() => setFocused(true)}
       onBlur={event => {
         if (!(event.relatedTarget instanceof Node && event.currentTarget.contains(event.relatedTarget))) setFocused(false)
+      }}
+      onKeyDown={event => {
+        if (tone !== 'error' || !onDismiss || event.key !== 'Escape' || event.defaultPrevented) return
+        event.preventDefault()
+        event.stopPropagation()
+        onDismiss()
       }}>
       <Icon icon={TOAST_GLYPH[tone]} size={14} className="ui-toast-glyph" />
       <span>{children}</span>

@@ -29,6 +29,9 @@ const COPY = defineCopy(
     unstaged: (count: number) => `${formatNumber(count)} 个文件未暂存`,
     stageAll: '暂存全部',
     unread: '读不到仓库状态',
+    newer: '有新草稿',
+    useNewer: '换成新草稿',
+    keepMine: '保留我的',
   },
   {
     delivery: 'Delivery',
@@ -45,6 +48,9 @@ const COPY = defineCopy(
     unstaged: (count: number) => plural(count, { one: '1 file not staged', other: '{n} files not staged' }),
     stageAll: 'Stage all',
     unread: 'Couldn’t read the repository',
+    newer: 'New draft',
+    useNewer: 'Use new draft',
+    keepMine: 'Keep mine',
   },
 )
 
@@ -101,11 +107,36 @@ function Heading() {
   )
 }
 
-function useDraftText(draft: HandoffDeliveryDraft) {
-  const [commitMessage, setCommitMessage] = useState(draft.commitMessage)
-  const [prTitle, setPrTitle] = useState(draft.prTitle)
-  const [prBody, setPrBody] = useState(draft.prBody)
-  return { commitMessage, setCommitMessage, prTitle, setPrTitle, prBody, setPrBody }
+const fromDraft = (draft: HandoffDeliveryDraft) => ({
+  base: draft,
+  commitMessage: draft.commitMessage,
+  prTitle: draft.prTitle,
+  prBody: draft.prBody,
+  /** A newer draft the person chose not to take. */
+  kept: undefined as string | undefined,
+})
+
+/**
+ * The texts as the person has them, from the draft they were taken from. A newer draft replaces texts nobody edited;
+ * edited ones stay, and the newer draft is offered (`newer`) until it is taken or the person keeps theirs.
+ */
+export function useDraftText(draft: HandoffDeliveryDraft) {
+  const [text, setText] = useState(() => fromDraft(draft))
+  const edited = text.commitMessage !== text.base.commitMessage || text.prTitle !== text.base.prTitle || text.prBody !== text.base.prBody
+  const arrived = draft.hash !== text.base.hash
+  if (arrived && !edited) setText(fromDraft(draft))
+  const newer = arrived && edited && text.kept !== draft.hash ? draft : undefined
+  return {
+    commitMessage: text.commitMessage,
+    setCommitMessage: (commitMessage: string) => setText(current => ({ ...current, commitMessage })),
+    prTitle: text.prTitle,
+    setPrTitle: (prTitle: string) => setText(current => ({ ...current, prTitle })),
+    prBody: text.prBody,
+    setPrBody: (prBody: string) => setText(current => ({ ...current, prBody })),
+    newer,
+    takeNewer: () => setText(fromDraft(draft)),
+    keepMine: () => setText(current => ({ ...current, kept: draft.hash })),
+  }
 }
 
 type DraftText = ReturnType<typeof useDraftText>
@@ -339,6 +370,23 @@ function LiveDraft({
   const failure = delivery.failure
   const lines = (
     <>
+      {text.newer && (
+        <Line
+          tone="muted"
+          icon={InfoGlyph}
+          action={
+            <>
+              <Button size="xs" variant="ghost" disabled={locked} onClick={text.keepMine}>
+                {COPY.keepMine}
+              </Button>
+              <Button size="xs" variant="outline" disabled={locked} onClick={text.takeNewer}>
+                {COPY.useNewer}
+              </Button>
+            </>
+          }>
+          {COPY.newer}
+        </Line>
+      )}
       {hold && hold !== 'git-nothing-staged' ? (
         <HoldLine code={hold} />
       ) : !state && unread ? (

@@ -413,7 +413,7 @@ it('tells the truth at both ends of a turn, whatever the turn record has reached
     const panel = page.locator('.changes-panel')
     const undoTurn = panel.getByRole('button', { name: '撤销本轮', exact: true })
     await undoTurn.waitFor()
-    const runningLine = panel.getByText('运行中 · 点按刷新')
+    const runningLine = panel.getByText('运行中 · 点击刷新')
 
     // The status moves first: the record still shows the last turn settled, and the panel goes by the status.
     let openModel = () => {}

@@ -77,6 +77,7 @@ const COPY = defineCopy(
     unfilteredHint:
       '新工作树里这些文件的 filter（例如 Git LFS）没有运行，留成了 Git 里存的样子；要用 Git LFS 文件时，在终端里运行 git lfs pull。',
     homeUnavailable: '工作文件夹不可用',
+    retryRead: '重试',
   },
   {
     openRebuilt: (title: string) => `Open “${title}”`,
@@ -84,6 +85,7 @@ const COPY = defineCopy(
     unfilteredHint:
       'Git filters such as Git LFS were skipped for these files in the new worktree. The files contain the data stored in Git. To get the Git LFS files, run git lfs pull in the terminal.',
     homeUnavailable: 'Work folder unavailable',
+    retryRead: 'Retry',
   },
 )
 
@@ -169,6 +171,8 @@ export function ConversationView({
     retryHome,
     refusedInput,
     sessionBlock,
+    sessionError,
+    connectionProblem,
     cancelState,
     fallbackStart,
     providerName,
@@ -601,6 +605,26 @@ export function ConversationView({
         />
       )}
       <ConnectionBanners shell={shell} />
+      {/* The Host answers but refused this session's read: said here, the connection's banner stays for the connection. */}
+      {!starting && (
+        <Banner show={Boolean(sessionError) && !connectionProblem} scope={selectedId ?? ''}>
+          {sessionError && (
+            <InlineNotice
+              tone="error"
+              title={sessionError}
+              action={
+                <Button
+                  size="xs"
+                  onClick={() => {
+                    void refresh()
+                  }}>
+                  {COPY.retryRead}
+                </Button>
+              }
+            />
+          )}
+        </Banner>
+      )}
       {!starting && (
         <Banner show={Boolean(sessionBlock) && !workspaceChanged.has(selectedId ?? '')} scope={selectedId ?? ''}>
           {sessionBlock && <InlineNotice tone="neutral">{sessionBlock}</InlineNotice>}

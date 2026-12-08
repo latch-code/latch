@@ -3,7 +3,7 @@ import { act, createElement } from 'react'
 import { createRoot } from 'react-dom/client'
 import { expect, it, vi } from 'vitest'
 import type { AppSnapshot, TaskDetail } from '@latch-code/protocol'
-import { api } from '../src/core/api.ts'
+import { api, ApiError } from '../src/core/api.ts'
 import { connectEventStream, type EventStreamHandlers } from '../src/core/eventStream.ts'
 import { useHarness } from '../src/core/useHarness.ts'
 
@@ -284,6 +284,123 @@ it('auto-retries after initial load failure, recovers transient sync errors whil
     container.remove()
     if (previousShell === undefined) delete (window as unknown as { latchShell?: unknown }).latchShell
     else (window as unknown as { latchShell?: unknown }).latchShell = previousShell
+    vi.useRealTimers()
+    vi.resetAllMocks()
+    vi.unstubAllGlobals()
+  }
+})
+
+it('shows a refusal of one session’s read at that session and keeps the connection; no answer is still the connection', async () => {
+  vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+  const container = document.createElement('div')
+  document.body.append(container)
+  const root = createRoot(container)
+  const summary: TaskDetail['summary'] = { id: 'session', harnessId: 'standard', title: 'Session', status: 'idle', updatedAt: '' }
+  let revision = 1
+  const detail = (): TaskDetail => ({
+    summary,
+    liveText: '',
+    cursor: revision,
+    approvals: [],
+    sync: { instanceId: 'host', revision },
+    messages: [],
+  })
+  const snapshot = (): AppSnapshot => ({
+    instanceId: 'host',
+    host: { hostId: 'host', devMode: false, presence: { status: 'unavailable' }, tls: null },
+    demo: true,
+    hostName: 'test',
+    revision,
+    tasks: [summary],
+    tasksComplete: true,
+    approvals: [],
+    device: {
+      id: 'reader',
+      name: 'Reader',
+      current: true,
+      listener: 'loopback-tcp',
+      scopes: ['view'],
+      status: 'active',
+      dataScope: 'all',
+      renewAfter: '',
+      createdAt: '',
+      lastSeenAt: '',
+      credentialExpiresAt: '',
+      fingerprint: '',
+      pairedBy: { method: 'invitation' },
+    },
+  })
+  let read: 'refused' | 'no-answer' | 'ok' = 'refused'
+  vi.mocked(api).mockImplementation(async path => {
+    if (path === 'snapshot') return snapshot()
+    if (read === 'refused') throw new ApiError(403, 'scope-required', '这台设备没有这个权限。')
+    if (read === 'no-answer') throw new TypeError('Failed to fetch')
+    return detail()
+  })
+  let handlers!: EventStreamHandlers
+  let open = false
+  vi.mocked(connectEventStream).mockImplementation((_url, next) => {
+    handlers = next
+    return {
+      get open() {
+        return open
+      },
+      close() {},
+      reconnect() {},
+      repair: () => false,
+      suspend() {},
+      deferReconnect() {},
+    }
+  })
+  let harness!: ReturnType<typeof useHarness>
+  function App() {
+    harness = useHarness(true)
+    return null
+  }
+  const refresh = async () => {
+    revision++
+    await act(async () => {
+      await harness.refresh()
+    })
+  }
+  try {
+    await act(async () => root.render(createElement(App)))
+    // Refused before the stream has opened: once it opens, the page is connected and the session says why.
+    await act(async () => harness.select('session'))
+    open = true
+    await act(async () => handlers.onOpen())
+    expect(harness.connection).toBe('connected')
+    expect(harness.error).toBe('')
+    expect(harness.failure).toBeNull()
+    expect(harness.sessionError).toBe('这台设备没有这个权限。')
+
+    read = 'ok'
+    await refresh()
+    expect(harness.sessionError).toBe('')
+    expect(harness.detail?.summary.id).toBe('session')
+
+    // Refused while the stream stays open: the connection is untouched.
+    read = 'refused'
+    await refresh()
+    expect(harness.connection).toBe('connected')
+    expect(harness.error).toBe('')
+    expect(harness.sessionError).toBe('这台设备没有这个权限。')
+
+    // Only another session's refusal is not this one's.
+    await act(async () => harness.select(null))
+    expect(harness.sessionError).toBe('')
+    await act(async () => harness.select('session'))
+    await act(async () => handlers.onOpen())
+
+    // No answer to the session's read is the connection's.
+    read = 'no-answer'
+    await refresh()
+    expect(harness.connection).toBe('reconnecting')
+    expect(harness.error).not.toBe('')
+  } finally {
+    act(() => root.unmount())
+    container.remove()
     vi.useRealTimers()
     vi.resetAllMocks()
     vi.unstubAllGlobals()

@@ -104,19 +104,42 @@ describe('notices and toasts', () => {
     expect(toast.element().querySelector('button')).toBeNull()
   })
 
-  it('gives a failure longer and a 关闭 that takes it away, held while focus is on it', async () => {
+  it('keeps a failure until it is closed, by 关闭 or Escape, with neither hover nor focus on it', async () => {
     const dismissed = vi.fn()
-    const screen = await render(
-      <Toast tone="error" onDismiss={dismissed}>
+    // Only the toast's own clock is faked, and only while it would run: the page's polling keeps the real one.
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    let screen: Awaited<ReturnType<typeof render>>
+    try {
+      screen = await render(
+        <div>
+          <button type="button">别处</button>
+          <Toast tone="error" onDismiss={dismissed}>
+            重命名失败，请重试
+          </Toast>
+        </div>,
+      )
+      expect(screen.getByRole('alert').element().textContent).toContain('重命名失败，请重试')
+      vi.advanceTimersByTime(60_000)
+      expect(dismissed).not.toHaveBeenCalled()
+    } finally {
+      vi.useRealTimers()
+    }
+    const close = screen.getByRole('button', { name: '关闭' })
+    close.element().focus()
+    await userEvent.keyboard('{Escape}')
+    expect(dismissed).toHaveBeenCalledTimes(1)
+    await close.click()
+    expect(dismissed).toHaveBeenCalledTimes(2)
+  })
+
+  it('still takes a failure away after a time the caller gives', async () => {
+    const dismissed = vi.fn()
+    await render(
+      <Toast tone="error" duration={50} onDismiss={dismissed}>
         重命名失败，请重试
       </Toast>,
     )
-    const close = screen.getByRole('button', { name: '关闭' })
-    close.element().focus()
-    await new Promise(done => setTimeout(done, 300))
-    expect(dismissed).not.toHaveBeenCalled()
-    await close.click()
-    expect(dismissed).toHaveBeenCalledTimes(1)
+    await expect.poll(() => dismissed.mock.calls.length).toBe(1)
   })
 
   it('fades a leaving toast out over the shorter exit, out of reach, with its time stopped', async () => {

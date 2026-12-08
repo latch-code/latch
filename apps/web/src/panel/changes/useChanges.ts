@@ -55,14 +55,24 @@ export interface ChangesActions {
  */
 const RECHECK_MS = [300, 600, 1200, 2400, 5000, 5000, 5000, 5000]
 
+/** While a turn runs, a list someone is looking at reads again at this pace, quietly. */
+export const FOLLOW_MS = 8000
+
 const EMPTY_TURNS: TurnChanges[] = []
 
 /**
  * The scope's list and the session's turns. A running turn keeps the last list on screen: the list refreshes when the
- * turn ends, on returning to the window and on a press, never with a skeleton. A list is only ever answered for the
- * scope that asked for it, so nothing of another scope, least of all its actions, stands under this scope's label.
+ * turn ends, on returning to the window and on a press, never with a skeleton. With `follow` (a list in front of the
+ * person) it also reads again every `FOLLOW_MS` while the turn runs and the page is visible: quietly, so an answer that
+ * is the same changes nothing and one that fails leaves the last list without a word. A list is only ever answered for
+ * the scope that asked for it, so nothing of another scope, least of all its actions, stands under this scope's label.
  */
-export function useChanges(summary: Pick<TaskSummary, 'id' | 'status' | 'runId' | 'branch'>, choice: ScopeChoice, offline = false) {
+export function useChanges(
+  summary: Pick<TaskSummary, 'id' | 'status' | 'runId' | 'branch'>,
+  choice: ScopeChoice,
+  offline = false,
+  follow = false,
+) {
   const sessionId = summary.id
   const running = ACTIVE.has(summary.status)
   const [answer, setAnswer] = useState<{ key: string; list: ChangeList }>()
@@ -89,9 +99,13 @@ export function useChanges(summary: Pick<TaskSummary, 'id' | 'status' | 'runId' 
   const list = answer?.key === scopeKey ? answer.list : cachedList
   const turns = turnsState?.sessionId === sessionId ? turnsState.turns : (cachedTurns ?? EMPTY_TURNS)
   const turnsRead = turnsState?.sessionId === sessionId || cachedTurns !== undefined
+  /** What the last answer said, to tell a quiet read that found nothing new. */
+  const lastRead = useRef<{ key: string; read: string }>(undefined)
+  const refusedNow = useRef(refused)
+  refusedNow.current = refused
 
   const load = useCallback(
-    async (signal?: AbortSignal) => {
+    async (signal?: AbortSignal, quiet = false) => {
       const mine = ++asked.current
       reading.current = mine
       let nextTurns: TurnChanges[] | undefined
@@ -100,12 +114,22 @@ export function useChanges(summary: Pick<TaskSummary, 'id' | 'status' | 'runId' 
         nextTurns = await fetchTurnChangesShared(sessionId, signal)
         const nextList = await fetchChangeListShared(sessionId, search, signal)
         if (mine !== asked.current) return
+        const read = JSON.stringify([nextTurns, nextList])
+        const same = lastRead.current?.key === scopeKey && lastRead.current.read === read
+        lastRead.current = { key: scopeKey, read }
+        // Nothing new: the open files keep their reading, and nothing on screen draws again.
+        if (quiet && same) {
+          if (refusedNow.current !== undefined) setRefused(undefined)
+          return
+        }
         setAnswer({ key: scopeKey, list: nextList })
         setTurnsState({ sessionId, turns: nextTurns })
         setRefused(undefined)
         setRevision(value => value + 1)
       } catch (cause) {
-        if (mine !== asked.current || signal?.aborted) return
+        if (mine !== asked.current || signal?.aborted || quiet) return
+        // What is shown is no longer the last answer: the next read draws whatever it finds.
+        lastRead.current = undefined
         const next = failureOf(cause)
         setRefused({ key: scopeKey, failure: next })
         // A refresh that failed keeps the list it was refreshing; a refusal means there is nothing to show.
@@ -208,6 +232,17 @@ export function useChanges(summary: Pick<TaskSummary, 'id' | 'status' | 'runId' 
   useEffect(() => {
     if (pickedTurnKnown && turnWasGone && running) void load()
   }, [pickedTurnKnown, turnWasGone, running, load])
+
+  useEffect(() => {
+    if (!follow || !running || offline) return undefined
+    const timer = setInterval(() => {
+      if (document.visibilityState !== 'visible' || reading.current) return
+      void load(undefined, true)
+    }, FOLLOW_MS)
+    return () => {
+      clearInterval(timer)
+    }
+  }, [follow, running, offline, load])
 
   const wasOffline = useRef(offline)
   useEffect(() => {

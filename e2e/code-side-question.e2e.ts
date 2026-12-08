@@ -433,7 +433,7 @@ it('consults an Agent on selected evidence and from @ without steering Code, the
     await reachable(changes.getByRole('button', { name: '插入到 Code 草稿', exact: true }))
     await capture(page, 'diff-result')
     await writeFile(join(repo, 'retry.ts'), `export const retryLimit = 5\n${DIFF_OTHER}\n`)
-    await changes.getByRole('button', { name: '运行中 · 点按刷新', exact: true }).click()
+    await changes.getByRole('button', { name: '运行中 · 点击刷新', exact: true }).click()
     await changes.locator('.diff-add', { hasText: 'retryLimit = 5' }).waitFor()
     const savedQuote = changes.locator('.code-side-answer', { hasText: DIFF_ANSWER }).locator('.code-side-quote pre')
     await expect.poll(() => savedQuote.textContent()).toBe(DIFF_SELECTION)

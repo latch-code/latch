@@ -77,9 +77,12 @@ describe('queued follow-up presentation', () => {
     const touch = renderToStaticMarkup(composer({ queueable: true, coarse: true }))
     expect(touch).toContain('aria-label="排队发送"')
     expect(touch).not.toContain('aria-label="停止"')
+    // A turn that takes nothing now: the send stays in the slot, held, until the draft is cleared.
     const regular = renderComposer(false)
     expect(regular).not.toContain('aria-label="排队发送"')
-    expect(regular.match(/aria-label="停止"/g)).toHaveLength(1)
+    expect(regular).not.toContain('aria-label="停止"')
+    expect(regular).toMatch(/aria-label="发送"[^>]*aria-disabled="true"/u)
+    expect(renderToStaticMarkup(composer({ draft: '' })).match(/aria-label="停止"/g)).toHaveLength(1)
   })
   it('restores stop when the draft is cleared and stops once while waiting for the receipt', () => {
     vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)

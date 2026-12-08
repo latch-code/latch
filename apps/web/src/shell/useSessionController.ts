@@ -557,7 +557,7 @@ export function useSessionController({
     && acceptedStart.owner === snapshotAuthority(snapshot)
     && (!summary || (live?.activity === 'starting' && !summary.permissionDrift))
     && (!current
-      || (current.activity?.phase === 'starting'
+      || ((current.activity?.phase === 'starting' || current.activity?.phase === 'tracking')
         && current.messages.some(message => message.requestId === acceptedStart.requestId && message.turnId === live?.runId)))
       ? acceptedStart
       : undefined
@@ -2276,31 +2276,18 @@ export function useSessionController({
     ),
     draftWritten,
   )
-  // While an approval waits, what is typed goes back with the rejection, where the Host takes a note.
+  // A rejection carries a note only from the mode the person opens on the approval; the input's draft is never one.
   const mayType =
     inputId !== null
     && gate.kind === 'open'
     && sessionBlock === undefined
     && submission.pending === null
-    && !earlierDraft.held
     && !(shownApproval && approvalStatuses.get(shownApproval.id)?.uncertain)
-  const harnessTakesNote = harnessInfo?.capabilities.permission.rejectionNote === true
-  // Only while a rejection here can carry the text does each keystroke render this hook.
-  const noteDraft = useDraftSelect(draftStore, draft => (mayType && harnessTakesNote && approvals.length > 0 ? draft : ''))
   const rejection = useRejectionNote({
     selectedId,
     approval: shownApproval,
     mayType,
-    harnessTakesNote,
-    draft: noteDraft,
-    clearDraft: () => {
-      submission.setDraft('')
-    },
-    restoreDraft: (sessionId, text) => {
-      if (draftSessionId.current === sessionId) submission.setDraft(previous => (previous.trim() ? previous : text))
-      else if (!sessionDrafts.current.read(sessionId, privateVisible))
-        sessionDrafts.current.save(sessionId, text, privateSession(snapshot.tasks.find(task => task.id === sessionId)))
-    },
+    harnessTakesNote: harnessInfo?.capabilities.permission.rejectionNote === true,
     decide: (approval, optionId, note) => decide(approval, 'reject', optionId, note),
     rejectOption: approval => {
       const gated = gateFor(approval)
@@ -2373,7 +2360,7 @@ export function useSessionController({
     return decided
   })
   const statuses = approvalStatuses
-  const noteComposer = rejection.composer
+  const rejectionNote = rejection.note
   // Developing the running copy affects the current workspace, regardless of the selected Harness.
   const codeRootChoice =
     selectedId === null && choice.mode !== 'chat'
@@ -2541,7 +2528,7 @@ export function useSessionController({
       steer: false,
       clearable: false,
       run: undefined,
-      noteComposer: undefined,
+      rejectionNote: undefined,
       harnessInfo: undefined,
       runningInfo: undefined,
       currentModel: undefined,
@@ -2738,7 +2725,7 @@ export function useSessionController({
     canTrustPluginTool,
     trustPluginTool,
     statuses,
-    noteComposer,
+    rejectionNote,
     codeRootChoice,
     currentModel,
     effectiveModel,

@@ -86,6 +86,7 @@ import { helperPermissionBlocked } from '../agents/personWords.ts'
 import { prefetchOnDraft, readOnSelect, readOnSlash, readsOnPermission, useReading } from '../composer/harnessCatalogue.tsx'
 import { QuestionDrawer, useQuestionDrawer } from '../composer/QuestionDrawer.tsx'
 import { QueueEditForm } from '../composer/QueueEditForm.tsx'
+import { RejectNoteForm } from '../composer/RejectNoteForm.tsx'
 import { QueueDrawer } from '../composer/QueueDrawer.tsx'
 import { WorkspaceRecovery } from '../composer/WorkspaceRecovery.tsx'
 import { InlineConfirm } from '../components/InlineConfirm.tsx'
@@ -447,7 +448,7 @@ export function SessionComposer({
     gate,
     sessionBlock,
     earlierDraft,
-    noteComposer,
+    rejectionNote,
     codeRootChoice,
     currentModel,
     effectiveModel,
@@ -626,7 +627,9 @@ export function SessionComposer({
         )
       : undefined
   const shownStartHint =
-    startingChoice || current?.activity?.phase === 'starting' ? COMPOSER_COPY.startingSettings : COMPOSER_COPY.pendingSettings
+    startingChoice || current?.activity?.phase === 'starting' || current?.activity?.phase === 'tracking'
+      ? COMPOSER_COPY.startingSettings
+      : COMPOSER_COPY.pendingSettings
   const permission =
     selectedId === null
       ? draftMode
@@ -737,6 +740,10 @@ export function SessionComposer({
     if (!summary || (!speaker && summary.personal)) return null
     return summary.modelRoute && catalog ? <RouteWarning catalog={catalog} route={summary.modelRoute} /> : null
   })()
+  // A note for the shown approval is being written: its form takes the input's place, over the untouched draft.
+  const noteMode = rejectionNote?.open ? rejectionNote : undefined
+  const noting = noteMode !== undefined
+  const shownApprovalId = approvals[Math.min(approvalIndex, approvals.length - 1)]?.id
   const [queueEdit, setQueueEdit] = useState<{ sessionId: string; deviceId: string; id: string; content: QueuedPromptContent }>()
   // A queue edit has its own draft and uploads. Its content stays with the device and session that opened it.
   const editing =
@@ -747,7 +754,7 @@ export function SessionComposer({
     && shell.snapshot.device.id === queueEdit.deviceId
     && gate.kind === 'open'
     && !asked
-    && !noteComposer
+    && !noting
     && !submission.pending
     && !submission.sending
       ? queueEdit
@@ -816,7 +823,9 @@ export function SessionComposer({
         canTrustPluginTool={shell.canTrustPluginTool}
         onTrustPluginTool={shell.trustPluginTool}
         {...(shell.access.admin ? { onOpenDevices: () => shell.openSettings('devices') } : {})}
-        rejectWithNote={noteComposer?.rejectWithNote}
+        rejectWithNote={noteMode?.ready}
+        noting={noting}
+        {...(rejectionNote && !noting && !editing ? { onRejectWithNote: rejectionNote.begin } : {})}
         onInspectSubagent={shell.inspectSubagent}
         {...(run ? { onStop: run.onCancel } : {})}
       />
@@ -849,7 +858,7 @@ export function SessionComposer({
         running={shell.active || current.approvals.length > 0}
         editing={!!editing}
         onEdit={
-          asked || noteComposer || submission.sending
+          asked || noting || submission.sending
             ? undefined
             : (id, content) => setQueueEdit({ sessionId: selectedId, deviceId: shell.snapshot.device.id, id, content })
         }
@@ -858,7 +867,7 @@ export function SessionComposer({
       />
     ),
   ]
-  const words = submission.pending === null || submission.sending ? (noteComposer?.placeholder ?? placeholder) : placeholder
+  const words = placeholder
   // /btw: a side question beside this session, offered where its Harness can fork into a chat; it never joins the turn.
   const sideOffered =
     selectedId !== null && !!current && current.summary.id === selectedId && !!summary && !summary.personal && access.scopes.has('run')
@@ -911,14 +920,12 @@ export function SessionComposer({
           },
         }
       : undefined
-    : noteComposer
-      ? { kind: 'reject' as const, onSubmit: noteComposer.submit }
-      : sideQuestion !== undefined && current
-        ? {
-            kind: 'question' as const,
-            onSubmit: () => sendSideQuestion(sideQuestion),
-          }
-        : undefined
+    : sideQuestion !== undefined && current
+      ? {
+          kind: 'question' as const,
+          onSubmit: () => sendSideQuestion(sideQuestion),
+        }
+      : undefined
   // A Harness on its own login shows its subscription's limits; a draft or session on one of Latch's services shows that
   // service's budget instead, never the subscription's.
   const showHomeChrome = home && !pendingInTranscript
@@ -1018,6 +1025,10 @@ export function SessionComposer({
       {!phone && showControls && !base.teamMode && <span className="home-place-end">{usageChip}</span>}
     </div>
   ) : undefined
+  // What the running turn takes from the input: queued behind it, or added to it now.
+  const hasAttachments = (attachmentDraft?.items.length ?? 0) > 0
+  const followUpQueueable = canQueue && !answer && (!hasAttachments || catalog?.features?.queueAttachments === true)
+  const followUpSteerable = steer && !answer && shell.canSteerDraft(draftText, hasAttachments)
   // The input can take a request for the agent: nothing runs, waits or is being sent.
   const teamPrepare =
     gate.kind === 'open'
@@ -1068,7 +1079,7 @@ export function SessionComposer({
     selectedId === null ? choice.harnessId : summary?.harnessId,
   )
   // During a turn or an answer, the placeholder says how to send that message.
-  const showHints = canSend && !shell.active && !asked && !answer && !noteComposer && !submission.pending && !submission.sending && !speaker
+  const showHints = canSend && !shell.active && !asked && !answer && !submission.pending && !submission.sending && !speaker
   const mentionFiles = showHints && mentionChoice.enabled && (selectedId === null ? !!mentionChoice.workspaceId : !!summary?.cwd)
   const chooseCommand =
     showHints
@@ -1136,28 +1147,40 @@ export function SessionComposer({
             ? JSON.stringify([shell.snapshot.host.hostId, shell.snapshot.device.id, home ? 'home' : base.inputTarget, selectedId])
             : undefined
         }
-        queueEditForm={
-          editing && (
-            <QueueEditForm
-              key={editing.id}
-              sessionId={editing.sessionId}
-              itemId={editing.id}
-              original={editing.content}
-              selection={{ harnessId: summary?.harnessId ?? '', ...(editing.content.model ? { model: editing.content.model } : {}) }}
-              allowAttachments={catalog?.features?.queueAttachments === true}
-              writable={
-                sessionBlock === undefined
-                && !!current?.queue?.some(item => item.id === editing.id && item.state !== 'dropped' && !item.delivery)
-              }
-              online={shell.connection === 'connected'}
+        inPlaceForm={
+          noteMode ? (
+            <RejectNoteForm
+              key={shownApprovalId}
+              note={noteMode}
+              busy={shownApprovalId !== undefined && approvalBusy.has(shownApprovalId)}
               sendKey={preferences.sendKey}
               coarse={coarse}
-              onClose={() => {
-                setQueueEdit(undefined)
-                requestAnimationFrame(() => composerRef.current?.focus({ preventScroll: true }))
-              }}
-              onChanged={refresh}
+              onClose={noteMode.end}
+              returnFocus={() => composerRef.current?.focus({ preventScroll: true })}
             />
+          ) : (
+            editing && (
+              <QueueEditForm
+                key={editing.id}
+                sessionId={editing.sessionId}
+                itemId={editing.id}
+                original={editing.content}
+                selection={{ harnessId: summary?.harnessId ?? '', ...(editing.content.model ? { model: editing.content.model } : {}) }}
+                allowAttachments={catalog?.features?.queueAttachments === true}
+                writable={
+                  sessionBlock === undefined
+                  && !!current?.queue?.some(item => item.id === editing.id && item.state !== 'dropped' && !item.delivery)
+                }
+                online={shell.connection === 'connected'}
+                sendKey={preferences.sendKey}
+                coarse={coarse}
+                onClose={() => {
+                  setQueueEdit(undefined)
+                  requestAnimationFrame(() => composerRef.current?.focus({ preventScroll: true }))
+                }}
+                onChanged={refresh}
+              />
+            )
           )
         }
         attachmentMenu={
@@ -1181,25 +1204,12 @@ export function SessionComposer({
         }
         fileMentions={mentionChoice}
         agentMentions={
-          !home
-          && visible
-          && speaker
-          && !asked
-          && !noteComposer
-          && !sideQuestion
-          && gate.kind === 'open'
-          && selectedId === current?.summary.id
+          !home && visible && speaker && !asked && !sideQuestion && gate.kind === 'open' && selectedId === current?.summary.id
             ? shell.agentMentions
             : undefined
         }
         sideQuestionMentions={
-          visible
-          && !home
-          && !asked
-          && !noteComposer
-          && selectedId === current?.summary.id
-          && sideQuestions?.canOpen
-          && sideQuestions.targets.length
+          visible && !home && !asked && selectedId === current?.summary.id && sideQuestions?.canOpen && sideQuestions.targets.length
             ? {
                 label: SIDE_QUESTION_COPY.agents,
                 items: sideQuestions.targets.map(target => ({
@@ -1263,7 +1273,7 @@ export function SessionComposer({
         historyScope={{ deviceId: shell.snapshot.device.id, harnessId: selectedId === null ? choice.harnessId : summary?.harnessId }}
         templates={templates}
         variant={selectedId === null ? 'new' : 'session'}
-        label={noteComposer ? APPROVAL_COPY.rejectPlaceholder : selectedId === null ? SHELL_COPY.message : SHELL_COPY.continueChat}
+        label={selectedId === null ? SHELL_COPY.message : SHELL_COPY.continueChat}
         placeholder={home && base.creator ? COMPOSER_COPY.creatorPrompt : inputHint}
         draft={draftText}
         onDraft={setSubmissionDraft}
@@ -1271,14 +1281,8 @@ export function SessionComposer({
         pendingInTranscript={pendingInTranscript}
         outgoingInTranscript={shell.sendingView !== null}
         sending={submission.sending || shell.preparingSend}
-        error={
-          noteComposer?.error
-          || refusal
-          || roundFailure
-          || (actionError?.sessionId === selectedId ? actionError.text : '')
-          || (sideBlocked ?? '')
-        }
-        {...(!noteComposer?.error && refusal
+        error={refusal || roundFailure || (actionError?.sessionId === selectedId ? actionError.text : '') || (sideBlocked ?? '')}
+        {...(refusal
           ? composerFailure(submission.errorCode, owner, openSettings, () => {
               void sendDraft()
             })
@@ -1308,6 +1312,7 @@ export function SessionComposer({
         }
         {...(gate.kind === 'read-only' && gate.reason ? { readOnlyReason: gate.reason } : {})}
         {...(answer ? { answer } : {})}
+        approvalWaits={approvals.length > 0}
         drawers={drawers}
         stepBack={approvals.length > 0 || answersQuestion}
         status={home ? undefined : status}
@@ -1431,8 +1436,14 @@ export function SessionComposer({
           retryConfig,
           abandonConfig,
         )}
-        queueable={canQueue && !answer && (!attachmentDraft?.items.length || catalog?.features?.queueAttachments === true)}
-        steerable={steer && !answer && shell.canSteerDraft(draftText, !!attachmentDraft?.items.length)}
+        queueable={followUpQueueable}
+        steerable={followUpSteerable}
+        attachmentsHeld={
+          hasAttachments
+          && !followUpQueueable
+          && !followUpSteerable
+          && ((canQueue && !answer) || (steer && !answer && shell.canSteerDraft(draftText, false)))
+        }
         inline={phone}
         meta={!showControls || phone ? undefined : <MoreMenu options={otherOptions} disabled={newChoicesLocked} onOption={chooseOption} />}
         // The limit arrives seconds after a turn starts and leaves with the Host's memory: last before send at every width,

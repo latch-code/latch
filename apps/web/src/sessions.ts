@@ -246,9 +246,12 @@ export function unknownNote(task: TaskSummary, status: RowStatus): string | unde
   return undefined
 }
 
+/** The branch a session's row names: the one the Host read for it, else the branch of the worktree it made for it. */
+export const sessionBranch = (task: Pick<TaskSummary, 'branch' | 'worktree'>): string | undefined => task.branch ?? task.worktree?.branch
+
 /** What the phone row's second line adds after the Harness: its project in 等你处理, otherwise its branch; unknown results first. */
 export function rowMeta(task: TaskSummary, status: RowStatus, project: string | undefined): string | undefined {
-  return unknownNote(task, status) ?? project ?? task.branch
+  return unknownNote(task, status) ?? project ?? sessionBranch(task)
 }
 
 /**
@@ -315,18 +318,34 @@ export function movedFrom(tasks: readonly Pick<TaskSummary, 'forkOf'>[]): Readon
   return new Set(tasks.flatMap(task => (task.forkOf?.moved ? [task.forkOf.taskId] : [])))
 }
 
+/** Whether a search finds a session: its title, its project's name or its branch holds the words (`needle`, lower case). */
+function matchesSession(task: TaskSummary, needle: string, workspaces: readonly WorkspaceInfo[]): boolean {
+  if (!needle) return true
+  const project = projectOf(task, workspaces)
+  return [task.title, project && (project.name || basename(project.path)), sessionBranch(task)].some(
+    text => text?.toLocaleLowerCase().includes(needle) === true,
+  )
+}
+
 /**
- * Archived sessions appear only under their own filter; search matches titles; a place keeps only its own sessions. A
- * session the conversation left for another Harness is listed as the one it went on in, which shows its record.
+ * Archived sessions appear only under their own filter; search matches titles, project names and branches; a place
+ * keeps only its own sessions. A session the conversation left for another Harness is listed as the one it went on in,
+ * which shows its record.
  */
-export function filterSessions(tasks: TaskSummary[], filter: SessionFilter, query: string, space?: Space): TaskSummary[] {
+export function filterSessions(
+  tasks: TaskSummary[],
+  filter: SessionFilter,
+  query: string,
+  space?: Space,
+  workspaces: readonly WorkspaceInfo[] = [],
+): TaskSummary[] {
   const needle = query.trim().toLocaleLowerCase()
   const left = movedFrom(tasks)
   return tasks.filter(task => {
     if (left.has(task.id)) return false
     if (filter === 'archived' ? !task.archived : task.archived) return false
     if (space !== undefined && spaceOf(task) !== space) return false
-    return !needle || task.title.toLocaleLowerCase().includes(needle)
+    return matchesSession(task, needle, workspaces)
   })
 }
 
@@ -539,7 +558,7 @@ export function listedSessions(
   },
 ): TaskSummary[] {
   if (space === 'agents') return delegationRows(tasks, { filter, expanded }).rows
-  const rows = groupSessions(filterSessions(tasks, filter, search, space), workspaces, {
+  const rows = groupSessions(filterSessions(tasks, filter, search, space, workspaces), workspaces, {
     ...(filter !== 'archived' && !search && !projectTree ? { waitingFrom: inSpace(tasks, space) } : {}),
     ...(filter !== 'archived' && !search && projectTree ? { pinnedShelf: true } : {}),
     teams,

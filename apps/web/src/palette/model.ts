@@ -53,6 +53,8 @@ export interface PaletteEntry {
   sub?: string
   /** `sub` is a path: it gives up its middle before its last folder. */
   subIsPath?: boolean
+  /** A branch after `sub`, as the Host read it: its middle gives way first. */
+  branch?: string
   /** Other words the row answers to; they are not drawn. */
   keywords?: string
   shortcut?: string

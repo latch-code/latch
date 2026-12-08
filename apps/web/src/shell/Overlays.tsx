@@ -401,7 +401,8 @@ export function Overlays({ shell }: { shell: ShellState }) {
           key={approval.toast.eventId}
           className="toast"
           tone={approval.toast.category === 'problem' ? 'error' : 'neutral'}
-          duration={approval.toast.category === 'ready' ? 7000 : 10_000}
+          // A failure elsewhere stays until it is closed or opened, as any failure toast does.
+          duration={approval.toast.category === 'ready' ? 7000 : approval.toast.category === 'problem' ? null : 10_000}
           leaving={approval.leaving}
           onDismiss={() => {
             if (approval.toast) dismissApprovalToast(approval.toast.eventId)

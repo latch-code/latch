@@ -194,6 +194,10 @@ export const APPROVAL_COPY = defineCopy(
     hidePreview: '收起',
     viewDetail: '查看详情',
     rejectPlaceholder: '拒绝并说明改做什么…',
+    /** 更多 › opens the note a rejection carries, in the input's place. */
+    rejectWithNote: '拒绝并说明…',
+    noteTitle: '拒绝说明',
+    noteCancel: '取消',
     viewChange: '查看改动',
     /** The one name of the action that opens the changes panel, on a turn's card, on ⌘K and on an approval that opens it. */
     openChanges: '打开改动',
@@ -232,6 +236,9 @@ export const APPROVAL_COPY = defineCopy(
     hidePreview: 'Hide',
     viewDetail: 'View details',
     rejectPlaceholder: 'Deny and say what to do instead…',
+    rejectWithNote: 'Deny with a note…',
+    noteTitle: 'Denial note',
+    noteCancel: 'Cancel',
     viewChange: 'View changes',
     openChanges: 'Open changes',
     proposal: 'Awaiting approval',
@@ -331,14 +338,16 @@ export const APPROVAL_OPTION_LABELS = defineCopy<Record<ApprovalOptionKind, stri
 )
 
 /**
- * The local confirmation has no window of Latch's own: the button that asked shows pending and the system sheet is the
- * only UI. These are the lines left for a screen reader and for a confirmation that could not start.
+ * The local confirmation has no window of Latch's own: the system sheet is where it is decided. The page says where to
+ * look, with 取消, while the sheet is open, and leaves a line for a confirmation that could not start.
  */
 export const CONFIRMATION_COPY = defineCopy(
   {
     label: '在 Mac 上确认',
     /** Either window: the helper's Touch ID sheet, or the desktop's own 取消/允许 sheet. */
     waiting: '在系统窗口中确认',
+    /** Takes the request back while the sheet is open. */
+    cancel: '取消',
     /** Above what a system form's sentence leaves out. */
     details: '确认详情',
     confirmed: '已确认，正在',
@@ -358,6 +367,7 @@ export const CONFIRMATION_COPY = defineCopy(
   {
     label: 'Confirm on the Mac',
     waiting: 'Confirm in the system window',
+    cancel: 'Cancel',
     details: 'Confirmation details',
     confirmed: 'Confirmed. ',
     cooldown: 'Cancelled 3 times in a row, asking paused',

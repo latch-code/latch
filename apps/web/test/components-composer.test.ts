@@ -459,7 +459,7 @@ describe('approval cards', () => {
     expect(html).not.toContain('>Reject</button>')
   })
 
-  it('shows no card of its own while the sheet is open: only the warnings the sheet leaves out, never its sentence or details', () => {
+  it('says where to confirm, with 取消, while the sheet is open, and the warnings it leaves out, never its sentence or details', () => {
     const actions: ConfirmationActions = { cancel: () => {}, dismiss: () => {} }
     const render = (view: ConfirmationView) => renderToStaticMarkup(createElement(ConfirmationContent, { view, actions }))
     const ticket = {
@@ -476,9 +476,19 @@ describe('approval cards', () => {
     }
     const waiting = render({ phase: 'waiting', ticket })
     for (const warning of ticket.warnings) expect(waiting).toContain(warning)
-    for (const hidden of [ticket.reason, ticket.title, ticket.lines[0]!.value, ticket.hashDisplay, '确认详情', '系统表单', '取消'])
+    expect(waiting).toContain('在系统窗口中确认')
+    expect(waiting.match(/<button[^>]*>[^<]*<\/button>/gu)).toEqual([expect.stringMatching(/>取消<\/button>$/u)])
+    for (const hidden of [ticket.reason, ticket.title, ticket.lines[0]!.value, ticket.hashDisplay, '确认详情', '系统表单'])
       expect(waiting).not.toContain(hidden)
-    expect(render({ phase: 'waiting', ticket: { ...ticket, warnings: [] } })).toBe('')
+    const bare = render({ phase: 'waiting', ticket: { ...ticket, warnings: [] } })
+    expect(bare).toContain('在系统窗口中确认')
+    expect(bare).not.toContain('confirm-warnings')
+    // A place that says where to confirm itself gets only 取消.
+    const quiet = renderToStaticMarkup(
+      createElement(ConfirmationContent, { view: { phase: 'waiting', ticket }, actions, waitingWords: false }),
+    )
+    expect(quiet).not.toContain('在系统窗口中确认')
+    expect(quiet.match(/<button[^>]*>[^<]*<\/button>/gu)).toEqual([expect.stringMatching(/>取消<\/button>$/u)])
     expect(render({ phase: 'sending', ticket })).toBe('')
     const failed = render({ phase: 'failed', ticket, message: CONFIRMATION_RESULT_TEXT.denied, reason: 'denied' })
     expect(failed).toContain(CONFIRMATION_RESULT_TEXT.denied)
@@ -509,8 +519,8 @@ describe('approval cards', () => {
       lines: [{ label: '地址', value: 'https://not-the-service.a-very-long-subdomain-of-the-service.example.com' }],
     }
     expect(render({ phase: 'waiting', ticket: cut })).toContain(cut.lines[0]!.value)
-    expect(render({ phase: 'waiting', ticket: { ...cut, reason: '允许 Latch 连接 service.example.com' } })).toBe('')
-    expect(render({ phase: 'waiting', ticket: { ...ticket, lines: [] } })).toBe('')
+    expect(render({ phase: 'waiting', ticket: { ...cut, reason: '允许 Latch 连接 service.example.com' } })).not.toContain('确认详情')
+    expect(render({ phase: 'waiting', ticket: { ...ticket, lines: [] } })).not.toContain('确认详情')
     expect(render({ phase: 'sending', ticket })).toBe('')
   })
 
@@ -979,7 +989,9 @@ describe('composer', () => {
   })
 
   it('puts stop in the send slot, and steps it back while an approval waits', () => {
-    const html = renderToStaticMarkup(createElement(Composer, { ...base, variant: 'session', run: { cancel: 'idle', onCancel: noop } }))
+    const html = renderToStaticMarkup(
+      createElement(Composer, { ...base, draft: '', variant: 'session', run: { cancel: 'idle', onCancel: noop } }),
+    )
     // Stop takes the send slot and is never red.
     expect(html).toContain('aria-label="停止"')
     expect(html).not.toContain('data-step-back')
@@ -1013,6 +1025,7 @@ describe('composer', () => {
     const html = renderToStaticMarkup(
       createElement(Composer, {
         ...base,
+        draft: '',
         variant: 'session',
         run: { cancel: 'uncertain', onCancel: noop },
       }),
