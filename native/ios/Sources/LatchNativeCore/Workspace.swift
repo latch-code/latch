@@ -67,7 +67,7 @@ public struct NativePendingWrite: Codable, Sendable {
               path.hasPrefix("/link/api/"), path.utf8.count <= 1024, !path.contains("?"), !path.contains("#"),
               path.utf8.allSatisfy({ $0 >= 33 && $0 < 127 }), !path.contains("..") else { throw NativeFailure.invalidRecord }
         var input = fields
-        if PhoneWorkChange.isCompletion(method, path, fields) || PhoneQueueControl.action(method, path) != nil
+        if PhoneWorkChange.omitsRequestId(method, path, fields) || PhoneQueueControl.action(method, path) != nil
             || (method == .patch && LinkBytes.matches(path, "/link/api/tasks/[A-Za-z0-9_-]{1,160}/queue/[A-Za-z0-9_-]{1,160}")) { input.removeValue(forKey: "requestId") }
         else { input["requestId"] = .string(requestId) }
         self.requestId = requestId; self.method = method.rawValue; self.path = path; self.teamRound = teamRound
@@ -476,6 +476,11 @@ public actor NativeWorkspace {
               let body = try? NativeJSON.object(["settle": .string(settle), "opened": .bool(true)]).encoded() else { return }
         _ = try? await getJSON("/link/api/tasks/" + sessionId + "/attend", body: true, on: nil, post: body)
     }
+    public func attendChecked(sessionId: String, settle: String) async throws {
+        guard PhoneComputers.listable(sessionId), !settle.isEmpty, settle.utf8.count <= 256 else { throw NativeFailure.invalidRecord }
+        let body = try NativeJSON.object(["settle": .string(settle), "checked": .bool(true)]).encoded()
+        _ = try await getJSON("/link/api/tasks/" + sessionId + "/attend", body: true, on: nil, post: body)
+    }
     /** A Host may remember its independently checked network. This never changes local authority or blocks dialing. */
     public func noteProximity(gatewayHash: Data) async -> Bool {
         do {
@@ -792,6 +797,7 @@ public actor NativeWorkspace {
             let code = (try? NativeJSON.decode(response.body))?["error"].string
             switch code {
             case "item-not-found": throw PhoneWorkReadFailure.itemMissing
+            case "proposal-not-found": throw PhoneWorkReadFailure.proposalMissing
             case "post-not-found", "post-page-not-found": throw PhoneWorkReadFailure.postMissing
             case "post-reply-not-found": throw PhoneWorkReadFailure.replyMissing
             case "pr-check-not-found": throw PhoneWorkReadFailure.checkChanged
@@ -1421,11 +1427,13 @@ public actor NativeWorkspace {
         }
         let queueEdit = method == .patch && LinkBytes.matches(pending.path, "/link/api/tasks/[A-Za-z0-9_-]{1,160}/queue/[A-Za-z0-9_-]{1,160}")
         let queueControl = PhoneQueueControl.action(method, pending.path)
-        guard queueEdit || queueControl != nil || PhoneWorkChange.isCompletion(method, pending.path, decoded.object) || decoded["requestId"].string == pending.requestId else { throw NativeFailure.invalidRecord }
+        guard queueEdit || queueControl != nil || PhoneWorkChange.omitsRequestId(method, pending.path, decoded.object) || decoded["requestId"].string == pending.requestId else { throw NativeFailure.invalidRecord }
         let work = PhoneWorkChange(pending)
         func sameWorkAccess() -> Bool {
-            work == nil || (revocation == nil && installedTransport?.valid == true && accessEpoch == access
-                && (pending.path != "/link/api/work/items" || PhoneWorkItems.supportsCreation(metadata)))
+            guard let work else { return true }
+            return revocation == nil && installedTransport?.valid == true && accessEpoch == access
+                && (pending.path != "/link/api/work/items" || PhoneWorkItems.supportsCreation(metadata))
+                && (!work.isProposalWrite || PhoneWorkItems.supportsProposals(metadata))
         }
         func mayReadWorkAnswer() -> Bool {
             work == nil || (epoch == current && lease.valid && sameWorkAccess() && !Task.isCancelled)
@@ -1478,8 +1486,9 @@ public actor NativeWorkspace {
         if !index.contains(pending.requestId) { index.append(pending.requestId) }
         try await vault.storeMetadata(JSONEncoder().encode(index), name: "pending-index")
         guard epoch == current, lease.valid, sameWorkAccess(), sameSideAccess(), sameAutoTeamAccess(retry: retry) else { throw NativeFailure.resultUnknown }
+        let requestBody: Data? = work?.sendsEmptyBody == true ? nil : pending.body
         let response: NativeHTTPResponse
-        do { response = try await connection.request(method, path: requestPath, body: pending.body, timeoutSeconds: timeoutSeconds) }
+        do { response = try await connection.request(method, path: requestPath, body: requestBody, timeoutSeconds: timeoutSeconds) }
         catch { throw NativeFailure.resultUnknown }
         // Even a path replacement leaves the original write unknown; it must never become a new request.
         guard epoch == current else { throw NativeFailure.resultUnknown }
@@ -2361,7 +2370,7 @@ public actor NativeWorkspace {
             // Enough to draw the shelves, the tabs and the engine's name offline; paths, models and settings stay out.
             "catalog": .object(["workspaces": .array(value["catalog"]["workspaces"].array.map { select($0, keys: ["id", "name"]) }),
                 "harnesses": .array(value["catalog"]["harnesses"].array.map { .object(["id": $0["id"], "level": $0["level"], "capabilities": .object(["display": $0["capabilities"]["display"]])]) }),
-                "features": select(value["catalog"]["features"], keys: ["customAgents", "automations", "appPages", "workItems", "workItemTurns", "teams", "autoTeam", "autoTeamEdits", "sideQuestions"])]),
+                "features": select(value["catalog"]["features"], keys: ["customAgents", "automations", "appPages", "workItems", "workItemTurns", "workProposals", "teams", "autoTeam", "autoTeamEdits", "sideQuestions"])]),
             "apps": .array(value["apps"].array.filter { $0["placement"].string != "settings" }
                 .map { select($0, keys: ["pluginId", "appId", "title", "icon", "pluginName", "status"]) }),
             "hostTime": value["hostTime"]]

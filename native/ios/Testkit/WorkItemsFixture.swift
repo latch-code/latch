@@ -3,6 +3,43 @@ import LatchNativeCore
 
 func phoneWorkItemsFixture(_ data: Data) throws -> [String: Any] {
     let input = try NativeJSON.decode(data), snapshot = input["snapshot"]
+    if input["boardSnapshot"].bool {
+        let now = PhoneTime.parse(input["now"]) ?? Date()
+        let openBoard = PhoneBoardSnapshot(snapshot: snapshot, privateAllowed: true, windowOpen: true)
+        let closedBoard = PhoneBoardSnapshot(snapshot: snapshot, privateAllowed: false, windowOpen: false)
+        let openFiltered = openBoard.filtered(by: PhoneBoardFilter(), now: now)
+        var allDoneFilter = PhoneBoardFilter(); allDoneFilter.showAllDone = true
+        let allDoneFiltered = openBoard.filtered(by: allDoneFilter, now: now)
+        var tagFilter = PhoneBoardFilter(); tagFilter.tags = ["看板"]; tagFilter.priorities = [.high]
+        let tagFiltered = openBoard.filtered(by: tagFilter, now: now)
+        var originFilter = PhoneBoardFilter(); originFilter.origin = .proposed
+        let originFiltered = openBoard.filtered(by: originFilter, now: now)
+        var searchFilter = PhoneBoardFilter(); searchFilter.query = "older-ended"
+        let searchFiltered = openBoard.filtered(by: searchFilter, now: now)
+        let closedFiltered = closedBoard.filtered(by: PhoneBoardFilter(), now: now)
+        func ids(_ result: PhoneBoardFiltered, _ group: PhoneWorkGroup) -> [String] {
+            result.column(group).cards.map(\.id)
+        }
+        return [
+            "todoOrder": ids(openFiltered, .todo),
+            "attentionOrder": ids(openFiltered, .attention),
+            "runningOrder": ids(openFiltered, .running),
+            "doneRecent": ids(openFiltered, .done),
+            "hiddenOlderDone": openFiltered.column(.done).hiddenOlderDone,
+            "doneAll": ids(allDoneFiltered, .done),
+            "searchRevealsOlderDone": ids(searchFiltered, .done),
+            "tagAndPriority": tagFiltered.columns.flatMap(\.cards).map(\.id),
+            "originProposed": originFiltered.columns.flatMap(\.cards).map(\.id),
+            "hasSessionSuggestion": openBoard.allCards.contains { $0.id == "ses-standalone" && $0.suggestion != nil },
+            "heldSessionExcluded": !openBoard.allCards.contains { $0.id == "ses-held" },
+            "closedHidesProposals": closedBoard.todoProposals.isEmpty && !closedBoard.hasProposals,
+            "closedHidesPrivate": !closedFiltered.columns.flatMap(\.cards).contains { $0.id == input["privateId"].string },
+            "closedHidesNotes": closedBoard.allCards.allSatisfy { $0.note == nil },
+            "joinable": PhoneBoardSnapshot.joinableSessions(snapshot: snapshot, items: openBoard.items).compactMap { $0["id"].string },
+            "openItemsForSession": PhoneBoardSnapshot.openItemsForSession(items: openBoard.items).map(\.id),
+            "defaultFocus": PhoneBoardSnapshot.defaultFocusGroup(counts: openBoard.counts(now: now))?.rawValue ?? "",
+        ]
+    }
     if input["listRows"].bool {
         func rows(_ value: NativeJSON, privateAllowed: Bool) -> [String: Any] {
             let items = PhoneWorkItems.visible(value, privateAllowed: privateAllowed)

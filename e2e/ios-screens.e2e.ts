@@ -777,8 +777,7 @@ it.skipIf(process.platform !== 'darwin' || process.env.LATCH_IOS_SCREENS !== '1'
               )
             } else if (device.name === 'ipad' && (scene === 'review' || scene === 'review-read-only' || scene === 'work-review')) {
               const visible = scene === 'work-review' ? ['本轮改动', 'ARCHITECTURE.md', '写反馈'] : ['会话列表', 'PhoneAgents.swift']
-              const absent =
-                scene === 'work-review' ? ['搜索待办标题', '让 iPad 分屏里的改动更好读'] : ['搜索会话或项目', '官网首页换新截图']
+              const absent = scene === 'work-review' ? ['搜索看板', '让 iPad 分屏里的改动更好读'] : ['搜索会话或项目', '官网首页换新截图']
               if (scene === 'review') visible.push('写反馈')
               if (scene === 'review-read-only') {
                 visible.push('查看提交')

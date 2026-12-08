@@ -48,12 +48,29 @@ struct PhoneWorkDecisionContext {
     }
 }
 
+/** Window-scoped in-memory cache entry for instant 0ms WorkItem reopen without flashing a spinner. */
+struct CachedWorkItemReadout {
+    let host: UUID
+    let window: UUID
+    let detail: PhoneWorkItemDetail
+    var posts: [PhoneWorkPost]
+    var before: String?
+    let threadRevision: UInt64
+    var attention: PhoneWorkPost?
+}
+
 extension PhoneModel {
     var offersWorkItems: Bool {
         PhoneWorkItems.supported(snapshot) && hasScope("view") && snapshot["device"]["status"].string == "active"
     }
+    var offersWorkProposals: Bool {
+        offersWorkItems && PhoneWorkItems.supportsProposals(snapshot)
+    }
     var mayReadPrivateWork: Bool {
         connected && workTransportReady && hasContentWindow && privateSnapshot.confirmed && snapshot["device"]["dataScope"].string == "all"
+    }
+    var workWindowOpen: Bool {
+        connected && workTransportReady && hasContentWindow && privateSnapshot.confirmed
     }
     private var workTransportReady: Bool {
         #if LATCH_SCREENS
@@ -61,14 +78,29 @@ extension PhoneModel {
         #endif
         return installedTransport?.valid == true
     }
+
+    /** Per-snapshot memoized Kanban board projection (O(1) across SwiftUI renders and streaming ticks). */
+    func boardSnapshot() -> PhoneBoardSnapshot {
+        guard offersWorkItems else { return PhoneBoardSnapshot(snapshot: .null, privateAllowed: false, windowOpen: false) }
+        let priv = mayReadPrivateWork
+        let open = workWindowOpen
+        if let hit = boardSnapshotCache, hit.privateAllowed == priv, hit.windowOpen == open {
+            return hit.value
+        }
+        let built = PhoneBoardSnapshot(snapshot: snapshot, privateAllowed: priv, windowOpen: open)
+        boardSnapshotCache = (priv, open, built)
+        return built
+    }
+
     var workItems: [PhoneWorkItemSummary] {
         guard offersWorkItems else { return [] }
-        return PhoneWorkItems.visible(snapshot, privateAllowed: mayReadPrivateWork)
+        return boardSnapshot().items
     }
+
+    /** O(1) dictionary lookup via memoized `boardSnapshot`. */
     func workItem(_ id: String) -> PhoneWorkItemSummary? {
-        guard offersWorkItems, let value = snapshot["items"].array.prefix(2000).first(where: { $0["id"].string == id }),
-              let item = PhoneWorkItemSummary(value), !item.isPrivate || mayReadPrivateWork else { return nil }
-        return item
+        guard offersWorkItems else { return nil }
+        return boardSnapshot().itemsById[id]
     }
 
     func showWorkItems(_ show: Bool) {
@@ -76,15 +108,52 @@ extension PhoneModel {
         if show {
             if sessionId != nil { closeSession() }
             reviewTarget = nil
-        } else { selectWorkItem(nil) }
+        } else {
+            selectWorkItem(nil)
+            selectBoardSession(nil)
+        }
         workItemsShown = show
+        if show, connected, workTransportReady, !hasContentWindow, !PhoneFaceID.isOn, !verifying, !openingWorkWindow {
+            Task { await openWorkWindow() }
+        }
     }
 
     func selectWorkItem(_ id: String?) {
-        guard id == nil || (offersWorkItems && id.flatMap(workItem) != nil), id != workItemId else { return }
+        guard id == nil || (offersWorkItems && id.flatMap(workItem) != nil) else { return }
+        if id != nil && boardSessionId != nil { selectBoardSession(nil) }
+        guard id != workItemId else { return }
         setWorkPath([])
         workSelection = UUID()
         workItemId = id
+    }
+
+    /** Opens or closes a standalone session card directly inside the Kanban board stack. */
+    func selectBoardSession(_ id: String?) {
+        if let id {
+            guard offersWorkItems, PhoneSessions.mayReadBody(snapshot: snapshot, sessionId: id) else { return }
+            if workItemId != nil {
+                setWorkPath([])
+                workItemId = nil
+                workSelection = UUID()
+            }
+            guard id != boardSessionId else { return }
+            boardSessionId = id
+            sessionId = id
+            detailFailed = nil
+            contentGeneration = UUID()
+            PreviewFiles.clear()
+            if transportReady, projectListConfirmed, hasContentWindow, let hit = cachedSessionBody(id) {
+                applyCachedDetail(hit)
+            } else {
+                detail = .null
+            }
+            Task { await openSession(id) }
+        } else {
+            guard boardSessionId != nil else { return }
+            let previous = boardSessionId
+            boardSessionId = nil
+            if let previous, sessionId == previous { closeSession() }
+        }
     }
 
     func setWorkPath(_ next: [PhoneWorkDestination]) {
@@ -94,20 +163,103 @@ extension PhoneModel {
     }
 
     func withdrawWorkSessionBody() -> Bool {
-        guard let sessionId, workPath.contains(where: { $0.openedSession == sessionId }) else { return false }
+        guard let sessionId,
+              workPath.contains(where: { $0.openedSession == sessionId }) || boardSessionId == sessionId else { return false }
         detail = .null; detailFailed = nil; contentGeneration = UUID()
         cancelPreview(); PreviewFiles.clear()
         return true
     }
 
     func clearWorkContent() {
+        clearWorkItemCache()
         if withdrawWorkSessionBody() { sessionId = nil }
         workPath = []
+    }
+
+    func clearWorkItemCache() {
+        workItemPrefetchTask?.cancel()
+        workItemPrefetchTask = nil
+        workItemReadCache.removeAll()
+        workItemReadOrder.removeAll()
+    }
+
+    func cachedWorkItem(_ itemId: String, stamp: PhoneWorkReadStamp) -> CachedWorkItemReadout? {
+        guard let hit = workItemReadCache[itemId],
+              hit.host == stamp.host, hit.window == stamp.window,
+              !hit.detail.item.isPrivate || mayReadPrivateWork else { return nil }
+        return hit
+    }
+
+    func storeCachedWorkItem(
+        _ itemId: String,
+        stamp: PhoneWorkReadStamp,
+        detail: PhoneWorkItemDetail,
+        posts: [PhoneWorkPost],
+        before: String?,
+        threadRevision: UInt64,
+        attention: PhoneWorkPost?
+    ) {
+        guard hasContentWindow, privateSnapshot.confirmed, stamp.window == privateSnapshot.epoch, stamp.host == generation else { return }
+        workItemReadCache[itemId] = CachedWorkItemReadout(
+            host: stamp.host, window: stamp.window, detail: detail, posts: posts,
+            before: before, threadRevision: threadRevision, attention: attention
+        )
+        workItemReadOrder.removeAll { $0 == itemId }
+        workItemReadOrder.append(itemId)
+        while workItemReadOrder.count > 16 {
+            let evicted = workItemReadOrder.removeFirst()
+            workItemReadCache.removeValue(forKey: evicted)
+        }
+    }
+
+    /** Opportunistically pre-warms top visible WorkItems in the current verified window so tapping opens in 0ms. */
+    func prefetchWorkItems(_ itemIds: [String]) {
+        #if LATCH_SCREENS
+        if staged { return }
+        #endif
+        guard tab == .code, workItemsShown, workWindowOpen, !busy, !verifying,
+              let workspace, let transport = installedTransport, transport.valid,
+              let stamp = boardListStamp else { return }
+        let candidates = Array(itemIds.prefix(3)).filter { id in
+            guard let summary = workItem(id) else { return false }
+            if let hit = cachedWorkItem(id, stamp: stamp),
+               hit.detail.item.revision >= summary.revision,
+               hit.threadRevision >= (summary.threadRevision ?? 0) {
+                return false
+            }
+            return true
+        }
+        guard !candidates.isEmpty else { return }
+        workItemPrefetchTask?.cancel()
+        workItemPrefetchTask = Task { [weak self] in
+            // Let animations & list layout settle before spending radio/CPU.
+            try? await Task.sleep(for: .milliseconds(250))
+            guard !Task.isCancelled, let self, self.boardListStamp == stamp else { return }
+            for id in candidates {
+                guard !Task.isCancelled, self.boardListStamp == stamp, !self.busy else { return }
+                do {
+                    async let itemJSON = workspace.readWork(.item(id), on: transport)
+                    async let postsJSON = workspace.readWork(.posts(id, before: nil), on: transport)
+                    let (rawItem, rawPosts) = try await (itemJSON, postsJSON)
+                    guard !Task.isCancelled, self.boardListStamp == stamp else { return }
+                    let detail = try PhoneWorkItemDetail(rawItem, itemId: id, privateAllowed: self.mayReadPrivateWork)
+                    let page = try PhoneWorkPostPage(rawPosts)
+                    let posts = page.posts.map { $0.projectingSource(self.snapshot) }
+                    self.storeCachedWorkItem(
+                        id, stamp: stamp, detail: detail, posts: posts,
+                        before: page.before, threadRevision: page.revision, attention: nil
+                    )
+                } catch {
+                    if Task.isCancelled { return }
+                }
+            }
+        }
     }
 
     func withdrawDisconnectedWork() {
         // An unchanged network interface and a still-valid lease are not a fresh WorkItem projection.
         workConnection = UUID()
+        boardSnapshotCache = nil
         clearWorkContent()
         let offline = PhoneSessions.withoutTeams(snapshot)
         snapshot = PhoneWorkItems.supported(offline) ? PhoneWorkItems.withoutBody(offline) : offline
@@ -123,8 +275,12 @@ extension PhoneModel {
     }
 
     func reconcileWorkSources(_ previous: [NativeJSON]) {
-        guard workItemsShown, let itemId = workItemId else { return }
+        guard workItemsShown else { return }
         let visible = Set(snapshot["tasks"].array.compactMap { $0["id"].string })
+        if let boardSessionId, !visible.contains(boardSessionId) {
+            selectBoardSession(nil)
+        }
+        guard let itemId = workItemId else { return }
         // Withdraw candidates even if a subsequent checkpoint restores the source before SwiftUI next draws.
         if previous.contains(where: { $0["id"].string.map { !visible.contains($0) } == true }) { workSelection = UUID() }
         let kept = Array(workPath.prefix { workDestinationAllowed($0, itemId: itemId) })
@@ -133,6 +289,8 @@ extension PhoneModel {
 
     func resetWorkItems() {
         clearWorkContent()
+        boardSnapshotCache = nil
+        boardSessionId = nil
         workItemId = nil; workItemsShown = false; workSelection = UUID()
     }
 
@@ -164,6 +322,9 @@ extension PhoneModel {
         return workListStamp
     }
 
+    /** Stamp usable for board-level reads/writes (proposals, starting/editing items directly on the Kanban board). */
+    var boardListStamp: PhoneWorkReadStamp? { workListStamp }
+
     var offersWorkCreation: Bool {
         tab == .code && workItemsShown && workTransportReady && offersWorkItems && canRun && PhoneWorkItems.supportsCreation(snapshot)
     }
@@ -177,6 +338,15 @@ extension PhoneModel {
         await openWorkWindow()
         guard host == generation, connection == workConnection, selection == workSelection else { return nil }
         return workCreationStamp
+    }
+
+    func prepareBoardStamp() async -> PhoneWorkReadStamp? {
+        guard tab == .code, workItemsShown, offersWorkItems, connected, workTransportReady, !verifying else { return nil }
+        if let stamp = boardListStamp { return stamp }
+        let host = generation, connection = workConnection, selection = workSelection
+        await openWorkWindow()
+        guard host == generation, connection == workConnection, selection == workSelection else { return nil }
+        return boardListStamp
     }
 
     private var workListStamp: PhoneWorkReadStamp? {
@@ -231,6 +401,30 @@ extension PhoneModel {
         }
     }
 
+    /** Board-level read (e.g., loading a WorkItem's prompt before starting, or a Proposal's full entries for review). */
+    func readBoardResource(_ read: PhoneWorkRead, stamp: PhoneWorkReadStamp) async throws -> NativeJSON {
+        func current() -> Bool {
+            !Task.isCancelled && stamp == boardListStamp
+        }
+        guard current() else { throw CancellationError() }
+        #if LATCH_SCREENS
+        if staged { return try ScreensStage.workRead(read) }
+        #endif
+        guard let workspace, let transport = stamp.transport else { throw NativeFailure.unavailable }
+        do {
+            let value = try await workspace.readWork(read, on: transport)
+            guard current() else { throw CancellationError() }
+            return value
+        } catch {
+            guard current() else { throw CancellationError() }
+            if (error as? NativeFailure) == .expired { report(error) }
+            else if (error as? NativeReadFailure) == .bodyAccessChanged || (error as? NativeFailure) == .forbidden {
+                withdrawWorkContent()
+            } else { _ = wentAway(error) }
+            throw error
+        }
+    }
+
     func openWorkSession(_ id: String, itemId: String, destination: PhoneWorkDestination, again: Bool = false) async {
         guard workStamp(itemId) != nil, workPath.last == destination, destination.openedSession == id,
               workDestinationAllowed(destination, itemId: itemId) else { return }
@@ -250,10 +444,14 @@ extension PhoneModel {
 }
 
 extension PhoneModel {
-    func workChange(_ change: PhoneWorkChange, stamp: PhoneWorkReadStamp, requestId: String = UUID().uuidString) async -> PhoneWriteOutcome {
+    func workChange(_ change: PhoneWorkChange, stamp: PhoneWorkReadStamp, requestId: String = UUID().uuidString.lowercased()) async -> PhoneWriteOutcome {
         guard canRun, let id = change.itemId, workStamp(id) == stamp, workPath.isEmpty, let transport = stamp.transport,
               let item = workItem(id) else { return .failed(NativeFailure.forbidden) }
-        if case let .completion(_, base, _) = change, base != item.revision { return .failed(NativeFailure.changedElsewhere) }
+        switch change {
+        case let .completion(_, base, _), let .edit(_, base, _), let .delete(_, base), let .start(_, base, _):
+            if base != item.revision { return .failed(NativeFailure.changedElsewhere) }
+        default: break
+        }
         func recipientAvailable() -> Bool {
             guard case let .post(_, _, target?) = change else { return true }
             guard let latest = self.workItem(id), self.privateSnapshot.confirmed else { return false }
@@ -261,19 +459,56 @@ extension PhoneModel {
         }
         guard recipientAvailable() else { return .failed(NativeFailure.changedElsewhere) }
         let navigation = workPathGeneration
+        let timeout: Int64 = if case .start = change { 60 } else { 15 }
         do {
-            return await write(try change.request(requestId: requestId), refresh: false, on: transport) {
+            return await write(try change.request(requestId: requestId), timeout: timeout, refresh: false, on: transport) {
                 stamp == self.workStamp(id) && self.workPathGeneration == navigation && self.canRun && recipientAvailable()
             }
-        }
-        catch { return .failed(error) }
+        } catch { return .failed(error) }
     }
 
-    func saveWorkItem(title: String, prompt: String, project: String?, stamp: PhoneWorkReadStamp) async -> PhoneWriteOutcome {
+    /** Board-level write usable directly from the Kanban board (start, edit, complete, delete, join, leave, accept/dismiss proposal). */
+    func boardWorkChange(_ change: PhoneWorkChange, stamp: PhoneWorkReadStamp, requestId: String = UUID().uuidString.lowercased()) async -> PhoneWriteOutcome {
+        guard canRun, boardListStamp == stamp, let transport = stamp.transport, !busy, pending.isEmpty else {
+            return .failed(NativeFailure.forbidden)
+        }
+        if let id = change.itemId {
+            guard let item = workItem(id) else { return .failed(NativeFailure.changedElsewhere) }
+            switch change {
+            case let .completion(_, base, _), let .edit(_, base, _), let .delete(_, base), let .start(_, base, _):
+                if base != item.revision { return .failed(NativeFailure.changedElsewhere) }
+            default: break
+            }
+        }
+        if change.isProposalWrite && !offersWorkProposals { return .failed(NativeFailure.unsupported) }
+        let timeout: Int64 = if case .start = change { 60 } else { 15 }
+        do {
+            let outcome = await write(try change.request(requestId: requestId), timeout: timeout, refresh: false, on: transport) {
+                stamp == self.boardListStamp && self.canRun
+            }
+            if case .done = outcome, boardListStamp == stamp {
+                if case let .delete(deletedId, _) = change {
+                    workItemReadCache.removeValue(forKey: deletedId)
+                    if workItemId == deletedId { selectWorkItem(nil) }
+                }
+                await refresh(includeSelectedBody: false)
+            }
+            return outcome
+        } catch { return .failed(error) }
+    }
+
+    func saveWorkItem(
+        title: String,
+        prompt: String,
+        project: String?,
+        priority: PhoneWorkPriority? = nil,
+        tags: [String]? = nil,
+        stamp: PhoneWorkReadStamp
+    ) async -> PhoneWriteOutcome {
         guard workCreationStamp == stamp, let transport = stamp.transport, !busy, pending.isEmpty else { return .failed(NativeFailure.forbidden) }
         if let project, !PhoneStart.projects(snapshot["catalog"]).contains(where: { $0.id == project }) { return .failed(NativeFailure.changedElsewhere) }
         do {
-            let request = try PhoneWorkChange.creation(title: title, prompt: prompt, project: project).request()
+            let request = try PhoneWorkChange.creation(title: title, prompt: prompt, project: project, priority: priority, tags: tags).request()
             let result = await write(request, refresh: false, on: transport) {
                 self.workCreationStamp == stamp && (project == nil || PhoneStart.projects(self.snapshot["catalog"]).contains { $0.id == project })
             }
@@ -283,6 +518,71 @@ extension PhoneModel {
             }
             return result
         } catch { return .failed(error) }
+    }
+
+    /** Starts a WorkItem via `POST /link/api/work/items/:id/start`, honoring baseRevision and idempotent requestId receipts. */
+    func startWorkItem(
+        item: PhoneWorkItemSummary,
+        baseRevision: UInt64? = nil,
+        choice: PhoneStartChoice,
+        prompt: String,
+        worktreeNew: Bool,
+        stamp: PhoneWorkReadStamp
+    ) async -> (outcome: PhoneWriteOutcome, sessionId: String?, outside: String?) {
+        guard canRun, boardListStamp == stamp, !busy, pending.isEmpty else {
+            return (.failed(NativeFailure.forbidden), nil, nil)
+        }
+        var fields = PhoneStart.newSessionFields(snapshot["catalog"], choice: choice, prompt: prompt)
+        // `POST /work/items/:id/start` uses a strict schema that excludes `startMode`.
+        fields.removeValue(forKey: "startMode")
+        if worktreeNew && choice.workspaceId != nil {
+            fields["worktree"] = .bool(true)
+        }
+        let change = PhoneWorkChange.start(item: item.id, revision: baseRevision ?? item.revision, fields: fields)
+        let outcome = await boardWorkChange(change, stamp: stamp)
+        if case let .done(answer) = outcome {
+            let sid = answer["sessionId"].string
+            let outside = answer["outside"].string
+            return (outcome, sid, outside)
+        }
+        return (outcome, nil, nil)
+    }
+
+    /** Session-card metadata writes (priority, tags, note, attend) directly from the Kanban board. */
+    @discardableResult func setSessionBoardPriority(_ task: NativeJSON, _ priority: PhoneWorkPriority) async -> Bool {
+        guard let id = task["id"].string else { return false }
+        return await sessionAction(setsValue: true) { try PhoneSessionWrite.priority(id, priority) }
+    }
+
+    @discardableResult func setSessionBoardTags(_ task: NativeJSON, _ tags: [String]?) async -> Bool {
+        guard let id = task["id"].string else { return false }
+        return await sessionAction(setsValue: true) { try PhoneSessionWrite.tags(id, tags) }
+    }
+
+    @discardableResult func setSessionBoardNote(_ task: NativeJSON, _ note: String?) async -> Bool {
+        guard let id = task["id"].string else { return false }
+        return await sessionAction(setsValue: true) { try PhoneSessionWrite.note(id, note) }
+    }
+
+    func attendSessionChecked(_ card: PhoneBoardSessionCard) async {
+        guard canRun, connected, let workspace, let settle = card.settle else { return }
+        let host = generation
+        do {
+            try await ensureVerified()
+            guard host == generation else { return }
+            try await workspace.attendChecked(sessionId: card.id, settle: settle)
+            guard host == generation else { return }
+            await refresh(includeSelectedBody: false)
+        } catch {
+            if host == generation && !wentAway(error) { report(error) }
+        }
+    }
+
+    func attendSessionOpened(_ card: PhoneBoardSessionCard) async {
+        guard connected, let workspace, let settle = card.settle else { return }
+        let host = generation
+        await workspace.attendOpened(sessionId: card.id, settle: settle)
+        if host == generation { await refresh(includeSelectedBody: false) }
     }
 
     private func ownsPendingWork(_ request: NativePendingWrite) -> Bool {
@@ -300,7 +600,12 @@ extension PhoneModel {
         if case .creation = change, !PhoneWorkItems.supportsCreation(snapshot) {
             return "这台电脑暂不支持核对创建回执，保存结果仍待确认"
         }
-        if case let .completion(id, _, _) = change {
+        if change.isProposalWrite && !offersWorkProposals {
+            return "这台电脑暂不支持提议操作"
+        }
+        // Check current item state before retrying non-idempotent PATCH/DELETE/session membership writes.
+        switch change {
+        case let .completion(id, _, _), let .edit(id, _, _), let .joinSession(id, _), let .leaveSession(id, _):
             do {
                 let current = try await workspace.readWork(.item(id), on: transport)
                 guard authorized(), ownsPendingWork(request), !busy else { return nil }
@@ -313,8 +618,22 @@ extension PhoneModel {
                 guard authorized() else { return nil }
                 return "待办状态仍未确认，可以稍后重试"
             }
+        case let .delete(id, _):
+            do {
+                _ = try await workspace.readWork(.item(id), on: transport)
+            } catch PhoneWorkReadFailure.itemMissing {
+                guard authorized(), ownsPendingWork(request), !busy else { return nil }
+                await abandonWorkChange(request)
+                if authorized() { await refresh(includeSelectedBody: false) }
+                return nil
+            } catch {
+                guard authorized() else { return nil }
+                return "待办状态仍未确认，可以稍后重试"
+            }
+        default: break
         }
-        let outcome = await write(request, refresh: false, on: transport, mustBePending: true) { authorized() && self.ownsPendingWork(request) }
+        let timeout: Int64 = if case .start = change { 60 } else { 15 }
+        let outcome = await write(request, timeout: timeout, refresh: false, on: transport, mustBePending: true) { authorized() && self.ownsPendingWork(request) }
         guard authorized() else { return nil }
         await refresh(includeSelectedBody: false)
         guard authorized() else { return nil }

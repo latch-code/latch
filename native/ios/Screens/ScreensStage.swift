@@ -2221,6 +2221,11 @@ extension ScreensStage {
         case let .posts(id, _) where scene.hasPrefix("work-list") && id != workId:
             return .object(["posts": .array([]), "revision": .number(0)])
         case .item: return .object(["item": workItemValue()])
+        case let .proposal(id):
+            return .object(["proposal": json(#"""
+            {"id":"\#(id)","kind":"todo","from":{"sessionId":"\#(workSession)"},"revision":1,"createdAt":"{{-300}}","updatedAt":"{{-300}}",
+             "entries":[{"index":0,"state":"pending","title":"补齐看板列切换的动效验证","prompt":"在真机和模拟器上验证列表视图与看板列视图切换时的滚动位置和焦点保持。","hasPrompt":true,"projectId":"latch","tags":["iOS","看板"]}]}
+            """#)])
         case .posts: return .object(["posts": .array([workPostValue()]), "revision": .number(2)])
         case .post: return .object(["post": workPostValue()])
         case let .decisionSource(id):
@@ -2257,7 +2262,7 @@ extension ScreensStage {
     private static func workSnapshot() -> NativeJSON {
         patched(snapshot()) { object in
             var catalog = object["catalog"]!.object, features = catalog["features"]!.object
-            for key in ["workItems", "workItemTurns", "workItemCreateReceipt", "changes", "reviewNotes", "gitDelivery"] { features[key] = .bool(true) }
+            for key in ["workItems", "workItemTurns", "workItemCreateReceipt", "workProposals", "changes", "reviewNotes", "gitDelivery"] { features[key] = .bool(true) }
             catalog["features"] = .object(features); object["catalog"] = .object(catalog)
             if ["work-waiting", "work-waiting-large"].contains(scene) {
                 object["agentChats"] = patched(object["agentChats"]!) { chats in
@@ -2280,10 +2285,26 @@ extension ScreensStage {
                     json(#"{"id":"itm_eeeeeeeeeeeeeeeeeeeeee","title":"核对新版本的发布说明","projectId":"latch","sessionIds":[],"revision":2,"createdAt":"{{-172800}}","updatedAt":"{{-7200}}","closedAt":"{{-7200}}","board":{"group":"done"}}"#),
                 ]
             }
+            if scene.hasPrefix("work-list") {
+                object["workProposals"] = .array([json(#"""
+                {"id":"wpp_aaaaaaaaaaaaaaaaaaaaaa","kind":"todo","from":{"sessionId":"\#(workSession)"},"revision":1,"createdAt":"{{-240}}","updatedAt":"{{-240}}",
+                 "entries":[{"index":0,"state":"pending","title":"补齐看板列切换的动效验证","hasPrompt":true,"projectId":"latch","tags":["iOS","看板"]}]}
+                """#)])
+            }
             object["items"] = .array(scene == "work-empty" ? [] : items)
             object["tasks"] = .array(object["tasks"]!.array.map { task in
+                if scene == "work-empty" {
+                    return patched(task) { $0.removeValue(forKey: "board") }
+                }
                 if scene.hasPrefix("work-list"), task["id"].string == "ses_site" {
                     return patched(task) { $0["itemId"] = .string("itm_dddddddddddddddddddddd") }
+                }
+                if scene.hasPrefix("work-list"), task["id"].string == "ses_run" {
+                    return patched(task) { fields in
+                        fields["board"] = .object(["group": .string("running"), "card": .bool(true)])
+                        fields["priority"] = .string("high")
+                        fields["branch"] = .string("feat/ios-board")
+                    }
                 }
                 guard task["id"].string == workSession else { return task }
                 return patched(task) { fields in

@@ -8,6 +8,7 @@ struct InboxView: View {
     @Environment(\.horizontalSizeClass) private var width
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @AppStorage(PhoneFaceID.key) private var faceID = false
+    @AppStorage("latch.ios.board.ipadColumns") private var ipadBoardColumns = true
     @State private var query = ""
     @State private var swiped = 0
     /** 正在连接… waits 800 ms, so a brief reconnect does not flash a row. */
@@ -32,9 +33,13 @@ struct InboxView: View {
         }
         return model.reviewTarget != nil
     }
-    private var retainsCompactDetail: Bool { reviewing || (model.workItemsShown && model.workItemId != nil) }
+    private var retainsCompactDetail: Bool { reviewing || (model.workItemsShown && (model.workItemId != nil || model.boardSessionId != nil)) }
     private var usesCompactWorkStack: Bool {
         UIDevice.current.userInterfaceIdiom == .phone && width == .compact && model.workItemsShown && model.offersWorkItems
+    }
+    private var usesFullWidthBoard: Bool {
+        width == .regular && model.workItemsShown && model.offersWorkItems && ipadBoardColumns
+            && model.workItemId == nil && model.boardSessionId == nil
     }
     private var selection: Binding<String?> {
         Binding(get: { model.sessionId }, set: { id in
@@ -57,15 +62,20 @@ struct InboxView: View {
         Group {
             if usesCompactWorkStack {
                 CompactWorkNavigation { sidebar }
+            } else if usesFullWidthBoard {
+                NavigationStack { fullWidthBoard }
             } else {
                 NavigationSplitView(columnVisibility: $visibility, preferredCompactColumn: $column) {
                     sidebar
                 } detail: {
                     if model.workItemsShown && model.offersWorkItems {
                         if let id = model.workItemId { WorkItemStack(itemId: id).id(id) }
-                        else if model.workItems.isEmpty { PhoneTheme.canvas.ignoresSafeArea() }
+                        else if let sid = model.boardSessionId {
+                            NavigationStack { BoardStandaloneSessionPage(sessionId: sid, usesSplitBack: true) }.id(sid)
+                        }
+                        else if model.boardSnapshot().allCards.isEmpty { PhoneTheme.canvas.ignoresSafeArea() }
                         else {
-                            PhoneStateView(title: "选择待办", symbol: "checklist").background(PhoneTheme.canvas)
+                            PhoneStateView(title: "选择卡片", symbol: "rectangle.split.3x1").background(PhoneTheme.canvas)
                         }
                     } else { sessionDetail }
                 }
@@ -116,7 +126,10 @@ struct InboxView: View {
             }
         }
         .onChange(of: model.workItemId, initial: true) { _, id in
-            if model.workItemsShown { column = id == nil ? .sidebar : .detail }
+            if model.workItemsShown { column = (id == nil && model.boardSessionId == nil) ? .sidebar : .detail }
+        }
+        .onChange(of: model.boardSessionId, initial: true) { _, sid in
+            if model.workItemsShown { column = (sid == nil && model.workItemId == nil) ? .sidebar : .detail }
         }
         .onChange(of: model.offersWorkItems) { _, supported in if !supported { model.resetWorkItems() } }
         .onChange(of: width) { _, now in
@@ -148,9 +161,59 @@ struct InboxView: View {
         }
     }
 
+    private var fullWidthBoard: some View {
+        WorkItemList(disclosure: $disclosure, showsConnectionStatus: connectionRowShown, forceColumns: true)
+            .safeAreaInset(edge: .top, spacing: 0) {
+                codeViewSwitcher
+            }
+            .navigationTitle("Code")
+            .navigationBarTitleDisplayMode(.inline)
+            .modifier(HiddenBarTitle(hidden: model.hosts.count > 1))
+            .toolbar {
+                if model.hosts.count > 1 {
+                    ToolbarItem(placement: .topBarLeading) {
+                        ComputerMenu().disabled(model.busy || model.verifying)
+                    }
+                }
+                ToolbarItem(placement: .topBarTrailing) {
+                    Button("分栏列表", systemImage: "sidebar.left") { ipadBoardColumns = false }
+                        .labelStyle(.iconOnly)
+                        .accessibilityLabel("切换为分栏列表视图")
+                }
+                if model.offersWorkCreation {
+                    ToolbarItem(placement: .topBarTrailing) {
+                        Button("新建待办", systemImage: "plus") {
+                            Task { creatingWorkItem = await model.prepareWorkCreation() }
+                        }.labelStyle(.iconOnly).disabled(model.busy || model.verifying || !model.pending.isEmpty)
+                    }
+                }
+            }
+            .safeAreaInset(edge: .bottom, spacing: 0) { VStack(spacing: 6) { PendingWritesBar(); ControlPendingBar() } }
+            .syncTabBar(hidden: false)
+    }
+
+    @ViewBuilder private var codeViewSwitcher: some View {
+        if model.offersWorkItems {
+            Picker("Code 视图", selection: Binding(get: { model.workItemsShown }, set: model.showWorkItems)) {
+                Text("会话").tag(false)
+                Text("看板").tag(true)
+            }
+            .pickerStyle(.segmented)
+            .labelsHidden()
+            .padding(.horizontal, 16).padding(.top, 4).padding(.bottom, 6)
+            .background(PhoneTheme.canvas)
+        }
+    }
+
     private var sidebar: some View {
         Group {
-            if model.workItemsShown && model.offersWorkItems { WorkItemList(disclosure: $disclosure, showsConnectionStatus: connectionRowShown) }
+            if model.workItemsShown && model.offersWorkItems {
+                WorkItemList(
+                    disclosure: $disclosure,
+                    showsConnectionStatus: connectionRowShown,
+                    onToggleColumns: width == .regular ? { ipadBoardColumns = true } : nil
+                )
+            }
             else { sessionList }
         }
         .task(id: connecting) {
@@ -159,19 +222,10 @@ struct InboxView: View {
             do { try await Task.sleep(for: .milliseconds(800)) } catch { return }
             withAnimation(PhoneMotion.fading(.enter, reduce: reduceMotion)) { connectingShown = true }
         }
-        // The bar holds only the computer and the actions; 会话 | 待办 gets a full-width row under it, so a long
+        // The bar holds only the computer and the actions; 会话 | 看板 gets a full-width row under it, so a long
         // computer name never squeezes the switch.
         .safeAreaInset(edge: .top, spacing: 0) {
-            if model.offersWorkItems {
-                Picker("Code 视图", selection: Binding(get: { model.workItemsShown }, set: model.showWorkItems)) {
-                    Text("会话").tag(false)
-                    Text("待办").tag(true)
-                }
-                .pickerStyle(.segmented)
-                .labelsHidden()
-                .padding(.horizontal, 16).padding(.top, 4).padding(.bottom, 6)
-                .background(PhoneTheme.canvas)
-            }
+            codeViewSwitcher
         }
         .navigationTitle(model.offersWorkItems ? "Code" : "会话")
         .navigationBarTitleDisplayMode(.inline)
@@ -420,7 +474,7 @@ struct InboxView: View {
             PhoneNavigationLabel {
                 Label("\(count) 项待办", systemImage: "checklist").foregroundStyle(PhoneTheme.ink)
             }
-        }.buttonStyle(.plain).accessibilityHint("打开待办中的等你处理")
+        }.buttonStyle(.plain).accessibilityHint("打开看板中的等你处理")
     }
 
     @ViewBuilder private var emptyState: some View {

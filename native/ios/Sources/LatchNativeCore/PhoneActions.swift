@@ -636,6 +636,27 @@ public enum PhoneSessionWrite {
     public static func archive(_ id: String, archived: Bool) throws -> PhoneSessionRequest {
         PhoneSessionRequest(method: .patch, path: try path(id), fields: ["archived": .bool(archived)])
     }
+    public static func priority(_ id: String, _ priority: PhoneWorkPriority) throws -> PhoneSessionRequest {
+        PhoneSessionRequest(method: .patch, path: try path(id), fields: ["priority": .string(priority.rawValue)])
+    }
+    public static func tags(_ id: String, _ rawTags: [String]?) throws -> PhoneSessionRequest {
+        if let rawTags {
+            guard let normalized = PhoneWorkItems.normalizeTags(rawTags) else { throw NativeFailure.invalidRecord }
+            return PhoneSessionRequest(method: .patch, path: try path(id),
+                fields: ["tags": normalized.isEmpty ? .null : .array(normalized.map(NativeJSON.string))])
+        }
+        return PhoneSessionRequest(method: .patch, path: try path(id), fields: ["tags": .null])
+    }
+    public static func note(_ id: String, _ rawNote: String?) throws -> PhoneSessionRequest {
+        guard let rawNote else { return PhoneSessionRequest(method: .patch, path: try path(id), fields: ["note": .null]) }
+        let trimmed = rawNote.trimmingCharacters(in: .whitespacesAndNewlines)
+        if trimmed.isEmpty { return PhoneSessionRequest(method: .patch, path: try path(id), fields: ["note": .null]) }
+        guard trimmed.unicodeScalars.count <= 140,
+              !trimmed.unicodeScalars.contains(where: { CharacterSet.newlines.contains($0) || CharacterSet.controlCharacters.contains($0) }) else {
+            throw NativeFailure.invalidRecord
+        }
+        return PhoneSessionRequest(method: .patch, path: try path(id), fields: ["note": .string(trimmed)])
+    }
     public static func remove(_ id: String) throws -> PhoneSessionRequest {
         PhoneSessionRequest(method: .delete, path: try path(id), fields: [:])
     }

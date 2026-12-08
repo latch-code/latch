@@ -109,10 +109,12 @@ struct PhoneActionFeedback: Equatable {
         didSet {
             shelfCache = nil
             inboxDerivedCache = nil
+            boardSnapshotCache = nil
             teamGraphsCache = nil
             projectSourceCache.updateList(snapshot, replacing: oldValue)
         }
     }
+    var boardSnapshotCache: (privateAllowed: Bool, windowOpen: Bool, value: PhoneBoardSnapshot)?
     /** Cached per-snapshot Inbox derivations so high-frequency streaming ticks do O(1) work instead of O(N²) array scans. */
     struct InboxDerived {
         let codeTasks: [NativeJSON]
@@ -518,12 +520,18 @@ struct PhoneActionFeedback: Equatable {
     @Published var appPath: [String] = []
     @Published var workItemsShown = false
     @Published var workItemId: String?
+    /** Standalone session opened directly from the Kanban board (kept inside the board stack for instant return). */
+    @Published var boardSessionId: String?
     @Published var workPath: [PhoneWorkDestination] = [] {
         didSet { if oldValue != workPath { workPathGeneration = UUID() } }
     }
     var workSelection = UUID()
     var workConnection = UUID()
     var workPathGeneration = UUID()
+    /** Window-scoped in-memory cache for WorkItem detail + posts, cleared immediately on window expiry / lock / disconnect. */
+    var workItemReadCache: [String: CachedWorkItemReadout] = [:]
+    var workItemReadOrder: [String] = []
+    var workItemPrefetchTask: Task<Void, Never>?
     /** The clipboard's change count when a pairing code was pasted, so a successful pairing clears it only if it still holds that code. */
     var pastedPairing: Int?
     #if LATCH_SCREENS
@@ -2272,6 +2280,8 @@ struct PhoneActionFeedback: Equatable {
         decisionFocus = nil
         resumeAfterListing = nil
         privateSnapshot.clear()
+        boardSnapshotCache = nil
+        clearWorkItemCache()
         clearWorkContent()
         createdHelper = nil
         cancelPreview()

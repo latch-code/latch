@@ -96,3 +96,78 @@ func workChangesFixture(_ workspace: NativeWorkspace, item: String, memberItem: 
     return ["resultWithdrawn": withdrawn, "alreadySettled": alreadySettled, "retryRefused": refused,
         "blockedDuringSettlement": heldUntilRelease, "stalePendingWithdrawn": true, "oldWindowRefused": oldWindowRefused]
 }
+
+/** End-to-end Kanban board write lifecycle against a live Host: create, edit, start (+ idempotent retry), join/leave session, session card metadata, delete. */
+func boardLifecycleFixture(_ workspace: NativeWorkspace, standaloneSession: String) async throws -> [String: Any] {
+    let transport = try await workspace.listCheckpoint().transport
+    // 1. Create with priority and tags.
+    let created = try await workspace.submit(
+        PhoneWorkChange.creation(title: "移动端看板闭环", prompt: "执行看板任务", project: nil, priority: .high, tags: ["iOS", "看板"]).request(),
+        on: transport
+    )
+    guard let itemId = created["item"]["id"].string,
+          let rev1 = created["item"]["revision"].integer,
+          created["item"]["priority"].string == "high",
+          created["item"]["tags"].array.compactMap(\.string) == ["iOS", "看板"] else { throw NativeFailure.invalidRecord }
+
+    // 2. Edit title, note, priority, tags.
+    let edited = try await workspace.submit(
+        PhoneWorkChange.edit(item: itemId, revision: rev1, fields: [
+            "title": .string("移动端看板闭环 · 已更新"),
+            "note": .string("先验证开始与关联"),
+            "priority": .string("low"),
+            "tags": .array([.string("看板")]),
+        ]).request(),
+        on: transport
+    )
+    guard let rev2 = edited["item"]["revision"].integer, rev2 == rev1 + 1,
+          edited["item"]["title"].string == "移动端看板闭环 · 已更新",
+          edited["item"]["note"].string == "先验证开始与关联",
+          edited["item"]["priority"].string == "low" else { throw NativeFailure.invalidRecord }
+
+    // 3. Start the item (`POST /work/items/:id/start`) and verify idempotent retry with same UUID requestId.
+    let startReqId = UUID().uuidString.lowercased()
+    let startRequest = try PhoneWorkChange.start(item: itemId, revision: rev2, fields: [
+        "mode": .string("chat"),
+        "prompt": .string("从移动端看板启动"),
+    ]).request(requestId: startReqId)
+    let started = try await workspace.submit(startRequest, timeoutSeconds: 60, on: transport)
+    guard let startedSessionId = started["sessionId"].string, !startedSessionId.isEmpty else { throw NativeFailure.invalidRecord }
+    let replayed = try await workspace.submit(startRequest, timeoutSeconds: 60, on: transport)
+    let startIdempotent = replayed["sessionId"].string == startedSessionId
+
+    // 4. Join an existing Code session and leave it again.
+    let joined = try await workspace.submit(PhoneWorkChange.joinSession(item: itemId, sessionId: standaloneSession).request(), on: transport)
+    let joinedHasMember = joined["item"]["sessionIds"].array.compactMap(\.string).contains(standaloneSession)
+    let left = try await workspace.submit(PhoneWorkChange.leaveSession(item: itemId, sessionId: standaloneSession).request(), on: transport)
+    let leftRemovedMember = !left["item"]["sessionIds"].array.compactMap(\.string).contains(standaloneSession)
+    guard let finalRev = left["item"]["revision"].integer else { throw NativeFailure.invalidRecord }
+
+    // 5. Update standalone session card metadata (priority, tags, note).
+    _ = try await workspace.sessionAction(PhoneSessionWrite.priority(standaloneSession, .high))
+    _ = try await workspace.sessionAction(PhoneSessionWrite.tags(standaloneSession, ["焦点"]))
+    _ = try await workspace.sessionAction(PhoneSessionWrite.note(standaloneSession, "来自手机看板"))
+
+    // 6. Delete the WorkItem and verify its started session survives.
+    let deleted = try await workspace.submit(PhoneWorkChange.delete(item: itemId, revision: finalRev).request(), on: transport)
+    let deletedOk = deleted["deleted"] == .bool(true)
+    let after = try await workspace.snapshot()
+    let itemGone = !after["items"].array.contains { $0["id"].string == itemId }
+    let sessionPreserved = after["tasks"].array.contains { $0["id"].string == startedSessionId }
+    let standaloneUpdated = after["tasks"].array.first(where: { $0["id"].string == standaloneSession }).map {
+        $0["priority"].string == "high" && $0["tags"].array.compactMap(\.string) == ["焦点"] && $0["note"].string == "来自手机看板"
+    } == true
+
+    _ = await workspace.closeOpening()
+    return [
+        "createdWithMeta": true,
+        "edited": true,
+        "startedSession": !startedSessionId.isEmpty,
+        "startIdempotent": startIdempotent,
+        "joined": joinedHasMember,
+        "left": leftRemovedMember,
+        "standaloneUpdated": standaloneUpdated,
+        "deleted": deletedOk && itemGone,
+        "sessionPreserved": sessionPreserved,
+    ]
+}

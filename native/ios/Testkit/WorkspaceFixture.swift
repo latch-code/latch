@@ -239,6 +239,9 @@ import LatchNativeCore
         if let id = input["workChangesItem"] as? String, let memberItem = input["workMemberItem"] as? String, let session = input["workMember"] as? String {
             return try await workChangesFixture(workspace, item: id, memberItem: memberItem, session: session, denied: input["workChangesDenied"] as? Bool == true)
         }
+        if let standalone = input["boardLifecycleSession"] as? String {
+            return try await boardLifecycleFixture(workspace, standaloneSession: standalone)
+        }
         if let profile, let itemId = input["workCacheItem"] as? String {
             return try await transports.exerciseLockOpen(workspace, vault: vault, keys: keys, store: profile.store,
                 host: profile.host, directory: directory, vaultKey: vaultKey, itemId: itemId)

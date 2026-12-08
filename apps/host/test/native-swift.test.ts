@@ -9377,6 +9377,203 @@ S4 -->|是\n继续| End["保留\\n"]`
     expect(closed).not.toHaveProperty(secret)
   })
 
+  it('builds a unified PC-parity Kanban board with proposals, items, standalone sessions, priority/reason ordering, 7-day done cap, and window privacy', async () => {
+    const now = '2026-11-20T12:00:00.000Z'
+    const itemTodo = `itm_${'t'.repeat(22)}`
+    const itemAttnLow = `itm_${'l'.repeat(22)}`
+    const itemAttnHigh = `itm_${'h'.repeat(22)}`
+    const itemDoneRecent = `itm_${'r'.repeat(22)}`
+    const itemDoneOld = `itm_${'o'.repeat(22)}`
+    const itemPrivate = `itm_${'p'.repeat(22)}`
+    const proposalTodo = `wpp_${'a'.repeat(22)}`
+    const proposalChange = `wpp_${'b'.repeat(22)}`
+
+    const result = await invoke({
+      operation: 'phoneWorkItems',
+      boardSnapshot: true,
+      now,
+      privateId: itemPrivate,
+      snapshot: {
+        catalog: {
+          features: { workItems: true, workItemTurns: true, workProposals: true },
+          workspaces: [{ id: 'latch', name: 'Latch' }],
+        },
+        tasks: [
+          {
+            id: 'ses-held',
+            title: 'Member session',
+            workspaceId: 'latch',
+            updatedAt: '2026-11-20T11:55:00.000Z',
+            status: 'waiting-approval',
+            board: { group: 'attention', reason: 'approval', card: true },
+          },
+          {
+            id: 'ses-standalone',
+            title: 'Standalone active session',
+            workspaceId: 'latch',
+            updatedAt: '2026-11-20T11:00:00.000Z',
+            status: 'running',
+            priority: 'high',
+            tags: ['看板'],
+            note: '只在窗口显示',
+            board: { group: 'running', card: true },
+          },
+          {
+            id: 'ses-attn-question',
+            title: 'Question session',
+            workspaceId: 'latch',
+            updatedAt: '2026-11-20T11:50:00.000Z',
+            status: 'waiting-approval',
+            priority: 'high',
+            pendingQuestions: 1,
+            board: { group: 'attention', reason: 'question', card: true },
+          },
+          {
+            id: 'ses-archived',
+            title: 'Archived session',
+            workspaceId: 'latch',
+            updatedAt: '2026-11-19T10:00:00.000Z',
+            archived: true,
+          },
+        ],
+        items: [
+          {
+            id: itemTodo,
+            title: 'Unstarted todo',
+            revision: 1,
+            updatedAt: '2026-11-20T11:30:00.000Z',
+            projectId: 'latch',
+            priority: 'high',
+            tags: ['看板'],
+            sessionIds: [],
+            board: { group: 'todo' },
+          },
+          {
+            id: itemAttnLow,
+            title: 'Low priority approval',
+            revision: 1,
+            updatedAt: '2026-11-20T11:59:00.000Z',
+            projectId: 'latch',
+            priority: 'low',
+            sessionIds: [],
+            board: { group: 'attention', reason: 'approval' },
+          },
+          {
+            id: itemAttnHigh,
+            title: 'High priority approval via member',
+            revision: 1,
+            updatedAt: '2026-11-18T00:00:00.000Z',
+            projectId: 'latch',
+            priority: 'high',
+            sessionIds: ['ses-held'],
+            board: { group: 'attention', reason: 'approval' },
+          },
+          {
+            id: itemDoneRecent,
+            title: 'Recent ended',
+            revision: 1,
+            updatedAt: '2026-11-18T12:00:00.000Z',
+            closedAt: '2026-11-18T12:00:00.000Z',
+            sessionIds: [],
+            board: { group: 'done' },
+          },
+          {
+            id: itemDoneOld,
+            title: 'older-ended task',
+            revision: 1,
+            updatedAt: '2026-11-01T12:00:00.000Z',
+            closedAt: '2026-11-01T12:00:00.000Z',
+            sessionIds: [],
+            board: { group: 'done' },
+          },
+          {
+            id: itemPrivate,
+            title: 'Private running item',
+            private: true,
+            revision: 1,
+            updatedAt: '2026-11-20T10:00:00.000Z',
+            sessionIds: [],
+            board: { group: 'running' },
+          },
+        ],
+        workProposals: [
+          {
+            id: proposalTodo,
+            kind: 'todo',
+            from: { sessionId: 'ses-standalone' },
+            revision: 1,
+            updatedAt: '2026-11-20T10:00:00.000Z',
+            entries: [{ index: 0, state: 'pending', title: 'Proposed follow-up', hasPrompt: true, projectId: 'latch', tags: ['看板'] }],
+          },
+          {
+            id: proposalChange,
+            kind: 'change',
+            from: { sessionId: 'ses-standalone' },
+            revision: 1,
+            updatedAt: '2026-11-20T11:10:00.000Z',
+            change: { target: { sessionId: 'ses-standalone' }, state: 'pending', note: '建议备注' },
+          },
+        ],
+      },
+    })
+
+    expect(result).toEqual({
+      todoOrder: [proposalTodo, itemTodo],
+      attentionOrder: [itemAttnHigh, 'ses-attn-question', itemAttnLow],
+      runningOrder: ['ses-standalone', itemPrivate],
+      doneRecent: [itemDoneRecent],
+      hiddenOlderDone: 1,
+      doneAll: [itemDoneRecent, itemDoneOld],
+      searchRevealsOlderDone: [itemDoneOld],
+      tagAndPriority: [itemTodo, 'ses-standalone'],
+      originProposed: [proposalTodo, 'ses-standalone'],
+      hasSessionSuggestion: true,
+      heldSessionExcluded: true,
+      closedHidesProposals: true,
+      closedHidesPrivate: true,
+      closedHidesNotes: true,
+      joinable: ['ses-attn-question', 'ses-standalone'],
+      openItemsForSession: [itemAttnLow, itemTodo, itemPrivate, itemAttnHigh],
+      defaultFocus: 'attention',
+    })
+  })
+
+  it('executes full native Kanban board write lifecycle (create, edit, start + idempotent retry, join/leave, session metadata, delete)', async () => {
+    const host = await startTestHost({ native: { host: '127.0.0.1', port: 0 } })
+    try {
+      const owner = await host.enroll({ listener: 'unix' })
+      const { sessionId: standaloneSession } = await owner.json<{ sessionId: string }>('tasks', {
+        method: 'POST',
+        body: { mode: 'chat', prompt: 'Standalone Code session', requestId: randomUUID() },
+      })
+      await expect
+        .poll(async () => (await owner.json<{ summary: { status: string } }>(`tasks/${standaloneSession}`)).summary.status)
+        .toBe('idle')
+      const { invitation } = await owner.json<{ invitation: { payload: string } }>('native/pairings', { method: 'POST', body: {} })
+
+      expect(
+        await invoke({
+          operation: 'nativeWorkspace',
+          payload: invitation.payload,
+          port: host.host.nativePort,
+          boardLifecycleSession: standaloneSession,
+        }),
+      ).toEqual({
+        createdWithMeta: true,
+        edited: true,
+        startedSession: true,
+        startIdempotent: true,
+        joined: true,
+        left: true,
+        standaloneUpdated: true,
+        deleted: true,
+        sessionPreserved: true,
+      })
+    } finally {
+      await host.close()
+    }
+  }, 30_000)
+
   it('keeps native work-item reads within the window, exact turn, decision and commit', async () => {
     const at = '2026-11-18T12:00:00.000Z'
     const sessionId = 'session-code'
