@@ -761,8 +761,8 @@ async function discardRequestBody(request) {
 }
 
 /** Reads a whole (small) upstream response; `json` is undefined when the body is not JSON. */
-async function bufferUpstream({ response }) {
-  const buffer = await readBody(response, JSON_RESPONSE_LIMIT)
+async function bufferUpstream({ response }, timeoutMs = CONTROL_TIMEOUT_MS) {
+  const buffer = await readBody(response, JSON_RESPONSE_LIMIT, { timeoutMs })
   let json
   if (/json/i.test(String(response.headers['content-type'] ?? ''))) {
     try {
@@ -793,33 +793,62 @@ function streamedResponse({ request: upstreamRequest, response }, method, observ
   let finished = false
   const body = new ReadableStream({
     start(controller) {
+      if (response.errored) {
+        finished = true
+        controller.error(response.errored)
+        return
+      }
+      if (response.destroyed || response.readableEnded) {
+        finished = true
+        if (response.readableEnded && !response.errored) controller.close()
+        else controller.error(new Error('Latch 服务连接中断'))
+        return
+      }
       response.on('data', chunk => {
         if (finished) return
-        observe?.(chunk)
-        controller.enqueue(new Uint8Array(chunk))
-        if ((controller.desiredSize ?? 1) <= 0) response.pause()
+        try {
+          observe?.(chunk)
+          controller.enqueue(new Uint8Array(chunk))
+          if ((controller.desiredSize ?? 1) <= 0) response.pause()
+        } catch {
+          finished = true
+          upstreamRequest.destroy()
+          response.destroy()
+        }
       })
       response.once('end', () => {
         if (!finished) {
           finished = true
-          controller.close()
+          try {
+            controller.close()
+          } catch {
+            /* Stream already cancelled by renderer. */
+          }
         }
       })
       response.once('error', error => {
         if (!finished) {
           finished = true
-          controller.error(error)
+          try {
+            controller.error(error)
+          } catch {
+            /* Stream already cancelled by renderer. */
+          }
         }
       })
       response.once('close', () => {
         if (!finished) {
           finished = true
-          controller.error(new Error('Latch 服务连接中断'))
+          try {
+            controller.error(new Error('Latch 服务连接中断'))
+          } catch {
+            /* Stream already cancelled by renderer. */
+          }
         }
       })
     },
     pull() {
-      response.resume()
+      if (!finished) response.resume()
     },
     cancel() {
       finished = true
@@ -836,7 +865,8 @@ const JSON_HEADERS = Object.freeze({ 'content-type': 'application/json', accept:
  * @param {object} options
  * @param {string} options.hostId
  * @param {() => Promise<string>} options.resolveSocket  socket path of the verified Host
- * @param {() => void} [options.invalidateSocket]  called after a connection error so the next request re-verifies the Host
+ * @param {(expectedGeneration?: number) => void} [options.invalidateSocket]  called after a connection error so the next request re-verifies the Host
+ * @param {() => number} [options.socketGeneration]  monotonically incremented whenever a Host socket is verified
  * @param {() => boolean} [options.hostTransitioning]  whether the Host is being stopped or started on purpose right now
  * @param {Awaited<ReturnType<typeof import('./credentials.cjs').openCredentialStore>>} options.store
  * @param {(message: string) => void} [options.log]
@@ -865,8 +895,17 @@ function createShellProxy(options) {
   }
 
   function hostAnswered() {
+    if (outageSince !== undefined) {
+      retryAt = 0
+      failures = 0
+    }
     outageSince = undefined
     outageLogged = false
+  }
+
+  function resetRenewalBackoff() {
+    retryAt = 0
+    failures = 0
   }
 
   /**
@@ -894,30 +933,34 @@ function createShellProxy(options) {
     } catch (error) {
       throw hostUnreachable(error)
     }
+    const usedGen = options.socketGeneration?.()
     try {
       const result = await socketRequest(socketPath, { method, path, headers, body, timeoutMs, signal })
       hostAnswered()
       return result
     } catch (error) {
       if (signal?.aborted) throw new ProxyError(499, 'request-aborted', '请求已取消')
-      options.invalidateSocket?.()
       const code = error && typeof error === 'object' ? Reflect.get(error, 'code') : undefined
+      // A slow request timing out must not invalidate a healthy Host socket for other requests.
+      if (code !== 'ETIMEDOUT') options.invalidateSocket?.(usedGen)
       if (typeof code === 'string' && CONNECT_FAILED_CODES.has(code)) {
-        // connect() failed before any bytes could reach the Host; retry once if the Host restarted on a new socket.
+        // connect() failed before any bytes could reach the Host; retry once if the Host restarted (even on the same path).
         let nextSocketPath
         try {
           nextSocketPath = await options.resolveSocket()
         } catch {
           throw hostUnreachable(error)
         }
-        if (nextSocketPath !== socketPath) {
+        const nextGen = options.socketGeneration?.()
+        if (nextSocketPath !== socketPath || (nextGen !== undefined && nextGen !== usedGen)) {
           try {
             const result = await socketRequest(nextSocketPath, { method, path, headers, body, timeoutMs, signal })
             hostAnswered()
             return result
           } catch (retryError) {
             if (signal?.aborted) throw new ProxyError(499, 'request-aborted', '请求已取消')
-            options.invalidateSocket?.()
+            const retryCode = retryError && typeof retryError === 'object' ? Reflect.get(retryError, 'code') : undefined
+            if (retryCode !== 'ETIMEDOUT') options.invalidateSocket?.(nextGen)
             throw hostUnreachable(retryError)
           }
         }
@@ -1218,9 +1261,10 @@ function createShellProxy(options) {
             : REQUEST_BODY_LIMIT,
     )
     if (renewAfter !== 0 && renewDue()) await renew()
-    let used = store.current()?.credential
+    let used
     const send = () => {
-      // The credential can be gone by now: revoked or expired during renewal, or a concurrent self-revoke.
+      // Read the freshest credential right before writing so a concurrent renewal cannot leave this request stale.
+      used = store.current()?.credential
       if (used === undefined && !route.public) throw new ProxyError(401, 'unauthorized', NOT_ENROLLED)
       const headers = forwardRequestHeaders(request.headers, used)
       return upstream(request.method, target.path, headers, body, undefined, request.signal)
@@ -1233,9 +1277,7 @@ function createShellProxy(options) {
         // Another request may already have renewed the credential this one was sent with.
         const latest = store.current()?.credential
         const renewed = latest !== undefined && latest !== used ? true : await renewUnlessWaiting()
-        const current = renewed ? store.current() : undefined
-        if (current) {
-          used = current.credential
+        if (renewed && store.current()) {
           result = await send()
           if (result.response.statusCode !== 401) return finish(result, request.method, route)
           failure = await bufferUpstream(result)
@@ -1252,8 +1294,11 @@ function createShellProxy(options) {
     const status = result.response.statusCode
     if (route.cancelEnrollment) pending.delete(route.cancelEnrollment)
     if (route.selfRevoke && status >= 200 && status < 300) {
+      // Buffer before awaiting store.clear() so short response bodies are not lost before ReadableStream attaches.
+      const buffered = await bufferUpstream(result)
       const current = store.current()
       if (current) await forget(current.credential)
+      return bufferedResponse(buffered, method)
     }
     return streamedResponse(result, method)
   }
@@ -1345,13 +1390,20 @@ function createShellProxy(options) {
    * @param {string} method
    * @param {string} path  e.g. /link/api/workspaces
    * @param {unknown} [body]  sent as JSON
+   * @param {{ timeoutMs?: number, signal?: AbortSignal }} [options]
    */
-  async function shellRequest(method, path, body) {
+  async function shellRequest(method, path, body, options = {}) {
+    const { timeoutMs = 30_000, signal } = options
+    const boundSignal =
+      signal && timeoutMs > 0
+        ? AbortSignal.any([signal, AbortSignal.timeout(timeoutMs)])
+        : (signal ?? (timeoutMs > 0 ? AbortSignal.timeout(timeoutMs) : undefined))
     const response = await dispatch(
       new Request(`${APP_ORIGIN}${path}`, {
         method,
         headers: body === undefined ? { accept: 'application/json' } : { accept: 'application/json', 'content-type': 'application/json' },
         ...(body === undefined ? {} : { body: JSON.stringify(body) }),
+        ...(boundSignal ? { signal: boundSignal } : {}),
       }),
       'shell',
     )
@@ -1446,6 +1498,7 @@ function createShellProxy(options) {
     previewFrame,
     shellRequest,
     renew,
+    resetRenewalBackoff,
     browserInvitation,
     computerInvitation,
     startRenewalTimer,

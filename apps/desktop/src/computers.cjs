@@ -874,12 +874,28 @@ function createComputers(options) {
         schedule(entry)
   }
 
+  /** The Mac woke from sleep: drop offline backoff on every non-revoked computer and probe at once. */
+  function resume() {
+    if (stopped) return
+    for (const [hostId, entry] of entries) {
+      if (entry.status.state === 'revoked') continue
+      entry.failures = 0
+      entry.proxy.resetRenewalBackoff?.()
+      if (entry.timer !== undefined) {
+        clearTimer(entry.timer)
+        entry.timer = undefined
+      }
+      void probe(hostId)
+    }
+  }
+
   return {
     start,
     view,
     waitingTotal,
     waits,
     refocus,
+    resume,
     /** The name the list shows for a computer (two that share one get part of their hostId). */
     nameOf: hostId => view().computers.find(item => item.hostId === hostId)?.name,
     add,

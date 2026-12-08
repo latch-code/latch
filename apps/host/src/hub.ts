@@ -748,11 +748,27 @@ export class HarnessHub implements Bridge {
   async activityCounts(): Promise<{ running: number; waiting: number }> {
     let running = 0
     let waiting = 0
-    for (const [member, tasks] of await this.discover(this.members())) {
-      for (const task of tasks) {
-        if (this.routes.get(task.id) !== member.driver.id) continue
-        if (task.status === 'running') running++
-        else if (task.status === 'waiting-approval') waiting++
+    const slow: Member[] = []
+    for (const member of this.members()) {
+      if (member.bridge.activityCounts) {
+        try {
+          const counts = await Promise.resolve(member.bridge.activityCounts())
+          running += counts.running
+          waiting += counts.waiting
+          continue
+        } catch {
+          // Fall back to bounded discovery if a driver's fast counter threw.
+        }
+      }
+      slow.push(member)
+    }
+    if (slow.length > 0) {
+      for (const [member, tasks] of await this.discover(slow, 500)) {
+        for (const task of tasks) {
+          if (this.routes.get(task.id) !== member.driver.id) continue
+          if (task.status === 'running') running++
+          else if (task.status === 'waiting-approval') waiting++
+        }
       }
     }
     return { running, waiting }
@@ -1819,9 +1835,24 @@ export class HarnessHub implements Bridge {
     return [...this.entries.values()].filter((entry): entry is Member => Boolean(entry.bridge))
   }
 
-  /** Lists every driver; one failing driver is logged and skipped instead of failing the whole listing. */
-  private async discover(members = this.members()): Promise<Array<[Member, DriverTaskSummary[]]>> {
-    const settled = await Promise.allSettled(members.map(member => member.bridge.listTasks()))
+  /** Lists every driver with a bounded per-driver timeout; one failing or wedged driver never hangs the whole listing. */
+  private async discover(members = this.members(), timeoutMs = 8_000): Promise<Array<[Member, DriverTaskSummary[]]>> {
+    const settled = await Promise.allSettled(
+      members.map(async member => {
+        let timer: ReturnType<typeof setTimeout> | undefined
+        try {
+          return await Promise.race([
+            member.bridge.listTasks(),
+            new Promise<never>((_, reject) => {
+              timer = setTimeout(() => reject(new Error('listTasks timed out')), timeoutMs)
+              timer.unref()
+            }),
+          ])
+        } finally {
+          clearTimeout(timer)
+        }
+      }),
+    )
     const listed: Array<[Member, DriverTaskSummary[]]> = []
     settled.forEach((result, index) => {
       const member = members[index]!

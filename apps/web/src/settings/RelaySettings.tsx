@@ -522,7 +522,12 @@ export function RelaySettings({ access, hostId, active: showing }: { access: Dev
     const updateVisibleInfo = () => {
       if (!document.hidden && !infoLoading) void loadInfo()
     }
+    let lastVisibleAt = 0
     const updateVisible = () => {
+      if (document.hidden) return
+      const now = Date.now()
+      if (now - lastVisibleAt < 1_500) return
+      lastVisibleAt = now
       updateVisibleInfo()
       updateVisibleFiles()
     }

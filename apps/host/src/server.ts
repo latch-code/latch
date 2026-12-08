@@ -319,6 +319,7 @@ import {
   resolveLatchPaths,
   type FolderGuardContext,
   type FolderProblem,
+  type LocateCache,
 } from './paths.ts'
 import { GitClones, parseCloneUrl } from './git-clone.ts'
 import { foldersHash, newProject, planFolders, reorderFolders, type FolderRefusal, type ProjectPrimary } from './projects.ts'
@@ -492,6 +493,7 @@ import {
   json,
   jsonBody,
   jsonText,
+  jsonTextAsync,
   optionalJsonBody,
   overlaps,
   safeDecode,
@@ -2696,13 +2698,16 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
     /** Projects last seen unusable, so becoming unusable is audited once per transition. */
     const unusableProjects = new Set<string>()
 
-    async function computeProjectState(record: WorkspaceRecord, readable: boolean): Promise<ProjectState> {
+    async function computeProjectState(record: WorkspaceRecord, readable: boolean, locateCache?: LocateCache): Promise<ProjectState> {
       const folders: FolderState[] = []
       let failure: ProjectState['failure']
       if (record.invalid || record.folders[0]?.path !== record.path)
         failure = { reason: 'invalid', message: '这个项目的主文件夹配置不一致，请在这台 Mac 上重新选择主文件夹' }
       for (const [index, folder] of record.folders.entries()) {
-        const verdict = await checkFolderCandidate(folder.path, workspaceGuard, { readable }).catch(() => undefined)
+        const verdict = await checkFolderCandidate(folder.path, workspaceGuard, {
+          readable,
+          ...(locateCache ? { locateCache } : {}),
+        }).catch(() => undefined)
         const problem: FolderProblem | undefined = verdict === undefined ? 'invalid' : verdict.ok ? undefined : verdict.problem
         const message = verdict === undefined ? '无法检查这个文件夹' : verdict.ok ? undefined : verdict.error.message
         folders.push({
@@ -2732,11 +2737,39 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
       return { at: now(), key: stateKey(record), folders, ...(failure ? { failure } : {}) }
     }
 
+    async function recordProjectState(record: WorkspaceRecord, state: ProjectState): Promise<ProjectState> {
+      projectStates.set(record.id, state)
+      if (!state.failure) {
+        unusableProjects.delete(record.id)
+        return state
+      }
+      if (unusableProjects.has(record.id)) return state
+      unusableProjects.add(record.id)
+      logNoted('project-unavailable', { id: record.id }, `项目「${record.name}」暂不可用：${state.failure.message}`)
+      // Disabling only removes access, so a failed record never keeps the project usable.
+      await audit
+        .append({
+          action: 'workspace.disabled',
+          actor: starting ? startupActor : { listener: 'host' },
+          target: record.id,
+          detail: {
+            workspaceId: record.id,
+            reason: state.failure.reason,
+            ...(state.failure.index !== undefined ? { folderIndex: state.failure.index } : {}),
+          },
+        })
+        .catch(cause => logNoted('audit-write-failed', { error: cause }, `审计记录写入失败（workspace.disabled）：${errorText(cause)}`))
+      return state
+    }
+
     /**
      * A project's folder states: reused for up to 5 s for listings; `fresh` (session start, edits) checks again, and
      * `readable` adds R10. A project that turns unusable is logged and audited (`workspace.disabled`, record only).
      */
-    async function projectState(record: WorkspaceRecord, check: { fresh?: boolean; readable?: boolean } = {}): Promise<ProjectState> {
+    async function projectState(
+      record: WorkspaceRecord,
+      check: { fresh?: boolean; readable?: boolean; locateCache?: LocateCache } = {},
+    ): Promise<ProjectState> {
       const key = stateKey(record)
       const cached = projectStates.get(record.id)
       if (!check.fresh && !check.readable && cached && cached.key === key && now() - cached.at < PROJECT_STATE_TTL) return cached
@@ -2745,31 +2778,7 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
         const existing = pendingProjectStates.get(inflightKey)
         if (existing) return existing
       }
-      const run = (async (): Promise<ProjectState> => {
-        const state = await computeProjectState(record, check.readable ?? false)
-        projectStates.set(record.id, state)
-        if (!state.failure) {
-          unusableProjects.delete(record.id)
-          return state
-        }
-        if (unusableProjects.has(record.id)) return state
-        unusableProjects.add(record.id)
-        logNoted('project-unavailable', { id: record.id }, `项目「${record.name}」暂不可用：${state.failure.message}`)
-        // Disabling only removes access, so a failed record never keeps the project usable.
-        await audit
-          .append({
-            action: 'workspace.disabled',
-            actor: starting ? startupActor : { listener: 'host' },
-            target: record.id,
-            detail: {
-              workspaceId: record.id,
-              reason: state.failure.reason,
-              ...(state.failure.index !== undefined ? { folderIndex: state.failure.index } : {}),
-            },
-          })
-          .catch(cause => logNoted('audit-write-failed', { error: cause }, `审计记录写入失败（workspace.disabled）：${errorText(cause)}`))
-        return state
-      })()
+      const run = computeProjectState(record, check.readable ?? false, check.locateCache).then(state => recordProjectState(record, state))
       if (!inflightKey) return run
       pendingProjectStates.set(inflightKey, run)
       return run.finally(() => {
@@ -2779,10 +2788,20 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
 
     /** Recomputes every saved project now, e.g. at startup and after a settings write. */
     async function refreshProjects(): Promise<void> {
-      const ids = new Set(config.settings().workspaces.map(record => record.id))
+      const records = config.settings().workspaces
+      const ids = new Set(records.map(record => record.id))
       for (const id of projectStates.keys()) if (!ids.has(id)) projectStates.delete(id)
       for (const id of unusableProjects) if (!ids.has(id)) unusableProjects.delete(id)
-      for (const record of config.settings().workspaces) await projectState(record, { fresh: true })
+      const locateCache: LocateCache = new Map()
+      const computed = new Array<ProjectState>(records.length)
+      const concurrency = 4
+      for (let i = 0; i < records.length; i += concurrency) {
+        const batch = records.slice(i, i + concurrency)
+        const states = await Promise.all(batch.map(record => computeProjectState(record, false, locateCache)))
+        for (let offset = 0; offset < states.length; offset++) computed[i + offset] = states[offset]!
+      }
+      // Record and audit in deterministic workspace order after parallel folder checks finish.
+      for (let i = 0; i < records.length; i++) await recordProjectState(records[i]!, computed[i]!)
     }
     await refreshProjects()
 
@@ -4153,7 +4172,12 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
     const deltaCache = new TaskDeltaCache()
     /** Sessions a native device has watched on this Host run, so brief disconnects still replay their task-state frames. */
     const nativeWatchedSessions = new Set<string>()
-    const nativeReplay = new NativeReplay(instanceId, { active: () => nativeRoutes.enabled() || nativeWatchedSessions.size > 0 })
+    const nativeReplay = new NativeReplay(instanceId, {
+      active: () =>
+        (nativeRoutes.enabled() && devices.nativeReachable())
+        || nativeWatchedSessions.size > 0
+        || [...streams.values()].some(stream => Boolean(stream.nativeOpening)),
+    })
     const pendingTasks = new Map<string, number>()
     const summaries = new Map<string, string>()
     // One decision per approval at a time, so a retried request sees the first one's outcome.
@@ -11567,7 +11591,8 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
     /** The start directory, then every saved project; an unusable one carries its reason, so it can still be edited and removed. */
     async function projectInfos(): Promise<WorkspaceInfo[]> {
       const records = config.settings().workspaces
-      const states = await Promise.all(records.map(record => projectState(record)))
+      const locateCache: LocateCache = new Map()
+      const states = await Promise.all(records.map(record => projectState(record, { locateCache })))
       return [startInfo(), ...records.map((record, index) => projectInfo(record, states[index]!))]
     }
 
@@ -12650,24 +12675,34 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
     }
 
     let presetLookup: { at: number; found: AgentPreset[] } | undefined
+    let presetOfferCache: { at: number; key: string; offers: HarnessInfo[] } | undefined
     /** Presets found on this computer that have no definition and whose id is free. */
     function presetsToOffer(): HarnessInfo[] {
       const detect = options.detectPreset
       if (!detect) return []
-      if (!presetLookup || Date.now() - presetLookup.at > PRESET_LOOKUP_TTL_MS)
+      const at = Date.now()
+      if (!presetLookup || at - presetLookup.at > PRESET_LOOKUP_TTL_MS) {
         presetLookup = {
-          at: Date.now(),
+          at,
           found: AGENT_PRESETS.filter(preset => detect(preset).found),
         }
+        presetOfferCache = undefined
+      }
       const saved = new Set(
         config
           .settings()
           .agents.filter(agent => !hasSeparateAccount(agent))
           .map(agent => agent.presetId),
       )
+      const eligible = presetLookup.found.filter(preset => !saved.has(preset.id) && !hub!.info(preset.id))
+      const key = eligible.map(preset => preset.id).join(',')
+      if (presetOfferCache && presetOfferCache.key === key && at - presetOfferCache.at < PRESET_LOOKUP_TTL_MS)
+        return presetOfferCache.offers
       // One known to be too old is listed too, unavailable with `statusReason: 'outdated'`: a draft shows it greyed with
       // 需要升级 instead of as a choice, and a draft that had chosen it keeps it, with the upgrade command.
-      return presetLookup.found.filter(preset => !saved.has(preset.id) && !hub!.info(preset.id)).map(presetOffer)
+      const offers = eligible.map(presetOffer)
+      presetOfferCache = { at, key, offers }
+      return offers
     }
 
     /** A saved Harness definition this Host runs and that can start now. */
@@ -12684,11 +12719,11 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
     /** A draft's Harness, which may not be saved yet: it decides which folders a file search covers. */
     const draftHarness = (id: string): HarnessInfo | undefined => hub!.info(id) ?? presetsToOffer().find(item => item.id === id)
 
-    async function catalog(caller: Caller): Promise<HostCatalog> {
+    async function catalog(caller: Caller, precomputedOffers?: HarnessInfo[]): Promise<HostCatalog> {
       // Only a device that may save a definition is offered one; everyone else keeps what is defined.
       const isAdmin = caller.device?.scopes.includes('admin') === true
       const mayDefine = isAdmin && isLocalListener(caller.connection.listener)
-      const offers = mayDefine ? presetsToOffer() : []
+      const offers = precomputedOffers ?? (mayDefine ? presetsToOffer() : [])
       const pages =
         !caller.nativeOpening && caller.device?.scopes.includes('view')
           ? [...workspacePages].filter(page => pluginInfo(page.pluginId)?.enabled)
@@ -13294,8 +13329,10 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
     }
 
     function write(res: ServerResponse, stream: EventStream, kind: FrameKind, frame: string, sessionId?: string): boolean {
-      if (res.destroyed || res.writableEnded) {
+      const writableLimit = stream.nativeOpening ? 524_288 : 262_144
+      if (res.destroyed || res.writableEnded || res.writableLength > writableLimit) {
         forgetStream(res)
+        if (!res.destroyed) res.destroy()
         return false
       }
       try {
@@ -13413,6 +13450,7 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
           for (const res of streams.keys()) send(res, event)
         }
         let fallback = false
+        let anySummaryChanged = false
         const watchedSessions = new Set<string>()
         for (const stream of streams.values()) if (stream.sessionId) watchedSessions.add(stream.sessionId)
         type TaskFlushItem =
@@ -13456,6 +13494,7 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
             const summaryChanged = summaries.get(sessionId) !== signature
             summaries.set(sessionId, signature)
             if (!summaryChanged) continue
+            anySummaryChanged = true
             const invalidated = nativeReplay.publish({ type: 'tasks-invalidated', instanceId, revision: globalRevision, sessionId })
             if (privateSession(item.summary) || hub!.agentPrivate(sessionId)) privateHints.add(invalidated)
             for (const [res, stream] of streams) if (stream.sessionId !== sessionId) send(res, invalidated)
@@ -13465,6 +13504,7 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
           consultationReplies.observed(detail.summary)
           const signature = JSON.stringify([listSignature(detail.summary), detail.approvals])
           const summaryChanged = summaries.get(sessionId) !== signature
+          if (summaryChanged) anySummaryChanged = true
           summaries.set(sessionId, signature)
           const sentAt = hostTime()
           const source = { ...detail, sync: { instanceId, revision: globalRevision, hostTime: sentAt } }
@@ -13477,16 +13517,21 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
             hostTime: sentAt,
           }
           const retained = nativeReplay.publish(full)
-          // Native replay has a frame limit. Online web readers can still receive the complete scoped state or its delta.
-          const event = retained.type === 'task-state' ? retained : full
+          // Keep `full` (with deep-frozen messages) for web/delta readers so `task-delta.ts`'s WeakMap digest cache hits.
+          const event = full
           const needsProjection = (scope: 'work' | 'files') =>
             [...streams.values()].some(stream => stream.sessionId === sessionId && devices.get(stream.deviceId)?.dataScope === scope)
-          const project = (detail: TaskDetail): TaskStateEvent =>
-            detail === source
-              ? event
-              : { ...event, detail: retained.type === 'task-state' ? (JSON.parse(JSON.stringify(detail)) as TaskDetail) : detail }
-          if (needsProjection('work')) workEvents.set(event, project(workTaskContent(source)))
-          if (needsProjection('files')) filesEvents.set(event, project(filesTaskContent(source, insideSession(source.summary))))
+          const project = (detail: TaskDetail): TaskStateEvent => (detail === source ? event : { ...event, detail })
+          if (needsProjection('work')) {
+            const workEvent = project(workTaskContent(source))
+            workEvents.set(event, workEvent)
+            if (retained !== event && retained.type === 'task-state') workEvents.set(retained, workEvent)
+          }
+          if (needsProjection('files')) {
+            const filesEvent = project(filesTaskContent(source, insideSession(source.summary)))
+            filesEvents.set(event, filesEvent)
+            if (retained !== event && retained.type === 'task-state') filesEvents.set(retained, filesEvent)
+          }
           const invalidated = summaryChanged
             ? nativeReplay.publish({ type: 'tasks-invalidated', instanceId, revision: globalRevision, sessionId })
             : undefined
@@ -13534,6 +13579,10 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
                   if (!summaryChanged && stream.lastBodyRefreshAt !== undefined && tickAt - stream.lastBodyRefreshAt < 800) continue
                   stream.lastBodyRefreshAt = tickAt
                 }
+                if (stream.delta && retainedCursor !== undefined && retained.type === 'task-state' && retainedFrameBytes <= 400_000) {
+                  send(res, event, batch, retainedCursor)
+                  continue
+                }
                 send(res, retained, batch)
               } else {
                 send(res, event, batch)
@@ -13543,7 +13592,8 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
         }
         for (const [sessionId] of tasks)
           void promptQueues.changed(sessionId).catch(() => logNoted('queue-update-failed', {}, '排队状态未能更新，请手动检查队列'))
-        if ((tasks.length > 0 || notificationHub.isSeeded()) && (await reconcileNotifications())) nativePush?.schedule()
+        // Decouple notification reconciliation from the 40 ms streaming loop and skip it on text-only deltas.
+        if (global || anySummaryChanged || (tasks.length > 0 && !notificationHub.isSeeded())) scheduleNotificationReconcile()
         if (fallback && !global) {
           const event = nativeReplay.publish({
             type: 'refresh',
@@ -13555,6 +13605,8 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
           })
           for (const res of streams.keys()) send(res, event)
         }
+      } catch (error) {
+        log(`事件流刷新失败：${errorText(error)}`)
       } finally {
         flushing = false
         if (pendingGlobal || pendingPrivate || pendingTasks.size) scheduleEvents()
@@ -13600,6 +13652,28 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
       for (const id of sessionIds) if (!isPrivate || hub!.agentPrivate(id)) refresh(id)
     }
     const notificationHub = new HostNotificationHub(id => harnessHub.agentPrivate(id))
+    let notificationReconciling = false
+    let notificationReconcileAgain = false
+    function scheduleNotificationReconcile(): void {
+      if (closing) return
+      if (notificationReconciling) {
+        notificationReconcileAgain = true
+        return
+      }
+      notificationReconciling = true
+      void reconcileNotifications()
+        .then(changed => {
+          if (changed && !closing) nativePush?.schedule()
+        })
+        .catch(() => {})
+        .finally(() => {
+          notificationReconciling = false
+          if (notificationReconcileAgain && !closing) {
+            notificationReconcileAgain = false
+            scheduleNotificationReconcile()
+          }
+        })
+    }
     async function reconcileNotifications(preloadedTasks?: readonly TaskSummary[]): Promise<boolean> {
       try {
         const listedTasks = preloadedTasks ?? (await harnessHub.listTasksProven()).tasks.map(questionSummary)
@@ -13755,6 +13829,15 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
       startupCleanup.push(() => nativePush?.close())
     }
     const unsubscribe = harnessHub.subscribe(refresh)
+    let lastWakeTick = Date.now()
+    const sleepWatchdog = setInterval(() => {
+      const currentWall = Date.now()
+      const elapsed = currentWall - lastWakeTick
+      lastWakeTick = currentWall
+      // A >20 s jump on a 5 s real-clock timer signals macOS sleep/wake even when Electron Desktop is not attached.
+      if (!closing && elapsed > 20_000) nativeRoutes.wake()
+    }, 5_000)
+    sleepWatchdog.unref()
     const heartbeat = setInterval(() => {
       for (const [res, stream] of [...streams]) {
         if (!streamAllowed(stream)) {
@@ -13765,6 +13848,7 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
     }, 15_000)
     heartbeat.unref()
     startupCleanup.push(() => {
+      clearInterval(sleepWatchdog)
       clearInterval(heartbeat)
       clearTimeout(eventTimer)
       unsubscribe()
@@ -16303,7 +16387,13 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
             return true
           }
           if (etag) res.setHeader('etag', etag)
-          traffic.response('detail', jsonText(res, body), id)
+          traffic.response(
+            'detail',
+            await jsonTextAsync(res, body, 200, {
+              skipCompression: isLocalListener(caller.connection.listener) || caller.connection.listener === 'loopback-tcp',
+            }),
+            id,
+          )
         } else {
           const shown = shownDetail(caller, detail)
           const { body, etag } = taskDetailEntity(shown, { instanceId, revision: detailRevision })
@@ -16320,7 +16410,13 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
             return true
           }
           res.setHeader('etag', etag)
-          traffic.response('detail', jsonText(res, body), id)
+          traffic.response(
+            'detail',
+            await jsonTextAsync(res, body, 200, {
+              skipCompression: isLocalListener(caller.connection.listener) || caller.connection.listener === 'loopback-tcp',
+            }),
+            id,
+          )
         }
         return true
       }
@@ -17546,6 +17642,7 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
           )
           // Each preset says whether its commands are here, so an agent can be added knowing what is still missing.
           presetLookup = undefined
+          presetOfferCache = undefined
         }
         // The newest release of each program whose version is known, asked once per package and kept for hours.
         if (harnessUpdates) {
@@ -18654,7 +18751,8 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
         const snapshotRevision = revision
         const tasksAsOf = hostTime()
         const mayDefine = caller.device.scopes.includes('admin') && isLocalListener(caller.connection.listener)
-        const defaultId = defaultHarnessId(mayDefine ? presetsToOffer() : [])
+        const offers = mayDefine ? presetsToOffer() : []
+        const defaultId = defaultHarnessId(offers)
         const providerId = defaultProviderId()
         // Only Standard requires a provider from this app's registry; other drivers own their backend.
         const execution: NonNullable<AppSnapshot['execution']> =
@@ -18669,7 +18767,7 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
         const [listing, hostInfo, hostCatalog, appSummaries] = await Promise.all([
           hub!.listTasksProven(),
           hostView(),
-          catalog(caller),
+          catalog(caller, offers),
           appRoutes.summaries(),
         ])
         if (privateAgentView(caller) && !customAgents.hasPending())
@@ -18702,7 +18800,7 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
           hostName: options.hostName ?? hostname(),
           harness: {
             id: defaultId,
-            name: (hub!.info(defaultId) ?? presetsToOffer().find(offer => offer.id === defaultId))?.capabilities.display.label ?? defaultId,
+            name: (hub!.info(defaultId) ?? offers.find(offer => offer.id === defaultId))?.capabilities.display.label ?? defaultId,
           },
           execution,
           catalog: hostCatalog,
@@ -18780,7 +18878,12 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
         )
           throw new AppError(403, 'device-scope-changed', '设备权限已变化，请重新读取。')
         snapshot.notifications = notificationHub.viewFor({ dataScope: scope, nativeWithoutWindow: !hasBodyWindow() })
-        traffic.response('snapshot', json(res, snapshot))
+        traffic.response(
+          'snapshot',
+          await jsonTextAsync(res, JSON.stringify(snapshot), 200, {
+            skipCompression: isLocalListener(listener.listener) || listener.listener === 'loopback-tcp',
+          }),
+        )
         return
       }
       if (path === '/link/api/events' && method === 'GET') {
@@ -18826,6 +18929,16 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
           nativeWatchedSessions.delete(sessionId)
           nativeWatchedSessions.add(sessionId)
           while (nativeWatchedSessions.size > 64) nativeWatchedSessions.delete(nativeWatchedSessions.values().next().value!)
+        }
+        // Cap open SSE streams per device (evicting the oldest) so a looping client cannot leak FDs or multiply broadcasts.
+        const deviceStreams: ServerResponse[] = []
+        for (const [existingRes, existing] of streams) {
+          if (existing.deviceId === caller.device.id) deviceStreams.push(existingRes)
+        }
+        while (deviceStreams.length >= 32) {
+          const oldest = deviceStreams.shift()!
+          forgetStream(oldest)
+          if (!oldest.destroyed) oldest.destroy()
         }
         streams.set(res, {
           deviceId: caller.device.id,
@@ -19375,32 +19488,43 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
     }
 
     function fail(res: ServerResponse, error: unknown, listener: ListenerContext): void {
-      let failure = error
-      // Only requests without a usable credential are throttled, per listener class: answers about a known device's
-      // credential (renewal-required, revoked, expired) keep their code, so a flood elsewhere cannot hide them.
-      if (failure instanceof AppError && failure.status === 401 && failure.code === 'unauthorized' && !isLocalListener(listener.listener)) {
-        try {
-          limits.authFailure.take(listener.listener)
-        } catch (limited) {
-          failure = limited
+      try {
+        let failure = error
+        // Only requests without a usable credential are throttled, per listener + peer address: answers about a known
+        // device's credential (renewal-required, revoked, expired) keep their code, and one peer cannot throttle another.
+        if (
+          failure instanceof AppError
+          && failure.status === 401
+          && failure.code === 'unauthorized'
+          && !isLocalListener(listener.listener)
+        ) {
+          try {
+            const peer = (res.req?.socket?.remoteAddress ?? '').replace(/^::ffff:(?=\d+\.\d+\.\d+\.\d+$)/u, '')
+            limits.authFailure.take(`${listener.listener}:${peer}`)
+          } catch (limited) {
+            failure = limited
+          }
         }
+        if (res.destroyed || res.writableEnded) return
+        if (res.headersSent) {
+          res.destroy()
+          return
+        }
+        if (failure instanceof AppError) {
+          const retryAfter = failure.details?.retryAfter
+          if (typeof retryAfter === 'number') res.setHeader('retry-after', String(retryAfter))
+          json(res, { ...failure.details, error: failure.code, message: failure.message }, failure.status)
+          return
+        }
+        if (failure instanceof z.ZodError) {
+          json(res, { error: 'invalid-input', message: '输入格式不正确，请检查必填内容' }, 400)
+          return
+        }
+        logNoted('request-failed', { error: failure }, `Request failed: ${errorText(failure)}`)
+        json(res, { error: 'internal-error', message: '操作未完成，请刷新确认状态后重试' }, 500)
+      } catch {
+        if (!res.destroyed) res.destroy()
       }
-      if (res.headersSent) {
-        res.destroy()
-        return
-      }
-      if (failure instanceof AppError) {
-        const retryAfter = failure.details?.retryAfter
-        if (typeof retryAfter === 'number') res.setHeader('retry-after', String(retryAfter))
-        json(res, { ...failure.details, error: failure.code, message: failure.message }, failure.status)
-        return
-      }
-      if (failure instanceof z.ZodError) {
-        json(res, { error: 'invalid-input', message: '输入格式不正确，请检查必填内容' }, 400)
-        return
-      }
-      logNoted('request-failed', { error: failure }, `Request failed: ${errorText(failure)}`)
-      json(res, { error: 'internal-error', message: '操作未完成，请刷新确认状态后重试' }, 500)
     }
 
     // Once the harness hub and every plugin are up, before anyone is served: what installed plugins wired follows their
@@ -19451,6 +19575,8 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
         devMode: true,
       },
     })
+    // Warm presence codesign check in the background so the first /link/api/host-info liveness probe answers immediately.
+    void presence.availability().catch(() => {})
     await writeProjectContext(dataDir, {
       workspaceRoot: realWorkspace,
       agentsDir,
@@ -19527,72 +19653,97 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
           closing = true
           clearTimeout(itemsPrune)
           clearTimeout(boardWarm)
-          await nativePush?.close()
-          modelRequests.close()
-          // First, while the engines still answer: a check made against a closing Host would pause on its way out.
-          await automations.close()
-          await sideQuestions.close()
-          await agentMentions.close()
-          // A trigger waiting behind a running turn ends here, before the turn is ended for the stop.
-          await pluginTriggers?.close()
-          await agentCodeReturns.close()
-          unattendedRuns.close()
-          await handoffs.close()
-          await reviewNotes.close()
-          await sessionLifecycle.hostStopping()
-          // A clone under way ends and its folder goes: a half-made folder never becomes a project.
-          await clones.close()
-          await dataExports.close()
-          await agentFolders.close()
-          await nativeRoutes.close()
+          clearInterval(sleepWatchdog)
           clearInterval(heartbeat)
           clearTimeout(eventTimer)
           unsubscribe()
-          await endStreams(lifecycle.stopping())
+          modelRequests.close()
+          unattendedRuns.close()
+          // Announce stopping to all live SSE streams (including native phones) before nativeRoutes closes their transports.
           const failures: unknown[] = []
-          for (const dispose of [
-            () => Promise.all([...domainQueues.values()]),
-            () => configRequests.close(),
-            () => promptQueues.close(),
-            () => conversationRefs.close(),
-            () => agentProbes.close(),
-            () => harnessHub.close(),
-            () => modelGateway.close(),
-            () => offerStates.close(),
-            // Before the registry: no service process outlives the Host, even when a plugin is still leased.
-            () => pluginServices.close(),
-            // Lines of requests that ended as the Host stops are written before it is gone.
-            () => usageLedger.flushed(),
-            () => turnLog.flushed(),
-            () => toolGateway?.close(),
-            () => questions.close(),
-            () => clearInterval(purgeTimer),
-            () => customAgents.close(),
-            // An orderly stop is recorded, so a time missed until the next start reads as Latch not running.
-            () => computer.close(),
-            () => fileTracking.close(),
-            () => fileRoutes.close(),
-            () => pluginAssets.close(),
-            () => registry.close(),
-            () => started.close(),
-            // Agents are stopped by now; their per-session temp dirs go with the runtime dir.
-            () => rm(runtime.tmpRoot, { recursive: true, force: true }),
-            () =>
-              unlink(runtime.socketPath).catch(error => {
-                if (error?.code !== 'ENOENT') throw error
-              }),
-            () =>
-              rmdir(runtime.runtimeDir).catch(error => {
-                if (error?.code !== 'ENOENT') throw error
-              }),
-            // The listeners are closed, so requests have stopped arriving; this drains the device writes they queued.
-            () => devices.close(),
-            () => workItems.flush(),
-            () => discoveryRotation?.catch(() => {}) ?? Promise.resolve(),
-            () => audit.close(),
-          ]) {
+          const bounded = async (fn: () => unknown, ms?: number) => {
+            if (ms === undefined) {
+              await fn()
+              return
+            }
+            let timer: ReturnType<typeof setTimeout> | undefined
             try {
-              await dispose()
+              await Promise.race([
+                Promise.resolve().then(fn),
+                new Promise<never>((_, reject) => {
+                  timer = setTimeout(() => reject(new Error('Host shutdown step timed out')), ms)
+                  timer.unref()
+                }),
+              ])
+            } finally {
+              clearTimeout(timer)
+            }
+          }
+          const steps: Array<{ run: () => unknown; timeoutMs?: number }> = [
+            { run: () => endStreams(lifecycle.stopping()), timeoutMs: 2_000 },
+            { run: () => nativePush?.close(), timeoutMs: 3_000 },
+            // First, while the engines still answer: a check made against a closing Host would pause on its way out.
+            { run: () => automations.close(), timeoutMs: 5_000 },
+            { run: () => sideQuestions.close(), timeoutMs: 5_000 },
+            { run: () => agentMentions.close(), timeoutMs: 5_000 },
+            // A trigger waiting behind a running turn ends here, before the turn is ended for the stop.
+            { run: () => pluginTriggers?.close(), timeoutMs: 5_000 },
+            { run: () => agentCodeReturns.close(), timeoutMs: 5_000 },
+            { run: () => handoffs.close(), timeoutMs: 5_000 },
+            { run: () => reviewNotes.close(), timeoutMs: 5_000 },
+            { run: () => sessionLifecycle.hostStopping(), timeoutMs: 5_000 },
+            // A clone under way ends and its folder goes: a half-made folder never becomes a project.
+            { run: () => clones.close(), timeoutMs: 5_000 },
+            { run: () => dataExports.close(), timeoutMs: 5_000 },
+            { run: () => agentFolders.close(), timeoutMs: 5_000 },
+            { run: () => nativeRoutes.close(), timeoutMs: 5_000 },
+            { run: () => Promise.all([...domainQueues.values()]), timeoutMs: 8_000 },
+            { run: () => configRequests.close(), timeoutMs: 3_000 },
+            { run: () => promptQueues.close(), timeoutMs: 3_000 },
+            { run: () => conversationRefs.close(), timeoutMs: 3_000 },
+            { run: () => agentProbes.close(), timeoutMs: 3_000 },
+            { run: () => harnessHub.close(), timeoutMs: 10_000 },
+            { run: () => modelGateway.close(), timeoutMs: 5_000 },
+            { run: () => offerStates.close(), timeoutMs: 3_000 },
+            // Before the registry: no service process outlives the Host, even when a plugin is still leased.
+            { run: () => pluginServices.close(), timeoutMs: 5_000 },
+            // Lines of requests that ended as the Host stops are written before it is gone.
+            { run: () => usageLedger.flushed(), timeoutMs: 3_000 },
+            { run: () => turnLog.flushed(), timeoutMs: 3_000 },
+            { run: () => toolGateway?.close(), timeoutMs: 3_000 },
+            { run: () => questions.close(), timeoutMs: 3_000 },
+            { run: () => clearInterval(purgeTimer) },
+            { run: () => customAgents.close(), timeoutMs: 3_000 },
+            // An orderly stop is recorded, so a time missed until the next start reads as Latch not running.
+            { run: () => computer.close(), timeoutMs: 3_000 },
+            { run: () => fileTracking.close(), timeoutMs: 3_000 },
+            { run: () => fileRoutes.close(), timeoutMs: 3_000 },
+            { run: () => pluginAssets.close(), timeoutMs: 3_000 },
+            { run: () => registry.close(), timeoutMs: 5_000 },
+            { run: () => started.close(), timeoutMs: 5_000 },
+            // Agents are stopped by now; their per-session temp dirs go with the runtime dir.
+            { run: () => rm(runtime.tmpRoot, { recursive: true, force: true }) },
+            {
+              run: () =>
+                unlink(runtime.socketPath).catch(error => {
+                  if (error?.code !== 'ENOENT') throw error
+                }),
+            },
+            {
+              run: () =>
+                rmdir(runtime.runtimeDir).catch(error => {
+                  if (error?.code !== 'ENOENT') throw error
+                }),
+            },
+            // The listeners are closed, so requests have stopped arriving; this drains the device writes they queued.
+            { run: () => devices.close(), timeoutMs: 5_000 },
+            { run: () => workItems.flush(), timeoutMs: 5_000 },
+            { run: () => discoveryRotation?.catch(() => {}) ?? Promise.resolve(), timeoutMs: 2_000 },
+            { run: () => audit.close(), timeoutMs: 5_000 },
+          ]
+          for (const step of steps) {
+            try {
+              await bounded(step.run, step.timeoutMs)
             } catch (error) {
               failures.push(error)
             }

@@ -271,6 +271,46 @@ describe('fetch-based event stream connection', () => {
     expect(connection.open).toBe(false)
     connection.close()
   })
+
+  it('aborts hung connects on connectTimeoutMs and silently reopens on reconnect({ force: true })', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    let calls = 0
+    const fetchMock = vi.fn((_url: string, init?: RequestInit) => {
+      calls++
+      if (calls === 1) {
+        return new Promise<Response>((_resolve, reject) => {
+          init?.signal?.addEventListener('abort', () => reject(new DOMException('Aborted', 'AbortError')), { once: true })
+        })
+      }
+      const stream = new ReadableStream<Uint8Array>({
+        start() {},
+      })
+      init?.signal?.addEventListener('abort', () => {
+        void stream.cancel().catch(() => {})
+      })
+      return Promise.resolve(new Response(stream, { status: 200, headers: { 'content-type': 'text/event-stream' } }))
+    })
+    const onOpen = vi.fn()
+    const onError = vi.fn()
+    const connection = connectEventStream(
+      '/link/api/events',
+      { onOpen, onEvent: () => {}, onError, onUnauthorized: () => 'retry' },
+      { fetch: fetchMock as unknown as typeof fetch, initialDelayMs: 50, connectTimeoutMs: 500, stallMs: 10_000 },
+    )
+    // First connect hangs: connectTimeoutMs aborts it quickly (at 500 ms, well before stallMs) and retries.
+    await vi.advanceTimersByTimeAsync(500)
+    expect(onError).toHaveBeenCalledTimes(1)
+    await vi.advanceTimersByTimeAsync(50)
+    await vi.waitFor(() => expect(onOpen).toHaveBeenCalledTimes(1))
+    expect(connection.open).toBe(true)
+
+    // Forced reconnect silently replaces the open stream without flashing onError.
+    connection.reconnect({ force: true })
+    await vi.waitFor(() => expect(onOpen).toHaveBeenCalledTimes(2))
+    expect(onError).toHaveBeenCalledTimes(1)
+    expect(calls).toBe(3)
+    connection.close()
+  })
 })
 
 describe('api()', () => {

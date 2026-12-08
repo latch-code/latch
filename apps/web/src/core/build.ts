@@ -79,13 +79,17 @@ export function oldHostWords(computer: string): { title: string; label: string; 
  * page loaded shows here. Null when it cannot be read or is not a build ID.
  */
 export async function readServedBuild(): Promise<string | null> {
+  const controller = new AbortController()
+  const timer = setTimeout(() => controller.abort(), 10_000)
   try {
-    const response = await fetch('/link/build.json', { cache: 'no-store', credentials: 'same-origin' })
+    const response = await fetch('/link/build.json', { cache: 'no-store', credentials: 'same-origin', signal: controller.signal })
     if (!response.ok) return null
     const value = ((await response.json()) as { build?: unknown }).build
     return typeof value === 'string' && BUILD_ID.test(value) ? value : null
   } catch {
     return null
+  } finally {
+    clearTimeout(timer)
   }
 }
 

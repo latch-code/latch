@@ -261,7 +261,7 @@ export function createDeviceRoutes(context: RouteContext, deps: DeviceRouteDeps)
     }
     if (method === 'POST' && enrollment[2] === '/prepare') {
       if (!isNativeListener(listener.listener)) throw authFailure('unauthorized')
-      limits.enrollmentPoll.take(id)
+      limits.enrollmentPoll.take(`${id}:prepare`)
       const input = signatureSchema.strict().parse(await jsonBody(req))
       const deviceId = enrollments.prepareNative(id, input.signature, connection)
       const addressBook = await addressBooks.issue(deviceId)
@@ -270,7 +270,7 @@ export function createDeviceRoutes(context: RouteContext, deps: DeviceRouteDeps)
       return true
     }
     if (method === 'POST' && enrollment[2] === '/complete') {
-      limits.enrollmentPoll.take(id)
+      limits.enrollmentPoll.take(`${id}:complete`)
       const input = signatureSchema.parse(await jsonBody(req))
       const presented = presentedCredential(req, listener, hostId8)
       const { device, credential, network } = await enrollments.complete(id, input.signature, connection)

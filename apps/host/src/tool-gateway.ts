@@ -295,6 +295,9 @@ export class ToolGatewayServer implements ToolGateway {
         resolve()
       })
     })
+    server.on('error', error => {
+      this.options.log?.(`工具网关监听异常：${error.message}`)
+    })
     await chmod(socketPath, 0o600)
     this.server = server
   }

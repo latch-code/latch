@@ -140,8 +140,13 @@ export function useDelivery(input: {
   }, [offline, load])
 
   useEffect(() => {
+    let lastBackAt = 0
     const back = () => {
-      if (document.visibilityState === 'visible' && openRef.current) void load()
+      if (document.visibilityState !== 'visible' || !openRef.current) return
+      const now = Date.now()
+      if (now - lastBackAt < 1_500) return
+      lastBackAt = now
+      void load()
     }
     window.addEventListener('focus', back)
     document.addEventListener('visibilitychange', back)

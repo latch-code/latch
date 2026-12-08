@@ -142,8 +142,12 @@ function parseComputerLink(raw) {
 }
 
 /** The certificates main trusts for another computer: Node's bundled roots and this system's own trust store. */
+let cachedSystemCerts
 function systemCertificates() {
-  return [...new Set([...tls.getCACertificates('bundled'), ...tls.getCACertificates('system')])]
+  if (!cachedSystemCerts) {
+    cachedSystemCerts = [...new Set([...tls.getCACertificates('bundled'), ...tls.getCACertificates('system')])]
+  }
+  return cachedSystemCerts
 }
 
 /**
@@ -187,6 +191,12 @@ async function httpsRequest(origin, { method = 'GET', path, headers = {}, body, 
   let ended
   /** @type {(options: object, done: (error: Error | null, socket?: import('node:net').Socket) => void) => undefined} */
   const connect = (_options, done) => {
+    let settled = false
+    const finish = (error, socket) => {
+      if (settled) return
+      settled = true
+      done(error, socket)
+    }
     const socket = tls.connect({
       host,
       port: Number(url.port || 443),
@@ -196,25 +206,27 @@ async function httpsRequest(origin, { method = 'GET', path, headers = {}, body, 
       ALPNProtocols: ['http/1.1'],
       ...(options.lookup ? { lookup: options.lookup } : {}),
     })
+    socket.setNoDelay(true)
+    socket.setKeepAlive(true, 15_000)
     handshake = socket
     // A handshake that never ends is given up, also for a stream that has no response timeout.
     socket.setTimeout(HANDSHAKE_TIMEOUT_MS, () => socket.destroy(Object.assign(new Error('TLS 握手超时'), { code: 'ETIMEDOUT' })))
-    socket.once('error', error => done(error))
+    socket.once('error', error => finish(error))
     // Ended before the hand-off (the request's timeout or abort, or the server): the request learns it now.
     socket.once('close', () => {
-      if (!handed) done(ended ?? Object.assign(new Error('Latch 服务连接中断'), { code: 'ECONNRESET' }))
+      if (!handed) finish(ended ?? Object.assign(new Error('Latch 服务连接中断'), { code: 'ECONNRESET' }))
     })
     socket.once('secureConnect', () => {
       socket.setTimeout(0)
       const seen = socket.getPeerCertificate()?.fingerprint256
       if (pin !== undefined && seen !== pin) {
         socket.destroy()
-        done(Object.assign(new Error('证书变了'), { code: CERTIFICATE_CHANGED }))
+        finish(Object.assign(new Error('证书变了'), { code: CERTIFICATE_CHANGED }))
         return
       }
       certificate = seen
       handed = true
-      done(null, socket)
+      finish(null, socket)
     })
     return undefined
   }
@@ -552,6 +564,8 @@ function createRemoteProxy(options) {
     try {
       return await request(origin, { method, path, headers, body, ...extra, pin })
     } catch (error) {
+      // A renderer/caller abort is not a remote Host failure; never mark the computer offline or clear verifiedAt.
+      if (extra.signal?.aborted) throw new ProxyError(499, 'request-aborted', '请求已取消')
       verifiedAt = 0
       const code = error && typeof error === 'object' ? Reflect.get(error, 'code') : undefined
       if (code === 'body-too-large') throw error
@@ -591,6 +605,11 @@ function createRemoteProxy(options) {
 
   function renewDue() {
     return store.current() !== undefined && !revoked && now() >= retryAt && (renewAfter === 0 || now() >= renewAfter)
+  }
+
+  function resetRenewalBackoff() {
+    retryAt = 0
+    failures = 0
   }
 
   /** Challenge, sign, renew; the new credential arrives as a cookie, which main keeps and the page never sees. */
@@ -678,8 +697,15 @@ function createRemoteProxy(options) {
     )
     if (api && renewAfter !== 0 && renewDue()) await renew()
     // Static files are public: they go without a credential.
+    const combinedSignal = request.signal && signal ? AbortSignal.any([request.signal, signal]) : (request.signal ?? signal)
+    const accept = request.headers.get('accept') ?? ''
+    const isEventStream = accept.toLowerCase().includes('text/event-stream')
     let cookie = api ? credentialCookie() : undefined
-    const send = () => upstream(request.method, target.path, remoteRequestHeaders(request.headers, cookie), body, { signal })
+    const send = () =>
+      upstream(request.method, target.path, remoteRequestHeaders(request.headers, cookie), body, {
+        ...(combinedSignal ? { signal: combinedSignal } : {}),
+        ...(isEventStream ? {} : { timeoutMs: 30_000 }),
+      })
     let result = await send()
     if (api && result.response.statusCode === 401) {
       let failure = await bufferUpstream(result)
@@ -736,7 +762,8 @@ function createRemoteProxy(options) {
     if (result.response.statusCode !== 401) return finish(result, 'POST', { kind: 'forward' }, target)
     const failure = await bufferUpstream(result)
     const action = await judge(401, failure.json, cookie.slice(cookieName.length + 1))
-    if (action === 'renew' && (await renew())) return errorResponse(409, 'upload-retry', '连接凭据已更新，请重试上传。')
+    if (action === 'renew' && (renewing || now() >= retryAt) && (await renew()))
+      return errorResponse(409, 'upload-retry', '连接凭据已更新，请重试上传。')
     return bufferedResponse(failure, 'POST')
   }
 
@@ -826,7 +853,7 @@ function createRemoteProxy(options) {
    * Main's own look at the computer: its identity (always read again), then its snapshot with this device's credential.
    * Resolves the state and, when online, its name, version and snapshot. Never retries a write; there is none here.
    */
-  async function probe() {
+  async function probe(attempt = 0) {
     try {
       await verify({ force: true })
     } catch (error) {
@@ -840,7 +867,7 @@ function createRemoteProxy(options) {
       const result = await upstream('GET', '/link/api/snapshot', { accept: 'application/json', cookie }, undefined, {
         timeoutMs: CONTROL_TIMEOUT_MS,
       })
-      const body = await readBody(result.response, SNAPSHOT_LIMIT)
+      const body = await readBody(result.response, SNAPSHOT_LIMIT, { timeoutMs: 30_000 })
       let json
       try {
         json = JSON.parse(body.toString('utf8'))
@@ -850,7 +877,7 @@ function createRemoteProxy(options) {
       const status = result.response.statusCode
       if (status === 401) {
         const action = await judge(401, json, cookie.slice(cookieName.length + 1))
-        if (action === 'renew' && (await renew())) return probe()
+        if (attempt === 0 && action === 'renew' && (renewing || now() >= retryAt) && (await renew())) return probe(1)
         return { state: revoked ? 'revoked' : 'offline' }
       }
       if (status !== 200) return { state: 'offline' }
@@ -963,6 +990,7 @@ function createRemoteProxy(options) {
     previewFrame,
     probe,
     renew,
+    resetRenewalBackoff,
     revokeSelf,
     startRenewalTimer,
     /** Test and diagnostics view; never contains keys or credentials. */

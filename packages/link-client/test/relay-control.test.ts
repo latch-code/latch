@@ -1,6 +1,14 @@
 import { Duplex } from 'node:stream'
 import { afterEach, expect, it, vi } from 'vitest'
-import { denyBatchDigest, encodeFrame, encodeMessage, routeId, type RelayMessage } from '@latch-code/link-wire'
+import {
+  decodeMessage,
+  denyBatchDigest,
+  encodeFrame,
+  encodeMessage,
+  routeId,
+  WebSocketParser,
+  type RelayMessage,
+} from '@latch-code/link-wire'
 import { RelayControl } from '../src/relay-control.ts'
 import { RelaySocket } from '../src/websocket.ts'
 import { nodeCrypto } from '../src/crypto.ts'
@@ -113,4 +121,59 @@ it('closes a silent half-open RelaySocket on probe() timeout and keeps a respons
   const received = await livePeer.receive(100)
   expect(received.type).toBe('ping')
   livePeer.close()
+})
+it('throttles rapid RelaySocket.probe() calls above the edge ping floor and closes on heartbeat pongTimeoutMs', async () => {
+  vi.useFakeTimers()
+  const makeWire = () => {
+    const parser = new WebSocketParser(true)
+    const pings: RelayMessage[] = []
+    const stream = new Duplex({
+      read() {},
+      write(chunk: Uint8Array, _encoding, callback) {
+        for (const frame of parser.feed(chunk)) {
+          if (frame.opcode === 2) {
+            const msg = decodeMessage(frame.payload, 2)
+            if (msg.type === 'ping') pings.push(msg)
+          }
+        }
+        callback()
+      },
+    })
+    return { stream, pings }
+  }
+  const { stream, pings } = makeWire()
+  const peer = new RelaySocket(stream, true, undefined, {
+    version: 2,
+    applicationPing: true,
+    pingIntervalMs: 20_000,
+    pongTimeoutMs: 10_000,
+  })
+  // Rapid probes within the 16 s edge spacing window must not duplicate application pings (which trigger edge 4400).
+  peer.probe(4_000)
+  await vi.advanceTimersByTimeAsync(1_000)
+  peer.probe(4_000)
+  expect(pings).toHaveLength(1)
+  // Answering with pong satisfies the in-flight probe; another probe right away is deferred until the 16 s window clears.
+  stream.push(encodeFrame({ opcode: 2, payload: encodeMessage({ type: 'pong' }, 2) }))
+  await vi.advanceTimersByTimeAsync(2_000)
+  peer.probe(4_000)
+  expect(pings).toHaveLength(1)
+  await vi.advanceTimersByTimeAsync(13_100)
+  expect(pings).toHaveLength(2)
+  // Silence past the deferred probe's 4 s window closes the socket.
+  await vi.advanceTimersByTimeAsync(4_100)
+  await expect(peer.receive(10)).rejects.toThrow('Relay transport closed')
+
+  // Periodic heartbeat ping also closes the socket when pongTimeoutMs elapses without peer frames.
+  const quiet = makeWire()
+  const heartbeatPeer = new RelaySocket(quiet.stream, true, undefined, {
+    version: 2,
+    applicationPing: true,
+    pingIntervalMs: 20_000,
+    pongTimeoutMs: 5_000,
+  })
+  await vi.advanceTimersByTimeAsync(20_000)
+  expect(quiet.pings).toHaveLength(1)
+  await vi.advanceTimersByTimeAsync(5_100)
+  await expect(heartbeatPeer.receive(10)).rejects.toThrow('Relay transport closed')
 })

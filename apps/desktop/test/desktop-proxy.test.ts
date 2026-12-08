@@ -53,7 +53,7 @@ interface DialogOptions {
 type InvitationResult = { ok: true; url: string } | { ok: false; status: number; error: string; message: string; retryAfter?: number }
 interface ShellProxy {
   handle(request: Request, options?: { shell?: boolean }): Promise<Response>
-  shellRequest(method: string, path: string, body?: unknown): Promise<{ status: number; json: unknown }>
+  shellRequest(method: string, path: string, body?: unknown, options?: { timeoutMs?: number }): Promise<{ status: number; json: unknown }>
   renew(): Promise<boolean>
   browserInvitation(): Promise<InvitationResult>
   computerInvitation(): Promise<InvitationResult>
@@ -129,7 +129,8 @@ const proxy = require('../src/proxy.cjs') as {
     hostId: string
     store: CredentialStore
     resolveSocket(): Promise<string>
-    invalidateSocket?(): void
+    socketGeneration?(): number
+    invalidateSocket?(expectedGeneration?: number): void
     hostTransitioning?(): boolean
     log?(text: string): void
     now?(): number
@@ -2404,9 +2405,9 @@ describe('desktop Host verification (CommonJS)', () => {
     const server = createServer((req, res) => {
       const n = (counts.get(req.socket) ?? 0) + 1
       counts.set(req.socket, n)
-      if (req.method === 'POST') postAttempts++
-      // Drop the second request on any reused keep-alive connection before headers to deterministically trigger ECONNRESET.
-      if (n === 2) {
+      if (req.url === '/mutate') postAttempts++
+      // Drop the second request on any reused keep-alive connection, and drop /mutate mid-request, to trigger ECONNRESET.
+      if (n === 2 || req.url === '/mutate') {
         resets++
         req.socket.destroy()
         return
@@ -2439,19 +2440,22 @@ describe('desktop Host verification (CommonJS)', () => {
     expect(resets).toBe(1)
     expect(connections).toBe(2)
 
-    // Warm up pooled connection #3, then send a mutating POST on that reused socket: must reject rather than silently replay.
-    const warm = await hostModule.socketRequest(socketPath, { method: 'GET', path: '/warm' })
-    expect(JSON.parse((await hostModule.readBody(warm.response, 4096)).toString('utf8'))).toEqual({
-      method: 'GET',
-      path: '/warm',
+    // Connection #2 is now warm in the keep-alive pool (its next request would hit n === 2 and reset).
+    // Non-idempotent POST bypasses the pool so a stale pooled socket never causes an unretryable ECONNRESET.
+    const post = await hostModule.socketRequest(socketPath, { method: 'POST', path: '/mutate-fresh', body: Buffer.from('{}') })
+    expect(JSON.parse((await hostModule.readBody(post.response, 4096)).toString('utf8'))).toEqual({
+      method: 'POST',
+      path: '/mutate-fresh',
       connection: 3,
     })
+    expect(resets).toBe(1)
+    // If a POST's own socket drops mid-request, socketRequest must reject and never blindly replay the mutation.
     await expect(hostModule.socketRequest(socketPath, { method: 'POST', path: '/mutate', body: Buffer.from('{}') })).rejects.toMatchObject({
       code: expect.stringMatching(/^ECONNRESET|EPIPE$/u),
     })
     expect(resets).toBe(2)
     expect(postAttempts).toBe(1)
-    expect(connections).toBe(3)
+    expect(connections).toBe(4)
   })
 
   it('re-resolves once when a Host restarts on a new socket path, and does not invalidate on caller abort', async () => {
@@ -2520,5 +2524,93 @@ describe('desktop Host verification (CommonJS)', () => {
     await vi.waitFor(() => expect(abortedOnServer).toBe(true))
     expect(invalidated).toBe(1)
     expect(logs).toEqual([])
+  })
+
+  it('retries same-path restarts via socketGeneration, ignores stale invalidations, and keeps socket on ETIMEDOUT', async () => {
+    const store = await credentials.openCredentialStore({
+      directory: join(await directory(), 'd'),
+      hostId: HOST_ID,
+      safeStorage: fakeSafeStorage(),
+    })
+    const samePath = join(await directory(), 'host.sock')
+    let server: ReturnType<typeof createServer> | undefined
+    const startFresh = async () => {
+      server = createServer((_req, res) => {
+        res.writeHead(200, { 'content-type': 'application/json' })
+        res.end(JSON.stringify({ hostId: HOST_ID, ok: true }))
+      })
+      await new Promise<void>(resolve => server!.listen(samePath, resolve))
+    }
+    cleanups.push(async () => {
+      hostModule.resetSocketPool()
+      if (server) {
+        server.closeAllConnections()
+        await new Promise<void>(resolve => server!.close(() => resolve()))
+      }
+    })
+    let gen = 1
+    const invalidatedGens: Array<number | undefined> = []
+    // First attempt hits ENOENT on samePath (gen 1); invalidateSocket bumps gen to 2 and resolveSocket starts listening
+    // on the exact same path -> upstream() retries once and succeeds without surfacing 502.
+    const resolveWithStart = proxy.createShellProxy({
+      hostId: HOST_ID,
+      store,
+      socketGeneration: () => gen,
+      resolveSocket: async () => {
+        if (gen === 2 && !server) await startFresh()
+        return samePath
+      },
+      invalidateSocket: expectedGen => {
+        invalidatedGens.push(expectedGen)
+        if (expectedGen !== undefined && expectedGen !== gen) return
+        gen++
+      },
+    })
+    const ok = await resolveWithStart.handle(new Request('latch://app/link/api/enrollment-info'))
+    expect(ok.status).toBe(200)
+    expect(invalidatedGens).toEqual([1])
+    expect(gen).toBe(2)
+
+    // Simulate a slow handler timing out via shellRequest with a tiny timeout: ETIMEDOUT must NOT invalidate the socket.
+    const slowPath = join(await directory(), 'slow.sock')
+    let releaseSlow!: () => void
+    const slowServer = createServer((_req, res) => {
+      void new Promise<void>(resolve => {
+        releaseSlow = resolve
+      }).then(() => {
+        if (!res.destroyed) {
+          res.writeHead(200, { 'content-type': 'application/json' })
+          res.end('{}')
+        }
+      })
+    })
+    await new Promise<void>(resolve => slowServer.listen(slowPath, resolve))
+    cleanups.push(async () => {
+      releaseSlow?.()
+      slowServer.closeAllConnections()
+      await new Promise<void>(resolve => slowServer.close(() => resolve()))
+    })
+    let slowInvalidated = 0
+    const slowStore = await credentials.openCredentialStore({
+      directory: join(await directory(), 'slow-cred'),
+      hostId: HOST_ID,
+      safeStorage: fakeSafeStorage(),
+    })
+    await slowStore.commit({
+      key: credentials.generateDeviceKey(),
+      deviceId: 'dev_aaaaaaaaaaaaaaaaaaaaaa',
+      credential: newCredential('dev_aaaaaaaaaaaaaaaaaaaaaa'),
+    })
+    const slowProxy = proxy.createShellProxy({
+      hostId: HOST_ID,
+      store: slowStore,
+      resolveSocket: async () => slowPath,
+      invalidateSocket: () => {
+        slowInvalidated++
+      },
+    })
+    const timedOut = await slowProxy.shellRequest('GET', '/link/api/host-info', undefined, { timeoutMs: 80 })
+    expect(timedOut.status).toBe(499)
+    expect(slowInvalidated).toBe(0)
   })
 })

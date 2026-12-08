@@ -569,6 +569,11 @@ export interface Bridge {
    */
   liveRuns?(): Array<{ sessionId: string; live: RunLive }>
   /**
+   * Optional. O(active) in-memory running and waiting-approval counts for `/link/api/host-info` liveness probes,
+   * avoiding cloning or sorting every task summary on periodic polls.
+   */
+  activityCounts?(): { running: number; waiting: number } | Promise<{ running: number; waiting: number }>
+  /**
    * Optional, with `TaskDetail.steer`. Adds text to the session's running turn. `requestId` names it as a prompt's does: a
    * retry answers what the first request got, and one whose answer was lost is never sent again (409 `steer-unknown`).
    */

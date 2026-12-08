@@ -90,7 +90,7 @@ export function personCommandDirectories(): string[] {
 }
 
 let searched: (() => readonly string[]) | undefined
-const COMMAND_CACHE_TTL_MS = 5_000
+const COMMAND_CACHE_TTL_MS = 15_000
 const COMMAND_CACHE_LIMIT = 256
 const commandCache = new Map<string, { at: number; path: string | undefined }>()
 
@@ -106,7 +106,7 @@ export function clearCommandLookupCache(): void {
  */
 export function setCommandSearch(directories: (() => readonly string[]) | undefined): void {
   searched = directories
-  commandCache.clear()
+  clearCommandLookupCache()
 }
 
 function executable(path: string): boolean {

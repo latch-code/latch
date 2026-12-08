@@ -127,7 +127,8 @@ function set(next: Partial<typeof state>) {
 
 async function checkHarnesses(recheck: boolean, refresh: () => Promise<unknown>) {
   await api(recheck ? 'agents' : 'agents?recheck=0')
-  await refresh()
+  // Background startup check (`recheck=0`) only reads cached Harness state; avoid triggering a duplicate full snapshot sync.
+  if (recheck) await refresh()
 }
 
 async function recheck(options?: {

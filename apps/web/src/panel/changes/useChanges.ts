@@ -211,8 +211,13 @@ export function useChanges(summary: Pick<TaskSummary, 'id' | 'status' | 'runId' 
   }, [offline, load])
 
   useEffect(() => {
+    let lastBackAt = 0
     const returned = () => {
-      if (document.visibilityState === 'visible') void load()
+      if (document.visibilityState !== 'visible') return
+      const now = Date.now()
+      if (now - lastBackAt < 1_500) return
+      lastBackAt = now
+      void load()
     }
     window.addEventListener('focus', returned)
     return () => {

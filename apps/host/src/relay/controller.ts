@@ -2,7 +2,7 @@ import { createHmac } from 'node:crypto'
 import { setTimeout as delay } from 'node:timers/promises'
 import type { Duplex } from 'node:stream'
 import { ascii, CLOSE, hex, holder, routeId, routeKey, UTC_DAY, type KnockBinding } from '@latch-code/link-wire'
-import { nodeCrypto, RelayClosed, RelayControl, type RelayDialLease } from '@latch-code/link-client'
+import { nodeCrypto, RelayClosed, RelayControl, type RelayDialLease, type RelaySetup } from '@latch-code/link-client'
 import { sha256Hex } from '@latch-code/core/node-kit'
 import { AppError } from '@latch-code/sdk'
 import type { AuditLog } from '../audit.ts'
@@ -18,7 +18,7 @@ import {
 } from './profiles.ts'
 import type { HostRelayDirectory } from './directory.ts'
 
-type Lease = { address: string; permitted(): boolean }
+type Lease = { address: string; addresses?: readonly string[]; permitted(): boolean }
 const MAX_DIAL_LEASES = 256
 /** How far a 测试 got: `identity` means connected and the node proved its key; `registered` means all of it. */
 export interface RelayTest {
@@ -210,6 +210,7 @@ export class HostRelayController {
     const path: RelayDialLease = {
       origin: url.origin,
       address: lease.address,
+      ...(lease.addresses ? { addresses: lease.addresses } : {}),
       revoked: abort.signal,
       permitted: () => !abort.signal.aborted && lease.permitted(),
       release: () => {
@@ -440,7 +441,14 @@ export class HostRelayController {
   ): Promise<void> {
     const relayId = Buffer.from(profile.relayId, 'hex')
     while (!state.abort.signal.aborted && !control.isClosed()) {
-      const setup = await control.accept()
+      let setup: RelaySetup
+      try {
+        setup = await control.accept()
+      } catch {
+        if (state.abort.signal.aborted || control.isClosed()) return
+        // A single phone DATA-leg failure (e.g. direct LAN won the race and closed the tunnel) must not drop CONTROL.
+        continue
+      }
       try {
         if (state.abort.signal.aborted) {
           setup.stream.destroy()
@@ -464,6 +472,8 @@ export class HostRelayController {
           continue
         }
         await this.options.accept(setup.stream, { path: 'relay', relayId, routeId: setup.routeId, profile: setup.profile }, expected)
+      } catch {
+        setup.stream.destroy()
       } finally {
         setup.finishSetup()
       }
@@ -547,9 +557,10 @@ export class HostRelayController {
         if (kind === 'refused') state.status = 'refused'
         else if (kind === 'mismatch') state.status = 'mismatch'
         else if (state.status !== 'attention') state.status = 'waiting'
-        // Resume tokens live in memory. After a restart the relay holds a disconnected route for 20 seconds before
+        // Resume tokens live in memory. After an unclean crash the relay holds a disconnected route for 20 seconds before
         // its original key alone can reclaim it. A second conflict after that window still rotates the route.
-        const wait = retryColdRoute ? 21_000 : Math.min(300_000, 1000 * 2 ** Math.min(attempts++, 9))
+        const baseWait = Math.min(60_000, 1000 * 2 ** Math.min(attempts++, 6))
+        const wait = retryColdRoute ? 21_000 : Math.round(baseWait * (0.75 + Math.random() * 0.5))
         state.retryAt = Date.now() + wait
         const retryWake = retryColdRoute ? undefined : new AbortController()
         if (retryWake) state.retryWake = retryWake
@@ -576,8 +587,23 @@ export class HostRelayController {
     clearInterval(this.timer)
     const checking = this.checking
     checking?.abort.abort()
-    for (const abort of this.dialLeases.values()) abort.abort()
     const states = [...this.nodes.values()]
+    // Depart cleanly before revoking dial leases so a restarting Host can immediately reclaim its route without a 20s wait.
+    const activeControls = states
+      .map(state => state.control)
+      .filter((control): control is RelayControl => Boolean(control && !control.isClosed() && typeof control.depart === 'function'))
+    if (activeControls.length > 0) {
+      let timer: ReturnType<typeof setTimeout> | undefined
+      await Promise.race([
+        Promise.allSettled(activeControls.map(control => Promise.resolve().then(() => control.depart(1)))),
+        new Promise<void>(resolve => {
+          timer = setTimeout(resolve, 400)
+          timer.unref()
+        }),
+      ])
+      if (timer) clearTimeout(timer)
+    }
+    for (const abort of this.dialLeases.values()) abort.abort()
     for (const state of states) {
       state.abort.abort()
       state.control?.close()

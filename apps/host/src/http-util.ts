@@ -1,7 +1,11 @@
 import type { IncomingMessage, ServerResponse } from 'node:http'
 import { sep } from 'node:path'
-import { brotliCompressSync, constants as zlibConstants, gzipSync } from 'node:zlib'
+import { brotliCompress, brotliCompressSync, constants as zlibConstants, gzip, gzipSync } from 'node:zlib'
+import { promisify } from 'node:util'
 import { AppError } from '@latch-code/sdk'
+
+const brotliCompressAsync = promisify(brotliCompress)
+const gzipAsync = promisify(gzip)
 
 export const KIB = 1024
 
@@ -54,12 +58,28 @@ export function compressBuffer(raw: Buffer, encoding: ResponseEncoding): Buffer 
   if (encoding === 'br') {
     return brotliCompressSync(raw, {
       params: {
-        [zlibConstants.BROTLI_PARAM_QUALITY]: 4,
+        [zlibConstants.BROTLI_PARAM_QUALITY]: 2,
         [zlibConstants.BROTLI_PARAM_SIZE_HINT]: raw.length,
       },
     })
   }
-  return gzipSync(raw, { level: 6 })
+  return gzipSync(raw, { level: 4 })
+}
+
+export async function compressBufferAsync(raw: Buffer, encoding: ResponseEncoding): Promise<Buffer> {
+  if (encoding === 'br') {
+    return (await brotliCompressAsync(raw, {
+      params: {
+        [zlibConstants.BROTLI_PARAM_QUALITY]: 2,
+        [zlibConstants.BROTLI_PARAM_SIZE_HINT]: raw.length,
+      },
+    })) as Buffer
+  }
+  return (await gzipAsync(raw, { level: 4 })) as Buffer
+}
+
+function isUnixSocketRequest(req: IncomingMessage | undefined): boolean {
+  return req?.headers?.host === 'latch.unix'
 }
 
 export async function jsonBody(req: IncomingMessage, limit = 32 * KIB): Promise<unknown> {
@@ -98,7 +118,14 @@ export function json(res: ServerResponse, value: unknown, status = 200): number 
 export function jsonText(res: ServerResponse, body: string, status = 200): number {
   const bytes = Buffer.byteLength(body, 'utf8')
   const req = res.req
-  if (status >= 200 && status < 300 && bytes >= COMPRESS_MIN_BYTES && req?.method !== 'HEAD' && canCompressPath(req?.url)) {
+  if (
+    status >= 200
+    && status < 300
+    && bytes >= COMPRESS_MIN_BYTES
+    && req?.method !== 'HEAD'
+    && !isUnixSocketRequest(req)
+    && canCompressPath(req?.url)
+  ) {
     const encoding = chooseEncoding(req)
     if (encoding) {
       const compressed = compressBuffer(Buffer.from(body, 'utf8'), encoding)
@@ -115,6 +142,50 @@ export function jsonText(res: ServerResponse, body: string, status = 200): numbe
       }
     }
   }
+  res.writeHead(status, { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' })
+  res.end(body)
+  return bytes
+}
+
+/**
+ * Async variant of `jsonText` for large responses (`snapshot`, `tasks/:id`): offloads Brotli/gzip compression to
+ * libuv's threadpool so the Host event loop never freezes, and skips compression on local sockets (`host.sock`/loopback).
+ */
+export async function jsonTextAsync(
+  res: ServerResponse,
+  body: string,
+  status = 200,
+  options: { skipCompression?: boolean } = {},
+): Promise<number> {
+  const bytes = Buffer.byteLength(body, 'utf8')
+  const req = res.req
+  if (
+    !options.skipCompression
+    && status >= 200
+    && status < 300
+    && bytes >= COMPRESS_MIN_BYTES
+    && req?.method !== 'HEAD'
+    && !isUnixSocketRequest(req)
+    && canCompressPath(req?.url)
+  ) {
+    const encoding = chooseEncoding(req)
+    if (encoding) {
+      const compressed = await compressBufferAsync(Buffer.from(body, 'utf8'), encoding)
+      if (res.destroyed || res.writableEnded) return 0
+      if (compressed.length + 32 < bytes) {
+        res.writeHead(status, {
+          'content-type': 'application/json; charset=utf-8',
+          'cache-control': 'no-store',
+          'content-encoding': encoding,
+          vary: 'accept-encoding',
+          'content-length': compressed.length,
+        })
+        res.end(compressed)
+        return compressed.length
+      }
+    }
+  }
+  if (res.destroyed || res.writableEnded) return 0
   res.writeHead(status, { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' })
   res.end(body)
   return bytes

@@ -1626,7 +1626,19 @@ function createBrowserProvider({ request, stream, putImage, sign, runner, onTabs
         if (current.signal.aborted) return
         providerId = registered
         if (providerId) {
-          const response = await stream('/link/api/browser-provider/stream', { providerId }, current.signal)
+          const headerTimeout = new AbortController()
+          const headerTimer = setTimeout(() => headerTimeout.abort(), 15_000)
+          headerTimer.unref?.()
+          let response
+          try {
+            response = await stream(
+              '/link/api/browser-provider/stream',
+              { providerId },
+              AbortSignal.any([current.signal, headerTimeout.signal]),
+            )
+          } finally {
+            clearTimeout(headerTimer)
+          }
           if (!current.signal.aborted && response.status === 200 && response.body) {
             pause = 250
             scheduleReport(true)
@@ -1651,6 +1663,15 @@ function createBrowserProvider({ request, stream, putImage, sign, runner, onTabs
       active = true
       session = new AbortController()
       stopTabs = onTabs(urgent => scheduleReport(urgent))
+      void loop(session)
+    },
+    /** Reconnects at once after Mac sleep/resume instead of waiting out a long retry backoff or half-open stream. */
+    reconnect() {
+      if (!active) return
+      session?.abort()
+      providerId = undefined
+      runner.stopAll()
+      session = new AbortController()
       void loop(session)
     },
     /** The window went away: the stream closes, so the Host has no provider and its calls fail at once. */

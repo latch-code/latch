@@ -576,10 +576,17 @@ function openGuideWindow({ onClosed }) {
   }
 }
 
+let mainPageUnavailable = false
+
 function openWindow({ show = true } = {}) {
   const window = createWindow({ show })
   mainWindow = window
+  mainPageUnavailable = false
   previewBrowser.setWorkbenchVisible(true)
+  window.webContents.on('did-navigate', (_event, _url, httpResponseCode) => {
+    if (httpResponseCode === 502) mainPageUnavailable = true
+    else if (httpResponseCode >= 200 && httpResponseCode < 400) mainPageUnavailable = false
+  })
   window.on('focus', () => {
     if (workbenchView) contentsOf(window)?.focus()
     else localNetworkGuide?.mainFocused()
@@ -742,12 +749,13 @@ app.on('web-contents-created', (_event, contents) => {
 })
 
 /** A Host API call of main's own, through the proxy with the shell's credential (never one the page made). */
-async function hostRequest(proxy, method, path, body) {
+async function hostRequest(proxy, method, path, body, { timeoutMs = 30_000 } = {}) {
   const response = await proxy.handle(
     new Request(`latch://app${path}`, {
       method,
       headers: body === undefined ? { accept: 'application/json' } : { accept: 'application/json', 'content-type': 'application/json' },
       ...(body === undefined ? {} : { body: JSON.stringify(body) }),
+      ...(timeoutMs > 0 ? { signal: AbortSignal.timeout(timeoutMs) } : {}),
     }),
     { shell: true },
   )
@@ -811,9 +819,9 @@ async function reportToHost(socketPath, body) {
     path: '/link/api/host/state',
     headers: { 'content-type': 'application/json', accept: 'application/json' },
     body: payload,
-    timeoutMs: 2_000,
+    timeoutMs: 5_000,
   })
-  await readBody(response, 64 * 1024)
+  await readBody(response, 64 * 1024, { timeoutMs: 5_000 })
   if (response.statusCode !== 200) throw new Error(`host/state 返回 ${response.statusCode}`)
 }
 
@@ -898,7 +906,13 @@ async function startLifecycle({ supervisor, hooks }) {
       reports.update(view, supervisor.instance())
     },
   })
-  hooks.onChange = broadcast
+  hooks.onChange = hostView => {
+    broadcast()
+    if (hostView?.status === 'running' && mainPageUnavailable && mainWindow && !mainWindow.isDestroyed()) {
+      mainPageUnavailable = false
+      void mainWindow.loadURL(APP_URL).catch(() => {})
+    }
+  }
   hooks.onActivity = activity => {
     keepAwake.setActivity(activity)
     reports.update(keepAwake.view(), supervisor.instance())
@@ -939,10 +953,24 @@ async function startLifecycle({ supervisor, hooks }) {
   powerMonitor.on('suspend', () => void supervisor.announce({ state: 'sleeping' }))
   powerMonitor.on('resume', () => {
     resetSocketPool()
-    void supervisor.announce({ state: 'awake' })
-    void supervisor.check()
+    // Verify Host socket first so `announce({ state: 'awake' })` hits the current Host, with one retry if still waking.
+    void supervisor
+      .check()
+      .catch(() => {})
+      .then(async () => {
+        const accepted = await supervisor.announce({ state: 'awake' })
+        if (!accepted) {
+          setTimeout(() => {
+            void supervisor.announce({ state: 'awake' })
+          }, 1_500).unref?.()
+        }
+      })
     hooks.onResume?.()
     if (mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.send(LIFECYCLE_CHANNELS.resume)
+    if (workbenchView?.contents && !workbenchView.contents.isDestroyed()) workbenchView.contents.send(LIFECYCLE_CHANNELS.resume)
+    for (const window of remoteWindows.values()) {
+      if (!window.isDestroyed()) window.webContents.send(LIFECYCLE_CHANNELS.resume)
+    }
   })
   powerMonitor.on('on-ac', () => keepAwake.powerChanged())
   powerMonitor.on('on-battery', () => keepAwake.powerChanged())
@@ -957,7 +985,22 @@ async function startLifecycle({ supervisor, hooks }) {
     event.preventDefault()
     void supervisor.systemShutdown().finally(() => app.quit())
   })
+  let checkTimer
+  let lifecycleStopped = false
+  const scheduleCheck = () => {
+    if (lifecycleStopped) return
+    checkTimer = setTimeout(() => {
+      checkTimer = undefined
+      void supervisor.check().finally(scheduleCheck)
+    }, CHECK_INTERVAL_MS)
+    checkTimer.unref?.()
+  }
   app.on('will-quit', () => {
+    lifecycleStopped = true
+    if (checkTimer) {
+      clearTimeout(checkTimer)
+      checkTimer = undefined
+    }
     // Best effort while the app ends: the Host hears that nothing is kept awake now.
     void reports.stop()
     supervisor.stop()
@@ -966,7 +1009,7 @@ async function startLifecycle({ supervisor, hooks }) {
   // The device credentials are encrypted with a key in this Mac's keychain; a backup copy is of no use and stays out.
   void excludeFromBackup([join(userData, 'latch-devices')], { log })
   await supervisor.check()
-  setInterval(() => void supervisor.check(), CHECK_INTERVAL_MS)
+  scheduleCheck()
   return loginItem.openedAtLogin()
 }
 
@@ -1826,7 +1869,7 @@ async function start() {
   if (!hostStatePath) return fatal('缺少 --latch-host-state 参数。请在终端中直接运行 pnpm desktop。', STARTUP_EN.missingFlag)
   let state = await readHostStateFile(hostStatePath)
   let checked = state ? await inspectHostState(state) : undefined
-  /** @type {{ onChange: (view: object) => void, onActivity: (activity: { running: number, waiting: number }) => void, onVerified?: (state: { socketPath: string }) => void, onResume?: () => void }} */
+  /** @type {{ onChange: (view: { status?: string }) => void, onActivity: (activity: { running: number, waiting: number }) => void, onVerified?: (state: { socketPath: string, instanceId?: string }) => void, onResume?: () => void }} */
   const hooks = { onChange: () => {}, onActivity: () => {} }
   let supervisor
   let supervisedId
@@ -1863,10 +1906,14 @@ async function start() {
   }
 
   let socketPath = state.socketPath
+  let socketInstanceId = state.instanceId
+  let socketGeneration = 1
   let verifying
   hooks.onVerified = verified => {
-    if (verified.socketPath !== socketPath) {
+    if (verified.socketPath !== socketPath || verified.instanceId !== socketInstanceId) {
       socketPath = verified.socketPath
+      socketInstanceId = verified.instanceId
+      socketGeneration++
       resetSocketPool()
     }
   }
@@ -1884,13 +1931,18 @@ async function start() {
         const result = await inspectHostState(next)
         if (!result.ok) throw new Error(result.reason)
         socketPath = next.socketPath
+        socketInstanceId = next.instanceId
+        socketGeneration++
+        resetSocketPool()
         return socketPath
       })().finally(() => {
         verifying = undefined
       })
       return verifying
     },
-    invalidateSocket() {
+    socketGeneration: () => socketGeneration,
+    invalidateSocket(expectedGen) {
+      if (expectedGen !== undefined && expectedGen !== socketGeneration) return
       socketPath = undefined
       resetSocketPool()
     },
@@ -2065,8 +2117,11 @@ async function start() {
     onSignal: pollNotifications,
   })
   hooks.onResume = () => {
+    proxy.resetRenewalBackoff()
     notificationEvents.reconnect()
     pollNotifications()
+    browserProvider?.reconnect()
+    reach?.computers.resume()
   }
   const notificationTimer = setInterval(() => {
     if (notificationEvents.open && Date.now() - lastNotificationPollAt < NOTIFICATION_SAFETY_POLL_MS) return

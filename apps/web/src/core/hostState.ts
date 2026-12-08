@@ -96,9 +96,21 @@ export function hostNoticeCopy(notice: HostNotice, computer = 'Mac'): { title: s
 /** Why the last read of the Host failed, as far as the page can tell. */
 export type ConnectionFailure = { kind: 'unreachable' } | { kind: 'host-error'; status: number } | { kind: 'refused'; message: string }
 
+const REMOTE_REFUSED_CODES = new Set(['cert-error', 'cert-changed', 'wrong-host', 'outdated'])
+const UNREACHABLE_5XX_CODES = new Set(['host-unavailable', 'host-closing', 'host-stopping'])
+
 /** A failed read: no answer at all (or none in time), the Host answering with an error of its own, or a refusal it explained. */
 export function connectionFailure(cause: unknown): ConnectionFailure {
   if (!(cause instanceof ApiError)) return { kind: 'unreachable' }
+  if (cause.status === 502 && REMOTE_REFUSED_CODES.has(cause.code)) {
+    return {
+      kind: 'refused',
+      get message() {
+        return cause.message
+      },
+    }
+  }
+  if ((cause.status === 502 || cause.status === 503) && UNREACHABLE_5XX_CODES.has(cause.code)) return { kind: 'unreachable' }
   if (cause.status >= 500) return { kind: 'host-error', status: cause.status }
   return {
     kind: 'refused',

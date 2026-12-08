@@ -112,6 +112,30 @@ export function App({ startAtHome = false }: { startAtHome?: boolean } = {}) {
   }, [safe])
   // A flip of the system's light or dark preference switches the colours at once too.
   useEffect(() => followSystemTheme(), [])
+  // While waiting for the first snapshot in the desktop shell, treat an actively starting/restarting Host as connecting.
+  const [shellStarting, setShellStarting] = useState(false)
+  useEffect(() => {
+    if (harness.snapshot !== null || harness.auth !== null) {
+      setShellStarting(false)
+      return undefined
+    }
+    const lifecycle = currentShell()?.lifecycle
+    if (!lifecycle) return undefined
+    let active = true
+    const apply = (status: string) => {
+      if (active) setShellStarting(status === 'starting' || status === 'restarting')
+    }
+    void Promise.resolve(lifecycle.get?.())
+      .then(result => {
+        if (result && result.ok) apply(result.lifecycle.host.status)
+      })
+      .catch(() => {})
+    const stop = lifecycle.subscribe?.(next => apply(next.host.status))
+    return () => {
+      active = false
+      stop?.()
+    }
+  }, [harness.snapshot, harness.auth])
   const page =
     harness.snapshot !== null ? (
       <ErrorBoundary
@@ -133,7 +157,7 @@ export function App({ startAtHome = false }: { startAtHome?: boolean } = {}) {
       <EnrollmentPage key={harness.auth.reason} auth={harness.auth} onEnrolled={harness.confirmEnrollment} />
     ) : (
       <ConnectScreen
-        error={harness.loading ? '' : harness.error}
+        error={harness.loading || shellStarting ? '' : harness.error}
         onRetry={() => {
           void harness.resync()
         }}

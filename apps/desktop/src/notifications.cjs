@@ -636,6 +636,32 @@ function watchNotificationEvents({ openStream, onSignal, initialDelayMs = 1_000,
   let retryTimer = null
   /** @type {(() => void) | null} */
   let wake = null
+  /** Leading + trailing burst coalescer so streaming events do not storm /snapshot polls. */
+  let lastSignalAt = -Infinity
+  /** @type {ReturnType<typeof setTimeout> | null} */
+  let signalTimer = null
+  const emitSignal = () => {
+    if (closed) return
+    const elapsed = Date.now() - lastSignalAt
+    if (elapsed >= 250) {
+      if (signalTimer) {
+        clearTimeout(signalTimer)
+        signalTimer = null
+      }
+      lastSignalAt = Date.now()
+      onSignal()
+      return
+    }
+    if (!signalTimer) {
+      signalTimer = setTimeout(() => {
+        signalTimer = null
+        if (closed) return
+        lastSignalAt = Date.now()
+        onSignal()
+      }, 250 - elapsed)
+      signalTimer.unref?.()
+    }
+  }
 
   /** @param {number} ms */
   const wait = ms =>
@@ -670,6 +696,8 @@ function watchNotificationEvents({ openStream, onSignal, initialDelayMs = 1_000,
         stallTimer.unref?.()
       }
       try {
+        // Arm stall watchdog before awaiting headers so a hung connect cannot stall forever.
+        armStall()
         const response = await openStream(controller.signal)
         if (!closed && response?.ok && response.body) {
           open = true
@@ -692,13 +720,15 @@ function watchNotificationEvents({ openStream, onSignal, initialDelayMs = 1_000,
               buffer = buffer.slice(newline + 1)
               const line = rawLine.endsWith('\r') ? rawLine.slice(0, -1) : rawLine
               if (line === '') {
-                if (eventName === 'refresh' || eventName === 'tasks-invalidated') onSignal()
+                if (eventName === 'refresh' || eventName === 'tasks-invalidated') emitSignal()
                 eventName = ''
               } else if (line.startsWith('event:')) {
                 eventName = line.slice(6).trim()
               }
             }
           }
+        } else {
+          void response?.body?.cancel().catch(() => {})
         }
       } catch {
         /* Reconnect after backoff while the desktop app stays open. */
@@ -739,6 +769,10 @@ function watchNotificationEvents({ openStream, onSignal, initialDelayMs = 1_000,
     },
     close() {
       closed = true
+      if (signalTimer) {
+        clearTimeout(signalTimer)
+        signalTimer = null
+      }
       if (wake) wake()
       else if (retryTimer) clearTimeout(retryTimer)
       retryTimer = null

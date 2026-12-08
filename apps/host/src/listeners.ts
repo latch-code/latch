@@ -258,20 +258,40 @@ async function clearStaleSocket(path: string): Promise<void> {
   }
   if (!stats.isSocket()) throw new AppError(500, 'socket-path-occupied', `${path} 不是 Latch 的套接字，已拒绝启动。请删除后重试。`)
   const live = await new Promise<boolean>(resolve => {
-    const socket: Socket = connect(path)
-    socket.once('connect', () => {
+    let settled = false
+    const finish = (value: boolean) => {
+      if (settled) return
+      settled = true
+      clearTimeout(timer)
       socket.destroy()
-      resolve(true)
-    })
-    socket.once('error', () => resolve(false))
+      resolve(value)
+    }
+    const socket: Socket = connect(path)
+    // Bound probing a stale socket so a wedged backlog cannot hang startup indefinitely.
+    const timer = setTimeout(() => finish(true), 1_500)
+    timer.unref()
+    socket.once('connect', () => finish(true))
+    socket.once('error', () => finish(false))
   })
   if (live) throw new AppError(409, 'host-running', '另一个 Host 正在使用此数据目录，已拒绝启动')
   await unlink(path)
 }
 
-function configureListener(server: Server, label: string, log: (text: string) => void): void {
+function configureListener(server: Server, label: string, log: (text: string) => void, tcp = false): void {
   server.keepAliveTimeout = HTTP_KEEP_ALIVE_MS
   server.headersTimeout = HTTP_HEADERS_TIMEOUT_MS
+  server.maxConnections = 512
+  if (tcp) {
+    server.on('connection', (socket: Socket) => {
+      socket.setNoDelay(true)
+      socket.setKeepAlive(true, 15_000)
+    })
+  }
+  server.on('clientError', (_error, socket) => {
+    if (socket.destroyed) return
+    if (socket.writable) socket.end('HTTP/1.1 400 Bad Request\r\nConnection: close\r\n\r\n')
+    else socket.destroy()
+  })
   // After listen() succeeds, keep an error listener so transient accept errors log instead of crashing the Host.
   server.on('error', error => {
     log(`监听入口（${label}）异常：${error.message}`)
@@ -291,7 +311,7 @@ async function bindLoopback(
     } catch (error) {
       throw codeOf(error) === 'EADDRINUSE' ? inUse(port) : error
     }
-    configureListener(v4, '127.0.0.1', log)
+    configureListener(v4, '127.0.0.1', log, true)
     const address = v4.address()
     if (!address || typeof address === 'string') {
       await closeServer(v4)
@@ -300,7 +320,7 @@ async function bindLoopback(
     const v6 = createHttpServer(handler)
     try {
       await listen(v6, { host: '::1', port: address.port, ipv6Only: true, exclusive: true })
-      configureListener(v6, '::1', log)
+      configureListener(v6, '::1', log, true)
       return { servers: [v4, v6], port: address.port }
     } catch (error) {
       const code = codeOf(error)
@@ -482,7 +502,7 @@ export async function startListeners(options: {
       } catch (error) {
         throw codeOf(error) === 'EADDRINUSE' ? new AppError(500, 'port-in-use', `HTTPS 端口 ${tls.port} 已被占用，已拒绝启动`) : error
       }
-      configureListener(secure, 'https', options.log)
+      configureListener(secure, 'https', options.log, true)
       tlsOrigin = tls.publicOrigin
       const now = options.now ?? Date.now
       const entry = { current: tls }

@@ -90,6 +90,12 @@ const eventSchema = z.discriminatedUnion('event', [
  */
 const LAUNCH_HELPER = '"$0" <&4 3>&- 4>&- & echo "$!" >&3'
 
+export class NativeNetworkChangedError extends Error {
+  constructor() {
+    super('Network changed')
+  }
+}
+
 /** The helper has no discovery key or Host identity; only anonymous labels and private OS metadata cross this pipe. */
 export class MacNetworkBackend implements NativeNetworkBackend {
   private readonly launcher: ChildProcess
@@ -249,7 +255,7 @@ export class MacNetworkBackend implements NativeNetworkBackend {
       data = Buffer.from(`${JSON.stringify({ version: 1, id, method, ...payload })}\n`)
     if (data.length > 16384) return Promise.reject(new Error('Native network request limit'))
     return new Promise((resolve, reject) => {
-      const timer = setTimeout(() => this.fail(), 3000)
+      const timer = setTimeout(() => this.fail(), 8_000)
       timer.unref()
       this.pending.set(id, { resolve, reject, timer })
       this.input.write(data, error => {
@@ -261,10 +267,17 @@ export class MacNetworkBackend implements NativeNetworkBackend {
     return networkSnapshotSchema.parse(await this.request('snapshot'))
   }
   async publish(services: NativeNetworkService[], epoch: string): Promise<void> {
-    z.strictObject({ state: z.enum(['off', 'starting']) }).parse(await this.request('publish', { services, epoch }))
+    const response = z
+      .union([z.strictObject({ state: z.enum(['off', 'starting']) }), z.strictObject({ error: z.literal('changed') })])
+      .parse(await this.request('publish', { services, epoch }))
+    if ('error' in response) throw new NativeNetworkChangedError()
   }
   async neighbors(index: number, source: string): Promise<NativeNeighbors> {
-    return neighborsSchema.parse(await this.request('neighbors', { index, source }))
+    const response = z
+      .union([neighborsSchema, z.strictObject({ error: z.literal('changed') })])
+      .parse(await this.request('neighbors', { index, source }))
+    if ('error' in response) throw new NativeNetworkChangedError()
+    return response
   }
   onChange(listener: (snapshot: NativeNetworkSnapshot) => void): () => void {
     if (this.changes.size >= 8) throw new Error('Native network observer limit')

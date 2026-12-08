@@ -13,8 +13,8 @@ import {
 import { AppError, type HarnessDriver, type HarnessPlugin } from '@latch-code/sdk'
 import { catalogueReadOf } from './catalogue.ts'
 import { AgentRuntime, CLIENT_VERSION } from './runtime.ts'
-import { clearCommandLookupCache, commandMoved, RETIRED_HARNESS_NOTE, resolveCommand } from './command.ts'
-import { harnessLogin, presetRecord, readOwnVersion } from './login.ts'
+import { cachedResolveCommand, clearCommandLookupCache, commandMoved, RETIRED_HARNESS_NOTE, resolveCommand } from './command.ts'
+import { clearLoginLocateCache, harnessLogin, presetRecord, readOwnVersion } from './login.ts'
 import { commandName, knownModes, selectProfile, validateAgentDefinition } from './permission.ts'
 import type { HarnessProfile } from './profiles/index.ts'
 import type { ReleaseLookup } from './update-command.ts'
@@ -65,6 +65,7 @@ let lookupEpoch = 0
 export function forgetCommandLookups(): void {
   lookupEpoch++
   clearCommandLookupCache()
+  clearLoginLocateCache()
   forgetVersions()
 }
 
@@ -134,16 +135,20 @@ const outdatedLine = (record: AgentRecord, path: string | undefined): string | u
  * A preset as a draft would save it now: its own command, or its `fallback` adapter when only the adapter is installed.
  * A command that is here but too old is refused, never swapped: the adapter would run that same program (`CODEX_PATH`).
  */
-export function presetRoute(presetId: string): AgentRecord | undefined {
+function presetRouteWith(presetId: string, find: (command: string) => string | undefined): AgentRecord | undefined {
   const record = presetRecord(presetId)
   const fallback = AGENT_PRESETS.find(item => item.id === presetId)?.fallback
   if (!record || !fallback) return record
-  const path = resolveCommand(record.command)
+  const path = find(record.command)
   // An adapter that is the same program takes over when that program is known to be too old for the preset's own
   // protocol: OpenCode before 2.2.6 still answers `opencode acp`.
   if (path !== undefined)
     return fallback.command === record.command && outdatedCommand(record, path) ? { ...record, args: [...fallback.args] } : record
-  return resolveCommand(fallback.command) ? { ...record, command: fallback.command, args: [...fallback.args] } : record
+  return find(fallback.command) ? { ...record, command: fallback.command, args: [...fallback.args] } : record
+}
+
+export function presetRoute(presetId: string): AgentRecord | undefined {
+  return presetRouteWith(presetId, resolveCommand)
 }
 
 /**
@@ -336,13 +341,13 @@ const extensionPresetOf = (presetId: string | undefined): string | undefined =>
  * Describing it starts nothing and saves nothing.
  */
 export function presetOffer(preset: AgentPreset): HarnessInfo {
-  const record = presetRoute(preset.id)!
+  const record = presetRouteWith(preset.id, cachedResolveCommand)!
   const { profile } = selectProfile(record)
   const wire = profile?.wire
   const { reports, plugins } = extensionProfile(wire ?? extensionPresetOf(preset.id))
   const login = harnessLogin(record)
   const folders = folderDeclaration(profile)
-  const outdated = outdatedLine(record, resolveCommand(record.command))
+  const outdated = outdatedLine(record, cachedResolveCommand(record.command))
   return {
     id: preset.id,
     description:

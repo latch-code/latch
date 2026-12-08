@@ -711,6 +711,13 @@ export function createRuntime(options: RuntimeOptions): Bridge {
   return new HarnessRuntime(options)
 }
 
+function deepFreezeMessage<T>(value: T): T {
+  if (typeof value !== 'object' || value === null || Object.isFrozen(value)) return value
+  Object.freeze(value)
+  for (const child of Object.values(value as Record<string, unknown>)) deepFreezeMessage(child)
+  return value
+}
+
 class HarnessRuntime implements Bridge {
   private readonly fileTracking: RunFileTracking
   private readonly detailMessagesCache = new WeakMap<Message[], Message[]>()
@@ -792,6 +799,16 @@ class HarnessRuntime implements Bridge {
     return found
   }
 
+  activityCounts(): { running: number; waiting: number } {
+    let running = 0
+    let waiting = 0
+    for (const task of Object.values(this.state.tasks)) {
+      if (task.summary.status === 'running') running++
+      else if (task.summary.status === 'waiting-approval') waiting++
+    }
+    return { running, waiting }
+  }
+
   /** Visible output changed: text, reasoning, a tool's state or a new message. */
   private output(run: Run): void {
     run.lastOutputAt = run.lastEventAt = this.clock()
@@ -866,7 +883,17 @@ class HarnessRuntime implements Bridge {
   private commit<T>(operation: (draft: RuntimeState) => T, sessionId?: string, authorize?: () => Promise<void>): Promise<T> {
     return this.persist(
       () => {
-        const draft = structuredClone(this.state)
+        // Structural sharing keeps untouched tasks' object identity intact so `store.ts` `taskJsonCache` hits on commit.
+        const tasks: Record<string, StoredTask> = { ...this.state.tasks }
+        if (sessionId !== undefined && Object.hasOwn(tasks, sessionId)) {
+          tasks[sessionId] = structuredClone(tasks[sessionId]!)
+        }
+        const draft: RuntimeState = {
+          version: this.state.version,
+          tasks,
+          receipts: { ...this.state.receipts },
+          ...(this.state.tombstones ? { tombstones: { ...this.state.tombstones } } : {}),
+        }
         return { draft, value: operation(draft) }
       },
       sessionId,
@@ -1038,6 +1065,7 @@ class HarnessRuntime implements Bridge {
     let clonedMessages = this.detailMessagesCache.get(task.messages)
     if (!clonedMessages) {
       clonedMessages = structuredClone(task.messages)
+      for (const message of clonedMessages) deepFreezeMessage(message)
       this.detailMessagesCache.set(task.messages, clonedMessages)
     }
     return {
@@ -1211,7 +1239,7 @@ class HarnessRuntime implements Bridge {
             && receipt.payloadHash === digest(input.prompt)
           if (receipt.payloadHash !== payloadHash && !legacyAgentReceipt)
             throw new AppError(409, 'request-conflict', '同一个请求标识不能用于不同任务内容或对话模式')
-          receipt.payloadHash = payloadHash
+          draft.receipts[key] = { ...receipt, payloadHash }
           return { sessionId: receipt.taskId }
         }
         if (cwd === undefined) throw new AppError(400, 'workspace-unavailable', '所选项目目录不是此节点允许的工作区')
@@ -2757,7 +2785,7 @@ class HarnessRuntime implements Bridge {
               recordFileOutputs(message, result)
               task.revision++
             }
-          })
+          }, run.sessionId).catch(() => {})
           this.notify(run.sessionId)
         })
       }

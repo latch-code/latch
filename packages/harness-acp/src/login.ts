@@ -7,7 +7,7 @@ import { AGENT_PRESETS, isReservedAgentEnvName, runsPresetFallback, type AgentRe
 import { AppError } from '@latch-code/sdk'
 import { redactKnownSecrets, redactSecrets } from '@latch-code/core/node-kit'
 import { authFacts, CURSOR_SDK_SIGN_IN, type TerminalLogin } from './auth.ts'
-import { redactor, resolveCommand } from './command.ts'
+import { cachedResolveCommand, redactor, resolveCommand } from './command.ts'
 import { accountEnvironment, agentEnvironment } from './environment.ts'
 import { ALWAYS_INHERITED } from './login-shell.ts'
 import { commandName, routeCommand, selectProfile } from './permission.ts'
@@ -22,6 +22,8 @@ const MAX_OUTPUT = 16 * 1024
 const EXIT_CLOSE_MS = 500
 
 let locate: ((command: string) => string | undefined) | undefined
+const LOGIN_LOCATE_TTL_MS = 15_000
+const loginLocateCache = new Map<string, { at: number; path: string | undefined }>()
 
 /**
  * How login commands and version reads find the person's programs. Off until the start script turns it on, so that a
@@ -30,17 +32,38 @@ let locate: ((command: string) => string | undefined) | undefined
  */
 export function setLoginPrograms(locator: ((command: string) => string | undefined) | undefined): void {
   locate = locator
+  loginLocateCache.clear()
+}
+
+/** Drops cached display-only login program lookups when PATH or agent definitions change. */
+export function clearLoginLocateCache(): void {
+  loginLocateCache.clear()
+}
+
+function displayLocate(command: string): string | undefined {
+  if (!locate) return undefined
+  if (locate === resolveCommand) return cachedResolveCommand(command)
+  const at = Date.now()
+  const cached = loginLocateCache.get(command)
+  if (cached && at - cached.at < LOGIN_LOCATE_TTL_MS) return cached.path
+  const path = locate(command)
+  if (loginLocateCache.size >= 256) loginLocateCache.clear()
+  loginLocateCache.set(command, { at, path })
+  return path
 }
 
 /** The preset's program when installed; otherwise the adapter's own copy, or nothing to run. */
-function loginProgram(record: AgentRecord): { command: string; args: readonly string[]; path: string; bundled: boolean } | undefined {
+function loginProgram(
+  record: AgentRecord,
+  find: ((command: string) => string | undefined) | undefined = locate,
+): { command: string; args: readonly string[]; path: string; bundled: boolean } | undefined {
   const preset = selectProfile(record).preset
   if (record.accountDirectory !== undefined && preset?.id === 'antigravity') return undefined
   const login = preset?.login
-  if (!login || !locate) return undefined
-  const path = locate(login.command)
+  if (!login || !find) return undefined
+  const path = find(login.command)
   if (path) return { command: login.command, args: login.args, path, bundled: false }
-  const adapter = login.bundled && locate(login.bundled.command)
+  const adapter = login.bundled && find(login.bundled.command)
   return adapter ? { command: login.bundled!.command, args: login.bundled!.args, path: adapter, bundled: true } : undefined
 }
 
@@ -49,9 +72,9 @@ function loginProgram(record: AgentRecord): { command: string; args: readonly st
  * login arguments that confirmation showed. Only once the start script lets the Host's logins reach the person's
  * programs, and only while the command still resolves to that program.
  */
-function ownLogin(record: AgentRecord): { path: string; args: readonly string[] } | undefined {
+function ownLogin(record: AgentRecord, resolveCmd = resolveCommand): { path: string; args: readonly string[] } | undefined {
   if (!record.login || !locate || record.accountDirectory !== undefined || record.confirmedCommand === undefined) return undefined
-  return resolveCommand(record.command) === record.confirmedCommand ? { path: record.confirmedCommand, args: record.login.args } : undefined
+  return resolveCmd(record.command) === record.confirmedCommand ? { path: record.confirmedCommand, args: record.login.args } : undefined
 }
 
 /** Normalizes a profile's `loginRequest` into its RPC method and any env keys that suppress an `unauthenticated` verdict. */
@@ -70,25 +93,31 @@ export function hasConfiguredEnv(env: Readonly<Record<string, string>>, name: st
 }
 
 /** The program and arguments a profile's status command runs, when the Host may run it. */
-function statusProgram(record: AgentRecord): { path: string; args: readonly string[] } | undefined {
+function statusProgram(
+  record: AgentRecord,
+  find: ((command: string) => string | undefined) | undefined = locate,
+): { path: string; args: readonly string[] } | undefined {
   const { preset, profile } = selectProfile(record)
   const status = profile?.loginStatus
-  if (!status || !preset || !locate) return undefined
+  if (!status || !preset || !find) return undefined
   // The adapter's own, or for a harness with no login command (its vendor's own flow), the preset's program.
   if (status.program === 'adapter' || !preset.login) {
-    const path = locate(routeCommand(record, preset))
+    const path = find(routeCommand(record, preset))
     return path ? { path, args: status.args } : undefined
   }
-  const program = loginProgram(record)
+  const program = loginProgram(record, find)
   const args = program?.bundled ? status.bundledArgs : status.args
   return program && args ? { path: program.path, args } : undefined
 }
 
 /** The preset's program and fixed arguments for a profile's no-session `loginRequest`, when the Host may run it. */
-function requestProgram(record: AgentRecord): { path: string; args: readonly string[]; wire?: HarnessProfile['wire'] } | undefined {
+function requestProgram(
+  record: AgentRecord,
+  find: ((command: string) => string | undefined) | undefined = locate,
+): { path: string; args: readonly string[]; wire?: HarnessProfile['wire'] } | undefined {
   const { preset, profile } = selectProfile(record)
-  if (!loginRequestSpec(profile) || !preset || !locate) return undefined
-  const path = locate(routeCommand(record, preset))
+  if (!loginRequestSpec(profile) || !preset || !find) return undefined
+  const path = find(routeCommand(record, preset))
   if (!path) return undefined
   const fallback = preset.fallback && runsPresetFallback(preset, commandName(record.command), record.args)
   return { path, args: fallback ? preset.fallback!.args : preset.args, ...(profile?.wire ? { wire: profile.wire } : {}) }
@@ -98,8 +127,11 @@ function requestProgram(record: AgentRecord): { path: string; args: readonly str
  * The logins the harness advertised, by the program it runs now. None for a harness whose vendor leaves signing in to
  * its own flow: Latch does not ask it for them, and does not run one it lists anyway.
  */
-function advertised(record: AgentRecord): { path: string; logins: TerminalLogin[]; logout: boolean } | undefined {
-  const path = resolveCommand(record.command)
+function advertised(
+  record: AgentRecord,
+  resolveCmd = resolveCommand,
+): { path: string; logins: TerminalLogin[]; logout: boolean } | undefined {
+  const path = resolveCmd(record.command)
   const known = path === undefined ? undefined : authFacts(record)?.advertisedBy(path)
   if (!path || !known || (record.accountDirectory !== undefined && record.presetId === 'antigravity')) return undefined
   return {
@@ -125,17 +157,18 @@ function loginLine(record: AgentRecord, login: TerminalLogin): string {
 export function harnessLogin(record: AgentRecord): HarnessLogin | undefined {
   const { preset, profile } = selectProfile(record)
   if (profile?.wire === 'cursor') return { note: CURSOR_SDK_SIGN_IN }
-  const known = advertised(record)
+  const find = locate ? displayLocate : undefined
+  const known = advertised(record, cachedResolveCommand)
   const methods = known?.logins ?? []
-  const program = methods.length ? undefined : loginProgram(record)
-  const own = methods.length || program ? undefined : ownLogin(record)
+  const program = methods.length ? undefined : loginProgram(record, find)
+  const own = methods.length || program ? undefined : ownLogin(record, cachedResolveCommand)
   const note =
     program && record.accountDirectory !== undefined
       ? [preset?.login?.note, '请在 Host 电脑上使用这个账号的配置目录登录。'].filter(Boolean).join(' ')
       : program
         ? preset?.login?.note
         : preset?.signIn
-  const checkable = statusProgram(record) !== undefined || requestProgram(record) !== undefined
+  const checkable = statusProgram(record, find) !== undefined || requestProgram(record, find) !== undefined
   const verifyByRead = !checkable && profile?.sessionAuth === true
   const facts = authFacts(record)
   const reported = facts?.reported() ?? (!checkable ? facts?.observed() : undefined)

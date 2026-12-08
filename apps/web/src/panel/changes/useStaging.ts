@@ -145,8 +145,13 @@ export function useStaging(
 
   useEffect(() => {
     if (!active || offline || writes.busy) return undefined
+    let lastBackAt = 0
     const back = () => {
-      if (document.visibilityState === 'visible') void reload()
+      if (document.visibilityState !== 'visible') return
+      const now = Date.now()
+      if (now - lastBackAt < 1_500) return
+      lastBackAt = now
+      void reload()
     }
     void reload()
     document.addEventListener('visibilitychange', back)

@@ -167,40 +167,52 @@ export async function resolveEgressAddress(input: {
   return (await resolveEgress(input)).address
 }
 
-/** `allowedBy` names the allowlist entry the address needed, if it was not a public address. */
+/** `allowedBy` names the allowlist entry any non-public address needed. */
 async function resolveEgress(input: {
   hostname: string
   port: number
   allow: readonly string[]
   lookup: LookupFunction
   localAddresses: ReadonlySet<string>
-}): Promise<{ address: string; allowedBy?: string }> {
+}): Promise<{ address: string; addresses: string[]; allowedBy?: string }> {
   const host = normalizeAddress(input.hostname)
   const target = hostKey(host, input.port)
   const allowed = input.allow.includes(target)
-  let addresses: string[]
-  if (isIP(host)) addresses = [host]
+  let rawAddresses: string[]
+  if (isIP(host)) rawAddresses = [host]
   else {
-    addresses = await new Promise<string[]>((resolve, reject) => {
+    rawAddresses = await new Promise<string[]>((resolve, reject) => {
       input.lookup(host, { all: true, verbatim: true }, (error, list) => (error ? reject(error) : resolve(list.map(item => item.address))))
     })
   }
   let firstReason: EgressReason | undefined
-  for (const address of addresses) {
-    const reason = isDeniedAddress(address, input.localAddresses)
-    if (!reason) return { address: normalizeAddress(address) }
-    if (allowed && reason !== 'metadata') return { address: normalizeAddress(address), allowedBy: target }
-    firstReason ??= reason
+  const publicAddresses: string[] = []
+  const allowedAddresses: string[] = []
+  const seen = new Set<string>()
+  for (const address of rawAddresses) {
+    const normalized = normalizeAddress(address)
+    if (seen.has(normalized)) continue
+    seen.add(normalized)
+    const reason = isDeniedAddress(normalized, input.localAddresses)
+    if (!reason) {
+      publicAddresses.push(normalized)
+    } else if (allowed && reason !== 'metadata') {
+      allowedAddresses.push(normalized)
+    } else {
+      firstReason ??= reason
+    }
   }
+  if (publicAddresses.length > 0) return { address: publicAddresses[0]!, addresses: publicAddresses }
+  if (allowedAddresses.length > 0) return { address: allowedAddresses[0]!, addresses: allowedAddresses, allowedBy: target }
   throw denied(target, firstReason ?? 'reserved')
 }
 
-/** A relay socket uses exactly the address checked here; live leases are rechecked when policy tightens. */
+/** A relay socket uses only addresses checked here; live leases are rechecked when policy tightens. */
 export function createRelayEgress(options: {
   allow: () => readonly string[]
   lookup?: LookupFunction
   localAddresses?: () => ReadonlySet<string>
-}): (url: URL) => Promise<{ address: string; permitted(): boolean }> {
+}): (url: URL) => Promise<{ address: string; addresses: readonly string[]; permitted(): boolean }> {
   const lookup = options.lookup ?? defaultLookup
   const localAddresses = options.localAddresses ?? cachedLocalAddresses()
   return async url => {
@@ -214,9 +226,14 @@ export function createRelayEgress(options: {
     })
     return {
       address: checked.address,
+      addresses: checked.addresses,
       permitted: () => {
-        const reason = isDeniedAddress(checked.address, localAddresses())
-        return !reason || (reason !== 'metadata' && checked.allowedBy !== undefined && options.allow().includes(checked.allowedBy))
+        const local = localAddresses()
+        const currentAllow = checked.allowedBy !== undefined ? options.allow() : undefined
+        return checked.addresses.every(addr => {
+          const reason = isDeniedAddress(addr, local)
+          return !reason || (reason !== 'metadata' && checked.allowedBy !== undefined && currentAllow!.includes(checked.allowedBy))
+        })
       },
     }
   }

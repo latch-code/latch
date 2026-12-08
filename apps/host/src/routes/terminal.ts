@@ -97,11 +97,31 @@ export function createTerminalRoutes(
       const device = devices.get(deviceId)
       return device?.dataScope === 'all' && device.scopes.includes('run') && devices.streamAllowed(deviceId, credentialHash)
     }
+    const ended = () => res.destroyed || res.writableEnded
+    const safeWrite = (payload: string): boolean => {
+      if (ended()) return false
+      try {
+        return res.write(payload)
+      } catch {
+        if (!res.destroyed) res.destroy()
+        return false
+      }
+    }
+    const safeEnd = (payload?: string): void => {
+      if (ended()) return
+      try {
+        if (payload !== undefined) res.end(payload)
+        else res.end()
+      } catch {
+        if (!res.destroyed) res.destroy()
+      }
+    }
     const opened = service.stream(
       ref,
       requesterOf(caller),
       {
         write(event) {
+          if (ended()) return false
           // No headers until the service has accepted the stream, so a refusal is still an ordinary error response.
           if (!res.headersSent)
             res.writeHead(200, {
@@ -111,33 +131,38 @@ export function createTerminalRoutes(
               'x-accel-buffering': 'no',
             })
           if (!allowed()) {
-            res.end()
+            safeEnd()
             return false
           }
-          if (event.type === 'terminal') return res.write(frame('terminal', event.terminal))
-          if (event.type === 'reset') return res.write(frame('reset', { offset: event.offset }))
-          return res.write(frame('output', { offset: event.offset, data: event.data.toString('base64') }))
+          if (event.type === 'terminal') return safeWrite(frame('terminal', event.terminal))
+          if (event.type === 'reset') return safeWrite(frame('reset', { offset: event.offset }))
+          return safeWrite(frame('output', { offset: event.offset, data: event.data.toString('base64') }))
         },
         end() {
-          if (!res.writableEnded) res.end(frame('closed', {}))
+          safeEnd(frame('closed', {}))
         },
       },
       position,
     )
     const heartbeat = setInterval(() => {
       // An ended response stays open until a slow reader has taken the rest, and must not be written to again.
-      if (res.writableEnded) return
-      if (!allowed()) res.end()
-      else if (!res.writableNeedDrain) res.write(': heartbeat\n\n')
+      if (ended()) return
+      if (!allowed()) safeEnd()
+      else if (!res.writableNeedDrain) safeWrite(': heartbeat\n\n')
     }, STREAM_HEARTBEAT_MS)
     heartbeat.unref()
     streams.set(res, allowed)
-    res.on('drain', () => opened.resume())
-    res.once('close', () => {
+    let closed = false
+    const cleanup = () => {
+      if (closed) return
+      closed = true
       clearInterval(heartbeat)
       streams.delete(res)
       opened.close()
-    })
+    }
+    res.on('error', cleanup)
+    res.on('drain', () => opened.resume())
+    res.once('close', cleanup)
   }
 
   return {

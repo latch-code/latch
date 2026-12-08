@@ -36,12 +36,15 @@ interface RelaySocketPolicy {
   sendTimeoutMs?: number
   pingIntervalMs?: number
   deadAfterMs?: number
+  /** When set, a client-sent ping closes the socket if no frame arrives within this window. */
+  pongTimeoutMs?: number
   /**
    * Edge kind: the edge, not the node, answers WebSocket pings. Keep-alive is then an application PING the node answers
    * with PONG, and only relay messages count as signs of life.
    */
   applicationPing?: boolean
 }
+const EDGE_PING_MIN_SPACING_MS = 16_000
 export class RelaySocket {
   readonly closed: Promise<void>
   private readonly stream: Duplex
@@ -51,8 +54,15 @@ export class RelaySocket {
   private waiter?: { resolve(value: RelayMessage): void; reject(error: Error): void }
   private failure?: Error
   private bytes = 0
-  private readonly heartbeat: ReturnType<typeof setInterval>
-  private lastSeen = Date.now()
+  private heartbeat?: ReturnType<typeof setTimeout>
+  private pongTimer?: ReturnType<typeof setTimeout>
+  private deferredProbeTimer?: ReturnType<typeof setTimeout>
+  private spliced = false
+  private lastSeenMono = performance.now()
+  private lastSeenWall = Date.now()
+  private lastPingMono = -Infinity
+  private lastPingWall = -Infinity
+  private pingPending = false
   private seenCount = 0
   private probeTimer?: ReturnType<typeof setTimeout>
   private readonly policy: RelaySocketPolicy
@@ -93,23 +103,54 @@ export class RelaySocket {
         maximumTickBytes: () => this.policy.sendHighWaterMark?.() ?? 32_768,
       })
     }
-    this.heartbeat = setInterval(() => {
-      if (Date.now() - this.lastSeen > (policy.deadAfterMs ?? 60_000)) {
-        this.close(1001)
-        return
-      }
-      if (policy.applicationPing && !client) return
-      void (
-        policy.applicationPing
-          ? this.send({ type: 'ping' })
-          : this.writeFrame(encodeFrame({ opcode: 9, payload: new Uint8Array() }, client ? randomBytes(4) : undefined))
-      ).catch(() => this.close(4302))
-    }, policy.pingIntervalMs ?? 20_000)
-    this.heartbeat.unref()
+    this.scheduleHeartbeat()
     stream.on('data', (chunk: Buffer) => this.feed(chunk))
     stream.on('error', () => this.finish(new Error('Relay transport failed')))
     stream.on('close', () => this.finish(new Error('Relay transport closed')))
     if (head?.length) this.feed(head)
+  }
+  private elapsedSince(mono: number, wall: number): number {
+    if (!Number.isFinite(mono)) return Infinity
+    return Math.max(performance.now() - mono, Math.max(0, Date.now() - wall))
+  }
+  private scheduleHeartbeat(delayMs = this.policy.pingIntervalMs ?? 20_000): void {
+    if (this.heartbeat) clearTimeout(this.heartbeat)
+    if (this.failure || this.spliced) {
+      this.heartbeat = undefined
+      return
+    }
+    this.heartbeat = setTimeout(() => {
+      this.heartbeat = undefined
+      if (this.failure || this.spliced) return
+      if (this.elapsedSince(this.lastSeenMono, this.lastSeenWall) > (this.policy.deadAfterMs ?? 60_000)) {
+        this.close(1001)
+        return
+      }
+      if (!this.policy.applicationPing || this.outgoingMask) {
+        this.sendPing()
+      }
+      this.scheduleHeartbeat()
+    }, delayMs)
+    this.heartbeat.unref()
+  }
+  private sendPing(): void {
+    this.lastPingMono = performance.now()
+    this.lastPingWall = Date.now()
+    this.pingPending = true
+    if (this.policy.pongTimeoutMs && this.outgoingMask && !this.probeTimer) {
+      const baseline = this.seenCount
+      if (this.pongTimer) clearTimeout(this.pongTimer)
+      this.pongTimer = setTimeout(() => {
+        this.pongTimer = undefined
+        if (!this.failure && !this.spliced && this.seenCount === baseline) this.close(1001)
+      }, this.policy.pongTimeoutMs)
+      this.pongTimer.unref()
+    }
+    void (
+      this.policy.applicationPing
+        ? this.send({ type: 'ping' })
+        : this.writeFrame(encodeFrame({ opcode: 9, payload: new Uint8Array() }, this.outgoingMask ? randomBytes(4) : undefined))
+    ).catch(() => this.close(4302))
   }
   private feed(chunk: Uint8Array): void {
     try {
@@ -119,11 +160,17 @@ export class RelaySocket {
           frame.payload.length + (frame.payload.length <= 125 ? 2 : frame.payload.length <= 65535 ? 4 : 10) + (this.outgoingMask ? 0 : 4)
         this.readWireBytes += frameBytes
         if (!this.policy.applicationPing || frame.opcode === 2 || frame.opcode === 8) {
-          this.lastSeen = Date.now()
+          this.lastSeenMono = performance.now()
+          this.lastSeenWall = Date.now()
+          this.pingPending = false
           this.seenCount++
           if (this.probeTimer) {
             clearTimeout(this.probeTimer)
             this.probeTimer = undefined
+          }
+          if (this.pongTimer) {
+            clearTimeout(this.pongTimer)
+            this.pongTimer = undefined
           }
         }
         if (frame.opcode === 8) {
@@ -313,28 +360,70 @@ export class RelaySocket {
       coverBatches: outer?.batches ?? 0,
     }
   }
-  /** Sends an immediate ping and closes the socket if no frame arrives within `timeoutMs` (half-open sleep recovery). */
+  /**
+   * Sends a ping and closes the socket if no frame arrives within `timeoutMs` (half-open sleep recovery).
+   * Respects edge relays' minimum application-PING spacing so rapid wake/network probes never trigger a 4400 close.
+   */
   probe(timeoutMs = 5_000): void {
-    if (this.failure || (this.policy.applicationPing && !this.outgoingMask)) return
-    const baseline = this.seenCount
-    if (this.probeTimer) clearTimeout(this.probeTimer)
-    this.probeTimer = setTimeout(() => {
-      this.probeTimer = undefined
-      if (!this.failure && this.seenCount === baseline) this.close(1001)
-    }, timeoutMs)
-    this.probeTimer.unref()
-    void (
-      this.policy.applicationPing
-        ? this.send({ type: 'ping' })
-        : this.writeFrame(encodeFrame({ opcode: 9, payload: new Uint8Array() }, this.outgoingMask ? randomBytes(4) : undefined))
-    ).catch(() => this.close(4302))
+    if (this.failure || this.spliced || (this.policy.applicationPing && !this.outgoingMask)) return
+    if (this.deferredProbeTimer) {
+      clearTimeout(this.deferredProbeTimer)
+      this.deferredProbeTimer = undefined
+    }
+    const minSpacing = this.policy.applicationPing ? EDGE_PING_MIN_SPACING_MS : 0
+    const sincePing = this.elapsedSince(this.lastPingMono, this.lastPingWall)
+    const armDeadline = () => {
+      const baseline = this.seenCount
+      if (this.probeTimer) clearTimeout(this.probeTimer)
+      if (this.pongTimer) {
+        clearTimeout(this.pongTimer)
+        this.pongTimer = undefined
+      }
+      this.probeTimer = setTimeout(() => {
+        this.probeTimer = undefined
+        if (!this.failure && !this.spliced && this.seenCount === baseline) this.close(1001)
+      }, timeoutMs)
+      this.probeTimer.unref()
+    }
+    if (sincePing < minSpacing) {
+      // A ping was sent recently: if we are still awaiting its pong, tighten its deadline without duplicating the ping;
+      // otherwise defer until the edge spacing window clears so the server never rejects us with 4400.
+      if (this.pingPending) {
+        armDeadline()
+        return
+      }
+      this.deferredProbeTimer = setTimeout(
+        () => {
+          this.deferredProbeTimer = undefined
+          this.probe(timeoutMs)
+        },
+        Math.ceil(minSpacing - sincePing),
+      )
+      this.deferredProbeTimer.unref()
+      return
+    }
+    armDeadline()
+    this.sendPing()
+    this.scheduleHeartbeat()
   }
   /** Only the authenticated attach transition may relinquish relay-level idle checks. */
   markSpliced(): void {
-    clearInterval(this.heartbeat)
+    this.spliced = true
+    if (this.heartbeat) {
+      clearTimeout(this.heartbeat)
+      this.heartbeat = undefined
+    }
     if (this.probeTimer) {
       clearTimeout(this.probeTimer)
       this.probeTimer = undefined
+    }
+    if (this.pongTimer) {
+      clearTimeout(this.pongTimer)
+      this.pongTimer = undefined
+    }
+    if (this.deferredProbeTimer) {
+      clearTimeout(this.deferredProbeTimer)
+      this.deferredProbeTimer = undefined
     }
   }
   guardWrites(valid: () => boolean): void {
@@ -346,10 +435,21 @@ export class RelaySocket {
   private finish(error: Error): void {
     if (this.failure) return
     this.failure = error
-    clearInterval(this.heartbeat)
+    if (this.heartbeat) {
+      clearTimeout(this.heartbeat)
+      this.heartbeat = undefined
+    }
     if (this.probeTimer) {
       clearTimeout(this.probeTimer)
       this.probeTimer = undefined
+    }
+    if (this.pongTimer) {
+      clearTimeout(this.pongTimer)
+      this.pongTimer = undefined
+    }
+    if (this.deferredProbeTimer) {
+      clearTimeout(this.deferredProbeTimer)
+      this.deferredProbeTimer = undefined
     }
     this.outer?.close()
     this.waiter?.reject(error)
@@ -379,6 +479,7 @@ export function acceptKey(key: string): string {
 export interface RelayDialLease {
   readonly origin: string
   readonly address: string
+  readonly addresses?: readonly string[]
   readonly revoked: AbortSignal
   permitted(): boolean
   release(): void
@@ -413,7 +514,7 @@ function probePinnedSelfSignedAnchor(options: {
     const socket = tlsConnect({
       host: options.hostname,
       port,
-      ...(options.lookup ? { lookup: options.lookup } : {}),
+      ...(options.lookup ? { lookup: options.lookup, autoSelectFamily: true } : {}),
       ...(isIP(options.hostname) ? {} : { servername: options.hostname }),
       minVersion: 'TLSv1.3',
       maxVersion: 'TLSv1.3',
@@ -498,14 +599,22 @@ export async function connectRelay(options: {
   )
     throw new RangeError('Invalid relay endpoint')
   const address = lease?.address ?? options.address
-  if (address !== undefined && !isIP(address)) throw new RangeError('Invalid relay dial address')
+  const rawAddresses = lease?.addresses?.length ? lease.addresses : address ? [address] : []
+  for (const item of rawAddresses) if (!isIP(item)) throw new RangeError('Invalid relay dial address')
   const hostname = url.hostname.replace(/^\[|\]$/gu, '')
-  if (lease && isIP(hostname) && hostname !== address) throw new RangeError('Invalid relay dial address')
-  const lookup: LookupFunction | undefined = address
+  if (lease && isIP(hostname) && !rawAddresses.includes(hostname)) throw new RangeError('Invalid relay dial address')
+  const allowedAddresses = rawAddresses.length ? new Set(rawAddresses.map(item => item.toLowerCase())) : undefined
+  const lookup: LookupFunction | undefined = rawAddresses.length
     ? (_hostname, lookupOptions, callback) => {
-        const family = isIP(address)
-        if (typeof lookupOptions === 'object' && lookupOptions.all) callback(null, [{ address, family }])
-        else callback(null, address, family)
+        if (typeof lookupOptions === 'object' && lookupOptions.all) {
+          callback(
+            null,
+            rawAddresses.map(item => ({ address: item, family: isIP(item) })),
+          )
+        } else {
+          const first = rawAddresses[0]!
+          callback(null, first, isIP(first))
+        }
       }
     : undefined
   const deadline = performance.now() + (options.timeoutMs ?? 5000)
@@ -522,7 +631,7 @@ export async function connectRelay(options: {
         agent: false,
         signal,
         ca,
-        ...(lookup ? { lookup } : {}),
+        ...(lookup ? { lookup, autoSelectFamily: true } : {}),
         servername: isIP(hostname) ? undefined : hostname,
         minVersion: 'TLSv1.3',
         maxVersion: 'TLSv1.3',
@@ -556,9 +665,11 @@ export async function connectRelay(options: {
       })
       req.once('upgrade', (response, socket, head) => {
         clearTimeout(timer)
+        const connectedIp = socket.remoteAddress?.replace(/^::ffff:/iu, '').toLowerCase()
         if (
           signal?.aborted
           || !permitted()
+          || (allowedAddresses && (!connectedIp || !allowedAddresses.has(connectedIp)))
           || response.statusCode !== 101
           || response.headers['sec-websocket-accept'] !== acceptKey(key)
           || response.headers['sec-websocket-protocol'] !== protocol
@@ -568,6 +679,8 @@ export async function connectRelay(options: {
           reject(new Error('Invalid relay upgrade'))
           return
         }
+        socket.setNoDelay(true)
+        socket.setKeepAlive(true, 15_000)
         if (lease) {
           const revoke = () => socket.destroy()
           lease.revoked.addEventListener('abort', revoke, { once: true })
@@ -576,8 +689,10 @@ export async function connectRelay(options: {
         resolve(
           new RelaySocket(socket, true, head, {
             ...(lease ? { permitted } : {}),
+            sendTimeoutMs: 15_000,
             pingIntervalMs: options.edge ? EDGE_RELAY.pingIntervalMs : 25_000,
             deadAfterMs: options.edge ? EDGE_RELAY.clientDeadAfterMs : 60_000,
+            pongTimeoutMs: 10_000,
             applicationPing: Boolean(options.edge),
             version,
             outerPadding: version === 2 && !url.pathname.startsWith('/v1/h'),

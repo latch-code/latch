@@ -56,7 +56,9 @@ export class TerminalLink {
   /** The end of the output this page has, in everything the terminal printed; undefined before the first frame. */
   offset: number | undefined
   private closedByPage = false
+  private live = false
   private request: AbortController | null = null
+  private activeReader: ReadableStreamDefaultReader<Uint8Array> | null = null
   private wake: (() => void) | null = null
   /** Input in order; a paste typed in for the person hears whether the Host took it. */
   private readonly queue: Array<{ bytes: Uint8Array; settle?: (error?: string) => void }> = []
@@ -83,14 +85,24 @@ export class TerminalLink {
   /** Stops reading and sending; the terminal itself keeps running on the Host. */
   close(): void {
     this.closedByPage = true
+    this.live = false
     this.drop(COPY.closed)
     this.request?.abort()
+    void this.activeReader?.cancel().catch(() => {})
     this.wake?.()
   }
 
-  /** Skips the wait before the next attempt, as when the page comes back online. */
-  reconnect(): void {
-    this.wake?.()
+  /** Skips the wait before the next attempt, or aborts a hung/stalled connection when returning online. */
+  reconnect(force = false): void {
+    if (this.closedByPage) return
+    if (this.wake) {
+      this.wake()
+      return
+    }
+    if (this.request && (!this.live || force)) {
+      this.request.abort()
+      void this.activeReader?.cancel().catch(() => {})
+    }
   }
 
   private async run(): Promise<void> {
@@ -120,12 +132,16 @@ export class TerminalLink {
     const controller = new AbortController()
     this.request = controller
     let stall: ReturnType<typeof setTimeout> | undefined
-    const armStall = () => {
+    let reader: ReadableStreamDefaultReader<Uint8Array> | undefined
+    const armStall = (ms = this.options.stallMs ?? 45_000) => {
       clearTimeout(stall)
-      stall = setTimeout(() => controller.abort(), this.options.stallMs ?? 45_000)
+      stall = setTimeout(() => {
+        controller.abort()
+        void reader?.cancel().catch(() => {})
+      }, ms)
     }
     try {
-      armStall()
+      armStall(Math.min(10_000, this.options.stallMs ?? 45_000))
       const response = await this.fetchImpl(`/link/api/${streamPath(this.target, this.terminalId, this.offset)}`, {
         credentials: 'same-origin',
         cache: 'no-store',
@@ -142,9 +158,11 @@ export class TerminalLink {
         void response.body?.cancel().catch(() => {})
         return 'retry'
       }
+      this.live = true
       opened()
       this.sink.connection('live')
-      const reader = response.body.getReader()
+      reader = response.body.getReader()
+      this.activeReader = reader
       const decoder = new TextDecoder()
       const parser = new EventStreamParser()
       /** Output handed to the screen and not yet parsed. */
@@ -185,8 +203,11 @@ export class TerminalLink {
     } catch {
       return 'retry'
     } finally {
+      this.live = false
       clearTimeout(stall)
       controller.abort()
+      void reader?.cancel().catch(() => {})
+      if (this.activeReader === reader) this.activeReader = null
       if (this.request === controller) this.request = null
     }
   }

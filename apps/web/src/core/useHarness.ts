@@ -119,7 +119,20 @@ export function useHarness(startAtHome = false) {
   const [pageError, setPageError] = useState<{ cause: unknown } | null>(null)
   const [failure, setFailure] = useState<ConnectionFailure | null>(null)
   const [loading, setLoading] = useState(true)
-  const [connection, setConnection] = useState<ConnectionStatus>('connecting')
+  const [connection, setConnectionState] = useState<ConnectionStatus>('connecting')
+  const connectionRef = useRef<ConnectionStatus>('connecting')
+  const setConnection = useCallback((next: ConnectionStatus) => {
+    connectionRef.current = next
+    setConnectionState(next)
+  }, [])
+  /** Local Electron windows talk to this Mac's Host over host.sock and do not depend on OS network interfaces. */
+  const isLocalShell = () => {
+    const shell = currentShell()
+    return shell != null && shell.remote !== true
+  }
+  const isOnline = () => isLocalShell() || navigator.onLine
+  const lastHostStatusRef = useRef<string | undefined>(undefined)
+  const workspaceActiveRef = useRef(true)
   /** The Host said it is stopping or the computer is going to sleep; cleared once the Host answers again. */
   const [hostNotice, setHostNotice] = useState<HostNotice | null>(null)
   const noticeRef = useRef<HostNotice | null>(null)
@@ -323,8 +336,11 @@ export function useHarness(startAtHome = false) {
   /** `resync`: the request re-establishes state (first load, reconnect) rather than following a change. */
   const synchronize = useCallback(
     (mode: SyncMode, resync = false): Promise<boolean> => {
+      // Never let a background list invalidation cancel recovery or skip detail synchronization while recovering.
+      const effectiveMode: SyncMode =
+        mode === 'list' && (lastSyncFailure.current !== null || connectionRef.current !== 'connected') ? 'all' : mode
       pendingResync.current = (pending.current !== null && pendingResync.current) || resync
-      if (pending.current === null || SYNC_PRIORITY[mode] > SYNC_PRIORITY[pending.current]) pending.current = mode
+      if (pending.current === null || SYNC_PRIORITY[effectiveMode] > SYNC_PRIORITY[pending.current]) pending.current = effectiveMode
       if (running.current) return running.current
       const sync = async () => {
         let synchronized = false
@@ -340,6 +356,7 @@ export function useHarness(startAtHome = false) {
           const controller = new AbortController()
           request.current = controller
           let adoptedController: AbortController | null = null
+          let listingSucceeded = false
           try {
             // Overlap a listed session's read with the listing. Only the fresh listing can authorize publication.
             const prefetch = readSelection.current
@@ -362,6 +379,7 @@ export function useHarness(startAtHome = false) {
             }
             const listing = api<AppSnapshot>('snapshot', { signal: controller.signal })
             const next = await listing
+            listingSucceeded = true
             observeHostTime(next.hostTime)
             if (!alive.current || !guard.current.current(ticket)) continue
             const previous = latestSnapshot.current
@@ -380,6 +398,7 @@ export function useHarness(startAtHome = false) {
             setAuth(null)
             setPageError(null)
             setFailure(null)
+            if (noticeRef.current !== null) publishNotice(null)
             renewal.failure = null
             lastSyncFailure.current = null
             if (restoredDevice.current !== next.device.id) {
@@ -443,7 +462,7 @@ export function useHarness(startAtHome = false) {
                   && earlyDetail === undefined
                   && sameAuthority
                   && tracked?.ready() === true
-                  && navigator.onLine
+                  && isOnline()
                   && guard.current.current(tracked.ticket)
                   && listed
                   && previous.tasksComplete === true
@@ -500,8 +519,23 @@ export function useHarness(startAtHome = false) {
                   publishDetail(nextDetail)
                   setConfirmedDetailRead({ sessionId: detailTicket.sessionId, pass })
                   publishSnapshot(mergeTaskSnapshot(holdForDetail ? next : (latestSnapshot.current ?? next), nextDetail), currentResync)
-                } else if (holdForDetail) {
-                  publishSnapshot(mergeTaskSnapshot(next, latestDetail.current.cached ? null : latestDetail.current.detail), currentResync)
+                } else {
+                  // Authoritative HTTP/304 confirmed an equal-revision warm cached detail: clear `cached` so 30s polls
+                  // use the `unchanged` fast path instead of re-fetching forever.
+                  if (
+                    latestDetail.current.cached
+                    && latestDetail.current.detail?.summary.id === detailTicket.sessionId
+                    && latestDetail.current.detail.sync?.instanceId === nextDetail.sync?.instanceId
+                    && (latestDetail.current.detail.sync?.revision ?? -1) >= (nextDetail.sync?.revision ?? -1)
+                  ) {
+                    publishDetail(latestDetail.current.detail, false)
+                    setConfirmedDetailRead({ sessionId: detailTicket.sessionId, pass })
+                  }
+                  if (holdForDetail)
+                    publishSnapshot(
+                      mergeTaskSnapshot(next, latestDetail.current.cached ? null : latestDetail.current.detail),
+                      currentResync,
+                    )
                 }
               } else {
                 if (holdForDetail)
@@ -512,10 +546,24 @@ export function useHarness(startAtHome = false) {
               synchronized = true
               syncRetryAttempt.current = 0
               const active = activeStream.current
-              if (active && guard.current.current(active.ticket) && active.stream.open && navigator.onLine) setConnection('connected')
+              if (active && guard.current.current(active.ticket) && active.stream.open && isOnline()) setConnection('connected')
             }
           } catch (cause) {
             if (!alive.current || controller.signal.aborted) continue
+            const detailOnlyRefusal =
+              listingSucceeded
+              && cause instanceof ApiError
+              && cause.status !== 401
+              && cause.status !== 502
+              && cause.status !== 503
+              && cause.status !== 504
+              && activeStream.current?.stream.open === true
+            if (detailOnlyRefusal) {
+              // Listing succeeded on this pass; a single-session refusal must not drop the whole app into reconnecting.
+              setPageError({ cause })
+              synchronized = true
+              continue
+            }
             synchronized = false
             lastSyncFailure.current = cause
             const renewalPending = cause instanceof ApiError && cause.code === 'renewal-required' && renewal.failure === null
@@ -524,11 +572,11 @@ export function useHarness(startAtHome = false) {
               // Includes a renewal that failed for a transient reason: retry with the connection, not re-enrollment.
               setPageError({ cause })
               setFailure(connectionFailure(cause))
-              setConnection(navigator.onLine ? 'reconnecting' : 'offline')
+              setConnection(isOnline() ? 'reconnecting' : 'offline')
               // Retry with bounded backoff when no closed SSE reconnect loop is already driving recovery:
               // during initial load (before a stream exists) or after a transient read error while SSE stays open.
               if (
-                navigator.onLine
+                isOnline()
                 && noticeRef.current === null
                 && !signedOut.current
                 && (latestSnapshot.current === null || activeStream.current?.stream.open === true)
@@ -537,7 +585,7 @@ export function useHarness(startAtHome = false) {
                 syncRetryTimer.current = setTimeout(
                   () => {
                     syncRetryTimer.current = null
-                    if (!alive.current || signedOut.current || !navigator.onLine || noticeRef.current !== null) return
+                    if (!alive.current || signedOut.current || !isOnline() || noticeRef.current !== null) return
                     if (latestSnapshot.current === null || activeStream.current?.stream.open === true) void synchronize('all', true)
                   },
                   backoffDelay(syncRetryAttempt.current++),
@@ -559,7 +607,7 @@ export function useHarness(startAtHome = false) {
       })
       return running.current
     },
-    [clearSyncRetry, publishDetail, publishRemoval, publishSnapshot, signOut, renewal, storeSelection],
+    [clearSyncRetry, publishDetail, publishNotice, publishRemoval, publishSnapshot, setConnection, signOut, renewal, storeSelection],
   )
 
   /** Reloads state after something this page did, as a change it follows. */
@@ -571,10 +619,14 @@ export function useHarness(startAtHome = false) {
     if (running.current) await running.current
     else await synchronize('all')
   }, [synchronize])
-  /** Reloads state when the person asks to sync the latest state: a resynchronization. */
+  /** Reloads state when the person asks to sync the latest state: abort hung requests and kick SSE immediately. */
   const resync = useCallback(async (): Promise<void> => {
+    clearSyncRetry()
+    syncRetryAttempt.current = 0
+    request.current?.abort()
+    activeStream.current?.stream.reconnect({ force: true })
     await synchronize('all', true)
-  }, [synchronize])
+  }, [clearSyncRetry, synchronize])
   // A cause that needs re-enrollment is acted on by the snapshot, which then signs out.
   useEffect(() => {
     retryRenewal.current = () => {
@@ -684,7 +736,7 @@ export function useHarness(startAtHome = false) {
         } else {
           reusableAhead?.controller.abort()
         }
-        const reuse = activeStream.current?.stream.open && navigator.onLine && noticeRef.current === null
+        const reuse = activeStream.current?.stream.open && isOnline() && noticeRef.current === null
         const done = synchronize('all')
         selectionSync.current = reuse ? { ticket, done } : null
       } else {
@@ -723,16 +775,37 @@ export function useHarness(startAtHome = false) {
       if (latestSnapshot.current === null) {
         syncRetryAttempt.current = 0
         clearSyncRetry()
+        request.current?.abort()
         setConnection('connecting')
         void synchronize('all', true)
       }
     }
-    const shellLifecycle = currentShell()?.lifecycle
+    const visibleInitial = () => {
+      if (document.visibilityState === 'visible' && latestSnapshot.current === null && lastSyncFailure.current !== null && isOnline()) {
+        recoverInitialConnection()
+      }
+    }
+    const shell = currentShell()
+    const shellLifecycle = shell?.lifecycle
+    void Promise.resolve(shellLifecycle?.get?.())
+      .then(result => {
+        if (result && result.ok) lastHostStatusRef.current = result.lifecycle.host.status
+      })
+      .catch(() => {})
     const stopResume = shellLifecycle?.onResume?.(recoverInitialConnection)
     const stopLifecycle = shellLifecycle?.subscribe?.(next => {
       if (next.host.status === 'running' && latestSnapshot.current === null && lastSyncFailure.current !== null) recoverInitialConnection()
     })
+    void Promise.resolve(shell?.computers?.isWorkspaceActive?.())
+      .then(active => {
+        if (typeof active === 'boolean') workspaceActiveRef.current = active
+      })
+      .catch(() => {})
+    const stopWorkspaceActive = shell?.computers?.subscribeWorkspaceActive?.(active => {
+      workspaceActiveRef.current = active
+    })
     window.addEventListener('online', recoverInitialConnection)
+    document.addEventListener('visibilitychange', visibleInitial)
     return () => {
       alive.current = false
       clearSyncRetry()
@@ -745,9 +818,11 @@ export function useHarness(startAtHome = false) {
       renewal.stop()
       stopResume?.()
       stopLifecycle?.()
+      stopWorkspaceActive?.()
       window.removeEventListener('online', recoverInitialConnection)
+      document.removeEventListener('visibilitychange', visibleInitial)
     }
-  }, [clearSyncRetry, synchronize, renewal])
+  }, [clearSyncRetry, setConnection, synchronize, renewal])
 
   // Browsers renew at `renewAfter` (and on any 401 renewal-required); a hidden tab catches up when shown.
   const renewAfter = snapshot && hostView(snapshot) && !currentShell() ? snapshot.device.renewAfter : null
@@ -817,12 +892,14 @@ export function useHarness(startAtHome = false) {
     let wakeRead: Promise<boolean> | undefined
     selectionSync.current = null
     // Rotating an already-healthy stream for a session switch keeps connection steady so header/composer controls do not flash.
-    if (!navigator.onLine) setConnection('offline')
+    if (!isOnline()) setConnection('offline')
     else if (!reused) setConnection('connecting')
+    let lastErrorSyncAt = 0
+    let lastErrorStatus: number | null | undefined = null
     const syncConnection = (done = synchronize('all', true)) => {
       const attempt = ++openGeneration
       void done.then(ok => {
-        if (!disposed && attempt === openGeneration && guard.current.current(ticket) && ok && stream.open && navigator.onLine) {
+        if (!disposed && attempt === openGeneration && guard.current.current(ticket) && ok && stream.open && isOnline()) {
           synchronizedOpen = attempt
           setConnection('connected')
           publishNotice(null)
@@ -842,7 +919,7 @@ export function useHarness(startAtHome = false) {
       openGeneration++
       wakeRead = undefined
       publishNotice(notice)
-      setConnection(navigator.onLine ? 'reconnecting' : 'offline')
+      setConnection(isOnline() ? 'reconnecting' : 'offline')
       stream.deferReconnect(notice.retryAfter * 1000)
     }
     const invalidate = (data: string) => {
@@ -876,6 +953,8 @@ export function useHarness(startAtHome = false) {
       `/link/api/events${query}`,
       {
         onOpen: () => {
+          lastErrorSyncAt = 0
+          lastErrorStatus = null
           shadow?.reset()
           repairing = false
           const selection = wakeRead ?? openingRead
@@ -887,9 +966,12 @@ export function useHarness(startAtHome = false) {
           if (message.event === 'task-state' || message.event === 'task-delta') {
             const result = shadow?.receive(message)
             if (result?.kind === 'repair') {
+              shadow?.reset()
               if (stream.repair()) {
                 repairing = true
-                shadow?.reset()
+              } else {
+                // Already repaired once on this connection: fall back to authoritative HTTP sync instead of stalling.
+                void synchronize('all', true)
               }
               return
             }
@@ -909,16 +991,26 @@ export function useHarness(startAtHome = false) {
           else if (message.event === 'app.updated' && publishAppUpdated(message.data, guard.current.instanceId ?? undefined))
             void synchronize('all')
         },
-        onError: () => {
+        onError: status => {
           if (disposed) return
           openingRead = undefined
           shadow?.reset()
           wakeRead = undefined
           openGeneration++
-          setConnection(navigator.onLine ? 'reconnecting' : 'offline')
-          // After an announced stop the Host is known to be away; the next attempt comes when it said to try again. Only a
-          // connection that failed waits like this: onUnauthorized clears the notice once the Host answers with a 401.
-          if (!repairing && navigator.onLine && noticeRef.current === null) void synchronize('all', true)
+          setConnection(isOnline() ? 'reconnecting' : 'offline')
+          // Probe /snapshot immediately on first disconnect or failure-status change (e.g. network -> 503/401),
+          // while throttling repeated identical disconnect probes to avoid hammering a down Host.
+          const now = Date.now()
+          if (
+            !repairing
+            && isOnline()
+            && noticeRef.current === null
+            && (lastErrorStatus === null || status !== lastErrorStatus || now - lastErrorSyncAt >= 10_000)
+          ) {
+            lastErrorStatus = status
+            lastErrorSyncAt = now
+            void synchronize('all', true)
+          }
         },
         // Otherwise onError's snapshot decides between re-enrollment and a transient failure, after the backoff. A 401
         // means the Host is answering again, so an announcement it made before no longer holds that snapshot back.
@@ -929,7 +1021,10 @@ export function useHarness(startAtHome = false) {
           return 'retry'
         },
       },
-      { taskDelta: ticket.sessionId !== null && currentShell()?.remote !== true },
+      {
+        taskDelta: ticket.sessionId !== null && currentShell()?.remote !== true,
+        jitter: currentShell()?.remote === true,
+      },
     )
     activeStream.current = {
       stream,
@@ -939,6 +1034,7 @@ export function useHarness(startAtHome = false) {
     }
     // Offline emulation and some networks keep an open response streaming; the authority is fetched again on reconnect.
     const offline = () => {
+      if (isLocalShell()) return
       clearListSync()
       clearSyncRetry()
       syncRetryAttempt.current = 0
@@ -949,10 +1045,16 @@ export function useHarness(startAtHome = false) {
       request.current?.abort()
       stream.suspend()
     }
-    const reconnect = () => {
+    const reconnect = (forceStream = false) => {
       clearListSync()
       clearSyncRetry()
       syncRetryAttempt.current = 0
+      lastErrorSyncAt = 0
+      lastErrorStatus = null
+      if (forceStream) {
+        wakeRead = undefined
+        request.current?.abort()
+      }
       const done = wakeRead ?? synchronize('all', true)
       if (!stream.open) {
         // Visibility, online, and opening during the same authority check can share it. Recheck a later opening.
@@ -961,28 +1063,41 @@ export function useHarness(startAtHome = false) {
           if (wakeRead === done) wakeRead = undefined
         })
       }
-      stream.reconnect()
+      stream.reconnect(forceStream ? { force: true } : undefined)
       syncConnection(done)
     }
     const online = () => {
+      if (isLocalShell() && stream.open && connectionRef.current === 'connected') return
       setConnection('reconnecting')
       reconnect()
     }
     const visible = () => {
-      if (document.visibilityState === 'visible' && navigator.onLine) reconnect()
+      if (document.visibilityState !== 'visible' || !isOnline()) return
+      const freshStream =
+        stream.open
+        && connectionRef.current === 'connected'
+        && lastSyncFailure.current === null
+        && noticeRef.current === null
+        && stream.lastActivityAt !== undefined
+        && Date.now() - stream.lastActivityAt < 20_000
+      if (freshStream) {
+        // Quick tab/window switch on a live stream: use light conditional poll instead of full state rebuild.
+        void synchronize('poll')
+        return
+      }
+      reconnect()
     }
     const shellLifecycle = currentShell()?.lifecycle
     const stopResume = shellLifecycle?.onResume?.(() => {
-      if (!disposed && navigator.onLine) reconnect()
+      if (!disposed && isOnline()) reconnect(true)
     })
-    let lastHostStatus: string | undefined
     const stopLifecycle = shellLifecycle?.subscribe?.(next => {
-      const previous = lastHostStatus
-      lastHostStatus = next.host.status
-      if (!disposed && previous !== undefined && previous !== 'running' && next.host.status === 'running' && navigator.onLine) reconnect()
+      const previous = lastHostStatusRef.current
+      lastHostStatusRef.current = next.host.status
+      if (!disposed && previous !== undefined && previous !== 'running' && next.host.status === 'running' && isOnline()) reconnect(true)
     })
     const metadataTimer = setInterval(() => {
-      if (!document.hidden && navigator.onLine) void synchronize('poll')
+      if (!document.hidden && workspaceActiveRef.current && isOnline() && noticeRef.current === null) void synchronize('poll')
     }, 30_000)
     window.addEventListener('offline', offline)
     window.addEventListener('online', online)
@@ -1002,7 +1117,7 @@ export function useHarness(startAtHome = false) {
       window.removeEventListener('online', online)
       document.removeEventListener('visibilitychange', visible)
     }
-  }, [clearSyncRetry, identity, selectedId, synchronize, publishDetail, publishSnapshot, publishBody, publishNotice, renew])
+  }, [clearSyncRetry, identity, selectedId, setConnection, synchronize, publishDetail, publishSnapshot, publishBody, publishNotice, renew])
 
   return {
     startAtHome,

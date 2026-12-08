@@ -6,7 +6,7 @@
 const { execFile, spawn } = require('node:child_process')
 const { randomUUID } = require('node:crypto')
 const { constants } = require('node:fs')
-const { lstat, open, rename, stat, unlink } = require('node:fs/promises')
+const { lstat, open, realpath, rename, stat, unlink } = require('node:fs/promises')
 const { isAbsolute, join } = require('node:path')
 
 /** Main to renderer: the lifecycle view changed. The other channels are renderer requests (see preload.cjs). */
@@ -127,11 +127,36 @@ async function readOwnFile(path, uid) {
 async function readLaunchRecord(dataDir, { script, usePackagedNode = false, uid = /** @type {() => number} */ (process.getuid)() }) {
   const text = await readOwnFile(join(dataDir, LAUNCH_FILE), uid)
   if (text === undefined) return undefined
-  let record
+  let parsed
   try {
-    record = parseLaunchRecord(JSON.parse(text), { dataDir, script })
+    parsed = JSON.parse(text)
   } catch {
     return undefined
+  }
+  let record = parseLaunchRecord(parsed, { dataDir, script })
+  if (!record && plainObject(parsed) && plainObject(parsed.launch)) {
+    // Allow symlinked checkout/data-dir aliases (e.g. /var vs /private/var) when their canonical realpaths match.
+    const [realData, realScript, realLaunchScript, realLaunchData] = await Promise.all([
+      realpath(dataDir).catch(() => dataDir),
+      realpath(script).catch(() => script),
+      typeof parsed.launch.script === 'string' ? realpath(parsed.launch.script).catch(() => undefined) : Promise.resolve(undefined),
+      Array.isArray(parsed.launch.args) && typeof parsed.launch.args[1] === 'string'
+        ? realpath(parsed.launch.args[1]).catch(() => undefined)
+        : Promise.resolve(undefined),
+    ])
+    if (realLaunchScript === realScript && realLaunchData === realData) {
+      record = parseLaunchRecord(
+        {
+          ...parsed,
+          launch: {
+            ...parsed.launch,
+            script,
+            args: [parsed.launch.args[0], dataDir, ...parsed.launch.args.slice(2)],
+          },
+        },
+        { dataDir, script },
+      )
+    }
   }
   // Packaged starts rediscover Node through the native launcher. The last path is only historical in that mode.
   if (record?.launch && !usePackagedNode && !(await usableNode(record.launch.node, uid))) return undefined
@@ -195,6 +220,8 @@ function hostEnvironment(env) {
   return result
 }
 
+const HOST_LOG_ROTATE_BYTES = 20 * 1024 * 1024
+
 /**
  * Starts the Host as the launcher does: detached, `--disable-sigusr1` first, output appended to the 0600 host.log
  * (never through a symbolic link), and an environment without Host settings.
@@ -202,11 +229,12 @@ function hostEnvironment(env) {
  * @returns {Promise<{ pid: number, exited: Promise<void>, launch: HostLaunch }>}
  */
 async function spawnHost(launch, { dataDir, env }) {
-  const log = await open(
-    join(dataDir, 'host.log'),
-    constants.O_WRONLY | constants.O_APPEND | constants.O_CREAT | constants.O_NOFOLLOW,
-    0o600,
-  )
+  const logPath = join(dataDir, 'host.log')
+  const existing = await lstat(logPath).catch(() => undefined)
+  if (existing && !existing.isSymbolicLink() && existing.isFile() && existing.size > HOST_LOG_ROTATE_BYTES) {
+    await rename(logPath, join(dataDir, 'host.log.1')).catch(() => {})
+  }
+  const log = await open(logPath, constants.O_WRONLY | constants.O_APPEND | constants.O_CREAT | constants.O_NOFOLLOW, 0o600)
   try {
     await log.chmod(0o600)
     const child = spawn(launch.node, ['--disable-sigusr1', ...launch.nodeArgs, launch.script, ...launch.args], {
@@ -291,6 +319,7 @@ function createHostSupervisor(options) {
   let timer
   let restartAt
   let starting
+  let checking
   let unanswered = 0
   let lastView = ''
   /** This app is stopping the Host on purpose (restart or update); see `transitioning`. */
@@ -299,6 +328,7 @@ function createHostSupervisor(options) {
   const sleep = ms => new Promise(done => setTimer(done, ms))
 
   function view() {
+    pruneCrashes()
     return {
       status,
       supervised: supervision.supervised,
@@ -411,8 +441,9 @@ function createHostSupervisor(options) {
     void child.exited.then(() => {
       outcome.exited = true
     })
-    const deadline = now() + START_TIMEOUT_MS
-    while (!outcome.exited && now() < deadline) {
+    let elapsed = 0
+    let lastTick = now()
+    while (!outcome.exited && elapsed < START_TIMEOUT_MS) {
       const state = await readState()
       if (state && state.pid === child.pid && state.hostId === hostId) {
         const result = await inspect(state)
@@ -425,20 +456,47 @@ function createHostSupervisor(options) {
         }
       }
       await sleep(POLL_MS)
+      const currentNow = now()
+      const step = currentNow - lastTick
+      lastTick = currentNow
+      // Ignore huge wall-clock jumps across Mac sleep so a starting Host is not killed immediately on wake.
+      elapsed += step > 0 && step < 5_000 ? step : POLL_MS
     }
-    if (!outcome.exited) signal(child.pid)
+    const timedOut = !outcome.exited
+    if (timedOut) {
+      signal(child.pid)
+      // Wait briefly for the timed-out Host to exit and release host.lock before scheduling a retry.
+      let stopTimer
+      await Promise.race([
+        child.exited,
+        new Promise(done => {
+          stopTimer = setTimer(done, STOP_TIMEOUT_MS)
+        }),
+      ])
+      if (stopTimer !== undefined) clearTimer(stopTimer)
+    }
     countedPid = child.pid
-    log(outcome.exited ? 'Host 启动后立即退出。' : 'Host 没有在 60 秒内启动，已停止它。')
+    log(timedOut ? 'Host 没有在 60 秒内启动，已停止它。' : 'Host 启动后立即退出。')
     failed(child.launch, retry)
     return false
   }
 
-  /** Reads host.json and acts on what it finds; called on an interval and after the Mac wakes. */
-  async function check() {
-    if (starting) return
+  /** Reads host.json and acts on what it finds; single-flight so overlapping intervals and wakes never race. */
+  function check() {
+    if (starting || stopping) return Promise.resolve()
+    checking ??= runCheck().finally(() => {
+      checking = undefined
+    })
+    return checking
+  }
+
+  async function runCheck() {
+    if (starting || stopping) return
     const state = await readState()
+    if (starting || stopping) return
     if (state && state.hostId === hostId && alive(state.pid)) {
       const result = await inspect(state)
+      if (starting || stopping) return
       if (!result.ok) {
         // Hung, or its pid now names another process: either way nothing it reported earlier still holds.
         if (++unanswered >= UNANSWERED_LIMIT) {
@@ -449,7 +507,9 @@ function createHostSupervisor(options) {
       }
       unanswered = 0
       current = { pid: state.pid, socketPath: state.socketPath, instanceId: state.instanceId }
-      supervision = supervisionFor(await readLaunch(), state.pid)
+      const record = await readLaunch()
+      if (starting || stopping) return
+      supervision = supervisionFor(record, state.pid)
       if (status !== 'running') {
         clearTimer(timer)
         timer = undefined
@@ -470,6 +530,7 @@ function createHostSupervisor(options) {
     countedPid = state.pid
     current = undefined
     const record = await readLaunch()
+    if (starting || stopping) return
     supervision = supervisionFor(record, state.pid)
     if (!supervision.supervised) {
       log(
@@ -552,13 +613,18 @@ function createHostSupervisor(options) {
   async function systemShutdown() {
     clearTimer(timer)
     timer = undefined
-    // Signalled only after host.sock shows it is still the Host this app checked, as `pnpm stop` does.
-    const target = await readState()
-    if (!target || target.hostId !== hostId || !alive(target.pid) || !(await inspect(target)).ok) return
-    await report(target.socketPath, { state: 'stopping', reason: 'shutdown' }).catch(() => {})
-    signal(target.pid)
-    const deadline = now() + 3_000
-    while (alive(target.pid) && now() < deadline) await sleep(POLL_MS)
+    stopping = true
+    try {
+      // Signalled only after host.sock shows it is still the Host this app checked, as `pnpm stop` does.
+      const target = await readState()
+      if (!target || target.hostId !== hostId || !alive(target.pid) || !(await inspect(target)).ok) return
+      await report(target.socketPath, { state: 'stopping', reason: 'shutdown' }).catch(() => {})
+      signal(target.pid)
+      const deadline = now() + 3_000
+      while (alive(target.pid) && now() < deadline) await sleep(POLL_MS)
+    } finally {
+      stopping = false
+    }
   }
 
   /**
@@ -702,7 +768,8 @@ function createKeepAwake({
       else waits.push(left)
     }
     const forSchedule = window.wanted && !scheduleLimitReached
-    if (waits.length) timer = setTimer(evaluate, Math.max(1, Math.min(...waits)))
+    // Clamp timer delay to 1 hour so schedules >24.8 days away never overflow Node's 32-bit setTimeout limit.
+    if (waits.length) timer = setTimer(evaluate, Math.min(60 * 60 * 1000, Math.max(1, Math.min(...waits))))
     apply(want || forSchedule)
     const next = view()
     const key = JSON.stringify(next)
@@ -745,6 +812,7 @@ function createDesktopReports({ send, now = Date.now }) {
   let last = ''
   let sentAt = -Infinity
   let sending = false
+  let pending
   const keepAwakeOf = value => {
     const view = /** @type {{ active?: unknown, cause?: unknown }} */ (value ?? {})
     return view.active !== true ? null : view.cause === 'schedule' ? 'schedule' : 'busy'
@@ -762,6 +830,11 @@ function createDesktopReports({ send, now = Date.now }) {
       )
       .finally(() => {
         sending = false
+        const next = pending
+        pending = undefined
+        if (next && (next.key !== last || now() - sentAt >= DESKTOP_REPORT_MS)) {
+          void post(next.keepAwake, next.key)
+        }
       })
   }
   return {
@@ -772,11 +845,16 @@ function createDesktopReports({ send, now = Date.now }) {
     update(value, instance) {
       const keepAwake = keepAwakeOf(value)
       const key = JSON.stringify([keepAwake, instance ?? null])
-      if (sending || (key === last && now() - sentAt < DESKTOP_REPORT_MS)) return undefined
+      if (sending) {
+        pending = { keepAwake, key }
+        return undefined
+      }
+      if (key === last && now() - sentAt < DESKTOP_REPORT_MS) return undefined
       return post(keepAwake, key)
     },
     /** The app quits: the Host hears at once that nothing is kept awake, rather than a minute later. */
     stop() {
+      pending = undefined
       return post(null, '')
     },
   }

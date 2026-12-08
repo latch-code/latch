@@ -211,4 +211,12 @@ describe('the connection banner says only what the page knows', () => {
     const notice = { title: 'studio-mini 上的 Latch 已停止（21:03 起）', body: 'Latch 启动后自动重连' }
     expect(words('reconnecting', { kind: 'unreachable' }, notice)).toEqual({ title: notice.title, text: notice.body })
   })
+
+  it('classifies proxy 502/503 outage codes as unreachable and remote trust codes as refused', () => {
+    expect(connectionFailure(new ApiError(502, 'host-unavailable', '连不上'))).toEqual({ kind: 'unreachable' })
+    expect(connectionFailure(new ApiError(503, 'host-stopping', '正在停止'))).toEqual({ kind: 'unreachable' })
+    expect(connectionFailure(new ApiError(503, 'host-closing', '正在关闭'))).toEqual({ kind: 'unreachable' })
+    expect(connectionFailure(new ApiError(502, 'cert-changed', '证书已变化'))).toEqual({ kind: 'refused', message: '证书已变化' })
+    expect(connectionFailure(new ApiError(502, 'wrong-host', '不是这台电脑'))).toEqual({ kind: 'refused', message: '不是这台电脑' })
+  })
 })

@@ -20,6 +20,7 @@ import { base32 } from './crypto.ts'
 import type { NativeOpening } from './native.ts'
 import { NativeNetworks, knownNetworkHash, knownTetherHash } from './native-networks.ts'
 import {
+  NativeNetworkChangedError,
   networkSnapshotSchema,
   type NativeNetworkBackend,
   type NativeNetworkInterface,
@@ -140,6 +141,7 @@ export class NativeNetwork {
   private dirty = false
   private stopping = false
   private retryAt = 0
+  private failures = 0
   private readonly proofs = new Set<NativeOpening>()
   private readonly pairingProofs = new Set<NativeOpening>()
   private pairingQueue: Promise<unknown> = Promise.resolve()
@@ -170,6 +172,7 @@ export class NativeNetwork {
   /** Clears transient retry backoff after Mac wake so interface discovery and binding recover at once. */
   wake(): void {
     this.retryAt = 0
+    this.failures = 0
     this.reconcile()
   }
   reconcile(): void {
@@ -180,10 +183,19 @@ export class NativeNetwork {
     }
     this.dirty = false
     this.operation = this.refresh()
-      .catch(async () => {
+      .then(() => {
+        this.failures = 0
+      })
+      .catch(async error => {
+        if (error instanceof NativeNetworkChangedError) {
+          // The helper is debouncing a fresh OS network change; keep it alive so its `network` event and wake arrive.
+          this.published = ''
+          return
+        }
         this.book = []
         this.published = ''
-        this.retryAt = this.now() + 30_000
+        const backoff = [1_000, 2_000, 5_000, 15_000, 30_000][Math.min(this.failures++, 4)]!
+        this.retryAt = this.now() + backoff
         await this.disconnect()
       })
       .finally(() => {
@@ -255,6 +267,7 @@ export class NativeNetwork {
         backend.onChange(snapshot => {
           this.snapshot = networkSnapshotSchema.parse(snapshot)
           this.retryAt = 0
+          this.failures = 0
           this.access = 'unknown'
           this.table = 'unknown'
           this.invalidate()
@@ -482,7 +495,13 @@ export class NativeNetwork {
     if (!row?.gateway || phoneGatewayHash.byteLength !== 32) return undefined
     const expected = await gatewayHash(nodeCrypto, row.address, row.prefixLength, row.gateway)
     if (!equal(expected, phoneGatewayHash)) return undefined
-    const observed = await this.neighbours(backend, row, opening.source, snapshot.epoch)
+    let observed
+    try {
+      observed = await this.neighbours(backend, row, opening.source, snapshot.epoch)
+    } catch (error) {
+      if (error instanceof NativeNetworkChangedError) return undefined
+      throw error
+    }
     recheck()
     if (this.stopping || generation !== this.generation || observed.epoch !== snapshot.epoch || this.snapshot?.epoch !== snapshot.epoch)
       return undefined

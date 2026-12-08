@@ -10,6 +10,7 @@ import { AuditLog } from '../src/audit.ts'
 import { NativeNetwork } from '../src/native-network.ts'
 import { NativeNetworks, knownNetworkHash, knownTetherHash } from '../src/native-networks.ts'
 import {
+  NativeNetworkChangedError,
   networkSnapshotSchema,
   type NativeNetworkBackend,
   type NativeNetworkSnapshot,
@@ -640,4 +641,35 @@ it('clears retry backoff on wake() and reports network interface changes to onNe
   expect(s.controller.lan()).toHaveLength(0)
   s.controller.wake()
   await vi.waitFor(() => expect(s.controller.lan()).toHaveLength(1))
+})
+it('keeps the backend alive on NativeNetworkChangedError and backs off quickly on transient publish errors', async () => {
+  const s = await setup()
+  let throwChanged = true
+  const realPublish = s.backend.publish.bind(s.backend)
+  vi.spyOn(s.backend, 'publish').mockImplementation(async (services, epoch) => {
+    if (throwChanged) {
+      throwChanged = false
+      throw new NativeNetworkChangedError()
+    }
+    return realPublish(services, epoch)
+  })
+  s.pair(true)
+  await vi.waitFor(() => expect(throwChanged).toBe(false))
+  // A stale-epoch publish error must NOT tear down the backend helper; the incoming epoch publishes cleanly.
+  expect(s.backend.closed).toBe(false)
+  s.backend.change([{ ...row, address: '192.168.1.4' }])
+  await vi.waitFor(() => expect(s.controller.lan()).toHaveLength(1))
+
+  // A genuine transient publish error retries in ~1 s (exponential backoff), not a 30 s blackout.
+  let failOnce = true
+  vi.spyOn(s.backend, 'publish').mockImplementation(async (services, epoch) => {
+    if (failOnce) {
+      failOnce = false
+      throw new Error('temporary mDNS failure')
+    }
+    return realPublish(services, epoch)
+  })
+  s.backend.change([row])
+  await vi.waitFor(() => expect(failOnce).toBe(false))
+  await vi.waitFor(() => expect(s.controller.lan()).toHaveLength(1), { timeout: 3_000 })
 })

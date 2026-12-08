@@ -613,6 +613,10 @@ export class ModelGatewayServer implements ModelGateway {
         resolve()
       })
     })
+    server.on('error', error => {
+      this.deps.log(`模型网关监听异常：${error.message}`)
+    })
+    server.on('clientError', (_error, socket) => socket.destroy())
     this.server = server
     this.port = (server.address() as AddressInfo).port
   }

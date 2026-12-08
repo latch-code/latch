@@ -10,7 +10,7 @@ function runLauncher(launcher, args) {
     execFile(
       launcher,
       args,
-      { env: hostEnvironment(process.env), cwd: '/', timeout: 75_000, maxBuffer: 16 * 1024, encoding: 'utf8' },
+      { env: hostEnvironment(process.env), cwd: '/', timeout: 105_000, maxBuffer: 16 * 1024, encoding: 'utf8' },
       (error, stdout, stderr) => {
         if (error) reject(new Error(stderr.trim() || '无法启动 Latch，请检查 Node.js 安装。'))
         else resolve(stdout)

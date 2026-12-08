@@ -297,6 +297,7 @@ async function withGitRemote<T>(
     })
   })
   server.on('connect', (_req, socket) => socket.destroy())
+  server.on('clientError', (_error, socket) => socket.destroy())
   const finish = async () => {
     const settled = new Promise<void>(done => server.close(() => done()))
     server.closeAllConnections()
@@ -305,6 +306,7 @@ async function withGitRemote<T>(
   try {
     server.listen({ port: 0, host: '127.0.0.1', signal })
     await once(server, 'listening', { signal })
+    server.on('error', () => {})
     const address = server.address()
     if (!address || typeof address === 'string') throw gitUnreachable()
     host = `127.0.0.1:${address.port}`

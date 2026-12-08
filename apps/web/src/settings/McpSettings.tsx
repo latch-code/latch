@@ -2176,8 +2176,13 @@ export function McpSettings({ snapshot }: { snapshot: AppSnapshot }) {
   }, [setData])
   useEffect(() => {
     void load()
+    let lastAgainAt = 0
     const again = () => {
-      if (document.visibilityState === 'visible') void load()
+      if (document.visibilityState !== 'visible') return
+      const now = Date.now()
+      if (now - lastAgainAt < 2_000) return
+      lastAgainAt = now
+      void load()
     }
     window.addEventListener('focus', again)
     document.addEventListener('visibilitychange', again)

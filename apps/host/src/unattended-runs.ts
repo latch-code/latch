@@ -34,7 +34,10 @@ export class UnattendedRuns {
   private ticking = false
 
   constructor(private readonly options: UnattendedRunsOptions) {
-    this.timer = setInterval(() => void this.tick(), options.tickMs ?? 1000)
+    this.timer = setInterval(() => {
+      if (this.watched.size === 0) return
+      void this.tick().catch(error => this.options.log(`无人值守巡检异常：${error instanceof Error ? error.message : String(error)}`))
+    }, options.tickMs ?? 1000)
     this.timer.unref()
   }
 

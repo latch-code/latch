@@ -593,6 +593,49 @@ describe('another computer’s Host over HTTPS', () => {
     expect(await page.text()).toContain('设置 › 电脑')
   })
 
+  it('returns 499 on caller abort without marking a healthy remote Host offline', async () => {
+    const { request: realRequest } = recorder()
+    const added = await addComputer(b, realRequest)
+    const statuses: string[] = []
+    let holdSnapshot = false
+    let holdAbort!: () => void
+    let abortObserved = false
+    const customRequest = (origin: string, opts: Init & { signal?: AbortSignal }) => {
+      if (holdSnapshot && opts.path.includes('/snapshot')) {
+        return new Promise<Exchange>((_resolve, reject) => {
+          holdAbort = () => reject(new Error('aborted'))
+          opts.signal?.addEventListener(
+            'abort',
+            () => {
+              abortObserved = true
+              reject(Object.assign(new Error('aborted'), { code: 'ABORT_ERR' }))
+            },
+            { once: true },
+          )
+        })
+      }
+      return realRequest(origin, opts)
+    }
+    const proxy = remote.createRemoteProxy({
+      hostId: b.host.hostId,
+      origin: added.origin,
+      store: added.store,
+      request: customRequest as never,
+      onStatus: event => statuses.push(event.kind),
+    })
+    expect((await proxy.probe()).state).toBe('online')
+    statuses.length = 0
+    holdSnapshot = true
+    const abort = new AbortController()
+    const pending = proxy.handle(new Request(`latch://h-${b.host.hostId}/link/api/snapshot`, { signal: abort.signal }))
+    await vi.waitFor(() => expect(holdAbort).toBeTypeOf('function'))
+    abort.abort()
+    const response = await pending
+    expect(response.status).toBe(499)
+    expect(abortObserved).toBe(true)
+    expect(statuses).not.toContain('offline')
+  })
+
   it('adds and removes through the registry: record, credential and partition go, and that Host revokes this device', async () => {
     const userData = await directory()
     const forgotten: string[] = []

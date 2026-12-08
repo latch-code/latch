@@ -163,16 +163,29 @@ export interface ApiOptions {
 }
 
 const MAX_AUTOMATIC_WAIT_SECONDS = 5
-const pause = (ms: number) =>
-  new Promise<void>(resolve => {
-    setTimeout(resolve, ms)
+const pause = (ms: number, signal?: AbortSignal) =>
+  new Promise<void>((resolve, reject) => {
+    if (signal?.aborted) {
+      reject(signal.reason ?? new DOMException('Aborted', 'AbortError'))
+      return
+    }
+    const onAbort = () => {
+      clearTimeout(timer)
+      reject(signal?.reason ?? new DOMException('Aborted', 'AbortError'))
+    }
+    const timer = setTimeout(() => {
+      signal?.removeEventListener('abort', onAbort)
+      resolve()
+    }, ms)
+    signal?.addEventListener('abort', onAbort, { once: true })
   })
 
-async function failureOf(response: Response): Promise<ApiError> {
+async function failureOf(response: Response, signal?: AbortSignal): Promise<ApiError> {
   let failure: Partial<ApiFailure> = {}
   try {
     failure = (await response.json()) as Partial<ApiFailure>
-  } catch {
+  } catch (error) {
+    if (signal?.aborted) throw signal.reason ?? error
     /* Non-JSON proxy failures use the HTTP status below. */
   }
   const code = typeof failure.error === 'string' ? failure.error : 'request-failed'
@@ -225,7 +238,7 @@ async function requestApi<T>(
       void response.body?.cancel().catch(() => {})
       return { status: 304, data: undefined as T, headers: response.headers }
     }
-    if (!response.ok) failure = await failureOf(response)
+    if (!response.ok) failure = await failureOf(response, controller.signal)
     else {
       inCaller = true
       options.onHeaders?.(response.headers)
@@ -239,8 +252,9 @@ async function requestApi<T>(
     }
   } catch (error) {
     if (controller.signal.reason instanceof ApiTimeoutError) throw controller.signal.reason
-    // fetch, and reading a body, reject with a TypeError only for the network; the request or its answer never arrived.
-    if (error instanceof TypeError && !controller.signal.aborted && !inCaller) throw new NoAnswerError({ cause: error })
+    // fetch and reading a truncated/cut body reject with TypeError or SyntaxError; the answer never arrived whole.
+    if ((error instanceof TypeError || error instanceof SyntaxError) && !controller.signal.aborted && !inCaller)
+      throw new NoAnswerError({ cause: error })
     throw error
   } finally {
     clearTimeout(timer)
@@ -248,7 +262,10 @@ async function requestApi<T>(
   }
   if (failure === undefined) throw new Error('unreachable')
   if (failure.status === 401 && failure.code === 'renewal-required' && !options.noRenew && authHooks.renew) {
-    if (await authHooks.renew().catch(() => false)) return requestApi<T>(path, { ...options, noRenew: true }, allowNotModified)
+    if (await authHooks.renew().catch(() => false)) {
+      if (options.signal?.aborted) throw options.signal.reason ?? new DOMException('Aborted', 'AbortError')
+      return requestApi<T>(path, { ...options, noRenew: true }, allowNotModified)
+    }
   }
   if (failure.status === 401 && failure.code !== 'renewal-required') authHooks.unauthorized?.(failure)
   // A refused request was not executed, so one automatic retry after a short wait is safe.
@@ -261,7 +278,7 @@ async function requestApi<T>(
     && !options.signal?.aborted
     && !options.rateRetried
   ) {
-    await pause(Math.max(0, wait) * 1000)
+    await pause(Math.max(0, wait) * 1000, options.signal)
     return requestApi<T>(path, { ...options, rateRetried: true }, allowNotModified)
   }
   throw failure

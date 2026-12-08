@@ -243,7 +243,7 @@ export class RelayControl {
       }
       const packet = encodeMessage(message)
       const pending = new Promise<Registered>((resolve, reject) => {
-        const timer = setTimeout(() => this.fail(new Error('Relay registration timed out')), 5000)
+        const timer = setTimeout(() => this.fail(new Error('Relay registration timed out')), 15_000)
         timer.unref()
         this.registration = {
           routeId: id,

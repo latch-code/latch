@@ -37,6 +37,46 @@ import { CLI_PROGRAM, PACKAGED, cliStopCommand } from '../src/distribution.ts'
 const PLAINTEXT_REMOVED = '明文局域网接入已移除：请提供 --tls-cert、--tls-key 和 --public-origin（例如用 tailscale cert 生成的证书）。'
 const LOOPBACK = new Set(['127.0.0.1', 'localhost', '::1'])
 
+const SHUTDOWN_DEADLINE_MS = 20_000
+
+function ignoreBenignPipe(stream: NodeJS.WriteStream): void {
+  stream.on('error', (error: NodeJS.ErrnoException) => {
+    if (error.code === 'EPIPE' || error.code === 'ERR_STREAM_DESTROYED') return
+    // Re-throwing here would recurse into stderr; best-effort ignore after reporting is impossible.
+  })
+}
+ignoreBenignPipe(process.stdout)
+ignoreBenignPipe(process.stderr)
+
+function formatFatal(error: unknown): string {
+  const text = error instanceof Error ? (error.stack ?? error.message) : String(error)
+  return redactKnownSecrets(text)
+}
+
+process.on('unhandledRejection', reason => {
+  // Log and keep serving instead of abruptly terminating the Host on a stray background rejection.
+  console.error(`[Latch] 未处理的异步错误：${formatFatal(reason)}`)
+})
+
+let activeShutdown: (() => Promise<void>) | undefined
+let fatalHandled = false
+process.on('uncaughtException', error => {
+  if (fatalHandled) return
+  fatalHandled = true
+  console.error(`[Latch] 致命异常，准备停止 Host：${formatFatal(error)}`)
+  const forceExit = setTimeout(() => process.exit(1), 5_000)
+  forceExit.unref()
+  if (activeShutdown) {
+    void activeShutdown().finally(() => {
+      clearTimeout(forceExit)
+      process.exit(1)
+    })
+  } else {
+    clearTimeout(forceExit)
+    process.exit(1)
+  }
+})
+
 class StartupError extends Error {}
 
 // Taken as the process starts, from the files it loaded: a rebuild later changes what is on disk, not this.
@@ -352,11 +392,27 @@ async function main(): Promise<void> {
       await lock.release()
     }
   })
+  activeShutdown = stop
   for (const signal of ['SIGINT', 'SIGTERM'] as const) {
     process.on(signal, () => {
+      // Bound shutdown so a stuck driver or subsystem cannot leave the Host wedged past desktop's stop window.
+      const deadline = setTimeout(() => {
+        console.error(`[Latch] 停止超时（${SHUTDOWN_DEADLINE_MS / 1000}s），强制清理退出`)
+        void removeHostState(paths.dataDir, server.instanceId)
+          .catch(() => {})
+          .finally(() => {
+            lock.releaseSync()
+            process.exit(1)
+          })
+      }, SHUTDOWN_DEADLINE_MS)
+      deadline.unref()
       void stop().then(
-        () => process.exit(0),
+        () => {
+          clearTimeout(deadline)
+          process.exit(0)
+        },
         error => {
+          clearTimeout(deadline)
           console.error(redactKnownSecrets(String(error)))
           process.exit(1)
         },

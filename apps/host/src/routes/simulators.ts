@@ -200,6 +200,26 @@ export function createSimulatorRoutes(
       })
     }
     const ended = () => res.writableEnded || res.destroyed
+    const safeWrite = (payload: string): boolean => {
+      if (ended()) return false
+      try {
+        res.write(payload)
+        return true
+      } catch {
+        if (!res.destroyed) res.destroy()
+        return false
+      }
+    }
+    const safeEnd = (payload?: string): void => {
+      if (ended()) return
+      try {
+        if (payload !== undefined) res.end(payload)
+        else res.end()
+      } catch {
+        if (!res.destroyed) res.destroy()
+      }
+    }
+    res.on('error', () => gone.abort())
     const stream = await simulators.logs(
       udid,
       app,
@@ -208,30 +228,30 @@ export function createSimulatorRoutes(
           if (ended()) return true
           open()
           if (!allowed()) {
-            res.end()
+            safeEnd()
             return true
           }
-          res.write(frame('lines', { lines }))
+          if (!safeWrite(frame('lines', { lines }))) return true
           // Behind only past a megabyte unread: an ordinary burst fills the socket's small buffer without the page lagging.
           return res.writableLength < LOG_BEHIND_BYTES
         },
         dropped(count) {
           if (ended()) return
           open()
-          if (allowed()) res.write(frame('dropped', { count }))
+          if (allowed()) safeWrite(frame('dropped', { count }))
         },
         closed(reason) {
           if (ended()) return
           open()
-          res.end(frame('closed', { reason }))
+          safeEnd(frame('closed', { reason }))
         },
       },
       gone.signal,
     )
     const heartbeat = setInterval(() => {
       if (ended()) return
-      if (!allowed()) res.end()
-      else if (!res.writableNeedDrain) res.write(': heartbeat\n\n')
+      if (!allowed()) safeEnd()
+      else if (!res.writableNeedDrain) safeWrite(': heartbeat\n\n')
     }, LOG_HEARTBEAT_MS)
     heartbeat.unref()
     const finish = () => {
@@ -245,7 +265,7 @@ export function createSimulatorRoutes(
     }
     gone.signal.addEventListener('abort', finish, { once: true })
     open()
-    res.write(': open\n\n')
+    safeWrite(': open\n\n')
     res.on('drain', () => stream.resume())
   }
 
@@ -279,6 +299,7 @@ export function createSimulatorRoutes(
     const closeWatch = () => watch.close()
     gone.signal.addEventListener('abort', closeWatch, { once: true })
     const unwatchOwner = control.watchOwner(udid, deviceId, owner => watch.inputOwner(owner))
+    res.on('error', () => gone.abort())
     res.writeHead(200, {
       'content-type': 'application/octet-stream',
       'cache-control': 'no-store, no-transform',
@@ -296,7 +317,14 @@ export function createSimulatorRoutes(
       for (;;) {
         const message = await watch.next()
         if (!message || res.destroyed || gone.signal.aborted || closeIfDisallowed()) break
-        if (!res.write(message))
+        let ok: boolean
+        try {
+          ok = res.write(message)
+        } catch {
+          if (!res.destroyed) res.destroy()
+          break
+        }
+        if (!ok)
           await once(res, 'drain', { signal: gone.signal }).catch(error => {
             if (!gone.signal.aborted) throw error
           })
@@ -307,7 +335,13 @@ export function createSimulatorRoutes(
       clearInterval(marking)
       gone.signal.removeEventListener('abort', closeWatch)
       closeWatch()
-      if (!res.destroyed && !res.writableEnded) res.end()
+      if (!res.destroyed && !res.writableEnded) {
+        try {
+          res.end()
+        } catch {
+          res.destroy()
+        }
+      }
     }
   }
 
@@ -331,14 +365,22 @@ export function createSimulatorRoutes(
       connection: 'keep-alive',
       'x-accel-buffering': 'no',
     })
-    res.write(': open\n\n')
+    const safeWrite = (payload: string) => {
+      if (ended()) return
+      try {
+        res.write(payload)
+      } catch {
+        if (!res.destroyed) res.destroy()
+        close()
+      }
+    }
     const write = (payload: string) => {
       if (ended()) return
       if (!allowed()) {
         close()
         return
       }
-      if (res.writableLength < LOG_BEHIND_BYTES) res.write(payload)
+      if (res.writableLength < LOG_BEHIND_BYTES) safeWrite(payload)
     }
     const unsubscribe = simulators.subscribe(message => {
       if (message.event === 'activity') write(eventFrame('activity', message.data))
@@ -347,7 +389,7 @@ export function createSimulatorRoutes(
     const heartbeat = setInterval(() => {
       if (ended()) return
       if (!allowed()) close()
-      else if (!res.writableNeedDrain) res.write(': heartbeat\n\n')
+      else if (!res.writableNeedDrain) safeWrite(': heartbeat\n\n')
     }, LOG_HEARTBEAT_MS)
     heartbeat.unref()
     let closed = false
@@ -359,7 +401,13 @@ export function createSimulatorRoutes(
       eventClients.delete(close)
       liveStreams.delete(closeIfDisallowed)
       syncExternalPoll()
-      if (!res.destroyed && !res.writableEnded) res.end()
+      if (!res.destroyed && !res.writableEnded) {
+        try {
+          res.end()
+        } catch {
+          res.destroy()
+        }
+      }
     }
     const closeIfDisallowed = () => {
       if (allowed()) return false
@@ -369,7 +417,9 @@ export function createSimulatorRoutes(
     eventClients.add(close)
     liveStreams.add(closeIfDisallowed)
     syncExternalPoll()
+    res.on('error', close)
     res.once('close', close)
+    safeWrite(': open\n\n')
     // Snapshot any in-flight Agent simulator actions so a newly opened window catches up immediately.
     const now = Date.now()
     for (const active of simulators.agentsUsing()) {

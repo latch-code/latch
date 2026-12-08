@@ -63,9 +63,25 @@ export class FileDirectoryReader {
         const chunks: Buffer[] = []
         let bytes = 0
         let failure: unknown
+        let settled = false
+        const settle = (
+          outcome: { ok: true; value: { entries: FileDirectoryEntry[]; truncated: boolean } } | { ok: false; error: unknown },
+        ) => {
+          if (settled) return
+          settled = true
+          clearTimeout(timer)
+          clearInterval(guard)
+          input.signal.removeEventListener('abort', aborted)
+          if (outcome.ok) resolve(outcome.value)
+          else reject(outcome.error)
+        }
         const stop = (cause: unknown) => {
           failure ??= cause
-          child.kill('SIGKILL')
+          try {
+            child.kill('SIGKILL')
+          } catch {
+            // Unspawned or already exited.
+          }
         }
         const aborted = () => stop(new AppError(408, 'file-list-cancelled', '目录读取已取消'))
         const timer = setTimeout(() => stop(new AppError(503, 'file-list-timeout', '读取目录超时，请重试')), 3000)
@@ -86,13 +102,12 @@ export class FileDirectoryReader {
         child.stdin.on('error', () => {})
         child.once('error', () => {
           failure ??= new AppError(503, 'file-list-unavailable', '安全目录读取组件不可用')
+          // Spawn errors may never emit `close`; settle immediately so timers and concurrency slots never leak.
+          settle({ ok: false, error: failure })
         })
         child.once('close', code => {
-          clearTimeout(timer)
-          clearInterval(guard)
-          input.signal.removeEventListener('abort', aborted)
           if (failure) {
-            reject(failure)
+            settle({ ok: false, error: failure })
             return
           }
           try {
@@ -113,9 +128,12 @@ export class FileDirectoryReader {
             if (names.size !== listing.entries.length) throw new Error('duplicate')
             const entries = listing.entries.map(entry => ({ ...entry, mtime: Math.trunc(entry.mtime) }))
             entries.sort((a, b) => Number(b.kind === 'directory') - Number(a.kind === 'directory') || a.name.localeCompare(b.name))
-            resolve({ entries, truncated: listing.truncated })
+            settle({ ok: true, value: { entries, truncated: listing.truncated } })
           } catch (cause) {
-            reject(cause instanceof AppError ? cause : new AppError(503, 'file-list-invalid', '目录读取组件返回无效结果'))
+            settle({
+              ok: false,
+              error: cause instanceof AppError ? cause : new AppError(503, 'file-list-invalid', '目录读取组件返回无效结果'),
+            })
           }
         })
         child.stdin.end(

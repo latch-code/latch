@@ -118,7 +118,7 @@ public actor NativePathOwner {
     }
     private func usable(_ candidate: NativePathCandidate) -> Bool { failures[candidate.id].map { ContinuousClock.now >= $0 } ?? true }
     private func remember(_ id: String) {
-        failures[id] = ContinuousClock.now.advanced(by: .seconds(5))
+        failures[id] = ContinuousClock.now.advanced(by: .seconds(60))
         if failures.count > 64 { failures.removeAll() }
     }
     private func dial(_ candidates: [NativePathCandidate], later: NativeLateDirects?, relayDelay: Duration, upgrade: Bool,

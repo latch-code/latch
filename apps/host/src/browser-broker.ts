@@ -323,19 +323,25 @@ export class BrowserBroker {
   openStream(deviceId: string, providerId: unknown, res: ServerResponse): boolean {
     const provider = this.current(deviceId, providerId)
     if (!provider || provider.stream) return false
+    res.on('error', () => {
+      if (this.provider === provider) this.end('closed')
+    })
     res.writeHead(200, {
       'content-type': 'text/event-stream',
       'cache-control': 'no-store, no-transform',
       connection: 'keep-alive',
       'x-accel-buffering': 'no',
     })
-    res.write(': open\n\n')
     provider.stream = res
+    if (!this.writeRaw(res, ': open\n\n')) {
+      this.end('closed')
+      return true
+    }
     for (const [sessionId, origins] of this.allowedOrigins) {
       if (origins.size > 0) this.send('session-origins', { sessionId, origins: [...origins] })
     }
     provider.heartbeat = setInterval(() => {
-      if (!res.writableEnded) res.write(': heartbeat\n\n')
+      if (!this.writeRaw(res, ': heartbeat\n\n') && this.provider === provider) this.end('closed')
     }, this.heartbeatMs)
     provider.heartbeat.unref?.()
     res.once('close', () => {
@@ -350,7 +356,13 @@ export class BrowserBroker {
     if (!provider) return
     this.provider = undefined
     if (provider.heartbeat) clearInterval(provider.heartbeat)
-    if (provider.stream && !provider.stream.writableEnded) provider.stream.end(frame('ended', {}))
+    if (provider.stream && !provider.stream.destroyed && !provider.stream.writableEnded) {
+      try {
+        provider.stream.end(frame('ended', {}))
+      } catch {
+        provider.stream.destroy()
+      }
+    }
     for (const pending of this.pending.values()) pending.resolve('gone')
     this.pending.clear()
     this.tabs.clear()
@@ -359,10 +371,27 @@ export class BrowserBroker {
     this.options.auditProvider?.('ended', provider.deviceId)
   }
 
+  private writeRaw(stream: ServerResponse, payload: string): boolean {
+    if (stream.destroyed || stream.writableEnded || stream.writableLength > 524_288) {
+      if (!stream.destroyed) stream.destroy()
+      return false
+    }
+    try {
+      stream.write(payload)
+      return true
+    } catch {
+      if (!stream.destroyed) stream.destroy()
+      return false
+    }
+  }
+
   private send(event: string, data: unknown): boolean {
     const stream = this.provider?.stream
-    if (!stream || stream.writableEnded) return false
-    stream.write(frame(event, data))
+    if (!stream) return false
+    if (!this.writeRaw(stream, frame(event, data))) {
+      this.end('closed')
+      return false
+    }
     return true
   }
 

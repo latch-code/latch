@@ -403,8 +403,9 @@ private final class Engine: @unchecked Sendable {
       guard let context else { return }; Unmanaged<Engine>.fromOpaque(context).takeUnretainedValue().changed()
     }, &context)
     if let store {
-      // A service's router changes the gateway of its own interface, primary or not.
-      return SCDynamicStoreSetNotificationKeys(store, nil, ["State:/Network/Global/IPv[46]", "State:/Network/Service/[^/]+/IPv[46]", "State:/Network/Interface/.*/(IPv[46]|Link|AirPort)"] as CFArray) && SCDynamicStoreSetDispatchQueue(store, queue)
+      // A service's router changes the gateway of its own interface, primary or not. Watch only physical `en*` links so
+      // unrelated virtual interfaces (`awdl0`, `utun*`, `llw0`, `bridge*`) do not tear down Bonjour registrations.
+      return SCDynamicStoreSetNotificationKeys(store, nil, ["State:/Network/Global/IPv[46]", "State:/Network/Service/[^/]+/IPv[46]", "State:/Network/Interface/en[0-9]+/(IPv[46]|Link|AirPort)"] as CFArray) && SCDynamicStoreSetDispatchQueue(store, queue)
     }
     return false
   }

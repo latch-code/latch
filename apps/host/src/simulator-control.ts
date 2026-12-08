@@ -163,7 +163,10 @@ export class SimulatorControl {
     this.idb = options.idb
     this.keyboard = options.keyboard
     this.now = options.now ?? Date.now
-    this.timer = setInterval(() => void this.sweep(), 5_000)
+    this.timer = setInterval(() => {
+      if (this.devices.size === 0) return
+      void this.sweep().catch(() => {})
+    }, 5_000)
     this.timer.unref()
   }
 

@@ -76,7 +76,10 @@ export async function startNativeHost(options: NativeHostOptions) {
         id?: string
         knockId?: string
         relayId?: string
+        localAddress?: string
+        bulk?: boolean
         opened: number
+        lastActive: number
         source: string
         revoked?: boolean
         padding?: NativeOpening['padding']
@@ -118,11 +121,20 @@ export async function startNativeHost(options: NativeHostOptions) {
       sockets.delete(idle[0])
       idle[0].destroy()
     }
-    const state = { opened: Date.now(), source, ...(binding.path === 'relay' ? { relayId: hex(binding.relayId!) } : {}) } as {
+    const state = {
+      opened: Date.now(),
+      lastActive: Date.now(),
+      source,
+      ...(localAddress ? { localAddress } : {}),
+      ...(binding.path === 'relay' ? { relayId: hex(binding.relayId!) } : {}),
+    } as {
       id?: string
       knockId?: string
       relayId?: string
+      localAddress?: string
+      bulk?: boolean
       opened: number
+      lastActive: number
       source: string
       revoked?: boolean
       padding?: NativeOpening['padding']
@@ -172,13 +184,28 @@ export async function startNativeHost(options: NativeHostOptions) {
             }
             while (pending.length >= 2) evict(pending)
             while (total >= 4) evict(oldestFirst)
-          } else
+          } else {
+            const now = Date.now()
+            const staleEstablished = related
+              .filter(([, item]) => {
+                if (item.id !== id || item.bulk) return false
+                const staleIp = !item.relayId && bind !== undefined && item.localAddress !== bind.host
+                const silentHalfOpen = now - item.lastActive >= 15_000
+                return staleIp || silentHalfOpen
+              })
+              .sort((a, b) => {
+                // Evict stale direct-IP sockets first, then oldest silent/half-open non-bulk sockets of this authenticated device.
+                const staleA = !a[1].relayId && bind && a[1].localAddress !== bind.host ? 0 : 1
+                const staleB = !b[1].relayId && bind && b[1].localAddress !== bind.host ? 0 : 1
+                return staleA - staleB || a[1].lastActive - b[1].lastActive
+              })
             while (pending.length >= 2 || total >= 4) {
-              const oldest = pending.shift()
-              if (!oldest) throw new Error('Native device connection limit')
-              oldest[0].destroy()
+              const victim = pending.shift() ?? staleEstablished.shift()
+              if (!victim) throw new Error('Native device connection limit')
+              victim[0].destroy()
               total--
             }
+          }
           state.knockId = id
         },
         isActive: id => [...options.devices.nativeTransportCandidates(), ...pairable()].some(item => item.id === id),
@@ -219,6 +246,7 @@ export async function startNativeHost(options: NativeHostOptions) {
             throw new AppError(409, 'native-bulk-busy', '文件连接正在准备，请稍后重试')
           const padding = accepted.padding
           const lease = {}
+          state.bulk = true
           bulkSlots.set(accepted.deviceId, lease)
           bulkSettlements.add(settled)
           const timer = setTimeout(() => stream.destroy(), Math.max(0, Math.min(lifetimeMs, NATIVE_BULK.maximumMs)))
@@ -272,6 +300,7 @@ export async function startNativeHost(options: NativeHostOptions) {
           },
         },
         (request, response) => {
+          state.lastActive = Date.now()
           if (request.method === 'GET' || request.method === 'HEAD') {
             // Node otherwise resets unread request streams after finishing a response, racing queued END_STREAM frames.
             request.on('data', () => accepted.socket.destroy())
@@ -300,6 +329,10 @@ export async function startNativeHost(options: NativeHostOptions) {
       )
       h2.on('session', created => {
         session = created
+        state.lastActive = Date.now()
+        created.on('ping', () => {
+          state.lastActive = Date.now()
+        })
         if (direct) created.setLocalWindowSize(NATIVE_DIRECT.connectionWindow)
         sessions.add(created)
         const close = () => created.destroy()
@@ -311,8 +344,9 @@ export async function startNativeHost(options: NativeHostOptions) {
           accepted.socket.off('close', close)
         })
       })
+      h2.on('error', () => accepted.socket.destroy())
       h2.on('sessionError', () => accepted.socket.destroy())
-      h2.setTimeout(120_000, () => accepted.socket.destroy())
+      h2.setTimeout(45_000, () => accepted.socket.destroy())
       h2.emit('connection', accepted.socket)
     } catch {
       stream.destroy()
@@ -349,8 +383,11 @@ export async function startNativeHost(options: NativeHostOptions) {
       settled = false
     const prepared = next
       ? createServer((socket: Socket) => {
-          if (active) void accept(socket, { path: 'direct' }, socket.remoteAddress ?? '直连', undefined, socket.localAddress)
-          else socket.destroy()
+          if (active) {
+            socket.setNoDelay(true)
+            socket.setKeepAlive(true, 10_000)
+            void accept(socket, { path: 'direct' }, socket.remoteAddress ?? '直连', undefined, socket.localAddress)
+          } else socket.destroy()
         })
       : undefined
     if (prepared && next) {
@@ -376,6 +413,7 @@ export async function startNativeHost(options: NativeHostOptions) {
         active = true
         if (prepared) staging.delete(prepared)
         const previous = server
+        const previousHost = bind?.host
         server = prepared
         bind = next ? { ...next } : undefined
         if (previous) {
@@ -387,7 +425,11 @@ export async function startNativeHost(options: NativeHostOptions) {
           )
           retired.set(previous, done)
         }
-        if (!next) for (const [stream, state] of sockets) if (!state.relayId) stream.destroy()
+        if (!next) {
+          for (const [stream, state] of sockets) if (!state.relayId) stream.destroy()
+        } else if (previousHost && previousHost !== next.host) {
+          for (const [stream, state] of sockets) if (!state.relayId && state.localAddress !== next.host) stream.destroy()
+        }
       },
       async cancel() {
         if (settled) return

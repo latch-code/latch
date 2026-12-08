@@ -571,12 +571,25 @@ function touchesAliasRoot(candidate: Located): boolean {
   return ALIAS_ROOTS.some(root => isInsidePath(candidate.key, root) || isInsidePath(root, candidate.key))
 }
 
+/** Per-batch cache of resolved guard paths so checking N project folders resolves fixed roots once instead of N times. */
+export type LocateCache = Map<string, Promise<Located>>
+
+function cachedLocate(path: string, cache?: LocateCache): Promise<Located> {
+  if (!cache) return locate(path)
+  const existing = cache.get(path)
+  if (existing) return existing
+  const pending = locate(path)
+  cache.set(path, pending)
+  return pending
+}
+
 /** Whether the path is, contains or lies inside $HOME's hidden entries, `CONFIG_HOME_PATHS` or (macOS) ~/Library. */
-async function touchesHomeConfig(candidate: Located, home: Located): Promise<boolean> {
+async function touchesHomeConfig(candidate: Located, home: Located, cache?: LocateCache): Promise<boolean> {
   if (within(home, candidate)) return true
   const entries = process.platform === 'darwin' ? [...CONFIG_HOME_PATHS, 'Library'] : CONFIG_HOME_PATHS
-  for (const entry of entries) {
-    if (overlapping(candidate, await locate(join(home.real, entry)))) return true
+  const located = await Promise.all(entries.map(entry => cachedLocate(join(home.real, entry), cache)))
+  for (const item of located) {
+    if (overlapping(candidate, item)) return true
   }
   // By spelling and by identity: some ancestor is a hidden entry whose parent is $HOME.
   for (let current = candidate.real; dirname(current) !== current; current = dirname(current)) {
@@ -597,6 +610,7 @@ function overlapFailure(message: string): { error: AppError; problem: RuleProble
 async function ruleFailure(
   candidate: Located,
   context: FolderGuardContext,
+  cache?: LocateCache,
 ): Promise<{ error: AppError; problem: RuleProblem } | undefined> {
   const reserved: Array<[string, string]> = [
     [context.dataDir, '数据目录'],
@@ -604,19 +618,27 @@ async function ruleFailure(
     [context.runtimeDir, '运行目录'],
   ]
   for (const directory of context.accountDirectories?.() ?? []) reserved.push([directory, 'Harness 账号目录'])
-  for (const [directory, label] of reserved) {
-    if (overlapping(candidate, await locate(directory))) return overlapFailure(reservedMessage(label))
+  const [reservedLocated, home] = await Promise.all([
+    Promise.all(reserved.map(([directory]) => cachedLocate(directory, cache))),
+    cachedLocate(context.home, cache),
+  ])
+  for (let index = 0; index < reserved.length; index++) {
+    if (overlapping(candidate, reservedLocated[index]!)) return overlapFailure(reservedMessage(reserved[index]![1]))
   }
 
-  const home = await locate(context.home)
   if (samePath(candidate, home)) return overlapFailure(HOME_MESSAGE)
 
-  for (const entry of [...DENY_READ_HOME_PATHS, ...AUTOSTART_HOME_PATHS]) {
-    if (overlapping(candidate, await locate(join(home.real, entry)))) return overlapFailure(SENSITIVE_MESSAGE)
+  const sensitiveEntries = [...DENY_READ_HOME_PATHS, ...AUTOSTART_HOME_PATHS]
+  const [sensitiveLocated, tlsLocated] = await Promise.all([
+    Promise.all(sensitiveEntries.map(entry => cachedLocate(join(home.real, entry), cache))),
+    context.tlsKeyPath ? cachedLocate(context.tlsKeyPath, cache) : Promise.resolve(undefined),
+  ])
+  for (const item of sensitiveLocated) {
+    if (overlapping(candidate, item)) return overlapFailure(SENSITIVE_MESSAGE)
   }
-  if (context.tlsKeyPath && within(await locate(context.tlsKeyPath), candidate)) return overlapFailure(SENSITIVE_MESSAGE)
+  if (tlsLocated && within(tlsLocated, candidate)) return overlapFailure(SENSITIVE_MESSAGE)
   if (touchesAliasRoot(candidate)) return overlapFailure(SENSITIVE_MESSAGE)
-  if (await touchesHomeConfig(candidate, home)) return overlapFailure(HOME_CONFIG_MESSAGE)
+  if (await touchesHomeConfig(candidate, home, cache)) return overlapFailure(HOME_CONFIG_MESSAGE)
 
   if (hasProtectedComponent(candidate.real)) {
     return { error: new AppError(409, 'workspace-overlap', '该目录位于受保护目录（如 .git）内，不能作为项目'), problem: 'protected' }
@@ -682,6 +704,8 @@ export interface FolderCheckOptions {
   added?: boolean
   /** R10, at add and at session start only: the Host can open the folder (macOS privacy settings may forbid it). */
   readable?: boolean
+  /** Shared per-batch cache for fixed guard paths during bulk project listing. */
+  locateCache?: LocateCache
   /** Tests. */
   opendir?: (path: string) => Promise<{ close(): Promise<void> }>
 }
@@ -733,7 +757,7 @@ export async function checkFolderCandidate(
   } else if (candidate.key !== pathKey(path)) {
     return missing()
   }
-  const failure = await ruleFailure(candidate, context)
+  const failure = await ruleFailure(candidate, context, options.locateCache)
   if (failure) return { ok: false, ...failure }
   if (options.readable) {
     try {
@@ -742,7 +766,7 @@ export async function checkFolderCandidate(
       return deniedByPermissions(error) ? permissionFailure() : missing()
     }
   }
-  const codeRoot = overlapping(candidate, await locate(context.codeRoot))
+  const codeRoot = overlapping(candidate, await cachedLocate(context.codeRoot, options.locateCache))
   return { ok: true, realPath: candidate.real, ...(codeRoot ? { codeRoot: true } : {}) }
 }
 

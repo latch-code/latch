@@ -285,14 +285,7 @@ function shapedState(shown: TaskDetail, total: number, sync: object) {
   return { state, clipped: [...new Set(clipped)], used, budget: Math.max(WINDOW_BYTES, used + MESSAGE_BYTES) }
 }
 
-/**
- * The newest messages that fit beside the rest of the detail, as an ordinary detail. Always at least the newest
- * message, clipped if needed. `messageWindow` marks it partial even when `start` is 0.
- */
-function tailWindowEntity(
-  shown: TaskDetail,
-  sync: { instanceId: string; revision: number; hostTime?: string },
-): { body: string; etag: string } {
+function tailWindowParts(shown: TaskDetail, sync: { instanceId: string; revision: number; hostTime?: string }): Record<string, unknown> {
   const total = shown.messages.length
   const { state, clipped, used: base, budget } = shapedState(shown, total, sync)
   delete state.sync
@@ -306,11 +299,18 @@ function tailWindowEntity(
   }
   taken.reverse()
   const messageWindow = { start: total - taken.length, total, ...(clipped.length ? { clipped } : {}) }
-  return appendSyncWithEtag({ ...state, messages: taken, messageWindow }, sync)
+  return { ...state, messages: taken, messageWindow }
 }
 
-function tailWindow(shown: TaskDetail, sync: { instanceId: string; revision: number; hostTime?: string }): string {
-  return tailWindowEntity(shown, sync).body
+/**
+ * The newest messages that fit beside the rest of the detail, as an ordinary detail. Always at least the newest
+ * message, clipped if needed. `messageWindow` marks it partial even when `start` is 0.
+ */
+function tailWindowEntity(
+  shown: TaskDetail,
+  sync: { instanceId: string; revision: number; hostTime?: string },
+): { body: string; etag: string } {
+  return appendSyncWithEtag(tailWindowParts(shown, sync), sync)
 }
 
 /** Content ETag bound to instance + projected payload (excluding volatile global sync.revision) for 304 revalidation. */
@@ -335,15 +335,16 @@ export function taskDetailEntity(
 }
 
 /**
- * Shapes an already-projected detail into a bounded native window for SSE streaming of long sessions. Returns
- * `undefined` when required fields (such as large approvals) exceed the native decoder budget.
+ * Shapes an already-projected detail into a bounded native window for SSE streaming of long sessions without
+ * JSON.stringify/JSON.parse round-trips so frozen messages keep their delta digest cache warm. Returns `undefined`
+ * when required fields (such as large approvals) exceed the native decoder budget.
  */
 export function shapeNativeTaskDetail(
   shown: TaskDetail,
   sync: { instanceId: string; revision: number; hostTime?: string },
 ): TaskDetail | undefined {
   try {
-    return JSON.parse(tailWindow(shown, sync)) as TaskDetail
+    return { ...tailWindowParts(shown, sync), sync } as unknown as TaskDetail
   } catch {
     return undefined
   }

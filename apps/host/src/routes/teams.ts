@@ -501,6 +501,9 @@ export function createTeamRoutes(context: RouteContext, deps: TeamRouteDeps, par
         await advance(team.id).catch(error => noteOnce(`${team.id}:advance`, `团队 ${team.id} 的状态没有更新：${errorText(error)}`))
       }
       watch()
+    }).catch(error => {
+      sweepWaiting = false
+      context.log(`团队状态巡检失败：${errorText(error)}`)
     })
   }
 

@@ -1134,6 +1134,9 @@ export class AgentRuntime implements Bridge {
   private readonly redact: (text: string) => string
   /** Every gateway token a process of this runtime was given, so that none is repeated in what it says. */
   private readonly tokens = new Set<string>()
+  private readonly permanentTokens = new Set<string>()
+  private readonly recentEphemeralTokens: string[] = []
+  private tokenRegex: RegExp | null | undefined = undefined
   private readonly selection: ProfileSelection
   /** What this definition's processes say about logging in, shared with the driver that shows it. */
   private readonly auth: AuthFacts
@@ -1273,8 +1276,12 @@ export class AgentRuntime implements Bridge {
       ...(agent.sharedSessions?.sqliteHome ? { sharedSqliteHome: agent.sharedSessions.sqliteHome } : {}),
     })
     // An agent's error may echo the gateway token it was given, or part of a key from its own configuration.
-    this.redact = text =>
-      redactKnownSecrets([...this.tokens].reduce((current, token) => current.split(token).join('[redacted]'), own(text)))
+    this.redact = text => {
+      const cleaned = own(text)
+      const pattern = this.compiledTokenRegex()
+      const masked = pattern ? cleaned.replace(pattern, '[redacted]') : cleaned
+      return redactKnownSecrets(masked)
+    }
     this.selection = selectProfile(agent)
     this.auth = authFacts(agent, true)
     this.profile = this.selection.profile?.permission
@@ -1344,6 +1351,37 @@ export class AgentRuntime implements Bridge {
     return !isActive(task.summary) && run.userMessageId === undefined && !run.sent
   }
 
+  private rememberToken(token: string, permanent = false): void {
+    if (!token) return
+    if (permanent) {
+      if (this.permanentTokens.has(token)) return
+      this.permanentTokens.add(token)
+      this.tokens.add(token)
+      this.tokenRegex = undefined
+      return
+    }
+    if (this.tokens.has(token)) return
+    this.tokens.add(token)
+    this.recentEphemeralTokens.push(token)
+    // Bound ephemeral token history so long-running Hosts stay O(1) while retaining recent tokens for late stderr.
+    while (this.recentEphemeralTokens.length > 64) {
+      const evicted = this.recentEphemeralTokens.shift()!
+      if (!this.permanentTokens.has(evicted)) this.tokens.delete(evicted)
+    }
+    this.tokenRegex = undefined
+  }
+
+  private compiledTokenRegex(): RegExp | null {
+    if (this.tokenRegex !== undefined) return this.tokenRegex
+    if (this.tokens.size === 0) {
+      this.tokenRegex = null
+      return null
+    }
+    const escaped = [...this.tokens].sort((a, b) => b.length - a.length).map(token => token.replace(/[.*+?^${}()|[\]\\]/gu, '\\$&'))
+    this.tokenRegex = new RegExp(escaped.join('|'), 'gu')
+    return this.tokenRegex
+  }
+
   liveRuns(): Array<{ sessionId: string; live: RunLive }> {
     const found: Array<{ sessionId: string; live: RunLive }> = []
     for (const [sessionId, run] of this.runs) {
@@ -1351,6 +1389,16 @@ export class AgentRuntime implements Bridge {
       if (task && isActive(task.summary)) found.push({ sessionId, live: this.liveOf(run) })
     }
     return found
+  }
+
+  activityCounts(): { running: number; waiting: number } {
+    let running = 0
+    let waiting = 0
+    for (const task of Object.values(this.state.tasks)) {
+      if (task.summary.status === 'running') running++
+      else if (task.summary.status === 'waiting-approval') waiting++
+    }
+    return { running, waiting }
   }
 
   start(): Promise<void> {
@@ -1508,6 +1556,11 @@ export class AgentRuntime implements Bridge {
       this.markStops(sessionId, cloned)
       for (const message of cloned) deepFreeze(message)
       cached = { revision: task.revision, stopsKey, messages: cloned }
+      this.detailMessagesCache.delete(sessionId)
+      this.detailMessagesCache.set(sessionId, cached)
+      while (this.detailMessagesCache.size > 32) this.detailMessagesCache.delete(this.detailMessagesCache.keys().next().value!)
+    } else {
+      this.detailMessagesCache.delete(sessionId)
       this.detailMessagesCache.set(sessionId, cached)
     }
     let staticFields = this.detailStaticCache.get(sessionId)
@@ -1526,6 +1579,11 @@ export class AgentRuntime implements Bridge {
         }),
       )
       staticFields = { revision: task.revision, fields }
+      this.detailStaticCache.delete(sessionId)
+      this.detailStaticCache.set(sessionId, staticFields)
+      while (this.detailStaticCache.size > 32) this.detailStaticCache.delete(this.detailStaticCache.keys().next().value!)
+    } else {
+      this.detailStaticCache.delete(sessionId)
       this.detailStaticCache.set(sessionId, staticFields)
     }
     const detail: DriverTaskDetail = {
@@ -4264,6 +4322,10 @@ export class AgentRuntime implements Bridge {
     this.unconfirmed.delete(sessionId)
     this.configReports.delete(sessionId)
     this.settingsNotes.delete(sessionId)
+    const compactionPrefix = `${sessionId}\0`
+    for (const key of this.compactions.keys()) if (key.startsWith(compactionPrefix)) this.compactions.delete(key)
+    this.detailMessagesCache.delete(sessionId)
+    this.detailStaticCache.delete(sessionId)
     this.mark(sessionId)
     await this.flush()
     this.notify(sessionId)
@@ -6266,7 +6328,7 @@ export class AgentRuntime implements Bridge {
     if (!binding || binding.id !== id || binding.presetId !== this.agent.presetId) throw accountUnavailable()
     // Its directories stay on the Host, as this definition's do: nothing its process says repeats them.
     for (const place of [binding.accountDirectory, binding.sharedSessions?.home, binding.sharedSessions?.sqliteHome])
-      if (place) this.tokens.add(place)
+      if (place) this.rememberToken(place, true)
     return binding
   }
 
@@ -6321,7 +6383,7 @@ export class AgentRuntime implements Bridge {
     const gateway = this.options.modelGateway
     if (!gateway) throw new AppError(503, 'model-gateway-unavailable', `Latch 现在不能转发模型请求，${this.agent.name} 没有启动。`)
     const lease = gateway.open({ sessionId: key, route })
-    this.tokens.add(lease.token)
+    this.rememberToken(lease.token)
     return lease
   }
 
@@ -8843,7 +8905,7 @@ export class AgentRuntime implements Bridge {
       return undefined
     }
     if (!lease) return undefined
-    this.tokens.add(lease.token)
+    this.rememberToken(lease.token)
     live.tools = lease
     // A token outlives neither its process nor the next one issued for the session.
     void live.wire.exited.then(() => lease.close())
@@ -8874,7 +8936,7 @@ export class AgentRuntime implements Bridge {
       this.limits.log(`${this.agent.name} 会话 ${taskId} 没有拿到 MCP 服务器：${clip(this.redact(message(error)), 200)}`)
       return []
     }
-    for (const lease of leases) this.tokens.add(lease.token)
+    for (const lease of leases) this.rememberToken(lease.token)
     live.mcp = leases
     void live.wire.exited.then(() => {
       for (const lease of leases) lease.close()
@@ -10714,6 +10776,7 @@ export class AgentRuntime implements Bridge {
     // What a failed compaction sends may be the service's error rather than a summary.
     const summary = state.status === 'failed' ? this.redact(state.summary) : state.summary
     message.text = summary ? `${head}\n${clip(summary, TOOL_TEXT_LIMIT)}` : head
+    if (state.status !== 'in_progress') this.compactions.delete(key)
   }
 
   private messageId(task: AcpTask, acpMessageId: string | undefined): string {

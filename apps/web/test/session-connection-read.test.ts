@@ -253,6 +253,32 @@ it('auto-retries after initial load failure, recovers transient sync errors whil
     await act(async () => handlers.onOpen())
     expect(harness.connection).toBe('connected')
     expect(harness.hostNotice).toBeNull()
+
+    // 4. Local Electron shell ignores window 'offline' (host.sock stays reachable with Wi-Fi off).
+    await act(async () => {
+      window.dispatchEvent(new Event('offline'))
+    })
+    expect(harness.connection).toBe('connected')
+
+    // 5. Shell resume aborts an in-flight hung snapshot read and forces an SSE reconnect immediately.
+    let abortedHung = false
+    vi.mocked(api).mockImplementationOnce(
+      (_path, init) =>
+        new Promise((_resolve, reject) => {
+          init?.signal?.addEventListener('abort', () => {
+            abortedHung = true
+            reject(new DOMException('Aborted', 'AbortError'))
+          })
+        }),
+    )
+    const hungRefresh = harness.refresh()
+    streamReconnect.mockClear()
+    await act(async () => {
+      for (const callback of resumeCallbacks) callback()
+    })
+    await hungRefresh.catch(() => {})
+    expect(abortedHung).toBe(true)
+    expect(streamReconnect).toHaveBeenCalledWith({ force: true })
   } finally {
     act(() => root.unmount())
     container.remove()

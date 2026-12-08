@@ -1880,15 +1880,24 @@ struct PhoneActionFeedback: Equatable {
             if path.status == .satisfied, let host = self.selectedHost { try? self.startDiscovery(host) }
             self.othersNetworkChanged()
             let network = self.networkGeneration
-            await self.paths.forgetFailures()
+            if self.transportReady {
+                await self.paths.forgetFailures()
+            } else {
+                // Abort any dial stuck on the previous network interface so reconnect starts fresh on the new path.
+                await self.paths.networkChanged()
+            }
             guard self.monitorGeneration == current, self.networkGeneration == network, path.status == .satisfied else { return }
             if self.transportReady, let workspace = self.workspace {
                 self.scheduleProximity(workspace)
                 self.tryUpgrade()
             } else if self.hostNotice == nil {
-                // Wake a backoff, but leave an in-flight relay dial alone.
-                self.reconnectDelay?.cancel()
-                if !self.busy { self.startReconnect(immediately: true) }
+                if !self.busy {
+                    self.reconnectTask?.task.cancel()
+                    self.reconnectTask = nil
+                    self.reconnectDelay?.cancel()
+                    self.reconnectDelay = nil
+                    self.startReconnect(immediately: true)
+                }
             }
         } }
         next.start(queue: DispatchQueue(label: "app.latch.path-monitor"))
