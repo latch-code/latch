@@ -1,4 +1,6 @@
+import AVFoundation
 import CoreGraphics
+import CoreVideo
 import Foundation
 import ImageIO
 import LatchNativeCore
@@ -53,8 +55,80 @@ func fixtureDraft(name: String, kind: PhoneAttachKind, data: Data) throws -> Pho
         thumbnail: kind == .image ? PhoneImagePrep.thumbnail(data) : nil)
 }
 
+/** A small real QuickTime video carrying GPS location, camera metadata and a portrait rotation transform. */
+func fixtureVideo(at url: URL, width: Int = 160, height: Int = 120, rotate90: Bool = false) async throws {
+    let writer = try AVAssetWriter(outputURL: url, fileType: .mov)
+    let location = AVMutableMetadataItem()
+    location.identifier = .quickTimeMetadataLocationISO6709
+    location.value = "+35.6812+139.7671/" as NSString
+    let make = AVMutableMetadataItem()
+    make.identifier = .quickTimeMetadataMake
+    make.value = "FixtureCam" as NSString
+    let model = AVMutableMetadataItem()
+    model.identifier = .quickTimeMetadataModel
+    model.value = "Location Leaker" as NSString
+    writer.metadata = [location, make, model]
+    let settings: [String: Any] = [
+        AVVideoCodecKey: AVVideoCodecType.h264,
+        AVVideoWidthKey: width,
+        AVVideoHeightKey: height,
+    ]
+    let input = AVAssetWriterInput(mediaType: .video, outputSettings: settings)
+    if rotate90 { input.transform = CGAffineTransform(rotationAngle: .pi / 2) }
+    let adaptor = AVAssetWriterInputPixelBufferAdaptor(assetWriterInput: input, sourcePixelBufferAttributes: [
+        kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_32ARGB,
+        kCVPixelBufferWidthKey as String: width,
+        kCVPixelBufferHeightKey as String: height,
+    ])
+    guard writer.canAdd(input) else { throw NativeFailure.unavailable }
+    writer.add(input)
+    guard writer.startWriting() else { throw writer.error ?? NativeFailure.unavailable }
+    writer.startSession(atSourceTime: .zero)
+    for frame in 0..<3 {
+        while !input.isReadyForMoreMediaData { try await Task.sleep(for: .milliseconds(5)) }
+        var buffer: CVPixelBuffer?
+        let status = CVPixelBufferCreate(kCFAllocatorDefault, width, height, kCVPixelFormatType_32ARGB, nil, &buffer)
+        guard status == kCVReturnSuccess, let pixelBuffer = buffer else { throw NativeFailure.unavailable }
+        CVPixelBufferLockBaseAddress(pixelBuffer, [])
+        if let base = CVPixelBufferGetBaseAddress(pixelBuffer) {
+            let bytes = base.assumingMemoryBound(to: UInt8.self)
+            let count = CVPixelBufferGetBytesPerRow(pixelBuffer) * height
+            for index in stride(from: 0, to: count, by: 4) {
+                bytes[index] = 255
+                bytes[index + 1] = UInt8((frame * 80) & 0xff)
+                bytes[index + 2] = 120
+                bytes[index + 3] = 200
+            }
+        }
+        CVPixelBufferUnlockBaseAddress(pixelBuffer, [])
+        let time = CMTime(value: CMTimeValue(frame), timescale: 30)
+        guard adaptor.append(pixelBuffer, withPresentationTime: time) else { throw writer.error ?? NativeFailure.unavailable }
+    }
+    input.markAsFinished()
+    await writer.finishWriting()
+    guard writer.status == .completed else { throw writer.error ?? NativeFailure.unavailable }
+}
+
+private func videoMetadataKeys(_ url: URL) async -> [String] {
+    let asset = AVURLAsset(url: url)
+    let items = (try? await asset.load(.metadata)) ?? []
+    var found: [String] = []
+    for item in items {
+        switch item.identifier {
+        case .quickTimeMetadataLocationISO6709, .commonIdentifierLocation, .quickTimeUserDataLocationISO6709:
+            found.append("gps")
+        case .quickTimeMetadataMake, .commonIdentifierMake, .quickTimeUserDataMake:
+            found.append("make")
+        case .quickTimeMetadataModel, .commonIdentifierModel, .quickTimeUserDataModel:
+            found.append("model")
+        default: break
+        }
+    }
+    return Array(Set(found)).sorted()
+}
+
 /** The composer's attachment decisions: capability reasons, limits, refusal classes, the tray, staging and image re-encoding. */
-func phoneAttachmentsFixture(_ input: [String: Any]) throws -> [String: Any] {
+func phoneAttachmentsFixture(_ input: [String: Any]) async throws -> [String: Any] {
     defer { try? FileManager.default.removeItem(at: fixtureTemporary) }
     func caps(_ fields: [String: NativeJSON]) -> PhoneAttachCaps? { PhoneAttachCaps.parse(.object(["capabilities": .object(fields)])) }
     let both = caps(["images": .bool(true), "text": .bool(true), "textBytes": .number(262_144), "fileBytes": .number(52_428_800), "imageBytes": .number(5_242_880)])!
@@ -392,6 +466,107 @@ func phoneAttachmentsFixture(_ input: [String: Any]) throws -> [String: Any] {
         "sourceMetadata": metadataKeys(photo), "metadata": metadataKeys(prepared.data), "ext": prepared.ext, "fits": prepared.data.count <= PhoneAttachments.streamBytes,
         "longSide": max(prepared.width, prepared.height), "alphaExt": transparent.ext, "alphaMetadata": metadataKeys(transparent.data), "tooBig": tooBig,
     ]
+    // Video picking: capability flag, fallback naming, transient capture, metadata stripping and first-frame thumbnails.
+    let videoWork = fixtureTemporary.appendingPathComponent("video-" + UUID().uuidString, isDirectory: true)
+    try FileManager.default.createDirectory(at: videoWork, withIntermediateDirectories: true)
+    let rawVideo = videoWork.appendingPathComponent("IMG_0042.mov")
+    try await fixtureVideo(at: rawVideo, rotate90: true)
+    let rawVideoSize = (try? rawVideo.resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? 0
+    let rawVideoMeta = await videoMetadataKeys(rawVideo)
+    // Symlinks are refused by `capture` and `read` (O_NOFOLLOW).
+    let linkVideo = videoWork.appendingPathComponent("link.mov")
+    try FileManager.default.createSymbolicLink(at: linkVideo, withDestinationURL: rawVideo)
+    let symlinkRefused = (try? PhoneAttachStage.capture(linkVideo, ext: "mov", temporary: fixtureTemporary)) == nil
+    let swapped = try PhoneAttachStage.write(Data(repeating: 0x41, count: rawVideoSize), temporary: fixtureTemporary)
+    try FileManager.default.removeItem(at: swapped.url)
+    try FileManager.default.createSymbolicLink(at: swapped.url, withDestinationURL: rawVideo)
+    let symlinkReadRefused = (try? PhoneAttachStage.read(swapped, offset: 0, count: min(8, rawVideoSize))) == nil
+    PhoneAttachStage.remove(swapped)
+    let captured = try PhoneAttachStage.capture(rawVideo, ext: "../../mov", temporary: fixtureTemporary)
+    let capturedStaysInStage = captured.deletingLastPathComponent().lastPathComponent == PhoneAttachStage.folderName
+        && captured.pathExtension == "mov" && FileManager.default.fileExists(atPath: rawVideo.path)
+    let loadedVideo = await PhoneAttachLoader.video(url: captured, name: "IMG_0042", largest: PhoneAttachments.largestFile,
+        preferredExtension: "mov", temporary: fixtureTemporary, removeSource: true)
+    var stagedVideoMeta = ["missing"]
+    var stagedContainsLeak = true
+    var stagedThumbnailIsJpeg = false
+    var rotationPreserved = false
+    if let staged = loadedVideo.file {
+        // AVURLAsset identifies container format by extension; check a temporary copy with .mov extension plus raw bytes.
+        let checkCopy = videoWork.appendingPathComponent("checked.mov")
+        try FileManager.default.copyItem(at: staged.url, to: checkCopy)
+        stagedVideoMeta = await videoMetadataKeys(checkCopy)
+        let checkedTracks = (try? await AVURLAsset(url: checkCopy).loadTracks(withMediaType: .video)) ?? []
+        if let firstTrack = checkedTracks.first, let transform = try? await firstTrack.load(.preferredTransform) {
+            rotationPreserved = abs(transform.b - 1) < 0.01 && abs(transform.c + 1) < 0.01
+        }
+        let bytes = try Data(contentsOf: staged.url)
+        stagedContainsLeak = bytes.range(of: Data("35.6812".utf8)) != nil
+            || bytes.range(of: Data("FixtureCam".utf8)) != nil
+            || bytes.range(of: Data("Location Leaker".utf8)) != nil
+        if let thumb = loadedVideo.thumbnail, thumb.count >= 2 {
+            stagedThumbnailIsJpeg = thumb[0] == 0xff && thumb[1] == 0xd8
+        }
+        PhoneAttachStage.remove(staged)
+    }
+    // Pre-cancelled task leaves no staged file and deletes its captured copy immediately.
+    let cancelCopy = try PhoneAttachStage.capture(rawVideo, ext: "mov", temporary: fixtureTemporary)
+    let cancelTask = Task {
+        try? await Task.sleep(for: .milliseconds(50))
+        return await PhoneAttachLoader.video(url: cancelCopy, name: "cancelled", largest: PhoneAttachments.largestFile,
+            preferredExtension: "mov", temporary: fixtureTemporary, removeSource: true)
+    }
+    cancelTask.cancel()
+    let cancelledVideo = await cancelTask.value
+    let cancelledClean = cancelledVideo.file == nil && !FileManager.default.fileExists(atPath: cancelCopy.path)
+    let oversizedCopy = try PhoneAttachStage.capture(rawVideo, ext: "mov", temporary: fixtureTemporary)
+    let oversizedVideo = await PhoneAttachLoader.video(url: oversizedCopy, name: "IMG_0042", largest: 10,
+        preferredExtension: "mov", temporary: fixtureTemporary, removeSource: true)
+    let badVideo = videoWork.appendingPathComponent("broken.mov")
+    try Data("not a real video".utf8).write(to: badVideo)
+    let refusedBadVideo = await PhoneAttachLoader.video(url: badVideo, name: "broken", largest: PhoneAttachments.largestFile,
+        preferredExtension: "mov", temporary: fixtureTemporary, removeSource: true)
+    let filePickerMov = videoWork.appendingPathComponent("from-files.mov")
+    try FileManager.default.copyItem(at: rawVideo, to: filePickerMov)
+    let rawVideoHash = LinkBytes.hex(LinkBytes.hash(try Data(contentsOf: rawVideo)))
+    let fromFilesMov = await PhoneAttachLoader.pickedFile(url: filePickerMov, imageLimit: PhoneAttachments.streamBytes,
+        largest: PhoneAttachments.largestFile, temporary: fixtureTemporary)
+    let fromFilesMovOk = fromFilesMov.kind == .file && fromFilesMov.file?.sha256 == rawVideoHash
+        && (fromFilesMov.thumbnail?.prefix(2) == Data([0xff, 0xd8]))
+    PhoneAttachStage.remove(fromFilesMov.file)
+    let filePickerWebm = videoWork.appendingPathComponent("clip.webm")
+    let fakeWebmBytes = Data([0x1a, 0x45, 0xdf, 0xa3, 0x9f, 0x42, 0x86, 0x81, 0x01])
+    try fakeWebmBytes.write(to: filePickerWebm)
+    let fromFilesWebm = await PhoneAttachLoader.pickedFile(url: filePickerWebm, imageLimit: PhoneAttachments.streamBytes,
+        largest: PhoneAttachments.largestFile, temporary: fixtureTemporary)
+    let fromFilesWebmOk = fromFilesWebm.kind == .file && fromFilesWebm.file?.sha256 == LinkBytes.hex(LinkBytes.hash(fakeWebmBytes))
+        && fromFilesWebm.thumbnail == nil
+    PhoneAttachStage.remove(fromFilesWebm.file)
+    result["video"] = [
+        "takesVideos": [both.takesVideos, textOnly.takesVideos, none.takesVideos, files.takesVideos],
+        "names": [
+            PhoneAttachments.fileName("", ext: "mov", fallback: "视频"),
+            PhoneAttachments.fileName("..", ext: "mov", fallback: "视频"),
+            PhoneAttachments.fileName("IMG_0042.MOV", ext: "mov", fallback: "视频"),
+        ],
+        "capturedInStage": capturedStaysInStage,
+        "sourceRemoved": !FileManager.default.fileExists(atPath: captured.path),
+        "sourceMetadata": rawVideoMeta,
+        "metadata": stagedVideoMeta,
+        "containsLeak": stagedContainsLeak,
+        "name": loadedVideo.name,
+        "kind": loadedVideo.kind?.rawValue ?? "-",
+        "thumbnail": stagedThumbnailIsJpeg,
+        "rotationPreserved": rotationPreserved,
+        "symlinkRefused": symlinkRefused && symlinkReadRefused,
+        "cancelledClean": cancelledClean,
+        "oversized": oversizedVideo.file == nil && oversizedVideo.size == rawVideoSize && oversizedVideo.failure == nil
+            && !FileManager.default.fileExists(atPath: oversizedCopy.path),
+        "corrupt": refusedBadVideo.file == nil && refusedBadVideo.failure == PhoneAttachLoader.unreadableVideo
+            && !FileManager.default.fileExists(atPath: badVideo.path),
+        "fromFilesMov": fromFilesMovOk,
+        "fromFilesWebm": fromFilesWebmOk,
+    ]
     return result
 }
 
@@ -511,8 +686,20 @@ func phoneAttachmentsFixture(_ input: [String: Any]) throws -> [String: Any] {
         let pdfData = Data("%PDF-1.7\n%\u{e2}\u{e3}\n1 0 obj\n".utf8), bigText = letters(300_000, shift: 11)
         let pdfRef = try await workspace.uploadAttachment(try fixtureDraft(name: "deck.pdf", kind: .file, data: pdfData), selection: selection, sessionId: first)
         let bigTextRef = try await workspace.uploadAttachment(try fixtureDraft(name: "trace.log", kind: .text, data: bigText), selection: selection, sessionId: first)
-        result["files"] = [pdfRef["kind"].string ?? "", pdfRef["mime"].string ?? "", bigTextRef["kind"].string ?? "", String(bigTextRef["size"].integer ?? 0)]
-        for ref in [pdfRef, bigTextRef] { try await workspace.removeAttachment(ref["id"].string ?? "") }
+        let clipSource = fixtureTemporary.appendingPathComponent("upload-clip.mov")
+        try FileManager.default.createDirectory(at: fixtureTemporary, withIntermediateDirectories: true)
+        try await fixtureVideo(at: clipSource)
+        let clipPicked = await PhoneAttachLoader.video(url: clipSource, name: "clip", largest: PhoneAttachments.limit(.file, caps),
+            preferredExtension: "mov", temporary: fixtureTemporary, removeSource: true)
+        guard let clipFile = clipPicked.file else { throw FixtureStage(name: "video-prepare") }
+        let clipDraft = PhoneAttachDraft(name: clipPicked.name, kind: .file, file: clipFile, thumbnail: clipPicked.thumbnail)
+        let clipRef = try await workspace.uploadAttachment(clipDraft, selection: selection, sessionId: first)
+        result["files"] = [
+            pdfRef["kind"].string ?? "", pdfRef["mime"].string ?? "",
+            bigTextRef["kind"].string ?? "", String(bigTextRef["size"].integer ?? 0),
+            clipRef["kind"].string ?? "", clipRef["mime"].string ?? "",
+        ]
+        for ref in [pdfRef, bigTextRef, clipRef] { try await workspace.removeAttachment(ref["id"].string ?? "") }
         result["chunked"] = [
             "kept": longRef["kind"].string == "text" && longRef["size"].integer == UInt64(long.size)
                 && longRef["sha256"].string == LinkBytes.hex(LinkBytes.hash(longData)),

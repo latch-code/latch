@@ -7834,6 +7834,25 @@ S4 -->|是\n继续| End["保留\\n"]`
       alphaMetadata: [],
       tooBig: true,
     })
+    expect(result.video).toEqual({
+      takesVideos: [false, false, false, true],
+      names: ['视频.mov', '视频.mov', 'IMG_0042.mov'],
+      capturedInStage: true,
+      sourceRemoved: true,
+      sourceMetadata: ['gps', 'make', 'model'],
+      metadata: [],
+      containsLeak: false,
+      name: 'IMG_0042.mov',
+      kind: 'file',
+      thumbnail: true,
+      rotationPreserved: true,
+      symlinkRefused: true,
+      cancelledClean: true,
+      oversized: true,
+      corrupt: true,
+      fromFilesMov: true,
+      fromFilesWebm: true,
+    })
   })
   it('uploads in bounded chunks and in parts, resumes and aborts by requestId, sends with a message and reads back from the actual Swift workspace', async () => {
     const host = await startTestHost({ native: { host: '127.0.0.1', port: 0 } })
@@ -7871,8 +7890,8 @@ S4 -->|是\n继续| End["保留\\n"]`
         plainOffers: true,
         plainTaken: true,
         earlyRefusal: 'attachment-image-unsupported:refused',
-        // A PDF as its own bytes, and text past 256 KB by its path: both declared files, kept as what they are.
-        files: ['file', 'application/pdf', 'text', '300000'],
+        // A PDF, text past 256 KB, and a metadata-stripped QuickTime video: declared files, kept as what they are.
+        files: ['file', 'application/pdf', 'text', '300000', 'file', 'video/quicktime'],
         cancelMid: { stopped: true, afterCancel: 0, partial: true },
         queue: 'accepted',
       })

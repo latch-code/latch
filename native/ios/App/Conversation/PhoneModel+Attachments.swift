@@ -1,6 +1,26 @@
 import Foundation
 import LatchNativeCore
 
+/** Coalesces 64 KiB chunk callbacks so 50 MB video uploads do not publish hundreds of SwiftUI invalidations per second. */
+private final class UploadProgressThrottle: @unchecked Sendable {
+    private let lock = NSLock()
+    private var lastRatio: Double = -1
+    private var lastTime: ContinuousClock.Instant?
+    func take(done: Int, total: Int) -> Double? {
+        let ratio = min(1, max(0, Double(done) / Double(max(1, total))))
+        let now = ContinuousClock.now
+        lock.lock()
+        defer { lock.unlock() }
+        let finished = done >= total
+        let enoughDelta = abs(ratio - lastRatio) >= 0.01
+        let enoughTime = lastTime.map { $0.duration(to: now) >= .milliseconds(60) } ?? true
+        guard finished || (enoughDelta && enoughTime) || (lastRatio < 0) else { return nil }
+        lastRatio = ratio
+        lastTime = now
+        return ratio
+    }
+}
+
 /** What the composer of one place may attach: the Host's answer for one selection, or that it could not be read. */
 struct PhoneAttachState: Equatable {
     var revision = ""
@@ -123,10 +143,12 @@ extension PhoneModel {
             guard generation == current, let draft = attachTrays[key]?.items.first(where: { $0.id == id }) else { return }
             if Task.isCancelled { attachTrays[key]?.failed(id, refusal: nil, cancelled: true); return }
             do {
+                let throttle = UploadProgressThrottle()
                 let ref = try await workspace.uploadAttachment(draft, selection: selection, sessionId: sessionId, progress: { [weak self] done, total in
+                    guard let ratio = throttle.take(done: done, total: total) else { return }
                     Task { @MainActor [weak self] in
                         guard let self, self.generation == current, case .uploading = self.attachTrays[key]?.items.first(where: { $0.id == id })?.status else { return }
-                        self.attachTrays[key]?.set(id, .uploading(Double(done) / Double(max(1, total))))
+                        self.attachTrays[key]?.set(id, .uploading(ratio))
                     }
                 }, started: { [weak self] upload in
                     Task { @MainActor [weak self] in

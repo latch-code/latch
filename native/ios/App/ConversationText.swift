@@ -292,7 +292,11 @@ struct LocalTextEditor: UIViewRepresentable {
         private var pastedImages: [any UITextPasteItem] = []
         private var imagePasteTask: Task<Void, Never>?
         func textPasteConfigurationSupporting(_ supporting: any UITextPasteConfigurationSupporting, transform item: any UITextPasteItem) {
-            guard let paste = parent.onPasteImages, item.itemProvider.hasItemConformingToTypeIdentifier(UTType.image.identifier) else {
+            let provider = item.itemProvider
+            let isMedia = provider.hasItemConformingToTypeIdentifier(UTType.image.identifier)
+                || provider.hasItemConformingToTypeIdentifier(UTType.movie.identifier)
+                || provider.hasItemConformingToTypeIdentifier(UTType.video.identifier)
+            guard let paste = parent.onPasteImages, isMedia else {
                 item.setDefaultResult(); return
             }
             let first = pastedImages.isEmpty
@@ -733,7 +737,7 @@ final class LocalPromptView: LocalTextView {
             originalPasteConfiguration = pasteConfiguration
             // UIKit's implicit configuration for a plain UITextView accepts NSString-readable content.
             let configuration = (pasteConfiguration?.copy() as? UIPasteConfiguration) ?? UIPasteConfiguration(forAccepting: NSString.self)
-            configuration.addAcceptableTypeIdentifiers([UTType.image.identifier])
+            configuration.addAcceptableTypeIdentifiers([UTType.image.identifier, UTType.movie.identifier, UTType.video.identifier])
             pasteConfiguration = configuration
         } else {
             pasteConfiguration = originalPasteConfiguration

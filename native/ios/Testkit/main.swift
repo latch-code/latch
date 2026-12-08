@@ -124,7 +124,7 @@ do {
     case "phoneFlows": result = try await phoneFlowsFixture()
     case "phoneReview": result = try phoneReviewFixture(input)
     case "phoneWorkItems": result = try phoneWorkItemsFixture(data)
-    case "phoneAttachments": result = try phoneAttachmentsFixture(input)
+    case "phoneAttachments": result = try await phoneAttachmentsFixture(input)
     case "phoneRefusals": result = phoneRefusalsFixture()
     case "nativeAttachments":
         stage = "attachments"

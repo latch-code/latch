@@ -1,3 +1,4 @@
+import AVFoundation
 import Foundation
 import ImageIO
 import UniformTypeIdentifiers
@@ -31,6 +32,8 @@ public struct PhoneAttachCaps: Equatable, Sendable {
     }
     /** A picture is taken: natively, or by its path. */
     public var takesImages: Bool { images || files }
+    /** A video is taken: by its path, where the Host takes every file. */
+    public var takesVideos: Bool { files }
     /** A text file is taken: natively, or by its path. */
     public var takesText: Bool { text || files }
     public var any: Bool { images || text || files }
@@ -359,13 +362,14 @@ public enum PhoneAttachments {
     }
     private static func shortName(_ name: String) -> String { name.count > 40 ? String(name.prefix(37)) + "…" : name }
     /** A name the Host takes: no path, no control characters, at most 200 characters with its extension. */
-    public static func fileName(_ raw: String, ext: String? = nil) -> String {
+    public static func fileName(_ raw: String, ext: String? = nil, fallback: String = "图片") -> String {
         var base = raw.split(separator: "/").last.map(String.init) ?? ""
         base = String(base.unicodeScalars.filter { $0.value >= 32 && $0.value != 127 && !(0x202A...0x202E).contains($0.value) && !(0x2066...0x2069).contains($0.value) })
             .trimmingCharacters(in: .whitespacesAndNewlines)
         if let ext {
             if let dot = base.lastIndex(of: "."), dot != base.startIndex { base = String(base[..<dot]) }
-            base = String((base.isEmpty ? "图片" : base).prefix(180)) + "." + ext
+            let clean = base.isEmpty || base == "." || base == ".." ? fallback : base
+            base = String(clean.prefix(180)) + "." + ext
         } else if base.isEmpty || base == "." || base == ".." { base = "文件.txt" }
         return String(base.prefix(200))
     }
@@ -564,6 +568,108 @@ public enum PhoneImagePrep {
     }
 }
 
+public enum PhoneVideoPrep {
+    /** A first-frame JPEG of at most 160 pixels on its long side, applying track rotation, for a video's draft row. */
+    public static func thumbnail(url: URL) async -> Data? {
+        await thumbnail(asset: AVURLAsset(url: url))
+    }
+    static func thumbnail(asset: AVURLAsset) async -> Data? {
+        guard !Task.isCancelled else { return nil }
+        let generator = AVAssetImageGenerator(asset: asset)
+        generator.appliesPreferredTrackTransform = true
+        generator.maximumSize = CGSize(width: 160, height: 160)
+        // Grab the first keyframe near t=0 instead of decoding an entire GOP for an exact timestamp.
+        generator.requestedTimeToleranceBefore = .zero
+        generator.requestedTimeToleranceAfter = CMTime(seconds: 2, preferredTimescale: 600)
+        guard let cg = try? await generator.image(at: .zero).image, !Task.isCancelled else { return nil }
+        let output = NSMutableData()
+        guard let destination = CGImageDestinationCreateWithData(output, UTType.jpeg.identifier as CFString, 1, nil) else { return nil }
+        CGImageDestinationAddImage(destination, cg, [kCGImageDestinationLossyCompressionQuality: 0.7] as CFDictionary)
+        return CGImageDestinationFinalize(destination) ? output as Data : nil
+    }
+    /**
+     * Remuxes only enabled video and audio tracks through a fresh `AVMutableComposition` without re-encoding
+     * (`AVAssetExportPresetPassthrough`) so GPS location, camera make/model and auxiliary metadata stay on the phone.
+     * Preserves track rotation and relative A/V sync without prepending leading black frames on non-zero timecodes.
+     */
+    public static func stripMetadata(url: URL, preferredExtension: String? = nil, temporary: URL = FileManager.default.temporaryDirectory) async -> (url: URL, ext: String)? {
+        await stripMetadata(asset: AVURLAsset(url: url), preferredExtension: preferredExtension ?? url.pathExtension, temporary: temporary)
+    }
+    static func stripMetadata(asset: AVURLAsset, preferredExtension: String?, temporary: URL = FileManager.default.temporaryDirectory) async -> (url: URL, ext: String)? {
+        guard !Task.isCancelled, let tracks = try? await asset.load(.tracks), !tracks.isEmpty else { return nil }
+        var kept: [(track: AVAssetTrack, timeRange: CMTimeRange, transform: CGAffineTransform, volume: Float)] = []
+        var hasVideo = false
+        for track in tracks where track.mediaType == .video || track.mediaType == .audio {
+            guard !Task.isCancelled else { return nil }
+            if (try? await track.load(.isEnabled)) == false { continue }
+            guard let timeRange = try? await track.load(.timeRange), timeRange.isValid, !timeRange.isEmpty else { continue }
+            let transform = (try? await track.load(.preferredTransform)) ?? .identity
+            let volume = (try? await track.load(.preferredVolume)) ?? 1.0
+            kept.append((track, timeRange, transform, volume))
+            if track.mediaType == .video { hasVideo = true }
+        }
+        guard hasVideo, !Task.isCancelled else { return nil }
+        let baseStart = kept.compactMap { $0.timeRange.start.isValid ? $0.timeRange.start : nil }.min() ?? .zero
+        let composition = AVMutableComposition()
+        var insertedVideo = false
+        for item in kept {
+            guard let dest = composition.addMutableTrack(withMediaType: item.track.mediaType, preferredTrackID: kCMPersistentTrackID_Invalid) else { continue }
+            let relative = item.timeRange.start.isValid ? CMTimeSubtract(item.timeRange.start, baseStart) : .zero
+            let at = relative.isValid && relative > .zero ? relative : .zero
+            guard (try? dest.insertTimeRange(item.timeRange, of: item.track, at: at)) != nil else { continue }
+            dest.preferredTransform = item.transform
+            dest.preferredVolume = item.volume
+            if item.track.mediaType == .video { insertedVideo = true }
+        }
+        guard insertedVideo, !Task.isCancelled,
+              let firstSession = AVAssetExportSession(asset: composition, presetName: AVAssetExportPresetPassthrough) else { return nil }
+        let supported = await firstSession.compatibleFileTypes
+        guard !supported.isEmpty, !Task.isCancelled else { return nil }
+        let preferred = (preferredExtension ?? "").lowercased()
+        var candidates: [(AVFileType, String)] = []
+        func append(_ type: AVFileType, _ ext: String) {
+            if supported.contains(type), !candidates.contains(where: { $0.0 == type }) { candidates.append((type, ext)) }
+        }
+        if preferred == "mp4" { append(.mp4, "mp4") }
+        else if preferred == "m4v" { append(.m4v, "m4v") }
+        else if preferred == "mov" { append(.mov, "mov") }
+        append(.mov, "mov")
+        append(.mp4, "mp4")
+        if candidates.isEmpty, let first = supported.first {
+            let ext = UTType(first.rawValue)?.preferredFilenameExtension ?? "mov"
+            candidates.append((first, ext))
+        }
+        for (index, (fileType, ext)) in candidates.enumerated() {
+            guard !Task.isCancelled else { return nil }
+            guard let session = (index == 0 ? firstSession : AVAssetExportSession(asset: composition, presetName: AVAssetExportPresetPassthrough)),
+                  let output = try? PhoneAttachStage.temporaryURL(ext: ext, temporary: temporary) else { continue }
+            session.metadata = []
+            session.metadataItemFilter = .forSharing()
+            // Leave shouldOptimizeForNetworkUse false: Host stores the file locally and serves Range requests,
+            // so skipping the second moov-relocation pass halves remux time and temporary disk writes.
+            let ok: Bool
+            if #available(iOS 18, macOS 15, *) {
+                ok = (try? await session.export(to: output, as: fileType)) != nil
+            } else {
+                // `AVAssetExportSession.cancelExport()` is documented thread-safe; wrap for Swift 6 region isolation.
+                struct CancelBox: @unchecked Sendable { let session: AVAssetExportSession }
+                let cancel = CancelBox(session: session)
+                session.outputURL = output
+                session.outputFileType = fileType
+                await withTaskCancellationHandler {
+                    await cancel.session.export()
+                } onCancel: {
+                    cancel.session.cancelExport()
+                }
+                ok = session.status == .completed
+            }
+            if ok, !Task.isCancelled, (try? PhoneAttachStage.protect(output)) != nil { return (output, ext) }
+            try? FileManager.default.removeItem(at: output)
+        }
+        return nil
+    }
+}
+
 /** A picked file before it is checked: staged once (`PhoneAttachStage`), and the picker's copy is gone by then. */
 public struct PhonePicked: Equatable, Sendable {
     public let name: String
@@ -587,6 +693,7 @@ public struct PhonePicked: Equatable, Sendable {
  */
 public enum PhoneAttachLoader {
     public static let unreadable = "没能读取这张图片，没有添加。"
+    public static let unreadableVideo = "没能读取这段视频，没有添加。"
     public static let tooManyPixels = "图片超过 4000 万像素，没有添加。"
     /** A picture: re-encoded from its pixels and staged, or refused. Never sent as it was: its metadata stays on the phone. */
     public static func image(url: URL, name: String, limit: Int, temporary: URL = FileManager.default.temporaryDirectory) -> PhonePicked {
@@ -617,6 +724,61 @@ public enum PhoneAttachLoader {
         return PhonePicked(name: named, kind: .image, file: file, thumbnail: PhoneImagePrep.thumbnail(prepared.data), size: size)
     }
     /**
+     * A video from Photos, Camera or Paste: size-checked before reading, remuxed through a metadata-free composition in
+     * parallel with first-frame thumbnail decoding, and staged without UTF-8 scanning.
+     */
+    public static func video(url: URL, name: String, largest: Int, preferredExtension: String? = nil,
+                             temporary: URL = FileManager.default.temporaryDirectory, removeSource: Bool = false) async -> PhonePicked {
+        defer { if removeSource { try? FileManager.default.removeItem(at: url) } }
+        let values = try? url.resourceValues(forKeys: [.fileSizeKey, .isRegularFileKey])
+        let size = values?.fileSize ?? 0
+        let rawExt = (preferredExtension?.isEmpty == false ? preferredExtension : nil)
+            ?? (url.pathExtension.isEmpty ? nil : url.pathExtension)
+        let ext = rawExt?.lowercased() ?? "mov"
+        let displayName = PhoneAttachments.fileName(name, ext: ext, fallback: "视频")
+        guard values?.isRegularFile == true else { return PhonePicked(name: displayName, kind: nil, file: nil, size: size) }
+        guard size > 0, size <= largest else { return PhonePicked(name: displayName, kind: .file, file: nil, size: size) }
+        guard !Task.isCancelled else { return PhonePicked(name: displayName, kind: .file, file: nil, size: size, failure: unreadableVideo) }
+        let asset = AVURLAsset(url: url)
+        async let thumbnailTask = PhoneVideoPrep.thumbnail(asset: asset)
+        async let strippedTask = PhoneVideoPrep.stripMetadata(asset: asset, preferredExtension: ext, temporary: temporary)
+        let (thumbnail, stripped) = await (thumbnailTask, strippedTask)
+        guard let stripped else {
+            return PhonePicked(name: displayName, kind: .file, file: nil, size: size, failure: unreadableVideo)
+        }
+        guard !Task.isCancelled else {
+            try? FileManager.default.removeItem(at: stripped.url)
+            return PhonePicked(name: displayName, kind: .file, file: nil, size: size, failure: unreadableVideo)
+        }
+        let finalName = PhoneAttachments.fileName(name, ext: stripped.ext, fallback: "视频")
+        let strippedSize = (try? stripped.url.resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? 0
+        guard strippedSize > 0, strippedSize <= largest else {
+            try? FileManager.default.removeItem(at: stripped.url)
+            return PhonePicked(name: finalName, kind: .file, file: nil, size: strippedSize)
+        }
+        guard let (file, _) = try? PhoneAttachStage.adopt(stripped.url, checkUTF8: false, temporary: temporary) else {
+            try? FileManager.default.removeItem(at: stripped.url)
+            return PhonePicked(name: finalName, kind: .file, file: nil, size: strippedSize, failure: unreadableVideo)
+        }
+        return PhonePicked(name: finalName, kind: .file, file: file, thumbnail: thumbnail, size: file.size)
+    }
+    /**
+     * A document picker's copy in this App's own sandbox, extracting a first-frame thumbnail for video files before
+     * moving the file into the stage.
+     */
+    public static func pickedFile(url: URL, imageLimit: Int, largest: Int, temporary: URL = FileManager.default.temporaryDirectory) async -> PhonePicked {
+        let values = try? url.resourceValues(forKeys: [.fileSizeKey, .contentTypeKey, .isRegularFileKey])
+        let size = values?.fileSize ?? 0
+        let type = values?.contentType ?? UTType(filenameExtension: url.pathExtension)
+        let isVideo = type.map { $0.conforms(to: .movie) || $0.conforms(to: .video) } == true
+        let thumbnail = isVideo && values?.isRegularFile == true && size > 0 && size <= largest
+            ? await PhoneVideoPrep.thumbnail(url: url)
+            : nil
+        let picked = file(url: url, imageLimit: imageLimit, largest: largest, temporary: temporary)
+        guard let thumbnail, picked.file != nil, picked.thumbnail == nil else { return picked }
+        return PhonePicked(name: picked.name, kind: picked.kind, file: picked.file, thumbnail: thumbnail, size: picked.size, failure: picked.failure)
+    }
+    /**
      * A document picker's copy in this App's own sandbox. A picture ImageIO opens is re-encoded; one past its limits is
      * refused, never sent as it was. Anything else is moved into the stage and read once: UTF-8 without NUL of a text
      * type is text, the rest is a file. `largest`: what is staged at most; a larger one is refused by its size unread.
@@ -633,7 +795,7 @@ public enum PhoneAttachLoader {
             kind = .file
         }
         guard size > 0, size <= largest else { return PhonePicked(name: PhoneAttachments.fileName(name), kind: kind, file: nil, size: size) }
-        guard let (file, scan) = try? PhoneAttachStage.adopt(url, temporary: temporary) else {
+        guard let (file, scan) = try? PhoneAttachStage.adopt(url, checkUTF8: kind == .text, temporary: temporary) else {
             return PhonePicked(name: PhoneAttachments.fileName(name), kind: kind, file: nil, size: size, failure: "没能读取「\(name)」，没有添加。")
         }
         if kind == .text && !scan.utf8 { kind = .file }

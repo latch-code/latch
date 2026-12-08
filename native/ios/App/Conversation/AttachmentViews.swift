@@ -154,13 +154,20 @@ struct ComposerMenu<Options: View>: View {
             Button("添加附件") { model.attachTrays[key]?.note = PhoneAttachments.tooMany }
         } else if let caps = model.attachState(key).caps, caps.any {
             if caps.takesImages {
-                Button("照片", systemImage: "photo.on.rectangle") { source = .photos }
-                if UIImagePickerController.isSourceTypeAvailable(.camera) { Button("拍照", systemImage: "camera") { source = .camera } }
+                Button(caps.takesVideos ? "照片与视频" : "照片", systemImage: "photo.on.rectangle") { source = .photos }
+                if UIImagePickerController.isSourceTypeAvailable(.camera) {
+                    let cameraVideos = caps.takesVideos && Self.cameraSupportsVideo
+                    Button(cameraVideos ? "拍照或录像" : "拍照", systemImage: "camera") { source = .camera }
+                }
             }
             Button("文件", systemImage: "folder") { source = .files }
         } else {
             Button("添加附件") { model.explainAttach(key, harness: harness, selection: selection) }
         }
+    }
+
+    private static var cameraSupportsVideo: Bool {
+        UIImagePickerController.availableMediaTypes(for: .camera)?.contains(UTType.movie.identifier) == true
     }
 
     private var plus: some View {
@@ -209,8 +216,18 @@ struct AttachmentRows: View {
         .overlay(RoundedRectangle(cornerRadius: 12).strokeBorder(borderColor(item)))
     }
     @ViewBuilder private func thumbnail(_ item: PhoneAttachDraft) -> some View {
-        if item.kind == .image, let preview = item.thumbnail, let image = PhonePictures.draftThumbnail(id: item.id, data: preview) {
-            Image(uiImage: image).resizable().scaledToFill().frame(width: 40, height: 40).clipShape(RoundedRectangle(cornerRadius: 8)).accessibilityHidden(true)
+        if let preview = item.thumbnail, let image = PhonePictures.draftThumbnail(id: item.id, data: preview) {
+            ZStack {
+                Image(uiImage: image).resizable().scaledToFill()
+                if item.icon == .video {
+                    Image(systemName: "play.fill")
+                        .font(.system(size: 11, weight: .semibold))
+                        .foregroundStyle(.white)
+                        .frame(width: 20, height: 20)
+                        .background(.black.opacity(0.55), in: Circle())
+                }
+            }
+            .frame(width: 40, height: 40).clipShape(RoundedRectangle(cornerRadius: 8)).accessibilityHidden(true)
         } else {
             Image(systemName: item.icon.symbol).font(.system(size: 16)).foregroundStyle(PhoneTheme.muted).frame(width: 40, height: 40)
                 .background(PhoneTheme.bubble, in: RoundedRectangle(cornerRadius: 8)).accessibilityHidden(true)
@@ -273,34 +290,81 @@ struct AttachmentRows: View {
     }
 }
 
-/** The pickers. Photos need no library permission; files come as this App's own copy, moved into the stage and read once. */
+/** The pickers. Photos and videos need no library permission; files come as this App's own copy, moved into the stage and read once. */
 struct AttachPicker: View {
     let source: AttachSource
     /** Images are re-encoded under this; other files above `largest` are not read. */
     let imageLimit: Int
     let largest: Int
-    /** The Host takes any file for this Harness; otherwise the file picker offers images and text only. */
+    /** The Host takes any file for this Harness; otherwise the pickers offer images (and text in Files) only. */
     let files: Bool
     let remaining: Int
     let done: @MainActor (PhoneAttachPick, [PhonePicked]) -> Void
     @State private var delivery = PickDelivery()
+    @State private var showPreparing = false
     var body: some View {
-        Group {
-            switch source {
-            case .photos: PhotoPicker(limit: imageLimit, remaining: remaining, done: deliver).ignoresSafeArea()
-            case .camera: CameraPicker(limit: imageLimit, done: deliver).ignoresSafeArea()
-            case .files: FilePicker(imageLimit: imageLimit, largest: largest, files: files, remaining: remaining, done: deliver).ignoresSafeArea()
+        ZStack {
+            Group {
+                switch source {
+                case .photos:
+                    PhotoPicker(limit: imageLimit, largest: largest, allowsVideos: files, remaining: remaining, onStart: track(cancelOnDisappear: true), done: deliver)
+                        .ignoresSafeArea()
+                case .camera:
+                    CameraPicker(limit: imageLimit, largest: largest, allowsVideos: files, onStart: track(cancelOnDisappear: true), done: deliver)
+                        .ignoresSafeArea()
+                case .files:
+                    FilePicker(imageLimit: imageLimit, largest: largest, files: files, remaining: remaining, onStart: track(cancelOnDisappear: false), done: deliver)
+                        .ignoresSafeArea()
+                }
+            }
+            if showPreparing {
+                Color.black.opacity(0.28).ignoresSafeArea()
+                VStack(spacing: 10) {
+                    ProgressView()
+                    Text("正在准备附件…").font(PhoneTheme.caption).foregroundStyle(PhoneTheme.ink)
+                    if source != .files {
+                        Button("取消") {
+                            showPreparing = false
+                            delivery.cancel()
+                            done(.cancelled, [])
+                        }
+                        .font(.footnote.weight(.medium)).foregroundStyle(PhoneTheme.muted)
+                        .padding(.top, 2)
+                    }
+                }
+                .padding(.horizontal, 22).padding(.vertical, 16)
+                .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 14))
             }
         }
-        // A picker that went away without answering (the document picker dismisses itself first) still says so.
-        .onDisappear { let delivery = delivery, done = done; Task { @MainActor in
-            try? await Task.sleep(for: .seconds(2))
-            if !delivery.answered { done(.lost, []) }
-        } }
+        // A picker that went away without answering (the document picker dismisses itself first) still says so;
+        // dismissing Photos or Camera mid-export cancels any in-flight iCloud transfer or remux immediately.
+        .onDisappear {
+            if delivery.cancelOnDisappear && delivery.loading && !delivery.answered {
+                showPreparing = false
+                delivery.cancel()
+                return
+            }
+            let delivery = delivery, done = done
+            Task { @MainActor in
+                try? await Task.sleep(for: .seconds(2))
+                if !delivery.answered && !delivery.loading { done(.lost, []) }
+            }
+        }
+    }
+    private func track(cancelOnDisappear: Bool) -> @MainActor @Sendable (Task<Void, Never>) -> Void {
+        let delivery = delivery
+        return { task in
+            delivery.begin(task, cancelOnDisappear: cancelOnDisappear)
+            Task { @MainActor in
+                try? await Task.sleep(for: .milliseconds(150))
+                if delivery.loading && !delivery.answered { showPreparing = true }
+            }
+        }
     }
     private var deliver: @MainActor @Sendable ([PhonePicked]?) -> Void {
         let delivery = delivery, done = done
         return { picked in
+            showPreparing = false
             // A second answer adds nothing: what it staged goes at once.
             guard delivery.take() else { for item in picked ?? [] { PhoneAttachStage.remove(item.file) }; return }
             if let picked { done(.files(picked.count), picked) } else { done(.cancelled, []) }
@@ -308,21 +372,72 @@ struct AttachPicker: View {
     }
 }
 
-/** One answer per picker. The lost-picker note does not take it: a late callback still adds its files and clears the note. */
+/** One answer per picker. Tracks in-flight preparation so dismissing Photos/Camera cancels downloads and exports. */
 @MainActor final class PickDelivery {
     private(set) var answered = false
-    func take() -> Bool { if answered { return false }; answered = true; return true }
+    private(set) var loading = false
+    private(set) var cancelOnDisappear = false
+    private var task: Task<Void, Never>?
+    func begin(_ task: Task<Void, Never>, cancelOnDisappear: Bool) {
+        if answered { task.cancel(); return }
+        self.task = task; loading = true; self.cancelOnDisappear = cancelOnDisappear
+    }
+    func cancel() {
+        answered = true; loading = false
+        task?.cancel(); task = nil
+    }
+    func take() -> Bool {
+        if answered { return false }
+        answered = true; loading = false; task = nil
+        return true
+    }
 }
+
+/** Thread-safe bridge for cancelling an `NSItemProvider` transfer when its enclosing Swift `Task` cancels. */
+private final class ProviderProgressBox: @unchecked Sendable {
+    private let lock = NSLock()
+    private var progress: Progress?
+    private var cancelled = false
+    func set(_ value: Progress) {
+        lock.lock()
+        let shouldCancel = cancelled
+        progress = value
+        lock.unlock()
+        if shouldCancel { value.cancel() }
+    }
+    func cancel() {
+        lock.lock()
+        cancelled = true
+        let value = progress
+        lock.unlock()
+        value?.cancel()
+    }
+}
+
+/** Single-owner transfer of an `NSItemProvider` from `PHPickerViewControllerDelegate` into its `@MainActor` prep task. */
+private struct PickerItem: @unchecked Sendable {
+    let index: Int
+    let provider: NSItemProvider
+}
+
+/** Caps simultaneous picker item preparation to balance multi-core throughput against peak RAM/disk use. */
+private let pickerPrepConcurrency = 3
 
 private struct PhotoPicker: UIViewControllerRepresentable {
     let limit: Int
+    let largest: Int
+    let allowsVideos: Bool
     let remaining: Int
+    let onStart: @MainActor @Sendable (Task<Void, Never>) -> Void
     let done: @MainActor @Sendable ([PhonePicked]?) -> Void
     func makeCoordinator() -> Coordinator { Coordinator(self) }
     func makeUIViewController(context: Context) -> PHPickerViewController {
         // No library permission: the picker runs outside this App and hands over only what is chosen.
         var configuration = PHPickerConfiguration()
-        configuration.filter = .images; configuration.selectionLimit = max(1, remaining); configuration.preferredAssetRepresentationMode = .compatible
+        configuration.filter = allowsVideos ? .any(of: [.images, .videos]) : .images
+        configuration.selectionLimit = max(1, remaining)
+        // Avoid slow Photos-side HEVC -> H.264 / HEIC -> JPEG transcoding; images are re-encoded in ImageIO and videos are remuxed.
+        configuration.preferredAssetRepresentationMode = .current
         let controller = PHPickerViewController(configuration: configuration); controller.delegate = context.coordinator
         return controller
     }
@@ -332,41 +447,166 @@ private struct PhotoPicker: UIViewControllerRepresentable {
         /** Held until it answers: SwiftUI may drop the representable before a self-dismissing picker calls back. */
         private var hold: Coordinator?
         init(_ parent: PhotoPicker) { self.parent = parent; super.init(); hold = self }
+        private static func prepare(_ entry: PickerItem, limit: Int, largest: Int) async -> (Int, PhonePicked) {
+            let picked = await prepareOnMain(entry, limit: limit, largest: largest)
+            return (entry.index, picked)
+        }
+        @MainActor private static func prepareOnMain(_ entry: PickerItem, limit: Int, largest: Int) async -> PhonePicked {
+            if let videoType = videoTypeIdentifier(for: entry.provider) {
+                let name = entry.provider.suggestedName ?? "视频 \(entry.index + 1)"
+                return await pickedVideo(entry.provider, type: videoType, name: name, largest: largest)
+            }
+            let name = entry.provider.suggestedName ?? "照片 \(entry.index + 1)"
+            return await pickedImage(entry.provider, name: name, limit: limit)
+        }
         func picker(_ picker: PHPickerViewController, didFinishPicking results: [PHPickerResult]) {
-            let limit = parent.limit, done = parent.done
+            let limit = parent.limit, largest = parent.largest, onStart = parent.onStart, done = parent.done
             hold = nil
             if results.isEmpty { done(nil); return }
-            Task {
-                var picked: [PhonePicked] = []
-                for (index, result) in results.prefix(PhoneAttachments.perMessage).enumerated() {
-                    let name = result.itemProvider.suggestedName ?? "照片 \(index + 1)"
-                    picked.append(await pickedImage(result.itemProvider, name: name, limit: limit))
+            let items = results.prefix(PhoneAttachments.perMessage).enumerated().map { PickerItem(index: $0.offset, provider: $0.element.itemProvider) }
+            let task = Task { @MainActor in
+                var ordered = Array<PhonePicked?>(repeating: nil, count: items.count)
+                await withTaskGroup(of: (Int, PhonePicked).self) { group in
+                    var next = 0
+                    while next < min(pickerPrepConcurrency, items.count), !Task.isCancelled {
+                        let entry = items[next]; next += 1
+                        group.addTask { await Coordinator.prepare(entry, limit: limit, largest: largest) }
+                    }
+                    while let (index, item) = await group.next() {
+                        if Task.isCancelled { PhoneAttachStage.remove(item.file) } else { ordered[index] = item }
+                        if next < items.count, !Task.isCancelled {
+                            let entry = items[next]; next += 1
+                            group.addTask { await Coordinator.prepare(entry, limit: limit, largest: largest) }
+                        }
+                    }
                 }
-                await done(picked)
+                if Task.isCancelled {
+                    for item in ordered { PhoneAttachStage.remove(item?.file) }
+                    return
+                }
+                done(ordered.compactMap { $0 })
             }
+            onStart(task)
         }
     }
+}
+
+/** Most specific movie/video type registered on `provider`, or nil when the provider carries no video. */
+func videoTypeIdentifier(for provider: NSItemProvider) -> String? {
+    let types = provider.registeredTypeIdentifiers.filter {
+        guard let type = UTType($0) else { return false }
+        return type.conforms(to: .movie) || type.conforms(to: .video)
+    }
+    return types.first { $0 != UTType.movie.identifier && $0 != UTType.video.identifier } ?? types.first
+}
+
+/** Copies a provider's video inside its transient callback, then strips metadata and stages it off the main actor. */
+@MainActor func pickedVideo(_ provider: NSItemProvider, type: String, name: String, largest: Int, paste: Bool = false) async -> PhonePicked {
+    let fallbackExt = UTType(type)?.preferredFilenameExtension ?? "mov"
+    let failure = paste ? "没能粘贴视频。请长按输入框选「粘贴」，或从「＋ → 照片与视频」选择。" : PhoneAttachLoader.unreadableVideo
+    enum CaptureResult: Sendable {
+        case ready(url: URL, ext: String)
+        case rejected(PhonePicked)
+        case missing
+    }
+    func load(_ typeIdentifier: String) async -> CaptureResult {
+        guard !Task.isCancelled else { return .missing }
+        let box = ProviderProgressBox()
+        return await withTaskCancellationHandler {
+            await withCheckedContinuation { continuation in
+                let progress = provider.loadFileRepresentation(forTypeIdentifier: typeIdentifier) { url, _ in
+                    guard let url else { continuation.resume(returning: .missing); return }
+                    let ext = url.pathExtension.isEmpty ? fallbackExt : url.pathExtension.lowercased()
+                    let displayName = PhoneAttachments.fileName(name, ext: ext, fallback: "视频")
+                    let values = try? url.resourceValues(forKeys: [.fileSizeKey, .isRegularFileKey, .isSymbolicLinkKey])
+                    let size = values?.fileSize ?? 0
+                    guard values?.isRegularFile == true, values?.isSymbolicLink != true else {
+                        continuation.resume(returning: .rejected(PhonePicked(name: displayName, kind: nil, file: nil, size: size)))
+                        return
+                    }
+                    guard size > 0, size <= largest else {
+                        continuation.resume(returning: .rejected(PhonePicked(name: displayName, kind: .file, file: nil, size: size)))
+                        return
+                    }
+                    guard let copy = try? PhoneAttachStage.capture(url, ext: ext) else {
+                        continuation.resume(returning: .rejected(PhonePicked(name: displayName, kind: .file, file: nil, size: size, failure: failure)))
+                        return
+                    }
+                    continuation.resume(returning: .ready(url: copy, ext: ext))
+                }
+                box.set(progress)
+            }
+        } onCancel: {
+            box.cancel()
+        }
+    }
+    var captured = await load(type)
+    if case .missing = captured, !Task.isCancelled, type != UTType.movie.identifier,
+       provider.hasItemConformingToTypeIdentifier(UTType.movie.identifier) {
+        captured = await load(UTType.movie.identifier)
+    }
+    switch captured {
+    case let .ready(url, ext):
+        guard !Task.isCancelled else {
+            try? FileManager.default.removeItem(at: url)
+            return PhonePicked(name: PhoneAttachments.fileName(name, ext: ext, fallback: "视频"), kind: .file, file: nil, size: 1, failure: failure)
+        }
+        return await PhoneAttachLoader.video(url: url, name: name, largest: largest, preferredExtension: ext, removeSource: true)
+    case let .rejected(picked):
+        return picked
+    case .missing:
+        return PhonePicked(name: PhoneAttachments.fileName(name, ext: fallbackExt, fallback: "视频"), kind: .file, file: nil, size: 1, failure: failure)
+    }
+}
+
+/** Routes a pasted media provider to video or image preparation according to the composer's Host capabilities. */
+@MainActor func pickedMedia(_ provider: NSItemProvider, index: Int, caps: PhoneAttachCaps, paste: Bool = false) async -> PhonePicked {
+    if let videoType = videoTypeIdentifier(for: provider) {
+        let name = provider.suggestedName ?? "视频 \(index + 1)"
+        let ext = UTType(videoType)?.preferredFilenameExtension ?? "mov"
+        guard caps.takesVideos else {
+            return PhonePicked(name: PhoneAttachments.fileName(name, ext: ext, fallback: "视频"), kind: .file, file: nil, size: 1)
+        }
+        return await pickedVideo(provider, type: videoType, name: name, largest: PhoneAttachments.limit(.file, caps), paste: paste)
+    }
+    let name = provider.suggestedName ?? (paste ? "截图 \(index + 1)" : "照片 \(index + 1)")
+    guard caps.takesImages else {
+        return PhonePicked(name: PhoneAttachments.fileName(name, ext: "jpg"), kind: .image, file: nil, size: 1)
+    }
+    return await pickedImage(provider, name: name, limit: PhoneAttachments.limit(.image, caps), paste: paste)
 }
 
 /** The picker and explicit Paste hand over image providers. Use their file while its URL is valid. */
 @MainActor func pickedImage(_ provider: NSItemProvider, name: String, limit: Int, paste: Bool = false) async -> PhonePicked {
     let imageTypes = provider.registeredTypeIdentifiers.filter { UTType($0)?.conforms(to: .image) == true }
     let type = imageTypes.first { $0 != UTType.image.identifier } ?? UTType.image.identifier
-    let file: PhonePicked? = await withCheckedContinuation { continuation in
-        _ = provider.loadFileRepresentation(forTypeIdentifier: type) { url, _ in
-            continuation.resume(returning: url.map { PhoneAttachLoader.image(url: $0, name: name, limit: limit) })
+    let fileBox = ProviderProgressBox()
+    let file: PhonePicked? = await withTaskCancellationHandler {
+        await withCheckedContinuation { continuation in
+            let progress = provider.loadFileRepresentation(forTypeIdentifier: type) { url, _ in
+                continuation.resume(returning: url.map { PhoneAttachLoader.image(url: $0, name: name, limit: limit) })
+            }
+            fileBox.set(progress)
         }
+    } onCancel: {
+        fileBox.cancel()
     }
     if let file { return file }
     let failure = paste ? "没能粘贴图片。请长按输入框选「粘贴」，或从「＋ → 照片」选择。" : PhoneAttachLoader.unreadable
     let missing = PhonePicked(name: name, kind: .image, file: nil, size: 1, failure: failure)
-    guard paste else { return missing }
+    guard paste, !Task.isCancelled else { return missing }
     // The iPad keyboard may offer the encoded PNG but deny a temporary file. Request just that representation.
-    return await withCheckedContinuation { continuation in
-        _ = provider.loadDataRepresentation(forTypeIdentifier: type) { data, _ in
-            guard let data, !data.isEmpty else { continuation.resume(returning: missing); return }
-            continuation.resume(returning: PhoneAttachLoader.image(data: data, name: name, limit: limit))
+    let dataBox = ProviderProgressBox()
+    return await withTaskCancellationHandler {
+        await withCheckedContinuation { continuation in
+            let progress = provider.loadDataRepresentation(forTypeIdentifier: type) { data, _ in
+                guard let data, !data.isEmpty else { continuation.resume(returning: missing); return }
+                continuation.resume(returning: PhoneAttachLoader.image(data: data, name: name, limit: limit))
+            }
+            dataBox.set(progress)
         }
+    } onCancel: {
+        dataBox.cancel()
     }
 }
 
@@ -375,6 +615,7 @@ private struct FilePicker: UIViewControllerRepresentable {
     let largest: Int
     let files: Bool
     let remaining: Int
+    let onStart: @MainActor @Sendable (Task<Void, Never>) -> Void
     let done: @MainActor @Sendable ([PhonePicked]?) -> Void
     func makeCoordinator() -> Coordinator { Coordinator(self) }
     func makeUIViewController(context: Context) -> UIDocumentPickerViewController {
@@ -390,16 +631,29 @@ private struct FilePicker: UIViewControllerRepresentable {
         private var hold: Coordinator?
         init(_ parent: FilePicker) { self.parent = parent; super.init(); hold = self }
         func documentPicker(_ controller: UIDocumentPickerViewController, didPickDocumentsAt urls: [URL]) {
-            let imageLimit = parent.imageLimit, largest = parent.largest, done = parent.done
+            let imageLimit = parent.imageLimit, largest = parent.largest, onStart = parent.onStart, done = parent.done
             hold = nil
-            Task.detached {
-                var picked: [PhonePicked] = []
-                for (index, url) in urls.enumerated() {
-                    if index < PhoneAttachments.perMessage { picked.append(PhoneAttachLoader.file(url: url, imageLimit: imageLimit, largest: largest)) }
-                    else { try? FileManager.default.removeItem(at: url) }
+            let kept = Array(urls.prefix(PhoneAttachments.perMessage))
+            for extra in urls.dropFirst(PhoneAttachments.perMessage) { try? FileManager.default.removeItem(at: extra) }
+            let task = Task.detached {
+                var ordered = Array<PhonePicked?>(repeating: nil, count: kept.count)
+                await withTaskGroup(of: (Int, PhonePicked).self) { group in
+                    var next = 0
+                    func enqueue() {
+                        guard next < kept.count else { return }
+                        let index = next, url = kept[index]
+                        next += 1
+                        group.addTask { (index, await PhoneAttachLoader.pickedFile(url: url, imageLimit: imageLimit, largest: largest)) }
+                    }
+                    for _ in 0..<min(pickerPrepConcurrency, kept.count) { enqueue() }
+                    while let (index, item) = await group.next() {
+                        ordered[index] = item
+                        enqueue()
+                    }
                 }
-                await done(picked)
+                await done(ordered.compactMap { $0 })
             }
+            onStart(task)
         }
         func documentPickerWasCancelled(_ controller: UIDocumentPickerViewController) { parent.done(nil); hold = nil }
     }
@@ -407,10 +661,19 @@ private struct FilePicker: UIViewControllerRepresentable {
 
 private struct CameraPicker: UIViewControllerRepresentable {
     let limit: Int
+    let largest: Int
+    let allowsVideos: Bool
+    let onStart: @MainActor @Sendable (Task<Void, Never>) -> Void
     let done: @MainActor @Sendable ([PhonePicked]?) -> Void
     func makeCoordinator() -> Coordinator { Coordinator(self) }
     func makeUIViewController(context: Context) -> UIImagePickerController {
-        let controller = UIImagePickerController(); controller.sourceType = .camera; controller.delegate = context.coordinator
+        let controller = UIImagePickerController(); controller.sourceType = .camera
+        if allowsVideos, let available = UIImagePickerController.availableMediaTypes(for: .camera),
+           available.contains(UTType.movie.identifier) {
+            controller.mediaTypes = [UTType.image.identifier, UTType.movie.identifier]
+            controller.videoQuality = .typeHigh
+        }
+        controller.delegate = context.coordinator
         return controller
     }
     func updateUIViewController(_ controller: UIImagePickerController, context: Context) {}
@@ -420,14 +683,26 @@ private struct CameraPicker: UIViewControllerRepresentable {
         private var hold: Coordinator?
         init(_ parent: CameraPicker) { self.parent = parent; super.init(); hold = self }
         func imagePickerController(_ picker: UIImagePickerController, didFinishPickingMediaWithInfo info: [UIImagePickerController.InfoKey: Any]) {
-            let limit = parent.limit, done = parent.done
+            let limit = parent.limit, largest = parent.largest, onStart = parent.onStart, done = parent.done
             hold = nil
+            if let mediaType = info[.mediaType] as? String, UTType(mediaType)?.conforms(to: .movie) == true,
+               let mediaURL = info[.mediaURL] as? URL {
+                let task = Task.detached {
+                    let picked = await PhoneAttachLoader.video(url: mediaURL, name: "视频", largest: largest, removeSource: true)
+                    if Task.isCancelled { PhoneAttachStage.remove(picked.file); return }
+                    await done([picked])
+                }
+                onStart(task)
+                return
+            }
             let original = (info[.originalImage] as? UIImage)?.jpegData(compressionQuality: 0.95)
-            Task.detached {
+            let task = Task.detached {
                 // The photo's metadata dictionary is never read; only its pixels are re-encoded.
                 let picked = PhoneAttachLoader.camera(original, limit: limit)
+                if Task.isCancelled { PhoneAttachStage.remove(picked.file); return }
                 await done([picked])
             }
+            onStart(task)
         }
         func imagePickerControllerDidCancel(_ picker: UIImagePickerController) { parent.done(nil); hold = nil }
     }

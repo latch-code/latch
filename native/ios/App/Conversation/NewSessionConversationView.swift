@@ -502,7 +502,7 @@ struct NewSessionConversationView: View {
                 AttachmentRows(key: attachKey, selection: attachSelection)
             }
             if pasteID != nil {
-                ProgressView("正在添加图片…")
+                ProgressView("正在添加附件…")
                     .font(PhoneTheme.caption)
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .padding(.horizontal, 16)
@@ -887,15 +887,19 @@ struct NewSessionConversationView: View {
             return
         }
         let count = model.tray(attachKey).items.count
-        if let reason = PhoneAttachments.admit(kind: .image, name: "截图", size: 1, count: count, caps: caps) {
-            model.attachTrays[attachKey, default: PhoneAttachTray()].note = reason
+        guard count < PhoneAttachments.perMessage else {
+            model.attachTrays[attachKey, default: PhoneAttachTray()].note = PhoneAttachments.tooMany
+            return
+        }
+        guard caps.any else {
+            model.attachTrays[attachKey, default: PhoneAttachTray()].note = caps.reason ?? "当前 Harness 不接收附件。"
             return
         }
         let remaining = PhoneAttachments.perMessage - count
         var picked: [PhonePicked] = []
         for (index, provider) in providers.prefix(remaining).enumerated() {
             guard current() else { break }
-            picked.append(await pickedImage(provider, name: provider.suggestedName ?? "截图 \(index + 1)", limit: PhoneAttachments.limit(.image, caps), paste: true))
+            picked.append(await pickedMedia(provider, index: index, caps: caps, paste: true))
         }
         let before = model.tray(attachKey).items.count
         guard model.finishAttachmentIntake(attachKey, selection: selection, host: host, reading: reading, window: window, pick: .files(picked.count),
@@ -903,7 +907,7 @@ struct NewSessionConversationView: View {
         if providers.count > remaining {
             let tray = model.tray(attachKey), added = max(0, tray.items.count - before)
             let reason = tray.note ?? PhoneAttachments.tooMany
-            model.attachTrays[attachKey, default: PhoneAttachTray()].note = "已添加 \(added) 张图片，\(providers.count - added) 张未添加。\(reason)"
+            model.attachTrays[attachKey, default: PhoneAttachTray()].note = "已添加 \(added) 个附件，\(providers.count - added) 个未添加。\(reason)"
         }
     }
 
