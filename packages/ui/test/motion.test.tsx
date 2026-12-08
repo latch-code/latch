@@ -316,6 +316,45 @@ describe('disclosures', () => {
     )
     expect(immediateBox.dataset.state).toBe('closed')
   })
+
+  it('contains absolutely positioned descendants so .sr-only never inflates an ancestor scroller mid-transition', async () => {
+    const content = (
+      <ul style={{ margin: 0, padding: 0, listStyle: 'none' }}>
+        {Array.from({ length: 5 }, (_, index) => (
+          <li key={index} style={{ height: 36 }}>
+            item {index}
+            <span className="sr-only">, status</span>
+          </li>
+        ))}
+      </ul>
+    )
+    const screen = await render(
+      <div data-testid="scroller" style={{ height: 160, overflowY: 'auto' }}>
+        <div style={{ height: 220 }} />
+        <div style={{ position: 'relative' }}>
+          <div style={{ height: 36 }}>header</div>
+          <Collapse open={false}>{content}</Collapse>
+        </div>
+      </div>,
+    )
+    await screen.rerender(
+      <div data-testid="scroller" style={{ height: 160, overflowY: 'auto' }}>
+        <div style={{ height: 220 }} />
+        <div style={{ position: 'relative' }}>
+          <div style={{ height: 36 }}>header</div>
+          <Collapse open style={{ gridTemplateRows: '0.25fr', transition: 'none' }}>
+            {content}
+          </Collapse>
+        </div>
+      </div>,
+    )
+    const scroller = screen.getByTestId('scroller').element() as HTMLElement
+    const box = screen.container.querySelector<HTMLElement>('.ui-collapse')!
+    expect(getComputedStyle(box).position).toBe('relative')
+    expect(box.hasAttribute('data-settled')).toBe(false)
+    // 220 spacer + 36 header + 0.25 * 180 = 301; escaped .sr-only rows would push scrollHeight past 430.
+    expect(scroller.scrollHeight).toBeLessThanOrEqual(304)
+  })
 })
 
 describe('swaps and presence', () => {

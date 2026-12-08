@@ -8,12 +8,15 @@
 /* A disclosure's body: the grid row and the content's fade open together over --m-panel and close over 70% of it on
  * the exit curve. */
 .ui-collapse {
+  position: relative;
   display: grid;
   grid-template-columns: minmax(0, 1fr);
   grid-template-rows: 0fr;
   min-width: 0;
   /* Clip on the outer grid box: at fractional fr (< 1fr) the track is p² while the grid box is p, so clipping on the
-   * inner item would cut content above the box's bottom edge and create a scroll container. */
+   * inner item would cut content above the box's bottom edge and create a scroll container. Establish a containing
+   * block so absolutely positioned descendants (such as .sr-only) are clipped here instead of inflating an ancestor
+   * scroller's scrollHeight mid-transition. */
   overflow: clip;
   transition: grid-template-rows calc(var(--m-panel) * 0.7) var(--e-exit);
 }

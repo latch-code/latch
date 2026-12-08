@@ -240,6 +240,48 @@ describe('agent checklist inline card and turn lifecycle', () => {
     await expect.poll(async () => head.getAttribute('aria-expanded')).toBe('false')
     await wide.keyboard.press('Enter')
     await expect.poll(async () => head.getAttribute('aria-expanded')).toBe('true')
+
+    // In a scrollable viewport with motion enabled, closing and re-expanding the trailing checklist stays at the bottom
+    // with no jump-to-latest pill and no overflow jump from hidden screen-reader labels.
+    await wide.emulateMedia({ reducedMotion: 'no-preference' })
+    await wide.setViewportSize({ width: 1200, height: 600 })
+    await wide.waitForTimeout(150)
+    const measureScroll = () =>
+      wide.evaluate(() => {
+        const transcript = document.querySelector<HTMLElement>('.transcript')!
+        const content = document.querySelector<HTMLElement>('.transcript-content')!
+        const card = document.querySelector<HTMLElement>('.plan-card')!
+        const tr = transcript.getBoundingClientRect()
+        const cr = card.getBoundingClientRect()
+        return {
+          scrollHeight: transcript.scrollHeight,
+          contentHeight: Math.round(content.getBoundingClientRect().height),
+          distBottom: Math.round(transcript.scrollHeight - transcript.clientHeight - transcript.scrollTop),
+          cardTop: Math.round(cr.top - tr.top),
+          cardBottom: Math.round(cr.bottom - tr.top),
+          viewportHeight: Math.round(tr.height),
+          jumpVisible: document.querySelector('.jump-latest') !== null,
+        }
+      })
+    await expect.poll(async () => (await measureScroll()).distBottom).toBeLessThanOrEqual(4)
+    expect((await measureScroll()).scrollHeight).toBeGreaterThan((await measureScroll()).viewportHeight)
+    await head.click()
+    await expect.poll(async () => head.getAttribute('aria-expanded')).toBe('false')
+    await wide.waitForTimeout(260)
+    const collapsed = await measureScroll()
+    expect(collapsed.distBottom).toBeLessThanOrEqual(4)
+    expect(collapsed.jumpVisible).toBe(false)
+
+    await head.click()
+    await expect.poll(async () => head.getAttribute('aria-expanded')).toBe('true')
+    await wide.waitForTimeout(320)
+    const reopened = await measureScroll()
+    expect(reopened.distBottom).toBeLessThanOrEqual(4)
+    expect(reopened.jumpVisible).toBe(false)
+    expect(reopened.cardTop).toBeGreaterThanOrEqual(0)
+    expect(reopened.cardBottom).toBeLessThanOrEqual(reopened.viewportHeight)
+    await wide.emulateMedia({ reducedMotion: 'reduce' })
+    await wide.setViewportSize({ width: 1440, height: 900 })
   })
 
   it('retains the settled checklist on its own turn and folds it once a later plain turn arrives', async () => {
