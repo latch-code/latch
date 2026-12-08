@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useReducer, useRef, useState } from 'react'
 import type { TurnChanges } from '@latch-code/protocol'
 import { sameData, type Turn } from '../conversation.ts'
-import { api } from '../core/api.ts'
+import { fetchTurnChangesShared, forgetSessionChangesCache } from '../core/sessionCache.ts'
 import { matchTurnChanges } from './turnChanges.ts'
 
 const NONE: ReadonlyMap<string, TurnChanges> = new Map()
@@ -52,6 +52,7 @@ const writeListeners = new Set<(sessionId: string, from: ChangesWriter) => void>
 /** An undo pressed in one place: the other place that can press it shows the same turn and must not go on offering it. */
 export function announceChangesWrite(sessionId: string, from: ChangesWriter): void {
   turnChangesCache.delete(sessionId)
+  forgetSessionChangesCache(sessionId)
   for (const listener of writeListeners) listener(sessionId, from)
 }
 
@@ -128,14 +129,12 @@ export function useTurnChanges(
     const controller = new AbortController()
     let timer: ReturnType<typeof setTimeout> | undefined
     const read = () => {
-      void api<{ turns: TurnChanges[] }>(`tasks/${encodeURIComponent(sessionId)}/changes/turns`, { signal: controller.signal })
-        .then(answer => {
+      void fetchTurnChangesShared(sessionId, controller.signal)
+        .then(turns => {
           if (controller.signal.aborted) return
-          writeCachedTurnChanges(sessionId, revision, answer.turns)
-          setRecords(current =>
-            current?.sessionId === sessionId && sameData(current.turns, answer.turns) ? current : { sessionId, turns: answer.turns },
-          )
-          if (answer.turns.at(-1)?.state === 'running' && retries.current < SETTLE_RETRIES) {
+          writeCachedTurnChanges(sessionId, revision, turns)
+          setRecords(current => (current?.sessionId === sessionId && sameData(current.turns, turns) ? current : { sessionId, turns }))
+          if (turns.at(-1)?.state === 'running' && retries.current < SETTLE_RETRIES) {
             retries.current++
             timer = setTimeout(read, SETTLE_RETRY)
           }

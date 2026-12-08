@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import {
   readsProjectFiles,
   type AppSnapshot,
@@ -9,6 +9,7 @@ import {
 } from '@latch-code/protocol'
 import { api, ApiError, errorMessage } from '../core/api.ts'
 import { describeFailure } from '../core/securityCopy.ts'
+import { workbenchDeliveryCache } from '../core/sessionCache.ts'
 import { spaceOf } from '../sessions.ts'
 import type { ConnectionStatus } from '../core/useHarness.ts'
 import { defineCopy, formatNumber, plural } from '../core/i18n.ts'
@@ -69,16 +70,29 @@ export function useWorkbenchDelivery(
   }, [loading])
   const [revision, setRevision] = useState(0)
   const scope = `${snapshot.device.id}:${snapshot.device.dataScope}:${snapshot.device.scopes.join(',')}`
-  const candidates = snapshot.tasks
-    .filter(task => !task.archived && spaceOf(task) === 'code' && (!ids || ids.includes(task.id)))
-    .toSorted((a, b) => b.updatedAt.localeCompare(a.updatedAt))
-    .slice(0, 12)
-  const signature = candidates
-    .toSorted((a, b) => a.id.localeCompare(b.id))
-    .map(
-      task => `${task.id}:${task.status}:${task.status === 'running' || task.status === 'waiting-approval' ? task.runId : task.updatedAt}`,
-    )
-    .join('|')
+  const idFilter = ids ? ids.join('\0') : null
+  const candidates = useMemo(
+    () =>
+      snapshot.tasks
+        .filter(task => !task.archived && spaceOf(task) === 'code' && (!ids || ids.includes(task.id)))
+        .toSorted((a, b) => b.updatedAt.localeCompare(a.updatedAt))
+        .slice(0, 12),
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- `idFilter` captures `ids` by value across inline arrays.
+    [snapshot.tasks, idFilter],
+  )
+  const candidatesRef = useRef(candidates)
+  candidatesRef.current = candidates
+  const signature = useMemo(
+    () =>
+      candidates
+        .toSorted((a, b) => a.id.localeCompare(b.id))
+        .map(
+          task =>
+            `${task.id}:${task.status}:${task.status === 'running' || task.status === 'waiting-approval' ? task.runId : task.updatedAt}`,
+        )
+        .join('|'),
+    [candidates],
+  )
   const enabled =
     active
     && connection === 'connected'
@@ -96,7 +110,8 @@ export function useWorkbenchDelivery(
     const read = async () => {
       clearTimeout(timer)
       if (busy || controller.signal.aborted || document.visibilityState === 'hidden') return
-      if (!candidates.length) {
+      const currentCandidates = candidatesRef.current
+      if (!currentCandidates.length) {
         setReadState({ scope, entries: EMPTY_ENTRIES })
         return
       }
@@ -105,13 +120,15 @@ export function useWorkbenchDelivery(
       try {
         const response = await api<WorkbenchDelivery>('workbench/delivery', {
           method: 'POST',
-          body: { ids: candidates.map(task => task.id) },
+          body: { ids: currentCandidates.map(task => task.id) },
           signal: controller.signal,
         })
         if (controller.signal.aborted) return
-        setReadState({ scope, entries: new Map(response.entries.map(entry => [entry.sessionId, entry])) })
+        const nextEntries = new Map(response.entries.map(entry => [entry.sessionId, entry]))
+        for (const [sessionId, entry] of nextEntries) workbenchDeliveryCache.set(`${scope}\0${sessionId}`, entry)
+        setReadState({ scope, entries: nextEntries })
         const live =
-          candidates.some(task => task.status === 'running' || task.status === 'waiting-approval')
+          currentCandidates.some(task => task.status === 'running' || task.status === 'waiting-approval')
           || response.entries.some(entry => entry.state?.running)
         const prs = response.entries.some(entry => entry.pr?.pr?.state === 'open')
         if (live || prs)
@@ -122,17 +139,19 @@ export function useWorkbenchDelivery(
             live ? 1500 : 30_000,
           )
       } catch (cause) {
-        if (!controller.signal.aborted)
+        if (!controller.signal.aborted) {
+          const authRefusal = cause instanceof ApiError && (cause.status === 401 || cause.status === 403)
+          if (authRefusal) {
+            for (const task of currentCandidates) workbenchDeliveryCache.delete(`${scope}\0${task.id}`)
+          }
           setReadState(previous => ({
             scope,
-            entries:
-              previous?.scope === scope && !(cause instanceof ApiError && (cause.status === 401 || cause.status === 403))
-                ? previous.entries
-                : EMPTY_ENTRIES,
+            entries: previous?.scope === scope && !authRefusal ? previous.entries : EMPTY_ENTRIES,
             get error() {
               return errorMessage(cause)
             },
           }))
+        }
       } finally {
         busy = false
         if (!controller.signal.aborted) setLoading(false)
@@ -151,18 +170,32 @@ export function useWorkbenchDelivery(
     }
   }, [enabled, scope, signature, revision])
   // A narrower device scope must not expose the previous read for even one render.
-  const authorized =
-    readState?.scope === scope
-    && snapshot.catalog?.features?.gitDelivery === true
+  const scopeAllowed =
+    snapshot.catalog?.features?.gitDelivery === true
     && readsProjectFiles(snapshot.device.dataScope)
     && snapshot.device.scopes.includes('view')
-  const allowed = new Set(candidates.map(task => task.id))
-  const entries = authorized ? new Map([...readState.entries].filter(([id]) => allowed.has(id))) : EMPTY_ENTRIES
+  const stateAuthorized = scopeAllowed && readState?.scope === scope
+  const entries = useMemo(() => {
+    if (!scopeAllowed) return EMPTY_ENTRIES
+    const next = new Map<string, WorkbenchDeliveryEntry>()
+    const erroredEmpty = stateAuthorized && !!readState.error && readState.entries.size === 0
+    for (const task of candidates) {
+      const live = stateAuthorized ? readState.entries.get(task.id) : undefined
+      if (live) next.set(task.id, live)
+      else if (!erroredEmpty) {
+        const cached = workbenchDeliveryCache.get(`${scope}\0${task.id}`)
+        if (cached) next.set(task.id, cached)
+      }
+    }
+    return next
+  }, [scopeAllowed, stateAuthorized, readState, candidates, scope])
+  const hasWarmAll = scopeAllowed && candidates.length > 0 && candidates.every(task => entries.has(task.id))
+  const errored = stateAuthorized && !!readState.error
   return {
     entries,
-    loading: loading && showLoading,
-    ready: authorized && !readState.error,
-    ...(authorized && readState.error ? { error: readState.error } : {}),
+    loading: loading && showLoading && !hasWarmAll,
+    ready: !errored && (stateAuthorized || hasWarmAll),
+    ...(errored ? { error: readState.error } : {}),
     refresh: () => setRevision(value => value + 1),
   }
 }

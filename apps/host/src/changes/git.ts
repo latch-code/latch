@@ -63,7 +63,7 @@ export class GitError extends Error {
    * start of what Git printed there, only for a run that asked for it, to tell its refusals apart; never for a client.
    */
   constructor(
-    readonly reason: 'failed' | 'timeout' | 'output-limit' | 'unsafe-config',
+    readonly reason: 'failed' | 'timeout' | 'output-limit' | 'unsafe-config' | 'aborted',
     readonly stderr?: string,
   ) {
     super(`git-${reason}`)
@@ -118,6 +118,32 @@ export interface IndexListing {
   unmerged: Set<string>
 }
 
+export interface TrackedListing {
+  /** Paths in the index, without the ones marked skip-worktree. */
+  readonly tracked: ReadonlySet<string>
+  /** Paths marked skip-worktree (a sparse checkout): absent from the work tree on purpose. */
+  readonly skipped: ReadonlySet<string>
+}
+
+interface TrackedCacheEntry {
+  sig: string
+  at: number
+  value: TrackedListing | undefined
+}
+
+const TRACKED_CACHE_LIMIT = 64
+const TRACKED_CACHE_MAX_AGE_MS = 15_000
+
+async function indexSignature(gitdir: string): Promise<string | undefined> {
+  try {
+    const info = await lstat(join(gitdir, 'index'), { bigint: true })
+    if (!info.isFile()) return undefined
+    return `${info.dev}:${info.ino}:${info.size}:${info.mtimeNs}:${info.ctimeNs}`
+  } catch {
+    return undefined
+  }
+}
+
 export interface GitReaderOptions {
   binary: string
   timeoutMs?: number
@@ -135,11 +161,15 @@ interface RunOptions {
   authorize?: () => Promise<void>
   /** Keeps up to this many bytes of standard error for a failure's `GitError.stderr`; discarded otherwise. */
   stderrBytes?: number
+  /** Aborts the Git process group immediately when the caller disconnects or cancels. */
+  signal?: AbortSignal
 }
 
 /** Runs fixed Git commands in a work tree whose metadata `readGitLayout` checked, with a scrubbed environment. */
 export class GitReader {
   private readonly timeoutMs: number
+  private readonly trackedCache = new Map<string, TrackedCacheEntry>()
+  private readonly trackedInflight = new Map<string, Promise<TrackedListing | undefined>>()
   constructor(private readonly options: GitReaderOptions) {
     this.timeoutMs = options.timeoutMs ?? 10_000
   }
@@ -149,8 +179,11 @@ export class GitReader {
    * success (0 alone by default).
    */
   async run(layout: GitLayout, args: readonly string[], options: RunOptions): Promise<Buffer> {
-    const disabled = await this.configHooks(layout, options.env)
+    if (options.signal?.aborted) throw new GitError('aborted')
+    const disabled = await this.configHooks(layout, options.env, options.signal)
+    if (options.signal?.aborted) throw new GitError('aborted')
     if (options.authorize) await options.authorize()
+    if (options.signal?.aborted) throw new GitError('aborted')
     return this.spawn(layout, [...disabled, ...args], options)
   }
 
@@ -158,16 +191,18 @@ export class GitReader {
    * `-c hook.<name>.enabled=false` for each configured hook, read from every scope and include as the command will read
    * them. A name with `=` or a line break cannot be passed that way, so nothing runs.
    */
-  private async configHooks(layout: GitLayout, env: Readonly<Record<string, string>> | undefined): Promise<string[]> {
+  private async configHooks(layout: GitLayout, env: Readonly<Record<string, string>> | undefined, signal?: AbortSignal): Promise<string[]> {
     const listing = await this.spawn(layout, ['config', '--null', '--name-only', '--list'], {
       maxBytes: 4 * 1024 * 1024,
       ...(env ? { env } : {}),
+      ...(signal ? { signal } : {}),
       timeoutMs: this.timeoutMs,
     })
     return configHookArgs(listing.toString('utf8'))
   }
 
   private spawn(layout: GitLayout, args: readonly string[], options: RunOptions): Promise<Buffer> {
+    if (options.signal?.aborted) return Promise.reject(new GitError('aborted'))
     return new Promise((resolve, reject) => {
       const child = spawn(this.options.binary, [...HARDENED, ...args], {
         cwd: layout.root,
@@ -201,6 +236,7 @@ export class GitReader {
         if (settled) return
         settled = true
         clearTimeout(timer)
+        options.signal?.removeEventListener('abort', onAbort)
         if (error) reject(error)
         else resolve(Buffer.concat(chunks))
       }
@@ -214,6 +250,8 @@ export class GitReader {
         child.stdout.destroy()
         child.stderr?.destroy()
       }
+      const onAbort = () => stop(new GitError('aborted'))
+      options.signal?.addEventListener('abort', onAbort, { once: true })
       const timer = setTimeout(() => stop(new GitError('timeout')), options.timeoutMs ?? this.timeoutMs)
       child.stdout.on('data', (chunk: Buffer) => {
         bytes += chunk.length
@@ -234,10 +272,13 @@ export class GitReader {
   }
 
   /** The commit a revision names, or undefined when there is none (an unborn branch, a missing ref). */
-  async commit(layout: GitLayout, revision: 'HEAD' | `refs/${string}`): Promise<string | undefined> {
+  async commit(layout: GitLayout, revision: 'HEAD' | `refs/${string}`, signal?: AbortSignal): Promise<string | undefined> {
     try {
       const out = (
-        await this.run(layout, ['rev-parse', '--verify', '--quiet', '--end-of-options', `${revision}^{commit}`], { maxBytes: 256 })
+        await this.run(layout, ['rev-parse', '--verify', '--quiet', '--end-of-options', `${revision}^{commit}`], {
+          maxBytes: 256,
+          ...(signal ? { signal } : {}),
+        })
       )
         .toString('utf8')
         .trim()
@@ -249,10 +290,12 @@ export class GitReader {
   }
 
   /** How many commits `to` has that `from` lacks, or undefined when either is not a commit. */
-  async ahead(layout: GitLayout, from: string, to: string): Promise<number | undefined> {
+  async ahead(layout: GitLayout, from: string, to: string, signal?: AbortSignal): Promise<number | undefined> {
     if (!OID.test(from) || !OID.test(to)) return undefined
     try {
-      const out = (await this.run(layout, ['rev-list', '--count', `${from}..${to}`, '--'], { maxBytes: 64 })).toString('utf8').trim()
+      const out = (await this.run(layout, ['rev-list', '--count', `${from}..${to}`, '--'], { maxBytes: 64, ...(signal ? { signal } : {}) }))
+        .toString('utf8')
+        .trim()
       return /^\d+$/u.test(out) ? Number(out) : undefined
     } catch (error) {
       if (error instanceof GitError && error.reason === 'failed') return undefined
@@ -312,6 +355,67 @@ export class GitReader {
       }
     }
     return ignored
+  }
+
+  /**
+   * Index-only listing (`--cached`, never walking untracked directories), cached against `.git/index`'s stat signature
+   * and coalesced across concurrent callers. Undefined past `limit` entries.
+   */
+  async tracked(layout: GitLayout, limit: number): Promise<TrackedListing | undefined> {
+    const key = `${layout.gitdir}\0${limit}`
+    const sig = await indexSignature(layout.gitdir)
+    const now = Date.now()
+    if (sig !== undefined) {
+      const cached = this.trackedCache.get(key)
+      if (cached && cached.sig === sig && now - cached.at < TRACKED_CACHE_MAX_AGE_MS) {
+        this.trackedCache.delete(key)
+        this.trackedCache.set(key, cached)
+        return cached.value
+      }
+    }
+    const inflightKey = sig !== undefined ? `${key}\0${sig}` : undefined
+    if (inflightKey) {
+      const existing = this.trackedInflight.get(inflightKey)
+      if (existing) return existing
+    }
+    const load = (async (): Promise<TrackedListing | undefined> => {
+      const out = await this.run(layout, ['ls-files', '-z', '-t', '--cached'], { maxBytes: limit * 300 })
+      const tracked = new Set<string>()
+      const skipped = new Set<string>()
+      let count = 0
+      for (const record of splitRecords(out)) {
+        if (record.length < 3 || record[1] !== 0x20) continue
+        const tag = String.fromCharCode(record[0]!),
+          path = utf8(record.subarray(2))
+        if (!path) continue
+        if (++count > limit) {
+          if (sig !== undefined) this.rememberTracked(key, sig, undefined)
+          return undefined
+        }
+        if (tag === 'S') skipped.add(path)
+        else tracked.add(path)
+      }
+      const value: TrackedListing = { tracked, skipped }
+      if (sig !== undefined) this.rememberTracked(key, sig, value)
+      return value
+    })()
+    if (inflightKey) {
+      this.trackedInflight.set(inflightKey, load)
+      void load.finally(() => {
+        if (this.trackedInflight.get(inflightKey) === load) this.trackedInflight.delete(inflightKey)
+      })
+    }
+    return load
+  }
+
+  private rememberTracked(key: string, sig: string, value: TrackedListing | undefined): void {
+    this.trackedCache.delete(key)
+    this.trackedCache.set(key, { sig, at: Date.now(), value })
+    while (this.trackedCache.size > TRACKED_CACHE_LIMIT) {
+      const oldest = this.trackedCache.keys().next().value
+      if (oldest === undefined) break
+      this.trackedCache.delete(oldest)
+    }
   }
 
   /** The index and the untracked files, in one listing. Undefined past `limit` paths. */

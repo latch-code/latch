@@ -2,7 +2,7 @@
    The thumb shows while its element scrolls (`revealScrollbarsWhileScrolling`) or under the pointer for dragging,
    fading through `--ui-scroll-alpha` (reset on every element so a scrolling parent never lights up a nested scroller). */
 @media (hover: hover) and (pointer: fine) and (forced-colors: none) {
-  * {
+  :is(.ui-scrolling, [data-ui-scroll-fading]) > :not(.ui-scrolling) {
     --ui-scroll-alpha: 0;
   }
   .ui-scrolling {

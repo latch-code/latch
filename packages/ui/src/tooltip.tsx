@@ -1,5 +1,7 @@
 import { useEffect, useId, useLayoutEffect, useRef, useState, type ReactElement, type ReactNode } from 'react'
+import { motionAllowed } from './changes.ts'
 import { HOLD_MS, HOLD_SLOP, pinLayer, setPopover } from './internal.ts'
+import { EASING, MOTION } from './motion.tsx'
 import { onPointerMoved, pointerStill, watchPointer } from './pointer.ts'
 
 /** Hovering waits this long before a tooltip appears. */
@@ -12,6 +14,12 @@ const WARM_WINDOW = 300
 const warm = { until: 0, left: 0, top: 0 }
 const isWarm = () => performance.now() < warm.until
 const markWarm = (element: HTMLElement) => {
+  const left = Number.parseFloat(element.style.left)
+  const top = Number.parseFloat(element.style.top)
+  if (Number.isFinite(left) && Number.isFinite(top)) {
+    Object.assign(warm, { until: performance.now() + WARM_WINDOW, left, top })
+    return
+  }
   const box = element.getBoundingClientRect()
   Object.assign(warm, { until: performance.now() + WARM_WINDOW, left: box.left, top: box.top })
 }
@@ -59,16 +67,25 @@ export function Tooltip({
     const shown = open && active && anchor?.getAttribute('aria-expanded') !== 'true'
     setPopover(element, shown)
     if (!shown || !element || !anchor) return undefined
-    if (glide.current) {
-      element.dataset.glide = ''
-      element.style.left = `${warm.left}px`
-      element.style.top = `${warm.top}px`
-      // Laid out where the last one stood, so placing it next to its own trigger transitions from there.
-      void element.offsetWidth
-      glide.current = false
+    const shouldGlide = glide.current
+    glide.current = false
+    if (shouldGlide) element.dataset.glide = ''
+    const unpin = pinLayer(anchor, element, { align: 'center', side, gap: 6, watchContent: false })
+    let anim: Animation | undefined
+    if (shouldGlide && motionAllowed() && typeof element.animate === 'function') {
+      const nextLeft = Number.parseFloat(element.style.left)
+      const nextTop = Number.parseFloat(element.style.top)
+      const dx = Number.isFinite(nextLeft) ? warm.left - nextLeft : 0
+      const dy = Number.isFinite(nextTop) ? warm.top - nextTop : 0
+      if (dx !== 0 || dy !== 0) {
+        anim = element.animate([{ transform: `translate3d(${dx}px, ${dy}px, 0)` }, { transform: 'translate3d(0, 0, 0)' }], {
+          duration: MOTION.micro,
+          easing: EASING.micro,
+        })
+      }
     }
-    const unpin = pinLayer(anchor, element, { align: 'center', side, gap: 6 })
     return () => {
+      anim?.cancel()
       unpin()
       delete element.dataset.glide
     }
@@ -85,6 +102,8 @@ export function Tooltip({
     let start: { x: number; y: number } | null = null
     // Shown by a press and hold: lifting the finger keeps it, and the click that ends the hold is swallowed.
     let held = false
+    let engaged = false
+    let expanded: MutationObserver | undefined
     /** Under the pointer by a scroll or a shift of the page: hover starts with the pointer's next move, if still over it. */
     let stopWaiting: (() => void) | undefined
     const wait = () => {
@@ -98,6 +117,36 @@ export function Tooltip({
     const stopWait = () => {
       stopWaiting?.()
       stopWaiting = undefined
+    }
+    const engage = () => {
+      if (engaged) return
+      engaged = true
+      expanded = new MutationObserver(() => {
+        if (anchor.getAttribute('aria-expanded') === 'true') hide()
+      })
+      expanded.observe(anchor, { attributes: true, attributeFilter: ['aria-expanded'] })
+      anchor.addEventListener('pointerleave', leave)
+      anchor.addEventListener('pointermove', move)
+      anchor.addEventListener('pointerup', cancelHold)
+      anchor.addEventListener('pointercancel', cancelHold)
+      anchor.addEventListener('click', click, true)
+      anchor.addEventListener('contextmenu', contextmenu)
+      anchor.addEventListener('blur', blur)
+      anchor.addEventListener('keydown', key)
+    }
+    const disengage = () => {
+      if (!engaged || held || start !== null) return
+      engaged = false
+      expanded?.disconnect()
+      expanded = undefined
+      anchor.removeEventListener('pointerleave', leave)
+      anchor.removeEventListener('pointermove', move)
+      anchor.removeEventListener('pointerup', cancelHold)
+      anchor.removeEventListener('pointercancel', cancelHold)
+      anchor.removeEventListener('click', click, true)
+      anchor.removeEventListener('contextmenu', contextmenu)
+      anchor.removeEventListener('blur', blur)
+      anchor.removeEventListener('keydown', key)
     }
     const show = (immediate: boolean) => {
       clearTimeout(timer)
@@ -116,10 +165,6 @@ export function Tooltip({
       setOpen(false)
       stopDismissing()
     }
-    const expanded = new MutationObserver(() => {
-      if (anchor.getAttribute('aria-expanded') === 'true') hide()
-    })
-    expanded.observe(anchor, { attributes: true, attributeFilter: ['aria-expanded'] })
     // Anything holding the trigger scrolled: the tooltip goes, and the trigger waits for the pointer to move again.
     const scrolled = (event: Event) => {
       if (held || !(event.target instanceof Node) || !event.target.contains(anchor)) return
@@ -128,6 +173,7 @@ export function Tooltip({
     }
     const enter = (event: PointerEvent) => {
       if (event.pointerType === 'touch') return
+      engage()
       document.addEventListener('scroll', scrolled, true)
       if (pointerStill(event)) wait()
       else show(false)
@@ -138,10 +184,13 @@ export function Tooltip({
       stopWait()
       document.removeEventListener('scroll', scrolled, true)
       hide()
+      if (document.activeElement !== anchor) disengage()
     }
     const outside = (event: Event) => {
       if (event.type === 'pointerdown' && anchor.contains(event.target as Node)) return
+      held = false
       hide()
+      disengage()
     }
     const stopDismissing = () => {
       document.removeEventListener('pointerdown', outside, true)
@@ -150,11 +199,13 @@ export function Tooltip({
     const cancelHold = () => {
       clearTimeout(holdTimer)
       start = null
+      if (!held && document.activeElement !== anchor && !anchor.matches(':hover')) disengage()
     }
     const down = (event: PointerEvent) => {
       hide()
       held = false
       if (event.pointerType === 'mouse' || anchor.closest('[data-context-gesture]')) return
+      engage()
       start = { x: event.clientX, y: event.clientY }
       clearTimeout(holdTimer)
       holdTimer = setTimeout(() => {
@@ -175,49 +226,42 @@ export function Tooltip({
       held = false
       event.preventDefault()
       event.stopPropagation()
+      disengage()
     }
     const contextmenu = (event: MouseEvent) => {
       // A touch browser's own menu for a held trigger would cover the tooltip.
       if (held || start) event.preventDefault()
     }
     const focus = () => {
-      if (anchor.matches(':focus-visible')) show(true)
+      if (anchor.matches(':focus-visible')) {
+        engage()
+        show(true)
+      }
     }
     const key = (event: KeyboardEvent) => {
       if (event.key === 'Escape') hide()
     }
     const blur = () => {
-      if (!held) hide()
+      if (!held) {
+        hide()
+        if (!anchor.matches(':hover')) disengage()
+      }
     }
     anchor.addEventListener('pointerenter', enter)
-    anchor.addEventListener('pointerleave', leave)
     anchor.addEventListener('pointerdown', down)
-    anchor.addEventListener('pointermove', move)
-    anchor.addEventListener('pointerup', cancelHold)
-    anchor.addEventListener('pointercancel', cancelHold)
-    anchor.addEventListener('click', click, true)
-    anchor.addEventListener('contextmenu', contextmenu)
     anchor.addEventListener('focus', focus)
-    anchor.addEventListener('blur', blur)
-    anchor.addEventListener('keydown', key)
     return () => {
-      expanded.disconnect()
+      held = false
+      start = null
+      disengage()
       clearTimeout(timer)
-      cancelHold()
+      clearTimeout(holdTimer)
       stopDismissing()
       stopWait()
       document.removeEventListener('scroll', scrolled, true)
       anchor.removeEventListener('pointerenter', enter)
-      anchor.removeEventListener('pointerleave', leave)
       anchor.removeEventListener('pointerdown', down)
-      anchor.removeEventListener('pointermove', move)
-      anchor.removeEventListener('pointerup', cancelHold)
-      anchor.removeEventListener('pointercancel', cancelHold)
-      anchor.removeEventListener('click', click, true)
-      anchor.removeEventListener('contextmenu', contextmenu)
       anchor.removeEventListener('focus', focus)
-      anchor.removeEventListener('blur', blur)
-      anchor.removeEventListener('keydown', key)
       const others =
         anchor
           .getAttribute('aria-describedby')

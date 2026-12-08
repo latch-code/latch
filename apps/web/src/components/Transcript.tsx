@@ -1123,7 +1123,10 @@ interface TranscriptProps {
   revealMessageId?: string | undefined
 }
 
-export function Transcript({ projectSessionContext, ...props }: TranscriptProps & { projectSessionContext?: ProjectSessionContextValue }) {
+export const Transcript = memo(function Transcript({
+  projectSessionContext,
+  ...props
+}: TranscriptProps & { projectSessionContext?: ProjectSessionContextValue }) {
   const locale = useLocale()
   const {
     login,
@@ -1469,4 +1472,4 @@ export function Transcript({ projectSessionContext, ...props }: TranscriptProps 
       </SubagentStop.Provider>
     </FileSession.Provider>
   )
-}
+})

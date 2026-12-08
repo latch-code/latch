@@ -9,6 +9,7 @@ import { computerLabel } from './core/securityCopy.ts'
 import { currentShell } from './core/shell.ts'
 import { shortcutBindings, useShortcutBindings } from './core/shortcutBindings.ts'
 import { snapshotAuthority, useHarness } from './core/useHarness.ts'
+import { bindSessionCacheAuthority } from './core/sessionCache.ts'
 import { bindMediaAuthority } from './preview/mediaCache.ts'
 import { bindTurnChangesAuthority } from './conversation/useTurnChanges.ts'
 import { bindKnownFilesAuthority } from './components/FileReferences.tsx'
@@ -74,6 +75,7 @@ export function App({ startAtHome = false }: { startAtHome?: boolean } = {}) {
   // Synchronously purge in-memory media, attachment, diagram, and SWR session caches before children render under a new authority or sign-out.
   const authority = snapshot ? snapshotAuthority(snapshot) : null
   bindMediaAuthority(authority)
+  bindSessionCacheAuthority(authority)
   bindTurnChangesAuthority(authority)
   bindKnownFilesAuthority(authority)
   bindAgentDataAuthority(authority)

@@ -12,6 +12,7 @@ import type {
 } from '@latch-code/protocol'
 import { announceChangesWrite, onChangesWrite } from '../../conversation/useTurnChanges.ts'
 import { api, ApiError, errorMessage, isUncertain, newRequestId } from '../../core/api.ts'
+import { changeListCache, fetchChangeListShared, fetchTurnChangesShared, turnListCache } from '../../core/sessionCache.ts'
 import { fileId, queryOf, type ScopeChoice } from './model.ts'
 import { CHANGE_WRITE_COPY } from './write.copy.ts'
 
@@ -54,6 +55,8 @@ export interface ChangesActions {
  */
 const RECHECK_MS = [300, 600, 1200, 2400, 5000, 5000, 5000, 5000]
 
+const EMPTY_TURNS: TurnChanges[] = []
+
 /**
  * The scope's list and the session's turns. A running turn keeps the last list on screen: the list refreshes when the
  * turn ends, on returning to the window and on a press, never with a skeleton. A list is only ever answered for the
@@ -63,8 +66,7 @@ export function useChanges(summary: Pick<TaskSummary, 'id' | 'status' | 'runId' 
   const sessionId = summary.id
   const running = ACTIVE.has(summary.status)
   const [answer, setAnswer] = useState<{ key: string; list: ChangeList }>()
-  const [turns, setTurns] = useState<TurnChanges[]>([])
-  const [turnsRead, setTurnsRead] = useState(false)
+  const [turnsState, setTurnsState] = useState<{ sessionId: string; turns: TurnChanges[] }>()
   const [refused, setRefused] = useState<{ key: string; failure: ChangesFailure }>()
   const [busy, setBusy] = useState<'undo' | 'redo' | 'file' | 'discard' | undefined>()
   const [actionFailure, setActionError] = useState<{ cause: unknown }>()
@@ -80,8 +82,13 @@ export function useChanges(summary: Pick<TaskSummary, 'id' | 'status' | 'runId' 
   const base = `tasks/${encodeURIComponent(sessionId)}/changes`
   const query = queryOf(choice)
   const search = new URLSearchParams({ scope: query.scope, ...(query.turnId ? { turn: query.turnId } : {}) }).toString()
-  const list = answer?.key === scopeKey ? answer.list : undefined
+  const cacheKey = `${sessionId}\0${search}`
   const failure = refused?.key === scopeKey ? refused.failure : undefined
+  const cachedList = failure && failure.kind !== 'failed' ? undefined : changeListCache.get(cacheKey)
+  const cachedTurns = turnListCache.get(sessionId)
+  const list = answer?.key === scopeKey ? answer.list : cachedList
+  const turns = turnsState?.sessionId === sessionId ? turnsState.turns : (cachedTurns ?? EMPTY_TURNS)
+  const turnsRead = turnsState?.sessionId === sessionId || cachedTurns !== undefined
 
   const load = useCallback(
     async (signal?: AbortSignal) => {
@@ -90,12 +97,11 @@ export function useChanges(summary: Pick<TaskSummary, 'id' | 'status' | 'runId' 
       let nextTurns: TurnChanges[] | undefined
       try {
         // Turns first: a list read after them is never older, so a settled turn cannot come with a running list.
-        nextTurns = (await api<{ turns: TurnChanges[] }>(`${base}/turns`, signal ? { signal } : {})).turns
-        const nextList = await api<ChangeList>(`${base}?${search}`, signal ? { signal } : {})
+        nextTurns = await fetchTurnChangesShared(sessionId, signal)
+        const nextList = await fetchChangeListShared(sessionId, search, signal)
         if (mine !== asked.current) return
         setAnswer({ key: scopeKey, list: nextList })
-        setTurns(nextTurns)
-        setTurnsRead(true)
+        setTurnsState({ sessionId, turns: nextTurns })
         setRefused(undefined)
         setRevision(value => value + 1)
       } catch (cause) {
@@ -103,16 +109,16 @@ export function useChanges(summary: Pick<TaskSummary, 'id' | 'status' | 'runId' 
         const next = failureOf(cause)
         setRefused({ key: scopeKey, failure: next })
         // A refresh that failed keeps the list it was refreshing; a refusal means there is nothing to show.
-        if (next.kind !== 'failed') setAnswer(undefined)
-        if (nextTurns) {
-          setTurns(nextTurns)
-          setTurnsRead(true)
+        if (next.kind !== 'failed') {
+          changeListCache.delete(cacheKey)
+          setAnswer(undefined)
         }
+        if (nextTurns) setTurnsState({ sessionId, turns: nextTurns })
       } finally {
         if (reading.current === mine) reading.current = 0
       }
     },
-    [base, search, scopeKey],
+    [sessionId, search, scopeKey, cacheKey],
   )
   /** A write outlives the scope it was pressed in, and must not read that scope back over the one now shown. */
   const latestLoad = useRef(load)
@@ -121,13 +127,12 @@ export function useChanges(summary: Pick<TaskSummary, 'id' | 'status' | 'runId' 
   }, [load])
 
   const readTurns = useCallback(() => {
-    void api<{ turns: TurnChanges[] }>(`${base}/turns`)
+    void fetchTurnChangesShared(sessionId)
       .then(next => {
-        setTurns(next.turns)
-        setTurnsRead(true)
+        setTurnsState({ sessionId, turns: next })
       })
       .catch(() => {})
-  }, [base])
+  }, [sessionId])
 
   const shownKey = useRef('')
   useEffect(() => {

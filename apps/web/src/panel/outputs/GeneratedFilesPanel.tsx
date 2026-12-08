@@ -29,6 +29,7 @@ import {
 } from '@latch-code/ui'
 import { VisibleText } from '../../components/VisibleText.tsx'
 import { api, errorMessage, newRequestId } from '../../core/api.ts'
+import { outputsListCache } from '../../core/sessionCache.ts'
 import { defineCopy, formatNumber, plural } from '../../core/i18n.ts'
 import {
   invalidateFileMedia,
@@ -323,7 +324,10 @@ export function GeneratedFilesPanel({
   onToast: (text: string, tone?: 'ok' | 'error') => void
 }) {
   const [reloadNonce, setReloadNonce] = useState(0)
-  const [state, setState] = useState<{ sessionId: string; key: string; list?: SessionOutputsList; error?: unknown } | null>(null)
+  const [state, setState] = useState<{ sessionId: string; key: string; list?: SessionOutputsList; error?: unknown } | null>(() => {
+    const cached = outputsListCache.get(sessionId)
+    return cached ? { sessionId, key: '', list: cached } : null
+  })
   const [selected, setSelected] = useState<Set<string>>(() => new Set())
   const [collapsedFolders, setCollapsedFolders] = useState<Set<string>>(() => new Set())
   const [turnScope, setTurnScope] = useState<'all' | 'focused'>('all')
@@ -345,7 +349,10 @@ export function GeneratedFilesPanel({
     const controller = new AbortController()
     void api<SessionOutputsList>(`tasks/${encodeURIComponent(sessionId)}/outputs`, { signal: controller.signal })
       .then(list => {
-        if (!controller.signal.aborted) setState({ sessionId, key: fetchKey, list })
+        if (!controller.signal.aborted) {
+          outputsListCache.set(sessionId, list)
+          setState({ sessionId, key: fetchKey, list })
+        }
       })
       .catch(error => {
         if (!controller.signal.aborted) setState({ sessionId, key: fetchKey, error })
@@ -356,8 +363,10 @@ export function GeneratedFilesPanel({
   }, [shown, sessionId, fetchKey])
 
   const currentState = state?.sessionId === sessionId ? state : null
-  const refreshing = shown && currentState !== null && currentState.key !== fetchKey
-  const allFiles = currentState?.list?.files ?? []
+  const effectiveList = currentState?.list ?? outputsListCache.get(sessionId)
+  const effectiveError = currentState?.error
+  const refreshing = shown && (currentState !== null || effectiveList !== undefined) && currentState?.key !== fetchKey
+  const allFiles = effectiveList?.files ?? []
   const existingFiles = useMemo(() => allFiles.filter(file => file.exists), [allFiles])
 
   const appliedTargetNonce = useRef<number | undefined>(undefined)
@@ -715,12 +724,12 @@ export function GeneratedFilesPanel({
       )}
 
       <div className="outputs-body">
-        {!currentState ? (
+        {!effectiveList && !effectiveError ? (
           <Loading label={COPY.loading} />
-        ) : currentState.error ? (
+        ) : effectiveError && !effectiveList ? (
           <ErrorState
             title={COPY.readFailed}
-            description={errorMessage(currentState.error)}
+            description={errorMessage(effectiveError)}
             actions={
               <Button size="xs" onClick={() => setReloadNonce(value => value + 1)}>
                 {COPY.retry}

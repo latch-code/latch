@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import type { ChangeScope, ReviewNote, ReviewNoteList, ReviewNoteSendResult, ReviewNoteSide } from '@latch-code/protocol'
 import { api, errorMessage, isUncertain, newRequestId } from '../../core/api.ts'
+import { reviewNotesCache } from '../../core/sessionCache.ts'
 import { CHANGE_WRITE_COPY } from './write.copy.ts'
 
 interface NewNote {
@@ -41,33 +42,63 @@ export interface ReviewNoteActions {
 export function useReviewNotes(sessionId: string, options: { enabled: boolean; revision: number; poke: string; offline: boolean }) {
   const { enabled, revision, poke, offline } = options
   const base = `tasks/${encodeURIComponent(sessionId)}/review-notes`
-  const [notes, setNotes] = useState<ReviewNote[]>()
-  const [open, setOpen] = useState<UnknownSend>()
+  const cachedList = enabled ? reviewNotesCache.get(sessionId) : undefined
+  const [notesState, setNotesState] = useState<{ sessionId: string; notes: ReviewNote[]; open?: UnknownSend }>(() => {
+    const held = cachedList?.openSends?.find(send => !send.queueId)
+    return {
+      sessionId,
+      notes: cachedList?.notes ?? [],
+      ...(held ? { open: { id: held.id, noteIds: held.noteIds } } : {}),
+    }
+  })
+  const cachedOpen = cachedList?.openSends?.find(send => !send.queueId)
+  const notes = notesState.sessionId === sessionId ? notesState.notes : cachedList?.notes
+  const open =
+    notesState.sessionId === sessionId ? notesState.open : cachedOpen ? { id: cachedOpen.id, noteIds: cachedOpen.noteIds } : undefined
   const [readError, setReadError] = useState<string>()
   const [failure, setError] = useState<{ cause: unknown }>()
   const error = failure && (isUncertain(failure.cause) ? CHANGE_WRITE_COPY.uncertain : errorMessage(failure.cause))
   const [busy, setBusy] = useState(false)
   const asked = useRef(0)
+  const inflight = useRef<AbortController | null>(null)
   /** Request IDs of writes whose answer never came, by what they did. */
   const unknown = useRef(new Map<string, string>())
 
-  const load = useCallback(async () => {
-    if (!enabled) return
-    const mine = ++asked.current
-    try {
-      const list = await api<ReviewNoteList>(base)
-      if (mine !== asked.current) return
-      setNotes(list.notes)
-      setReadError(undefined)
-      const held = list.openSends?.find(send => !send.queueId)
-      setOpen(held ? { id: held.id, noteIds: held.noteIds } : undefined)
-    } catch (cause) {
-      if (mine === asked.current) setReadError(errorMessage(cause))
-    }
-  }, [base, enabled])
+  const load = useCallback(
+    async (signal?: AbortSignal) => {
+      if (!enabled) return
+      const mine = ++asked.current
+      if (!signal) {
+        inflight.current?.abort()
+        inflight.current = new AbortController()
+      }
+      const activeSignal = signal ?? inflight.current?.signal
+      try {
+        const list = await api<ReviewNoteList>(base, activeSignal ? { signal: activeSignal } : {})
+        if (mine !== asked.current || activeSignal?.aborted) return
+        reviewNotesCache.set(sessionId, list)
+        const held = list.openSends?.find(send => !send.queueId)
+        setNotesState({
+          sessionId,
+          notes: list.notes,
+          ...(held ? { open: { id: held.id, noteIds: held.noteIds } } : {}),
+        })
+        setReadError(undefined)
+      } catch (cause) {
+        if (mine === asked.current && !activeSignal?.aborted) setReadError(errorMessage(cause))
+      }
+    },
+    [base, enabled, sessionId],
+  )
 
   useEffect(() => {
-    void load()
+    const controller = new AbortController()
+    void load(controller.signal)
+    return () => {
+      controller.abort()
+      inflight.current?.abort()
+      inflight.current = null
+    }
   }, [load, revision, poke])
   const wasOffline = useRef(offline)
   useEffect(() => {

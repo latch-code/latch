@@ -1,6 +1,6 @@
 import { SHELL_COPY } from './copy.ts'
 import { DETACHED, DetachedPlace } from '../panel/terminal/fills.ts'
-import { useEffect, useLayoutEffect, useMemo } from 'react'
+import { useCallback, useEffect, useLayoutEffect, useMemo } from 'react'
 import { dropAttachments } from '../composer/AttachmentDrafts.tsx'
 import { overlayDismissed } from '../escapeGrace.ts'
 import { FileOpenContext, FolderOpenContext } from '../preview/fileContext.ts'
@@ -863,6 +863,8 @@ export function AppShell({ harness, snapshot }: { harness: Harness; snapshot: Ap
     && !shell.current?.questions?.length
     && shell.sessionBlock === undefined
     && submission.pending === null
+  const sideQuestionAgents = useMemo(() => listedAgents(snapshot), [snapshot.customAgents, snapshot.generalAgent])
+  const focusCodeComposer = useCallback(() => shell.composerRef.current?.focus({ preventScroll: true }), [shell.composerRef])
   return (
     <FolderOpenContext.Provider value={shell.openFolder}>
       <CodeSideQuestions
@@ -878,9 +880,9 @@ export function AppShell({ harness, snapshot }: { harness: Harness; snapshot: Ap
         ])}
         connected={connection === 'connected'}
         canAsk={canAskQuestion}
-        agents={listedAgents(snapshot)}
+        agents={sideQuestionAgents}
         sendKey={shell.preferences.sendKey}
-        focusCode={() => shell.composerRef.current?.focus({ preventScroll: true })}
+        focusCode={focusCodeComposer}
         canContinue={shell.canContinueCodeQuestion}
         onContinue={shell.continueCodeQuestion}
         onInsert={

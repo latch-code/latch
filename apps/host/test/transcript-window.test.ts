@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import type { Approval, Message, TaskDetail } from '@latch-code/protocol'
 import { allTaskContent, workTaskContent } from '../src/task-content.ts'
-import { transcriptResponse } from '../src/transcript-page.ts'
+import { taskDetailEntity, transcriptResponse } from '../src/transcript-page.ts'
 import { NATIVE_JSON, nativeJsonFits, nativeJsonGrowth } from '../src/native-json.ts'
 import { NativeReplay } from '../src/native-replay.ts'
 
@@ -240,5 +240,25 @@ describe('native reader window', () => {
     // A huge earlier message is clipped in a range as in the window.
     const huge = source([reply(0), { ...reply(1), text: 'h'.repeat(900_000) }, reply(2)])
     expect(read(huge, 'before=2').value.messages.map(message => message.clipped ?? [])).toEqual([[], ['text']])
+  })
+
+  it('caches serialized frozen TaskDetail entities with byte-for-byte JSON parity and revision-independent ETags', () => {
+    const m0 = Object.freeze({ id: 'm0', role: 'user', text: 'hello' } as const)
+    const m1 = Object.freeze({
+      id: 'm1',
+      role: 'tool',
+      text: 'ok',
+      tool: Object.freeze({ kind: 'read', title: 'Read', output: 'line1\nline2' }),
+    } as const)
+    const detail = source([m0 as Message, m1 as Message])
+    const first = taskDetailEntity(detail, { instanceId: 'host', revision: 10 })
+    const second = taskDetailEntity({ ...detail, messages: [m0 as Message, m1 as Message] }, { instanceId: 'host', revision: 11 })
+    expect(second.etag).toBe(first.etag)
+    expect(JSON.parse(first.body)).toEqual({ ...detail, sync: { instanceId: 'host', revision: 10 } })
+    expect(JSON.parse(second.body)).toEqual({ ...detail, sync: { instanceId: 'host', revision: 11 } })
+    // Changing a non-message field invalidates the cached content immediately.
+    const updated = taskDetailEntity({ ...detail, liveText: 'streaming…' }, { instanceId: 'host', revision: 12 })
+    expect(updated.etag).not.toBe(first.etag)
+    expect(JSON.parse(updated.body)).toMatchObject({ liveText: 'streaming…', sync: { instanceId: 'host', revision: 12 } })
   })
 })

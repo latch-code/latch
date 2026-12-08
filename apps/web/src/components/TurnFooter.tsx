@@ -256,7 +256,7 @@ export function TurnFooter({
           <Menu
             label={COPY.actions}
             placement="top-end"
-            sections={[
+            sections={() => [
               {
                 id: 'turn-actions',
                 items: [

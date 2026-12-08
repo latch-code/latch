@@ -1,6 +1,7 @@
 import { AgentWorkDestination } from '../agents/AgentWorkComputer.tsx'
 import { SHELL_COPY } from './copy.ts'
 import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
+import { useStableCallback } from '../hooks/useStableCallback.ts'
 
 import { readsProjectFiles, type HarnessInfo } from '@latch-code/protocol'
 import { api, errorMessage } from '../core/api.ts'
@@ -496,6 +497,67 @@ export function ConversationView({
     () => ({ enabled: changesEnabled, undo: changesUndo, offline: changesOffline }),
     [changesEnabled, changesUndo, changesOffline],
   )
+  const handleFailureStep = useStableCallback((step: FailureStep) => {
+    if (step === 'reseed') void shell.reseedSession()
+    else takeFailureStep(step, openSettings)
+  })
+  const handleCopyError = useStableCallback((cause: unknown) => {
+    setToast({ text: errorMessage(cause), tone: 'error' })
+  })
+  const handleEditFrom = useStableCallback(
+    (message: Parameters<typeof editFrom.start>[0], before: Parameters<typeof editFrom.start>[1]) => {
+      void editFrom.start(message, before)
+    },
+  )
+  const canEditFrom = mayEdit && catalog?.features?.fork === true
+  const handleFork = useStableCallback((upToMessageId: string, draft: string = FORK_CONTINUATION_PROMPT) => {
+    if (!current) return
+    submission.setFork({
+      taskId: current.summary.id,
+      upToMessageId,
+      title: current.summary.title,
+      choice: forkChoice(),
+      source: forkSource(current, harnessInfo),
+    })
+    choose(null)
+    submission.setDraft(draft)
+    shell.showHome()
+  })
+  const canFork = catalog?.features?.fork === true && access.scopes.has('run')
+  const handleStopSubagent = useStableCallback(async (subagentId: string) => {
+    if (!current) return
+    try {
+      await api(`tasks/${encodeURIComponent(current.summary.id)}/stop-subagent`, {
+        method: 'POST',
+        body: { subagentId },
+      })
+    } catch (cause) {
+      setToast({ text: errorMessage(cause), tone: 'error' })
+      throw cause
+    }
+  })
+  const transcriptLogin = useMemo(
+    () =>
+      runningInfo?.login && current
+        ? {
+            harnessId: runningInfo.id,
+            account: runningInfo.account,
+            login: runningInfo.login,
+            // In this session's 终端 tab, where it can have one.
+            surface: loginSurface(catalog?.features, current.summary.archived || current.summary.personal ? undefined : current.summary.id),
+          }
+        : undefined,
+    [
+      runningInfo?.id,
+      runningInfo?.account,
+      runningInfo?.login,
+      catalog?.features,
+      current?.summary.archived,
+      current?.summary.personal,
+      current?.summary.id,
+    ],
+  )
+  const stableOwnTeams = useMemo(() => (ownTeams.length ? ownTeams : undefined), [ownTeams])
   // Same engine, same project, in a fork when the Host can make one; what was being written goes along.
   const continueInNew = () => {
     if (!current || !catalog?.features?.fork || !access.scopes.has('run')) {
@@ -645,74 +707,27 @@ export function ConversationView({
                                     onSource={choose}
                                     failureSteps={failureSteps}
                                     checkUnknown={access.scopes.has('run')}
-                                    onFailureStep={step => {
-                                      if (step === 'reseed') void shell.reseedSession()
-                                      else takeFailureStep(step, openSettings)
-                                    }}
-                                    onCopyError={cause => setToast({ text: errorMessage(cause), tone: 'error' })}
-                                    {...(mayEdit && catalog?.features?.fork
-                                      ? { onEditFrom: (message, before) => void editFrom.start(message, before) }
-                                      : {})}
-                                    onFork={
-                                      catalog?.features?.fork && access.scopes.has('run')
-                                        ? (upToMessageId, draft = FORK_CONTINUATION_PROMPT) => {
-                                            submission.setFork({
-                                              taskId: current.summary.id,
-                                              upToMessageId,
-                                              title: current.summary.title,
-                                              choice: forkChoice(),
-                                              source: forkSource(current, harnessInfo),
-                                            })
-                                            choose(null)
-                                            submission.setDraft(draft)
-                                            shell.showHome()
-                                          }
-                                        : undefined
-                                    }
+                                    onFailureStep={handleFailureStep}
+                                    onCopyError={handleCopyError}
+                                    {...(canEditFrom ? { onEditFrom: handleEditFrom } : {})}
+                                    onFork={canFork ? handleFork : undefined}
                                     approvals={approvals}
                                     harnessName={harnessName}
                                     startingModel={startingModel}
                                     {...(speaker ? { speaker } : {})}
-                                    login={
-                                      runningInfo?.login
-                                        ? {
-                                            harnessId: runningInfo.id,
-                                            account: runningInfo.account,
-                                            login: runningInfo.login,
-                                            // In this session's 终端 tab, where it can have one.
-                                            surface: loginSurface(
-                                              catalog?.features,
-                                              current.summary.archived || current.summary.personal ? undefined : current.summary.id,
-                                            ),
-                                          }
-                                        : undefined
-                                    }
+                                    login={transcriptLogin}
                                     harness={topHarness}
                                     demo={demo}
                                     active={active}
                                     changes={transcriptChanges}
-                                    {...(current.summary.personal
-                                      ? {}
-                                      : {
-                                          onStopSubagent: async (subagentId: string) => {
-                                            try {
-                                              await api(`tasks/${encodeURIComponent(current.summary.id)}/stop-subagent`, {
-                                                method: 'POST',
-                                                body: { subagentId },
-                                              })
-                                            } catch (cause) {
-                                              setToast({ text: errorMessage(cause), tone: 'error' })
-                                              throw cause
-                                            }
-                                          },
-                                        })}
+                                    {...(current.summary.personal ? {} : { onStopSubagent: handleStopSubagent })}
                                     onReveal={reading.reveal}
                                     onInspectSubagent={shell.inspectSubagent}
                                     contextToolMessageId={shell.contextToolMessageId}
                                     findOpen={findOpen}
                                     revealMessageId={shell.revealMessageId}
                                     {...(handing ? { onHandoff: handOff } : {})}
-                                    {...(ownTeams.length ? { teams: ownTeams } : {})}
+                                    {...(stableOwnTeams ? { teams: stableOwnTeams } : {})}
                                     {...(transcriptPlaced ? { placed: transcriptPlaced } : {})}
                                     {...(frozenAt !== undefined ? { frozenAt } : {})}
                                     cancelling={cancelState === 'cancelling'}

@@ -10,6 +10,7 @@ import {
   type TaskSummary,
 } from '@latch-code/protocol'
 import { api, ApiError, errorMessage, isUncertain, newRequestId } from '../../core/api.ts'
+import { deliveryStateCache } from '../../core/sessionCache.ts'
 import { lineRefusal, retryEnds, selectionOf, STALE_CODES, type LinePick } from './staging.ts'
 
 /** The Host gives a staging write two minutes; the page waits a little longer. */
@@ -122,42 +123,79 @@ export function useStaging(
   writes: ReturnType<typeof useStagingWrites>,
 ) {
   const base = `tasks/${encodeURIComponent(sessionId)}/git`
-  const [read, setRead] = useState<StagingRead>({ kind: 'loading' })
+  const [readState, setReadState] = useState<{ sessionId: string; read: StagingRead }>(() => {
+    const cached = deliveryStateCache.get(sessionId)
+    return { sessionId, read: cached ? { kind: 'ready', state: cached } : { kind: 'loading' } }
+  })
+  const cachedState = deliveryStateCache.get(sessionId)
+  const read: StagingRead =
+    readState.sessionId === sessionId ? readState.read : cachedState ? { kind: 'ready', state: cachedState } : { kind: 'loading' }
+  const setRead = useCallback(
+    (next: StagingRead | ((previous: StagingRead) => StagingRead)) => {
+      setReadState(current => {
+        const previous =
+          current.sessionId === sessionId
+            ? current.read
+            : (() => {
+                const hit = deliveryStateCache.get(sessionId)
+                return hit ? ({ kind: 'ready', state: hit } as const) : ({ kind: 'loading' } as const)
+              })()
+        return { sessionId, read: typeof next === 'function' ? next(previous) : next }
+      })
+    },
+    [sessionId],
+  )
   const [revision, setRevision] = useState(0)
   const reading = useRef(0)
-  const reload = useCallback(async () => {
-    const mine = ++reading.current
-    try {
-      const state = await api<GitDeliveryState>(base)
-      if (mine !== reading.current) return
-      setRead({ kind: 'ready', state })
-    } catch (cause) {
-      if (mine !== reading.current) return
-      if (cause instanceof ApiError && cause.code === 'file-scope') setRead({ kind: 'denied' })
-      else
-        setRead(current =>
-          current.kind === 'ready' || current.kind === 'denied' ? current : { kind: 'failed', text: errorMessage(cause) },
-        )
-    } finally {
-      if (mine === reading.current) setRevision(value => value + 1)
-    }
-  }, [base])
+  const inflight = useRef<AbortController | null>(null)
+  const reload = useCallback(
+    async (signal?: AbortSignal) => {
+      const mine = ++reading.current
+      if (!signal) {
+        inflight.current?.abort()
+        inflight.current = new AbortController()
+      }
+      const activeSignal = signal ?? inflight.current?.signal
+      try {
+        const state = await api<GitDeliveryState>(base, activeSignal ? { signal: activeSignal } : {})
+        if (mine !== reading.current || activeSignal?.aborted) return
+        deliveryStateCache.set(sessionId, state)
+        setRead({ kind: 'ready', state })
+      } catch (cause) {
+        if (mine !== reading.current || activeSignal?.aborted) return
+        if (cause instanceof ApiError && cause.code === 'file-scope') {
+          deliveryStateCache.delete(sessionId)
+          setRead({ kind: 'denied' })
+        } else
+          setRead(current =>
+            current.kind === 'ready' || current.kind === 'denied' ? current : { kind: 'failed', text: errorMessage(cause) },
+          )
+      } finally {
+        if (mine === reading.current && !activeSignal?.aborted) setRevision(value => value + 1)
+      }
+    },
+    [base, sessionId, setRead],
+  )
 
   useEffect(() => {
     if (!active || offline || writes.busy) return undefined
+    const controller = new AbortController()
     let lastBackAt = 0
     const back = () => {
       if (document.visibilityState !== 'visible') return
       const now = Date.now()
       if (now - lastBackAt < 1_500) return
       lastBackAt = now
-      void reload()
+      void reload(controller.signal)
     }
-    void reload()
+    void reload(controller.signal)
     document.addEventListener('visibilitychange', back)
     window.addEventListener('focus', back)
     return () => {
       reading.current++
+      controller.abort()
+      inflight.current?.abort()
+      inflight.current = null
       document.removeEventListener('visibilitychange', back)
       window.removeEventListener('focus', back)
     }

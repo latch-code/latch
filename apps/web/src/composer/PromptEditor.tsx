@@ -615,7 +615,7 @@ export function PromptEditor(props: PromptEditorProps) {
     if (!effects.length) return
     applied.current = { attributes: attributeKey, disabled: props.disabled, placeholder: props.placeholder, source }
     editor.dispatch({ effects })
-  })
+  }, [props.attributes, props.disabled, props.placeholder, props.catalogue, props.refs, props.hint])
 
   useLayoutEffect(() => {
     const editor = view.current

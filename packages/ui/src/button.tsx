@@ -91,26 +91,29 @@ function measuredWidth(element: HTMLElement, entry?: ResizeObserverEntry): numbe
 }
 
 /** One ResizeObserver shared across every ButtonWidth instance to avoid per-button observer overhead. */
-const buttonWidthCallbacks = new WeakMap<Element, (entry: ResizeObserverEntry) => void>()
-let buttonWidthObserver: ResizeObserver | undefined
+const buttonWidthTargets = new WeakMap<Element, ButtonWidth>()
+let sharedButtonWidthObserver: ResizeObserver | undefined
 
-function observeButtonWidth(element: Element, onResize: (entry: ResizeObserverEntry) => void): () => void {
-  if (!buttonWidthObserver) {
-    buttonWidthObserver = new ResizeObserver(entries => {
-      for (const entry of entries) buttonWidthCallbacks.get(entry.target)?.(entry)
+function observeButtonWidth(element: Element, owner: ButtonWidth): void {
+  buttonWidthTargets.set(element, owner)
+  if (!sharedButtonWidthObserver) {
+    sharedButtonWidthObserver = new ResizeObserver(entries => {
+      for (const entry of entries) buttonWidthTargets.get(entry.target)?.handleResize(entry)
     })
   }
-  buttonWidthCallbacks.set(element, onResize)
-  buttonWidthObserver.observe(element, { box: 'border-box' })
-  return () => {
-    buttonWidthCallbacks.delete(element)
-    buttonWidthObserver?.unobserve(element)
+  sharedButtonWidthObserver.observe(element, { box: 'border-box' })
+}
+
+function unobserveButtonWidth(element: Element, owner: ButtonWidth): void {
+  if (buttonWidthTargets.get(element) === owner) {
+    buttonWidthTargets.delete(element)
+    sharedButtonWidthObserver?.unobserve(element)
   }
 }
 
 /** Snapshot the idle button before React replaces its words, even when no resize has been delivered yet. */
 class ButtonWidth extends Component<ButtonWidthProps> {
-  private unobserve?: () => void
+  private observedElement: HTMLElement | undefined
   private idleSize: ResizeObserverEntry | undefined
   private widest = 0
 
@@ -125,6 +128,23 @@ class ButtonWidth extends Component<ButtonWidthProps> {
     if (element.style.minWidth !== minimum) element.style.minWidth = minimum
   }
 
+  handleResize(entry: ResizeObserverEntry): void {
+    const element = this.props.target.current
+    if (!element) return
+    // A hidden button has no box. Keep its last visible size until it is shown again.
+    const border = entry.borderBoxSize?.[0]
+    if (entry.contentRect.width === 0 && ((!border?.inlineSize && !border?.blockSize) || measuredWidth(element, entry) <= 0)) return
+    if (!this.props.held) {
+      this.idleSize = entry
+      return
+    }
+    const width = measuredWidth(element, entry)
+    if (width > this.widest) {
+      this.widest = width
+      this.hold(element)
+    }
+  }
+
   componentDidMount(): void {
     const element = this.props.target.current
     if (!element) return
@@ -132,20 +152,8 @@ class ButtonWidth extends Component<ButtonWidthProps> {
       this.widest = measuredWidth(element)
       this.hold(element)
     }
-    this.unobserve = observeButtonWidth(element, entry => {
-      // A hidden button has no box. Keep its last visible size until it is shown again.
-      const border = entry.borderBoxSize?.[0]
-      if (entry.contentRect.width === 0 && ((!border?.inlineSize && !border?.blockSize) || measuredWidth(element, entry) <= 0)) return
-      if (!this.props.held) {
-        this.idleSize = entry
-        return
-      }
-      const width = measuredWidth(element, entry)
-      if (width > this.widest) {
-        this.widest = width
-        this.hold(element)
-      }
-    })
+    this.observedElement = element
+    observeButtonWidth(element, this)
   }
 
   getSnapshotBeforeUpdate(previous: ButtonWidthProps): number | null {
@@ -155,14 +163,23 @@ class ButtonWidth extends Component<ButtonWidthProps> {
   }
 
   componentDidUpdate(previous: ButtonWidthProps, _state: unknown, width: number | null): void {
+    const element = this.props.target.current
+    if (element && element !== this.observedElement) {
+      if (this.observedElement) unobserveButtonWidth(this.observedElement, this)
+      this.observedElement = element
+      observeButtonWidth(element, this)
+    }
     if (previous.held === this.props.held && previous.block === this.props.block && previous.minimum === this.props.minimum) return
     if (width !== null && width > 0) this.widest = width
     if (previous.held && !this.props.held) this.idleSize = undefined
-    if (this.props.target.current) this.hold(this.props.target.current)
+    if (element) this.hold(element)
   }
 
   componentWillUnmount(): void {
-    this.unobserve?.()
+    if (this.observedElement) {
+      unobserveButtonWidth(this.observedElement, this)
+      this.observedElement = undefined
+    }
   }
 
   render(): ReactNode {

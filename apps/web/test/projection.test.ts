@@ -4,9 +4,12 @@ import { api, ApiTimeoutError } from '../src/core/api.ts'
 import {
   AHEAD_LIMIT,
   detailOwnsSummary,
+  MAX_DETAIL_SLOTS,
+  MAX_SINGLE_DETAIL_COST,
   mergeTaskSnapshot,
   parseTaskState,
   ProjectionGuard,
+  RECENT_DETAIL_BUDGET,
   RECENT_DETAILS,
 } from '../src/core/projection.ts'
 
@@ -127,10 +130,15 @@ describe('authoritative stream projection', () => {
     const guard = new ProjectionGuard()
     guard.bind('host')
     const long = detail('large-text', 8)
-    long.messages = [{ id: 'reply', role: 'assistant', text: 'a'.repeat(5 * 1024 * 1024) }]
+    long.messages = [{ id: 'reply', role: 'assistant', text: 'a'.repeat(Math.floor(MAX_SINGLE_DETAIL_COST / 2) + 1024) }]
     const nested = detail('large-tool', 9)
     nested.messages = [
-      { id: 'tool', role: 'tool', text: '', tool: { actions: Array.from({ length: 40_000 }, () => ({ kind: 'read', path: 'file.txt' })) } },
+      {
+        id: 'tool',
+        role: 'tool',
+        text: '',
+        tool: { actions: Array.from({ length: Math.ceil(MAX_DETAIL_SLOTS / 3) + 10 }, () => ({ kind: 'read', path: 'file.txt' })) },
+      },
     ]
     for (const large of [long, nested]) {
       expect(guard.select(large.summary.id, true)).toBeNull()
@@ -164,9 +172,10 @@ describe('authoritative stream projection', () => {
 
     const budgetGuard = new ProjectionGuard()
     budgetGuard.bind('host')
+    const quarterChars = Math.floor(RECENT_DETAIL_BUDGET / 6)
     const batch = ['first', 'second', 'third', 'fourth'].map((id, index) => {
       const value = detail(id, index + 1)
-      value.messages = [{ id: 'reply', role: 'assistant', text: id[0]!.repeat(3_000_000) }]
+      value.messages = [{ id: 'reply', role: 'assistant', text: id[0]!.repeat(quarterChars) }]
       return value
     })
     for (const item of batch) {
@@ -221,9 +230,10 @@ describe('authoritative stream projection', () => {
     guard.select('next')
     expect(guard.keepAhead(ticket, detail('next', 2))).toBe(false)
     // The opened sessions' budget comes first: a read ahead too large beside them is not kept, and a later one pushes it out.
+    const thirdChars = Math.floor(RECENT_DETAIL_BUDGET / 5)
     const large = (id: string) => {
       const value = detail(id, 4)
-      value.messages = [{ id: 'reply', role: 'assistant', text: id[0]!.repeat(3_500_000) }]
+      value.messages = [{ id: 'reply', role: 'assistant', text: id[0]!.repeat(thirdChars) }]
       return value
     }
     for (const id of ['a', 'b', 'c']) {

@@ -359,19 +359,48 @@ function useCanvasRect(canvas: React.RefObject<HTMLElement | null>, active: bool
       }
       step()
     }
+    const LAYOUT_PROPS = new Set([
+      'grid-template-columns',
+      'grid-template-rows',
+      'width',
+      'height',
+      'max-width',
+      'max-height',
+      'left',
+      'right',
+      'top',
+      'bottom',
+      'transform',
+      'margin-left',
+      'margin-right',
+      'padding-left',
+      'padding-right',
+    ])
+    const onTransition = (event: TransitionEvent) => {
+      if (!LAYOUT_PROPS.has(event.propertyName)) return
+      const target = event.target
+      const element = canvas.current
+      if (
+        !(target instanceof Element)
+        || !element
+        || (!target.contains(element) && !target.matches('.app-shell, .workspace, .inspector-column, .terminal-dock'))
+      )
+        return
+      follow()
+    }
     const observer = new ResizeObserver(follow)
     if (canvas.current) observer.observe(canvas.current)
     observer.observe(document.documentElement)
     window.addEventListener('resize', follow)
-    document.addEventListener('transitionrun', follow, true)
-    document.addEventListener('transitionend', follow, true)
+    document.addEventListener('transitionrun', onTransition, true)
+    document.addEventListener('transitionend', onTransition, true)
     follow()
     return () => {
       cancelAnimationFrame(frame)
       observer.disconnect()
       window.removeEventListener('resize', follow)
-      document.removeEventListener('transitionrun', follow, true)
-      document.removeEventListener('transitionend', follow, true)
+      document.removeEventListener('transitionrun', onTransition, true)
+      document.removeEventListener('transitionend', onTransition, true)
     }
   }, [active, canvas])
   return rect

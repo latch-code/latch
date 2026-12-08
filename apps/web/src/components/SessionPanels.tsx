@@ -8,7 +8,7 @@ import { FileTree } from '../preview/FileTree.tsx'
 import { fileContextKey } from '../preview/fileContext.ts'
 import type { FileQuote } from '../preview/quote.ts'
 import type { FileTreeView } from '../preview/treeFiles.ts'
-import { useEffect, useId, useState, type ReactNode, type RefObject } from 'react'
+import { memo, useEffect, useId, useMemo, useState, type ReactNode, type RefObject } from 'react'
 import {
   escapeSecurityText,
   isUiPanelDocument,
@@ -116,7 +116,7 @@ function useStarted(showing: boolean): boolean {
  * The right panel: a strip of the tabs opened here (概要, 改动, 文件, 浏览器, 终端, 交付, plugin panels), then the opened
  * files, then 「+」 with everything else this session can open. With no tab open it shows those choices.
  */
-export function SessionPanels({
+export const SessionPanels = memo(function SessionPanels({
   open = [],
   active,
   choices,
@@ -265,23 +265,34 @@ export function SessionPanels({
   const deviceStarted = useStarted(showing('device'))
   const terminalStarted = useStarted(showing('terminal'))
   const treeStarted = useStarted(showing('files'))
-  const histories = detail ? fileHistories(detail) : []
-  const turnStart = Math.max(0, detail?.messages.findLastIndex(message => message.role === 'user' && !message.steered) ?? 0)
-  const observedFiles = detail?.fileChanges?.files ?? detail?.messages.slice(turnStart).flatMap(message => message.outputs ?? []) ?? []
-  const treeRevision = JSON.stringify([
-    fileRevision,
-    summary?.runId,
-    summary?.status,
-    // The folder's branch moved: its files are another branch's now.
-    summary?.branch,
-    observedFiles.map(file => [file.root, file.path, file.change]),
-  ])
-  const history = activeFile
-    ? (histories.find(item => item.path === activeFile.target.reference && item.root === activeFile.target.rootId)
-      ?? (detail && activeFile.diffFocus
-        ? recordedFileHistory(detail, activeFile.diffFocus.messageId, activeFile.diffFocus.diffIndex)?.history
-        : undefined))
-    : undefined
+  // Only parse tool call histories when a file preview tab is actually open, memoized per detail reference.
+  const histories = useMemo(() => (activeFile && detail ? fileHistories(detail) : []), [activeFile !== undefined, detail])
+  const observedFiles = useMemo(() => {
+    const turnStart = Math.max(0, detail?.messages.findLastIndex(message => message.role === 'user' && !message.steered) ?? 0)
+    return detail?.fileChanges?.files ?? detail?.messages.slice(turnStart).flatMap(message => message.outputs ?? []) ?? []
+  }, [detail?.fileChanges?.files, detail?.messages])
+  const treeRevision = useMemo(
+    () =>
+      JSON.stringify([
+        fileRevision,
+        summary?.runId,
+        summary?.status,
+        // The folder's branch moved: its files are another branch's now.
+        summary?.branch,
+        observedFiles.map(file => [file.root, file.path, file.change]),
+      ]),
+    [fileRevision, summary?.runId, summary?.status, summary?.branch, observedFiles],
+  )
+  const history = useMemo(
+    () =>
+      activeFile
+        ? (histories.find(item => item.path === activeFile.target.reference && item.root === activeFile.target.rootId)
+          ?? (detail && activeFile.diffFocus
+            ? recordedFileHistory(detail, activeFile.diffFocus.messageId, activeFile.diffFocus.diffIndex)?.history
+            : undefined))
+        : undefined,
+    [activeFile, histories, detail],
+  )
   const plugin = showing('context')
     ? bundledContext
     : selected?.startsWith('plugin:')
@@ -478,7 +489,7 @@ export function SessionPanels({
       </div>
     </div>
   )
-}
+})
 
 function BuiltInContextPanel({
   detail,

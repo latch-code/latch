@@ -141,9 +141,6 @@
 }
 .ui-tooltip[data-glide] {
   animation: none;
-  transition:
-    left var(--m-micro) var(--e-micro),
-    top var(--m-micro) var(--e-micro);
 }
 .ui-tooltip > span:first-child {
   min-width: 0;

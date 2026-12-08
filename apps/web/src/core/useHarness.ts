@@ -480,17 +480,34 @@ export function useHarness(startAtHome = false) {
                 detailRequest.current = controller
                 const early = earlyDetail && guard.current.current(ticket) ? await earlyDetail : null
                 if (controller.signal.aborted || !guard.current.current(detailTicket)) continue
+                const earlyUsable =
+                  early !== null
+                  && sameAuthority
+                  && listed
+                  && early.detail.summary.id === detailTicket.sessionId
+                  && early.detail.sync?.instanceId === next.instanceId
+                if (earlyUsable && !detailOwnsSummary(next, early.detail)) {
+                  if (early.etag) guard.current.rememberEtag(detailTicket.sessionId, early.etag)
+                  // Show the authorized parallel read immediately as warm state while revalidating via 304/200.
+                  if (
+                    latestDetail.current.detail?.summary.id !== detailTicket.sessionId
+                    && guard.current.accept(detailTicket, early.detail)
+                  ) {
+                    publishDetail(early.detail, true)
+                  }
+                }
+                const conditional = sameAuthority
+                  ? earlyUsable && early.etag
+                    ? { detail: early.detail, etag: early.etag }
+                    : guard.current.conditionalOf(detailTicket.sessionId)
+                  : undefined
                 // Older Hosts, an earlier revision, a missing task, or changed authority need a read after the listing.
                 let nextRead: { detail: TaskDetail; etag?: string } | null
                 try {
                   nextRead =
                     early && detailOwnsSummary(next, early.detail) && listed
                       ? early
-                      : await readTaskDetail(
-                          detailTicket.sessionId,
-                          controller.signal,
-                          sameAuthority ? guard.current.conditionalOf(detailTicket.sessionId) : undefined,
-                        )
+                      : await readTaskDetail(detailTicket.sessionId, controller.signal, conditional)
                 } catch (cause) {
                   if (holdForDetail && alive.current && guard.current.current(detailTicket))
                     publishSnapshot(

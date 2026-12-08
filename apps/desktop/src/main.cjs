@@ -702,11 +702,13 @@ app.on('web-contents-created', (_event, contents) => {
   dictationGestures.set(contents, dictationGesture)
   const covered = () => Boolean(workbenchView && contents === mainWindow?.webContents)
   contents.on('before-mouse-event', (event, input) => {
-    if (covered()) event.preventDefault()
-    else {
-      gesture.mouse(input)
-      dictationGesture.mouse(input)
+    if (covered()) {
+      event.preventDefault()
+      return
     }
+    if (input.type !== 'mouseDown' && input.type !== 'mouseUp') return
+    gesture.mouse(input)
+    dictationGesture.mouse(input)
   })
   contents.on('before-input-event', (event, input) => {
     if (covered()) event.preventDefault()

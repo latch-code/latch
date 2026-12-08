@@ -1254,6 +1254,7 @@ function createPreviewBrowser(options) {
     const hops = new Map()
     // While the Agent acts and a second after, input is the Agent's: never the person's click, never a takeover.
     contents.on('before-mouse-event', (_event, input) => {
+      if (input.type !== 'mouseDown' && input.type !== 'mouseUp') return
       const tab = tabOf(contents)
       if (tab && agentWindow(tab)) {
         gesture.clear()

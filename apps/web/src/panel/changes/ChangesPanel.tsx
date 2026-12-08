@@ -650,7 +650,7 @@ function TreeRows({
                   <Menu
                     label={COPY.fileActions(escapeHiddenCharacters(row.file.path))}
                     context={rowOf('.changes-tree-file')}
-                    sections={[
+                    sections={() => [
                       {
                         id: 'undo',
                         items: [{ id: 'undo', label: COPY.undoFile, icon: UndoGlyph, danger: true, onSelect: () => onUndo(row.file) }],

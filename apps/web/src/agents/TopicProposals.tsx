@@ -1,4 +1,4 @@
-import { useCallback, type ReactNode } from 'react'
+import { useCallback, useMemo, useRef, type ReactNode } from 'react'
 
 import type { MemoryProposal, TaskDetail } from '@latch-code/protocol'
 import { StatusWord } from '@latch-code/ui'
@@ -38,59 +38,72 @@ export function useTopicProposals(
       void refresh()
     }, [reload, refresh]),
   )
-  if (owner === null || detail === null) return undefined
-  const sessionId = detail.summary.id
-  const proposals = 'value' in read && read.value ? read.value.proposals.filter(proposal => proposal.source.sessionId === sessionId) : []
+  const hasSession = owner !== null && detail !== null
+  const sessionId = detail?.summary.id ?? ''
+  const proposals = useMemo(
+    () =>
+      hasSession && 'value' in read && read.value ? read.value.proposals.filter(proposal => proposal.source.sessionId === sessionId) : [],
+    [hasSession, read, sessionId],
+  )
   // The person's 「记住…」 the Host did not keep: on its own turn, with why.
-  const refusals: MemoryProposal[] = (detail.memoryRefusals ?? []).map(refusal => ({
-    id: `refused:${refusal.requestId}`,
-    content: refusal.reason,
-    origin: 'user',
-    external: false,
-    source: { sessionId, requestId: refusal.requestId },
-    state: 'dismissed',
-    createdAt: '',
-    updatedAt: '',
-  }))
-  if (!proposals.length && !refusals.length) return undefined
-  const effect = effectWords(shell.catalog?.harnesses.find(harness => harness.id === detail.summary.harnessId))
+  const refusals: MemoryProposal[] = useMemo(
+    () =>
+      (detail?.memoryRefusals ?? []).map(refusal => ({
+        id: `refused:${refusal.requestId}`,
+        content: refusal.reason,
+        origin: 'user',
+        external: false,
+        source: { sessionId, requestId: refusal.requestId },
+        state: 'dismissed',
+        createdAt: '',
+        updatedAt: '',
+      })),
+    [detail?.memoryRefusals, sessionId],
+  )
+  const effect = effectWords(shell.catalog?.harnesses.find(harness => harness.id === detail?.summary.harnessId))
   const disabled = shell.connection === 'offline' || !shell.access.scopes.has('run')
   const schedulesOn = shell.catalog?.features?.automations === true
-  return turns =>
-    new Map(
-      [...placeProposals([...proposals, ...refusals], sessionId, detail.messages, turns)].map(([key, items]) => [
-        key,
-        <div key={`proposals:${key}`} className="memory-proposals">
-          {items.map(proposal =>
-            proposal.kind === 'schedule' ? (
-              <ScheduleProposalRow
-                key={proposal.id}
-                owner={owner}
-                proposal={proposal}
-                writes={writes}
-                disabled={disabled}
-                {...(schedulesOn
-                  ? {
-                      onOpen: () => {
-                        shell.openProfile(owner, 'schedules', {
-                          proposalId: proposal.id,
-                          draft: proposalDraft(proposal),
-                          external: proposal.external,
-                        })
-                      },
-                    }
-                  : {})}
-              />
-            ) : proposal.id.startsWith('refused:') ? (
-              <p key={proposal.id} className="memory-proposal-refused" role="status">
-                <StatusWord tone="failed">{COPY.notSaved}</StatusWord>
-                <span>{proposal.content}</span>
-              </p>
-            ) : (
-              <ProposalRow key={proposal.id} owner={owner} proposal={proposal} writes={writes} effect={effect} disabled={disabled} />
-            ),
-          )}
-        </div>,
-      ]),
-    )
+  const openProfileRef = useRef(shell.openProfile)
+  openProfileRef.current = shell.openProfile
+  const messages = detail?.messages
+  return useMemo(() => {
+    if (!hasSession || (!proposals.length && !refusals.length) || !messages || owner === null) return undefined
+    return (turns: ReadonlyArray<{ key: string }>) =>
+      new Map(
+        [...placeProposals([...proposals, ...refusals], sessionId, messages, turns)].map(([key, items]) => [
+          key,
+          <div key={`proposals:${key}`} className="memory-proposals">
+            {items.map(proposal =>
+              proposal.kind === 'schedule' ? (
+                <ScheduleProposalRow
+                  key={proposal.id}
+                  owner={owner}
+                  proposal={proposal}
+                  writes={writes}
+                  disabled={disabled}
+                  {...(schedulesOn
+                    ? {
+                        onOpen: () => {
+                          openProfileRef.current(owner, 'schedules', {
+                            proposalId: proposal.id,
+                            draft: proposalDraft(proposal),
+                            external: proposal.external,
+                          })
+                        },
+                      }
+                    : {})}
+                />
+              ) : proposal.id.startsWith('refused:') ? (
+                <p key={proposal.id} className="memory-proposal-refused" role="status">
+                  <StatusWord tone="failed">{COPY.notSaved}</StatusWord>
+                  <span>{proposal.content}</span>
+                </p>
+              ) : (
+                <ProposalRow key={proposal.id} owner={owner} proposal={proposal} writes={writes} effect={effect} disabled={disabled} />
+              ),
+            )}
+          </div>,
+        ]),
+      )
+  }, [hasSession, proposals, refusals, messages, owner, sessionId, writes, effect, disabled, schedulesOn])
 }

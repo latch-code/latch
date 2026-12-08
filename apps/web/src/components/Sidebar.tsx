@@ -446,7 +446,7 @@ const SessionItem = memo(function SessionItem({
   )
 })
 
-function SessionGroupView({
+const SessionGroupView = memo(function SessionGroupView({
   group,
   snapshot,
   awaiting,
@@ -512,9 +512,28 @@ function SessionGroupView({
     rowStatus(task, { unread: task.id !== selectedId && isUnread(task), stopping: cancelling.has(task.id), frozen: frozen !== null })
   // Folded, the header says what its rows' marks would: what waits, failed, runs or is new in there.
   const hidden = folded ? foldSummary(group.tasks.map(statusOf)) : undefined
-  // And a session whose members are folded away says the same of them.
-  const membersHidden = (leadId: string) =>
-    foldedSet.has(teamFoldKey(leadId)) ? foldSummary(membersOf(group.tasks, group.members, leadId).map(statusOf)) : undefined
+  // And a session whose members are folded away says the same of them (memoized so SessionItem keeps shallow equality).
+  const membersHiddenByLead = useMemo(() => {
+    const map = new Map<string, ReturnType<typeof foldSummary>>()
+    if (!group.members) return map
+    for (const leadId of shown.counts.keys()) {
+      if (foldedSet.has(teamFoldKey(leadId))) {
+        map.set(
+          leadId,
+          foldSummary(
+            membersOf(group.tasks, group.members, leadId).map(task =>
+              rowStatus(task, {
+                unread: task.id !== selectedId && isUnread(task),
+                stopping: cancelling.has(task.id),
+                frozen: frozen !== null,
+              }),
+            ),
+          ),
+        )
+      }
+    }
+    return map
+  }, [group.tasks, group.members, shown.counts, foldedSet, selectedId, isUnread, cancelling, frozen])
   return (
     <section className="session-group" aria-label={group.label} data-shelf={group.id} data-flip-id={`group:${group.id}`} data-flip-scope="">
       {group.project ? (
@@ -554,7 +573,7 @@ function SessionGroupView({
                 member={group.members?.has(task.id) === true}
                 memberCount={memberCount}
                 membersFolded={memberCount !== undefined ? foldedSet.has(teamFoldKey(task.id)) : false}
-                membersHidden={memberCount !== undefined ? membersHidden(task.id) : undefined}
+                membersHidden={memberCount !== undefined ? membersHiddenByLead.get(task.id) : undefined}
                 onFoldMembers={memberCount !== undefined ? onFoldMembers : undefined}
                 handoffWaits={awaiting.has(task.id)}
                 from={originTitle(task, snapshot)}
@@ -585,7 +604,7 @@ function SessionGroupView({
       </Collapse>
     </section>
   )
-}
+})
 
 /**
  * The whole navigation of a wide window. At the top: the computer's name where the page is not the Latch app on that
@@ -915,6 +934,7 @@ const CodeList = memo(function CodeList({
   projectTree: boolean
 }) {
   const list = useRef<HTMLElement>(null)
+  const listPaddingTop = useRef<number | null>(null)
   useScrollHover(list)
   // The session last opened from this list: the list is already where that row is.
   const picked = useRef<string | null>(null)
@@ -1033,7 +1053,8 @@ const CodeList = memo(function CodeList({
       onScroll={event => {
         // Rows pass under a shelf's name only past the list's top padding; until then the names paint nothing.
         const scroller = event.currentTarget
-        const held = scroller.scrollTop > (Number.parseFloat(getComputedStyle(scroller).paddingTop) || 0)
+        if (listPaddingTop.current === null) listPaddingTop.current = Number.parseFloat(getComputedStyle(scroller).paddingTop) || 0
+        const held = scroller.scrollTop > listPaddingTop.current
         if (held !== scroller.hasAttribute('data-shelf-held')) scroller.toggleAttribute('data-shelf-held', held)
       }}
       onTransitionEnd={event => {

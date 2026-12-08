@@ -328,8 +328,6 @@
   overflow-x: hidden;
   overflow-y: auto;
   overscroll-behavior: contain;
-  -webkit-mask-image: linear-gradient(to bottom, #000 calc(100% - 20px), transparent);
-  mask-image: linear-gradient(to bottom, #000 calc(100% - 20px), transparent);
 }
 .session-group {
   margin-top: var(--sp-16);
@@ -481,6 +479,7 @@
  */
 .session-item {
   container: session-row / inline-size;
+  contain: layout style;
   position: relative;
   display: flex;
   min-width: 0;

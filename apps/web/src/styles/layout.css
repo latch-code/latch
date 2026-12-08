@@ -55,7 +55,7 @@ body {
 .titlebar :is(button, a, input, select, textarea, [tabindex]) {
   -webkit-app-region: no-drag;
 }
-body:has(dialog[open], :popover-open, .sidebar.is-open) .titlebar {
+body:has(dialog[open], :popover-open:not(.ui-tooltip), .sidebar.is-open) .titlebar {
   -webkit-app-region: no-drag;
 }
 .titlebar-lead {

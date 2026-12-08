@@ -27,6 +27,7 @@ import { playNotificationSound } from '../core/notificationSound.ts'
 import { snapshotAuthority, type useHarness } from '../core/useHarness.ts'
 import { forgetSessionMedia } from '../preview/mediaCache.ts'
 import { forgetTurnChanges } from '../conversation/useTurnChanges.ts'
+import { forgetSessionCache } from '../core/sessionCache.ts'
 import { forgetKnownFiles } from '../components/FileReferences.tsx'
 import { prewarmSessionMedia } from '../preview/prewarmMedia.ts'
 import { hasFileMention } from '../fileMentions.ts'
@@ -1220,6 +1221,7 @@ export function useSessionController({
     if (harness.removed) {
       forgetSessionMedia(harness.removed.sessionId)
       forgetTurnChanges(harness.removed.sessionId)
+      forgetSessionCache(harness.removed.sessionId)
       forgetKnownFiles(harness.removed.sessionId)
       setToast({ text: harness.removed.deleted ? COPY.deleted : COPY.hidden, tone: 'ok' })
     }
@@ -2071,93 +2073,73 @@ export function useSessionController({
       if (done) setArchivedLast(task.archived ? null : task)
     })
   })
-  const rowMenu = useCallback(
-    (task: TaskSummary, clearing?: boolean): MenuSection[] =>
-      sessionMenuSections(
-        task,
-        {
-          unread: () => {
-            setSeen(previous => markUnread(previous, task.id))
-          },
-          copy: () => {
-            void copyTask(task)
-          },
-          rename: () => {
-            setRenaming(task)
-          },
-          marks: boardMarks(task),
-          item: itemActions(task),
-          pin: () => pinTask(task),
-          ...(!isPersonalChat(snapshot, task)
-            ? {
-                archive: () => {
-                  archiveTask(task)
-                },
-              }
-            : {}),
-          export: () => {
-            void exportTask(task)
-          },
-          ...(!isPersonalChat(snapshot, task)
-            ? {
-                remove: () => {
-                  setDeleting(task)
-                },
-              }
-            : {}),
-          ...(task.worktree
-          && !task.worktree.removed
-          && catalog?.features?.worktreeLifecycle
-          && access.scopes.has('run')
-          && access.device?.dataScope !== 'work'
-            ? {
-                removeWorktree: () => {
-                  setRemovingWorktree(task)
-                },
-              }
-            : {}),
-          ...(clearing !== undefined
-            ? {
-                clear: () => {
-                  armClear(!clearing)
-                },
-                clearing,
-              }
-            : {}),
-          ...(access.local
-          && access.admin
-          && shellFolders()?.saveSessionFolder
-          && task.sessionFolder
-          && catalog
-          && !projectOf(task, catalog.workspaces)
-            ? {
-                saveProject: () => {
-                  void saveSessionProject(task)
-                },
-              }
-            : {}),
+  const rowMenu = useStableCallback((task: TaskSummary, clearing?: boolean): MenuSection[] =>
+    sessionMenuSections(
+      task,
+      {
+        unread: () => {
+          setSeen(previous => markUnread(previous, task.id))
         },
-        manageable,
-      ),
-    [
-      patchTask,
-      exportTask,
-      copyTask,
-      locale,
+        copy: () => {
+          void copyTask(task)
+        },
+        rename: () => {
+          setRenaming(task)
+        },
+        marks: boardMarks(task),
+        item: itemActions(task),
+        pin: () => pinTask(task),
+        ...(!isPersonalChat(snapshot, task)
+          ? {
+              archive: () => {
+                archiveTask(task)
+              },
+            }
+          : {}),
+        export: () => {
+          void exportTask(task)
+        },
+        ...(!isPersonalChat(snapshot, task)
+          ? {
+              remove: () => {
+                setDeleting(task)
+              },
+            }
+          : {}),
+        ...(task.worktree
+        && !task.worktree.removed
+        && catalog?.features?.worktreeLifecycle
+        && access.scopes.has('run')
+        && access.device?.dataScope !== 'work'
+          ? {
+              removeWorktree: () => {
+                setRemovingWorktree(task)
+              },
+            }
+          : {}),
+        ...(clearing !== undefined
+          ? {
+              clear: () => {
+                armClear(!clearing)
+              },
+              clearing,
+            }
+          : {}),
+        ...(access.local
+        && access.admin
+        && shellFolders()?.saveSessionFolder
+        && task.sessionFolder
+        && catalog
+        && !projectOf(task, catalog.workspaces)
+          ? {
+              saveProject: () => {
+                void saveSessionProject(task)
+              },
+            }
+          : {}),
+      },
       manageable,
-      boardMarks,
-      setRenaming,
-      setDeleting,
-      access,
-      catalog,
-      snapshot.agentChats,
-      snapshot.items,
-      itemActions,
-      saveSessionProject,
-      pinTask,
-      archiveTask,
-      armClear,
-    ],
+    ),
   )
 
   const selectedClearing = clearable ? clearing : undefined

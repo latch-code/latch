@@ -637,16 +637,19 @@ export class GitDelivery {
     return this.options.home ?? this.hostEnv.HOME ?? homedir()
   }
 
-  async state(folder: string): Promise<GitDeliveryState> {
+  async state(folder: string, signal?: AbortSignal): Promise<GitDeliveryState> {
     const git = this.git(),
       layout = await this.layout(folder)
     try {
       const [config, common, operation] = await Promise.all([
-        readRepositoryConfig(git, layout),
-        commonDirOf(git, layout),
+        readRepositoryConfig(git, layout, signal),
+        commonDirOf(git, layout, signal),
         gitOperation(layout),
       ])
-      const [status, hooks] = await Promise.all([readStatus(git, layout, config.drivers), listHooks(config, layout, common, this.home())])
+      const [status, hooks] = await Promise.all([
+        readStatus(git, layout, config.drivers, signal),
+        listHooks(config, layout, common, this.home()),
+      ])
       const running = this.running.get(common)
       let remote: string | undefined
       try {
@@ -656,11 +659,11 @@ export class GitDelivery {
       }
       const shownRemote = remote && REMOTE_NAME.test(remote) ? remote : undefined
       const [base, fetchedAt, remoteAhead] = await Promise.all([
-        status.head ? aheadOfBase(git, layout, status.head, remote) : undefined,
+        status.head ? aheadOfBase(git, layout, status.head, remote, signal) : undefined,
         lastFetch(layout.gitdir, common),
         // Without an upstream the branch may still be there already, pushed without `-u`: not a new branch.
         !status.upstream && shownRemote && status.branch && status.head
-          ? aheadOfRemoteBranch(git, layout, status.head, shownRemote)
+          ? aheadOfRemoteBranch(git, layout, status.head, shownRemote, signal)
           : undefined,
       ])
       return {

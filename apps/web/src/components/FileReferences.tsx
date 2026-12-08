@@ -47,6 +47,8 @@ export class KnownFiles {
   private readonly queued = new Set<string>()
   private readonly asking = new Set<string>()
   private readonly listeners = new Set<() => void>()
+  private readonly pathListeners = new Map<string, Set<() => void>>()
+  private readonly pathVersions = new Map<string, number>()
   private timer: ReturnType<typeof setTimeout> | undefined
   private busy = 0
   private closed = false
@@ -64,6 +66,47 @@ export class KnownFiles {
     }
   }
 
+  subscribePaths(keys: readonly string[], listener: () => void): () => void {
+    for (const key of keys) {
+      let set = this.pathListeners.get(key)
+      if (!set) {
+        set = new Set()
+        this.pathListeners.set(key, set)
+      }
+      set.add(listener)
+    }
+    return () => {
+      for (const key of keys) {
+        const set = this.pathListeners.get(key)
+        if (!set) continue
+        set.delete(listener)
+        if (set.size === 0) this.pathListeners.delete(key)
+      }
+    }
+  }
+
+  pathsRevision(keys: readonly string[]): number {
+    let sum = 0
+    for (const key of keys) sum += this.pathVersions.get(key) ?? 0
+    return sum
+  }
+
+  private notifyKeys(changedKeys: readonly string[]): void {
+    this.version++
+    for (const key of changedKeys) this.pathVersions.set(key, (this.pathVersions.get(key) ?? 0) + 1)
+    if (this.listeners.size > 0) for (const listener of this.listeners) listener()
+    const notified = new Set<() => void>()
+    for (const key of changedKeys) {
+      const set = this.pathListeners.get(key)
+      if (!set) continue
+      for (const listener of set) {
+        if (notified.has(listener)) continue
+        notified.add(listener)
+        listener()
+      }
+    }
+  }
+
   answer(path: string, rootId?: string): PathAnswer | undefined {
     return this.answers.get(rootId ? `${rootId}\0${path}` : path)
   }
@@ -78,9 +121,9 @@ export class KnownFiles {
     if (this.closed) return undefined
     if (result?.status !== 'ok') return 'unavailable'
     const answer = result.folders?.get(path) ?? (result.known.includes(path) ? 'file' : 'unavailable')
-    this.answers.set(rootId ? `${rootId}\0${path}` : path, answer)
-    this.version++
-    for (const listener of this.listeners) listener()
+    const key = rootId ? `${rootId}\0${path}` : path
+    this.answers.set(key, answer)
+    this.notifyKeys([key])
     return answer
   }
 
@@ -103,6 +146,7 @@ export class KnownFiles {
     this.closed = true
     clearTimeout(this.timer)
     this.listeners.clear()
+    this.pathListeners.clear()
   }
 
   private schedule(delay: number): void {
@@ -136,18 +180,15 @@ export class KnownFiles {
     }
     this.busy = 0
     const found = new Set(result.status === 'ok' ? result.known : [])
-    let changed = false
+    const changedKeys: string[] = []
     for (const path of batch) {
       const input = rootId ? path.slice(rootId.length + 1) : path
       const folder = result.folders?.get(input)
       const answer = folder ?? (found.has(input) ? 'file' : 'unavailable')
-      changed ||= (this.answers.get(path) ?? 'unavailable') !== answer
+      if ((this.answers.get(path) ?? 'unavailable') !== answer) changedKeys.push(path)
       this.answers.set(path, answer)
     }
-    if (changed) {
-      this.version++
-      for (const listener of this.listeners) listener()
-    }
+    if (changedKeys.length > 0) this.notifyKeys(changedKeys)
     if (this.queued.size > 0) this.schedule(GATHER_MS)
   }
 }
@@ -245,13 +286,17 @@ export function FileReferences({ sessionId, active, children }: { sessionId: str
  */
 function usePathAnswers(paths: readonly string[], ask: boolean, rootId?: string) {
   const store = useContext(KnownFilesContext)
-  const subscribe = useCallback((listener: () => void) => store?.subscribe(listener) ?? (() => {}), [store])
+  const key = paths.join('\n')
+  const keys = useMemo(() => (key ? key.split('\n').map(path => (rootId ? `${rootId}\0${path}` : path)) : []), [key, rootId])
+  const subscribe = useCallback(
+    (listener: () => void) => (store && keys.length > 0 ? store.subscribePaths(keys, listener) : () => {}),
+    [store, keys],
+  )
   useSyncExternalStore(
     subscribe,
-    () => store?.version ?? 0,
+    () => (store && keys.length > 0 ? store.pathsRevision(keys) : 0),
     () => 0,
   )
-  const key = paths.join('\n')
   useEffect(() => {
     if (!store || !ask) return
     for (const path of key ? key.split('\n') : []) store.want(path, rootId)

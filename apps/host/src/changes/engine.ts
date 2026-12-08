@@ -185,6 +185,7 @@ interface Scoped {
   project: ProjectState
   state: SessionState
   turn?: TurnRecord
+  keep?: (change: Change) => boolean
   pairs: Pair[]
   git?: GitScope
   list: Partial<ChangeList>
@@ -859,7 +860,7 @@ export class ChangesEngine {
     state: SessionState,
     turn: TurnRecord,
     folders: readonly ProjectFolder[],
-  ): Promise<{ pairs: Pair[]; partial: boolean }> {
+  ): Promise<{ pairs: Pair[]; partial: boolean; keep?: (change: Change) => boolean }> {
     if (turn.state === 'running')
       return state.head && state.turns.at(-1) === turn ? this.livePairs(state.id, state.head) : { pairs: [], partial: true }
     const keep = await this.snapshotScope(state.id, folders, state)
@@ -871,7 +872,7 @@ export class ChangesEngine {
       ...(change.by === 'command' || change.by === 'mixed' ? { byCommand: true as const } : {}),
       ...(change.by ? { attribution: { by: change.by, ...(change.agentLines ? { agentLines: change.agentLines } : {}) } } : {}),
     }))
-    return { pairs: renames(pairs), partial: turn.partial ?? false }
+    return { pairs: renames(pairs), partial: turn.partial ?? false, keep }
   }
 
   /** The oldest retained turn's start against now: every recorded change since, then the work tree now. */
@@ -936,17 +937,18 @@ export class ChangesEngine {
     if (scope === 'turn' || scope === 'session') {
       const turn = scope === 'turn' ? this.turnOf(state, turnId) : state.turns[0]
       if (!turn) return { project, state, pairs: [], list: { unavailable: 'no-turns' } }
-      const { pairs, partial } =
-        scope === 'turn' ? await this.turnPairs(state, turn, session.folders) : await this.sessionPairs(state, session.folders)
+      const turnResult = scope === 'turn' ? await this.turnPairs(state, turn, session.folders) : undefined
+      const result = turnResult ?? (await this.sessionPairs(state, session.folders))
       return {
         project,
         state,
         ...(scope === 'turn' ? { turn } : {}),
-        pairs,
+        ...(turnResult?.keep ? { keep: turnResult.keep } : {}),
+        pairs: result.pairs,
         list: {
           ...(scope === 'turn' ? { turnId: turn.turnId } : {}),
           ...(scope === 'turn' && turn.state === 'running' ? { running: true as const } : {}),
-          ...(partial ? { partial: true as const } : {}),
+          ...(result.partial ? { partial: true as const } : {}),
         },
       }
     }
@@ -1231,7 +1233,7 @@ export class ChangesEngine {
    * over or removing it could not be reversed, and redo must find what undo left.
    */
   private async plan(
-    scoped: { project: ProjectState; state: SessionState },
+    scoped: { project: ProjectState; state: SessionState; keep?: (change: Change) => boolean },
     turn: TurnRecord,
     session: ChangesSession,
     direction: 'undo' | 'redo',
@@ -1242,7 +1244,7 @@ export class ChangesEngine {
     if (turn.state !== 'settled') return { block: 'not-settled' }
     if (!only && direction === 'undo' && turn.undone) return { block: 'undone' }
     if (!only && direction === 'redo' && !turn.undone) return { block: 'not-undone' }
-    const keep = await this.snapshotScope(session.id, session.folders, state)
+    const keep = scoped.keep ?? (await this.snapshotScope(session.id, session.folders, state))
     const changes = turn.changes.filter(change => keep(change) && (!only || only.has(fileKey(change.root, change.path))))
     if (!changes.length) return { block: 'no-changes' }
     const roots = await this.writableRoots(state, session, await this.protectedIndex(session.id, session.folders))

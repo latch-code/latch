@@ -71,16 +71,22 @@ function openDelimiters(paragraph: string): number {
 /** Linear and conservative: true when the text must not reach the Markdown parser at all. */
 export function exceedsMarkdownNesting(text: string): boolean {
   let paragraph: string[] = []
+  let paragraphChars = 0
   const closeParagraph = () => {
-    const deep = paragraph.length > 0 && openDelimiters(paragraph.join('\n')) > MAX_OPEN_DELIMITERS
+    const deep =
+      paragraph.length > 0 && paragraphChars > MAX_OPEN_DELIMITERS * 2 && openDelimiters(paragraph.join('\n')) > MAX_OPEN_DELIMITERS
     paragraph = []
+    paragraphChars = 0
     return deep
   }
   for (const line of text.split(/\r\n|\r|\n/)) {
-    if (lineContainers(line) > MAX_LINE_CONTAINERS) return true
+    if (line.length > MAX_LINE_CONTAINERS && lineContainers(line) > MAX_LINE_CONTAINERS) return true
     if (line.trim() === '') {
       if (closeParagraph()) return true
-    } else paragraph.push(line)
+    } else {
+      paragraph.push(line)
+      paragraphChars += line.length + 1
+    }
   }
   return closeParagraph()
 }

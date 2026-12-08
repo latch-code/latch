@@ -6,6 +6,7 @@ import { FileListToggle, OutputNotes, ProducedFiles } from '../components/FileOu
 import { VisibleText } from '../components/VisibleText.tsx'
 import type { Turn } from '../conversation.ts'
 import { api, isUncertain, newRequestId } from '../core/api.ts'
+import { changeListCache, fetchChangeListShared } from '../core/sessionCache.ts'
 import { useChangesLink, type ChangesTarget } from './changesLink.ts'
 import { TurnSummaryOptions } from './summaryOptions.ts'
 import {
@@ -70,9 +71,11 @@ const COPY = defineCopy(
 function useTurnList(sessionId: string, record: TurnChanges | undefined, revision: string) {
   const [element, setElement] = useState<HTMLElement | null>(null)
   const [seen, setSeen] = useState(false)
-  const [list, setList] = useState<ChangeList>()
   // A settled turn that changed nothing has nothing to list.
   const turnId = record?.files === 0 ? undefined : record?.turnId
+  const search = turnId !== undefined ? new URLSearchParams({ scope: 'turn', turn: turnId }).toString() : undefined
+  const cacheKey = search !== undefined ? `${sessionId}\0${search}` : undefined
+  const [fetched, setFetched] = useState<{ key: string; list: ChangeList }>()
   // A run that just ended is read as running until the Host has recorded it, and refreshing does not move the session.
   const recorded = `${record?.state}:${record?.files}:${record?.undone}`
   useEffect(() => {
@@ -90,23 +93,22 @@ function useTurnList(sessionId: string, record: TurnChanges | undefined, revisio
     }
   }, [element, seen])
   useEffect(() => {
-    if (turnId === undefined) {
-      setList(undefined)
+    if (search === undefined || cacheKey === undefined) {
+      setFetched(undefined)
       return undefined
     }
     if (!seen) return undefined
     const controller = new AbortController()
-    void api<ChangeList>(`tasks/${encodeURIComponent(sessionId)}/changes?scope=turn&turn=${encodeURIComponent(turnId)}`, {
-      signal: controller.signal,
-    })
+    void fetchChangeListShared(sessionId, search, controller.signal)
       .then(answer => {
-        if (!controller.signal.aborted) setList(answer)
+        if (!controller.signal.aborted) setFetched({ key: cacheKey, list: answer })
       })
       .catch(() => undefined)
     return () => {
       controller.abort()
     }
-  }, [seen, sessionId, turnId, recorded, revision])
+  }, [seen, sessionId, search, cacheKey, recorded, revision])
+  const list = cacheKey === undefined ? undefined : fetched?.key === cacheKey ? fetched.list : changeListCache.get(cacheKey)
   return { list, cardRef: setElement }
 }
 

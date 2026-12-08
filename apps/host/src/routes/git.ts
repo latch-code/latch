@@ -97,7 +97,7 @@ export function createGitRoutes(context: RouteContext, options: GitRouteOptions 
   })
   const workbench = new WorkbenchDeliveryReader({
     now: context.now,
-    state: folder => delivery.state(folder),
+    state: (folder, signal) => delivery.state(folder, signal),
     pr: (sessionId, folder) => delivery.prState({ sessionId, folder, discussion: false, title: false, boundOnly: true }),
   })
   board.connect(workbench)
@@ -496,9 +496,15 @@ export function createGitRoutes(context: RouteContext, options: GitRouteOptions 
       for (const id of unique) permitted(caller, id, 'state')
       const release = board.take()
       if (!release) throw new AppError(429, 'rate-limited', '正在读取交付状态，请稍后再试。', { retryAfter: 1 })
+      const controller = new AbortController()
+      const onClose = () => {
+        if (!res.writableEnded) controller.abort()
+      }
+      res.on('close', onClose)
       try {
         const targets: WorkbenchDeliveryTarget[] = []
         for (const sessionId of unique) {
+          if (controller.signal.aborted) return true
           permitted(caller, sessionId, 'state')
           try {
             targets.push({ sessionId, folder: await folderOf(sessionId), boundPr: !!hub.prOf(sessionId) })
@@ -506,13 +512,15 @@ export function createGitRoutes(context: RouteContext, options: GitRouteOptions 
             targets.push({ sessionId, boundPr: false, error: workbenchReadFailure(error) })
           }
         }
-        const result = await workbench.read(targets)
+        const result = await workbench.read(targets, controller.signal)
+        if (controller.signal.aborted || res.writableEnded) return true
         // What a device read refreshes the board's cache, whether or not the device may still see it.
         for (const entry of result.entries) void board.observe(entry)
         recheck(caller, 'view')
         for (const id of unique) permitted(caller, id, 'state')
         json(res, result)
       } finally {
+        res.off('close', onClose)
         release()
       }
       return true
@@ -636,10 +644,21 @@ export function createGitRoutes(context: RouteContext, options: GitRouteOptions 
       requireScope(caller, 'view')
       permitted(caller, sessionId, 'state')
       limits.files.take(caller.device.id)
-      const folder = await folderOf(sessionId)
-      const state = await delivery.state(folder)
-      permitted(caller, sessionId, 'state')
-      json(res, state)
+      const controller = new AbortController()
+      const onClose = () => {
+        if (!res.writableEnded) controller.abort()
+      }
+      res.on('close', onClose)
+      try {
+        const folder = await folderOf(sessionId)
+        if (controller.signal.aborted || res.writableEnded) return true
+        const state = await delivery.state(folder, controller.signal)
+        if (controller.signal.aborted || res.writableEnded) return true
+        permitted(caller, sessionId, 'state')
+        json(res, state)
+      } finally {
+        res.off('close', onClose)
+      }
       return true
     }
     if (method !== 'POST' || part === undefined) return false

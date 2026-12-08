@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import type { GitCheckLog, GitPrResult, GitPrState } from '@latch-code/protocol'
 import { api, ApiError, errorMessage, isUncertain, newRequestId } from '../../core/api.ts'
+import { prStateCache } from '../../core/sessionCache.ts'
 import { unknownAfter, writeEnd, type WriteEnd } from './model.ts'
 
 /** The Host gives `gh pr create` 60 s; its reads 30 s each, two of them for a pull request with its comments. */
@@ -64,7 +65,39 @@ export function usePullRequest(input: {
 }) {
   const { sessionId, enabled, open, offline, canReadFiles, pushed } = input
   const base = `tasks/${encodeURIComponent(sessionId)}/git/pr`
-  const [read, setRead] = useState<PrRead>({ kind: 'idle' })
+  const prKey = `${sessionId}\0${canReadFiles ? 'files' : 'meta'}`
+  const readCachedPr = (): GitPrState | undefined => {
+    const exact = prStateCache.get(prKey)
+    if (exact) return exact
+    if (!canReadFiles) {
+      const full = prStateCache.get(`${sessionId}\0files`)
+      if (full) return prMetadata(full)
+    }
+    return undefined
+  }
+  const [readState, setReadState] = useState<{ sessionId: string; read: PrRead }>(() => {
+    const cached = enabled ? readCachedPr() : undefined
+    return { sessionId, read: cached ? { kind: 'ready', state: cached } : { kind: 'idle' } }
+  })
+  const cachedPr = enabled ? readCachedPr() : undefined
+  const read: PrRead = readState.sessionId === sessionId ? readState.read : cachedPr ? { kind: 'ready', state: cachedPr } : { kind: 'idle' }
+  const setRead = useCallback(
+    (next: PrRead | ((previous: PrRead) => PrRead)) => {
+      setReadState(current => {
+        const previous =
+          current.sessionId === sessionId
+            ? current.read
+            : (() => {
+                const exact = prStateCache.get(`${sessionId}\0${filesAllowed.current ? 'files' : 'meta'}`)
+                const full = !exact && !filesAllowed.current ? prStateCache.get(`${sessionId}\0files`) : undefined
+                const hit = exact ?? (full ? prMetadata(full) : undefined)
+                return hit ? ({ kind: 'ready', state: hit } as const) : ({ kind: 'idle' } as const)
+              })()
+        return { sessionId, read: typeof next === 'function' ? next(previous) : next }
+      })
+    },
+    [sessionId],
+  )
   const [creating, setCreating] = useState(false)
   const [failure, setFailure] = useState<PrFailure>()
   const [unknown, setUnknown] = useState<PrUnknown>()
@@ -75,13 +108,17 @@ export function usePullRequest(input: {
   const logVersion = useRef(version)
   const logRequests = useRef(new Map<string, AbortController>())
   const asked = useRef(0)
+  const inflight = useRef<AbortController | null>(null)
   const filesAllowed = useRef(canReadFiles)
   useLayoutEffect(() => {
     if (filesAllowed.current === canReadFiles) return
     filesAllowed.current = canReadFiles
     ++asked.current
-    if (!canReadFiles) setRead(previous => (previous.kind === 'ready' ? { kind: 'ready', state: prMetadata(previous.state) } : previous))
-  }, [canReadFiles])
+    if (!canReadFiles) {
+      prStateCache.delete(`${sessionId}\0files`)
+      setRead(previous => (previous.kind === 'ready' ? { kind: 'ready', state: prMetadata(previous.state) } : previous))
+    }
+  }, [canReadFiles, sessionId, setRead])
   useLayoutEffect(() => {
     const requests = logRequests.current
     logVersion.current = version
@@ -98,29 +135,45 @@ export function usePullRequest(input: {
   }, [open, enabled])
 
   /** The pull request as read now, for a caller that goes on from it; undefined when the read failed. */
-  const load = useCallback(async (): Promise<GitPrState | undefined> => {
-    const mine = ++asked.current
-    setRead(previous => (previous.kind === 'ready' ? previous : { kind: 'loading' }))
-    try {
-      const read = await api<GitPrState>(base, { timeoutMs: READ_WAIT_MS })
-      const state = filesAllowed.current ? read : prMetadata(read)
-      if (mine === asked.current) setRead({ kind: 'ready', state })
-      return state
-    } catch (cause) {
-      if (mine !== asked.current) return undefined
-      const code = cause instanceof ApiError ? cause.code : 'request-failed'
-      // gh going away or logging out replaces what was shown; a network hiccup keeps it.
-      setRead(previous =>
-        previous.kind === 'ready' && !(cause instanceof ApiError && cause.code.startsWith('gh-') && cause.code !== 'gh-unreachable')
-          ? previous
-          : { kind: 'failed', code, text: errorMessage(cause) },
-      )
-      return undefined
-    }
-  }, [base])
+  const load = useCallback(
+    async (signal?: AbortSignal): Promise<GitPrState | undefined> => {
+      const mine = ++asked.current
+      if (!signal) {
+        inflight.current?.abort()
+        inflight.current = new AbortController()
+      }
+      const activeSignal = signal ?? inflight.current?.signal
+      setRead(previous => (previous.kind === 'ready' ? previous : { kind: 'loading' }))
+      try {
+        const nextRead = await api<GitPrState>(base, { timeoutMs: READ_WAIT_MS, ...(activeSignal ? { signal: activeSignal } : {}) })
+        const state = filesAllowed.current ? nextRead : prMetadata(nextRead)
+        if (mine === asked.current && !activeSignal?.aborted) {
+          prStateCache.set(`${sessionId}\0${filesAllowed.current ? 'files' : 'meta'}`, state)
+          setRead({ kind: 'ready', state })
+        }
+        return state
+      } catch (cause) {
+        if (mine !== asked.current || activeSignal?.aborted) return undefined
+        const code = cause instanceof ApiError ? cause.code : 'request-failed'
+        const ghDrop = cause instanceof ApiError && cause.code.startsWith('gh-') && cause.code !== 'gh-unreachable'
+        if (ghDrop) prStateCache.deleteByPrefix(`${sessionId}\0`)
+        // gh going away or logging out replaces what was shown; a network hiccup keeps it.
+        setRead(previous => (previous.kind === 'ready' && !ghDrop ? previous : { kind: 'failed', code, text: errorMessage(cause) }))
+        return undefined
+      }
+    },
+    [base, sessionId, setRead],
+  )
 
   useEffect(() => {
-    if (open && enabled && !offline) void load()
+    if (!open || !enabled || offline) return undefined
+    const controller = new AbortController()
+    void load(controller.signal)
+    return () => {
+      controller.abort()
+      inflight.current?.abort()
+      inflight.current = null
+    }
   }, [open, enabled, offline, canReadFiles, load])
 
   const seenPush = useRef(pushed)

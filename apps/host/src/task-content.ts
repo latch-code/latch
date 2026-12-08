@@ -220,9 +220,47 @@ function simulatorInputApproval(approval: Approval): Approval | undefined {
   }
 }
 
+const DEEP_FROZEN_MESSAGES = new WeakSet<object>()
+const ALL_MESSAGE_CACHE = new WeakMap<Message, Message>()
+const SHOWN_MESSAGE_CACHE = new WeakMap<Message, Message>()
+
+function isPlainObject(value: object): boolean {
+  const proto: unknown = Object.getPrototypeOf(value)
+  return proto === Object.prototype || proto === null
+}
+
+function isDeepFrozen(value: unknown, depth = 0): boolean {
+  if (value === null || typeof value !== 'object') return true
+  if (DEEP_FROZEN_MESSAGES.has(value)) return true
+  if (depth > 32 || !Object.isFrozen(value)) return false
+  if (!Array.isArray(value) && !isPlainObject(value)) return false
+  const children = Array.isArray(value) ? value : Object.values(value)
+  for (const child of children) if (!isDeepFrozen(child, depth + 1)) return false
+  DEEP_FROZEN_MESSAGES.add(value)
+  return true
+}
+
+function deepFreezePlain<T>(value: T): T {
+  if (value === null || typeof value !== 'object' || DEEP_FROZEN_MESSAGES.has(value)) return value
+  if (!Array.isArray(value) && !isPlainObject(value)) return value
+  const children = Array.isArray(value) ? value : Object.values(value)
+  for (const child of children) deepFreezePlain(child)
+  Object.freeze(value)
+  DEEP_FROZEN_MESSAGES.add(value)
+  return value
+}
+
 function shownMessage(message: Message, child: (message: Message) => Message = shownMessage): Message {
+  const useCache = child === shownMessage && isDeepFrozen(message)
+  if (useCache) {
+    const cached = SHOWN_MESSAGE_CACHE.get(message)
+    if (cached) return cached
+  }
   const simulator = simulatorInputMessage(message, child)
-  if (simulator) return simulator
+  if (simulator) {
+    if (useCache) SHOWN_MESSAGE_CACHE.set(message, deepFreezePlain(simulator))
+    return simulator
+  }
   const tool = message.tool && shownTool(message.tool, message.toolName)
   const editing = isFileEdit(message.tool, message.toolName)
   let text = message.text
@@ -233,8 +271,12 @@ function shownMessage(message: Message, child: (message: Message) => Message = s
       text = oldFileOutput(message.text, message.toolName)
   }
   const subagent = projectedChild(message, child)
-  if (text === message.text && tool === message.tool && subagent === message.subagent) return message
-  return { ...message, text, ...(tool ? { tool } : {}), ...(subagent ? { subagent } : {}) }
+  const next =
+    text === message.text && tool === message.tool && subagent === message.subagent
+      ? message
+      : { ...message, text, ...(tool ? { tool } : {}), ...(subagent ? { subagent } : {}) }
+  if (useCache) SHOWN_MESSAGE_CACHE.set(message, next === message ? message : deepFreezePlain(next))
+  return next
 }
 
 /** Provenance remains Host-side even when the device may see every original file byte. */
@@ -245,12 +287,24 @@ function allTool(tool: ToolDetail): ToolDetail {
 }
 
 function allMessage(message: Message, child: (message: Message) => Message = allMessage): Message {
+  const useCache = child === allMessage && isDeepFrozen(message)
+  if (useCache) {
+    const cached = ALL_MESSAGE_CACHE.get(message)
+    if (cached) return cached
+  }
   const simulator = simulatorInputMessage(message, child)
-  if (simulator) return simulator
+  if (simulator) {
+    if (useCache) ALL_MESSAGE_CACHE.set(message, deepFreezePlain(simulator))
+    return simulator
+  }
   const tool = message.tool && allTool(message.tool),
     subagent = projectedChild(message, child)
-  if (tool === message.tool && subagent === message.subagent) return message
-  return { ...message, ...(tool ? { tool } : {}), ...(subagent ? { subagent } : {}) }
+  const next =
+    tool === message.tool && subagent === message.subagent
+      ? message
+      : { ...message, ...(tool ? { tool } : {}), ...(subagent ? { subagent } : {}) }
+  if (useCache) ALL_MESSAGE_CACHE.set(message, next === message ? message : deepFreezePlain(next))
+  return next
 }
 
 export function allApproval(approval: Approval): Approval {

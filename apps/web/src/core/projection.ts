@@ -13,22 +13,23 @@ export interface AheadTicket {
 
 type DetailSource = 'http' | 'stream'
 type ReadDetail = { detail: TaskDetail; source: DetailSource }
-export const RECENT_DETAILS = 16
-export const RECENT_DETAIL_BUDGET = 16 * 1024 * 1024
-export const MAX_SINGLE_DETAIL_COST = 8 * 1024 * 1024
-export const MAX_DETAIL_SLOTS = 100_000
-export const AHEAD_LIMIT = 4
+export const RECENT_DETAILS = 24
+export const RECENT_DETAIL_BUDGET = 64 * 1024 * 1024
+export const MAX_SINGLE_DETAIL_COST = 32 * 1024 * 1024
+export const MAX_DETAIL_SLOTS = 500_000
+export const AHEAD_LIMIT = 8
 
-/** Estimate retained text and structure without serializing the full history or traversing unbounded tool payloads. */
-function detailCost(detail: TaskDetail): number {
-  const pending: unknown[] = [detail]
+const messageCostCache = new WeakMap<object, { cost: number; slots: number }>()
+
+function measureValue(root: unknown, maxCost: number, maxSlots: number): { cost: number; slots: number } {
+  const pending: unknown[] = [root]
   let cost = 0
   let slots = 0
   while (pending.length > 0) {
     const value = pending.pop()
     if (typeof value === 'string') {
       cost += value.length * 2
-      if (cost > MAX_SINGLE_DETAIL_COST) return Infinity
+      if (cost > maxCost) return { cost: Infinity, slots }
       continue
     }
     if (value && typeof value === 'object') {
@@ -37,12 +38,12 @@ function detailCost(detail: TaskDetail): number {
         const length = value.length
         slots += length
         cost += length * 16
-        if (slots > MAX_DETAIL_SLOTS || cost > MAX_SINGLE_DETAIL_COST) return Infinity
+        if (slots > maxSlots || cost > maxCost) return { cost: Infinity, slots }
         for (let index = 0; index < length; index++) {
           const item = value[index]
           if (typeof item === 'string') {
             cost += item.length * 2
-            if (cost > MAX_SINGLE_DETAIL_COST) return Infinity
+            if (cost > maxCost) return { cost: Infinity, slots }
           } else if (item && typeof item === 'object') {
             pending.push(item)
           }
@@ -53,16 +54,60 @@ function detailCost(detail: TaskDetail): number {
           if (!Object.hasOwn(record, key)) continue
           slots++
           cost += key.length * 2 + 16
-          if (slots > MAX_DETAIL_SLOTS || cost > MAX_SINGLE_DETAIL_COST) return Infinity
+          if (slots > maxSlots || cost > maxCost) return { cost: Infinity, slots }
           const entry = record[key]
           if (typeof entry === 'string') {
             cost += entry.length * 2
-            if (cost > MAX_SINGLE_DETAIL_COST) return Infinity
+            if (cost > maxCost) return { cost: Infinity, slots }
           } else if (entry && typeof entry === 'object') {
             pending.push(entry)
           }
         }
       }
+    }
+  }
+  return { cost, slots }
+}
+
+/** Estimate retained text and structure without serializing the full history or traversing unbounded tool payloads. */
+function detailCost(detail: TaskDetail): number {
+  let cost = 32
+  let slots = 0
+  const record = detail as unknown as Record<string, unknown>
+  for (const key in record) {
+    if (!Object.hasOwn(record, key)) continue
+    slots++
+    cost += key.length * 2 + 16
+    if (slots > MAX_DETAIL_SLOTS || cost > MAX_SINGLE_DETAIL_COST) return Infinity
+    if (key === 'messages' && Array.isArray(record.messages)) {
+      const messages = record.messages as unknown[]
+      cost += 32 + messages.length * 16
+      slots += messages.length
+      if (slots > MAX_DETAIL_SLOTS || cost > MAX_SINGLE_DETAIL_COST) return Infinity
+      for (let i = 0; i < messages.length; i++) {
+        const msg = messages[i]
+        if (!msg || typeof msg !== 'object') continue
+        const state = (msg as { state?: unknown }).state
+        let measured = state !== 'streaming' ? messageCostCache.get(msg) : undefined
+        if (!measured) {
+          measured = measureValue(msg, MAX_SINGLE_DETAIL_COST, MAX_DETAIL_SLOTS)
+          if (state !== 'streaming') messageCostCache.set(msg, measured)
+        }
+        cost += measured.cost
+        slots += measured.slots
+        if (slots > MAX_DETAIL_SLOTS || cost > MAX_SINGLE_DETAIL_COST) return Infinity
+      }
+      continue
+    }
+    const entry = record[key]
+    if (typeof entry === 'string') {
+      cost += entry.length * 2
+      if (cost > MAX_SINGLE_DETAIL_COST) return Infinity
+    } else if (entry && typeof entry === 'object') {
+      const measured = measureValue(entry, MAX_SINGLE_DETAIL_COST - cost, MAX_DETAIL_SLOTS - slots)
+      cost += measured.cost
+      slots += measured.slots
+      if (slots > MAX_DETAIL_SLOTS || cost > MAX_SINGLE_DETAIL_COST) return Infinity
     }
   }
   return cost

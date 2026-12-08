@@ -391,4 +391,24 @@ describe.skipIf(!hookGit)('hooks from configuration (Git 2.54 and later)', () =>
     await expect(reader.run(layout, ['add', '--', 'a.txt'], { maxBytes: 1024 })).rejects.toEqual(new GitError('unsafe-config'))
     expect(existsSync(marker)).toBe(false)
   })
+
+  it('lists tracked index paths without walking untracked files and refreshes immediately when .git/index changes', async () => {
+    const repo = await repository()
+    await writeFile(join(repo.root, 'tracked.txt'), 'a\n')
+    await writeFile(join(repo.root, 'untracked.txt'), 'b\n')
+    repo.run('add', 'tracked.txt')
+    const layout = (await readGitLayout(repo.root))!
+    const reader = new GitReader({ binary: git! })
+    const first = await reader.tracked(layout, 100)
+    expect(first?.tracked).toEqual(new Set(['tracked.txt']))
+    expect(first?.skipped).toEqual(new Set())
+    // Second read with unchanged `.git/index` hits the stat-validated cache.
+    const cached = await reader.tracked(layout, 100)
+    expect(cached).toBe(first)
+    // Adding another file atomically replaces `.git/index` and invalidates immediately.
+    repo.run('add', 'untracked.txt')
+    const after = await reader.tracked(layout, 100)
+    expect(after).not.toBe(first)
+    expect(after?.tracked).toEqual(new Set(['tracked.txt', 'untracked.txt']))
+  })
 })

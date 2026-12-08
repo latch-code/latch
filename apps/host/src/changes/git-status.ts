@@ -107,10 +107,13 @@ export function filterOverrides(drivers: readonly string[]): Record<string, stri
   return env
 }
 
-export async function readRepositoryConfig(git: GitReader, layout: GitLayout): Promise<RepositoryConfig> {
-  const out = await git.run(layout, ['config', '--null', '--list', '--show-scope'], { maxBytes: 4 * 1024 * 1024 }).catch(() => {
-    throw new GitError('failed')
-  })
+export async function readRepositoryConfig(git: GitReader, layout: GitLayout, signal?: AbortSignal): Promise<RepositoryConfig> {
+  const out = await git
+    .run(layout, ['config', '--null', '--list', '--show-scope'], { maxBytes: 4 * 1024 * 1024, ...(signal ? { signal } : {}) })
+    .catch(error => {
+      if (error instanceof GitError && error.reason === 'aborted') throw error
+      throw new GitError('failed')
+    })
   const drivers = new Set<string>(),
     remotes = new Set<string>()
   const values = new Map<string, string>()
@@ -184,8 +187,10 @@ export async function listHooks(config: RepositoryConfig, layout: GitLayout, com
 }
 
 /** The repository's shared Git directory, which every worktree of it uses. */
-export async function commonDirOf(git: GitReader, layout: GitLayout): Promise<string> {
-  const out = (await git.run(layout, ['rev-parse', '--path-format=absolute', '--git-common-dir'], { maxBytes: 8192 }))
+export async function commonDirOf(git: GitReader, layout: GitLayout, signal?: AbortSignal): Promise<string> {
+  const out = (
+    await git.run(layout, ['rev-parse', '--path-format=absolute', '--git-common-dir'], { maxBytes: 8192, ...(signal ? { signal } : {}) })
+  )
     .toString('utf8')
     .trim()
   if (!isAbsolute(out) || out.includes('\n')) throw new GitError('failed')
@@ -228,11 +233,16 @@ function utf8(bytes: Buffer): string | undefined {
  * Comparing the work tree is what would run a clean filter, so each one the configuration names is emptied: a file such
  * a filter changes may show as modified. Submodules are not looked into.
  */
-export async function readStatus(git: GitReader, layout: GitLayout, drivers: readonly string[]): Promise<StatusListing> {
+export async function readStatus(
+  git: GitReader,
+  layout: GitLayout,
+  drivers: readonly string[],
+  signal?: AbortSignal,
+): Promise<StatusListing> {
   const out = await git.run(
     layout,
     ['status', '--porcelain=v2', '-z', '--branch', '--untracked-files=all', '--no-renames', '--ignore-submodules=all'],
-    { maxBytes: 64 * 1024 * 1024, env: filterOverrides(drivers) },
+    { maxBytes: 64 * 1024 * 1024, env: filterOverrides(drivers), ...(signal ? { signal } : {}) },
   )
   const listing: StatusListing = {
     ahead: 0,

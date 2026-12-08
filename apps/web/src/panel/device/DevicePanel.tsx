@@ -549,7 +549,7 @@ export function DevicePanel({ shown, onAttach, agentActivity, devicesRevision = 
     }
     window.addEventListener('keydown', onKey, true)
     return () => window.removeEventListener('keydown', onKey, true)
-  })
+  }, [keysOn, running, udid, sendInput])
 
   useEffect(() => {
     setAppearance(undefined)

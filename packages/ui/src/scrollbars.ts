@@ -2,6 +2,7 @@ import { captureStill, motionAllowed } from './changes.ts'
 import { EASING, MOTION } from './motion.tsx'
 
 const SCROLLING = 'ui-scrolling'
+const FADING_ATTR = 'data-ui-scroll-fading'
 const ALPHA = '--ui-scroll-alpha'
 const ANIMATION_ID = 'ui-scrollbar'
 const IDLE_MS = 700
@@ -46,6 +47,10 @@ function pointerOnScrollbar(el: Element, x: number, y: number): boolean {
   }
   const rect = el.getBoundingClientRect()
   if (x < rect.left || x > rect.right || y < rect.top || y > rect.bottom) return false
+  // Fast exit before calling getComputedStyle/offsetWidth: pointer away from every edge cannot lie on a scrollbar.
+  const nearVertical = hasVertical && (x >= rect.right - 24 || x <= rect.left + 24)
+  const nearHorizontal = hasHorizontal && y >= rect.bottom - 24
+  if (!nearVertical && !nearHorizontal) return false
   const style = getComputedStyle(el)
   const borderLeft = Number.parseFloat(style.borderLeftWidth) || 0
   const borderRight = Number.parseFloat(style.borderRightWidth) || 0
@@ -102,10 +107,14 @@ function trackScrollbars(): () => void {
 
   const stopAnimation = (el: Element): number => {
     const running = animations.get(el)
-    if (!running) return el.classList.contains(SCROLLING) ? 1 : 0
+    if (!running) {
+      el.removeAttribute(FADING_ATTR)
+      return el.classList.contains(SCROLLING) ? 1 : 0
+    }
     const current = readAlpha(el)
     animations.delete(el)
     running.animation.cancel()
+    el.removeAttribute(FADING_ATTR)
     return current
   }
 
@@ -114,6 +123,7 @@ function trackScrollbars(): () => void {
     if (!motionAllowed() || captureStill()) return
     const distance = Math.abs(to - from)
     if (distance <= 0.01) return
+    el.setAttribute(FADING_ATTR, '')
     const animation = el.animate([{ [ALPHA]: from }, { [ALPHA]: to }], {
       duration: Math.max(16, Math.round(fullDuration * distance)),
       easing,
@@ -124,7 +134,10 @@ function trackScrollbars(): () => void {
     void animation.finished
       .catch(() => {})
       .then(() => {
-        if (animations.get(el) === entry) animations.delete(el)
+        if (animations.get(el) === entry) {
+          animations.delete(el)
+          el.removeAttribute(FADING_ATTR)
+        }
       })
   }
 

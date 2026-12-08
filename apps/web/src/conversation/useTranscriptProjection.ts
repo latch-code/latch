@@ -28,31 +28,48 @@ function stabilizeMessages(
   return { messages: reused ? out : next, byId }
 }
 
+const PROJECTION_CACHE_LIMIT = 16
+
+interface CachedProjection {
+  rawMessages: Message[]
+  messages: Message[]
+  byId: Map<string, Message>
+  locale: Locale
+  projection: TranscriptProjection
+}
+
 /** Both the transcript and its navigation read the same committed turns. */
 export function useTranscriptProjection(detail: TaskDetail | null): TranscriptProjection {
   const sessionId = detail?.summary.id
   const messages = detail?.messages
   const locale = useLocale()
-  const last = useRef<{
-    sessionId: string
-    messages: Message[]
-    byId: Map<string, Message>
-    locale: Locale
-    projection: TranscriptProjection
-  } | null>(null)
+  const cache = useRef<Map<string, CachedProjection>>(new Map())
   return useMemo(() => {
-    if (sessionId === undefined || !messages) {
-      last.current = null
-      return EMPTY_PROJECTION
+    if (sessionId === undefined || !messages) return EMPTY_PROJECTION
+    const previous = cache.current.get(sessionId)
+    // Fast O(1) hit when returning to a warm session with the exact cached messages array, or unchanged history on live ticks.
+    if (previous && previous.locale === locale && (previous.rawMessages === messages || sameData(previous.messages, messages))) {
+      cache.current.delete(sessionId)
+      cache.current.set(sessionId, previous)
+      return previous.projection
     }
-    const previous = last.current?.sessionId === sessionId ? last.current : undefined
-    // Old Hosts can send the whole history with each fragment. Keep the projection if only the live tail changed.
-    if (previous && previous.locale === locale && sameData(previous.messages, messages)) return previous.projection
     const stabilized = previous
       ? stabilizeMessages(previous.byId, messages)
       : { messages, byId: new Map(messages.map(message => [message.id, message])) }
     const projection = projectTurns(stabilized.messages, previous?.projection.turns)
-    last.current = { sessionId, messages: stabilized.messages, byId: stabilized.byId, locale, projection }
+    cache.current.delete(sessionId)
+    cache.current.set(sessionId, {
+      rawMessages: messages,
+      messages: stabilized.messages,
+      byId: stabilized.byId,
+      locale,
+      projection,
+    })
+    while (cache.current.size > PROJECTION_CACHE_LIMIT) {
+      const oldest = cache.current.keys().next().value
+      if (oldest === undefined) break
+      cache.current.delete(oldest)
+    }
     return projection
   }, [locale, messages, sessionId])
 }

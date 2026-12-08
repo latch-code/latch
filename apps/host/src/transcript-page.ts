@@ -313,16 +313,116 @@ function tailWindowEntity(
   return appendSyncWithEtag(tailWindowParts(shown, sync), sync)
 }
 
+const DEEP_FROZEN_ENTITY = new WeakSet<object>()
+const FROZEN_MESSAGE_JSON = new WeakMap<object, string>()
+const ENTITY_CACHE_LIMIT = 32
+
+interface CachedDetailEntity {
+  prefix: string
+  suffix: string
+  messages: readonly unknown[]
+  content: string
+  etag: string
+}
+
+const ENTITY_CACHE = new Map<string, CachedDetailEntity>()
+
+function isPlainRecord(value: object): boolean {
+  const proto: unknown = Object.getPrototypeOf(value)
+  return proto === Object.prototype || proto === null
+}
+
+function isDeepFrozen(value: unknown, depth = 0): boolean {
+  if (value === null || typeof value !== 'object') return true
+  if (DEEP_FROZEN_ENTITY.has(value)) return true
+  if (depth > 32 || !Object.isFrozen(value)) return false
+  if (!Array.isArray(value) && !isPlainRecord(value)) return false
+  const children = Array.isArray(value) ? value : Object.values(value)
+  for (const child of children) if (!isDeepFrozen(child, depth + 1)) return false
+  DEEP_FROZEN_ENTITY.add(value)
+  return true
+}
+
+function sameMessageRefs(a: readonly unknown[], b: readonly unknown[]): boolean {
+  if (a.length !== b.length) return false
+  for (let i = 0; i < a.length; i++) if (a[i] !== b[i]) return false
+  return true
+}
+
+function appendSyncField(content: string, sync: { instanceId: string; revision: number; hostTime?: string }): string {
+  const syncJson = JSON.stringify(sync)
+  return content.length > 2 ? `${content.slice(0, -1)},"sync":${syncJson}}` : `{"sync":${syncJson}}`
+}
+
 /** Content ETag bound to instance + projected payload (excluding volatile global sync.revision) for 304 revalidation. */
 function appendSyncWithEtag(
   payloadWithoutSync: Record<string, unknown>,
   sync: { instanceId: string; revision: number; hostTime?: string },
 ): { body: string; etag: string } {
+  const rawMessages = payloadWithoutSync.messages
+  const summary = payloadWithoutSync.summary
+  const sessionId =
+    summary && typeof summary === 'object' && 'id' in summary && typeof (summary as { id?: unknown }).id === 'string'
+      ? (summary as { id: string }).id
+      : undefined
+  if (Array.isArray(rawMessages) && sessionId !== undefined) {
+    const beforeParts: string[] = []
+    const afterParts: string[] = []
+    let seenMessages = false
+    for (const key of Object.keys(payloadWithoutSync)) {
+      if (key === 'messages') {
+        seenMessages = true
+        continue
+      }
+      const serialized = JSON.stringify(payloadWithoutSync[key])
+      if (serialized === undefined) continue
+      const part = `${JSON.stringify(key)}:${serialized}`
+      if (seenMessages) afterParts.push(part)
+      else beforeParts.push(part)
+    }
+    if (seenMessages) {
+      const prefix = `{${beforeParts.join(',')}${beforeParts.length ? ',' : ''}"messages":[`
+      const suffix = `]${afterParts.length ? `,${afterParts.join(',')}` : ''}}`
+      const cacheKey = `${sync.instanceId}\0${sessionId}`
+      const cached = ENTITY_CACHE.get(cacheKey)
+      if (cached && cached.prefix === prefix && cached.suffix === suffix && sameMessageRefs(cached.messages, rawMessages)) {
+        ENTITY_CACHE.delete(cacheKey)
+        ENTITY_CACHE.set(cacheKey, cached)
+        return { body: appendSyncField(cached.content, sync), etag: cached.etag }
+      }
+      let allFrozen = true
+      const serializedMessages = new Array<string>(rawMessages.length)
+      for (let i = 0; i < rawMessages.length; i++) {
+        const message = rawMessages[i]
+        if (message !== null && typeof message === 'object' && isDeepFrozen(message)) {
+          let json = FROZEN_MESSAGE_JSON.get(message)
+          if (json === undefined) {
+            json = JSON.stringify(message) ?? 'null'
+            FROZEN_MESSAGE_JSON.set(message, json)
+          }
+          serializedMessages[i] = json
+        } else {
+          allFrozen = false
+          serializedMessages[i] = JSON.stringify(message) ?? 'null'
+        }
+      }
+      const content = `${prefix}${serializedMessages.join(',')}${suffix}`
+      const etag = `"${createHash('sha256').update(sync.instanceId).update('\0').update(content).digest('hex').slice(0, 32)}"`
+      if (allFrozen) {
+        ENTITY_CACHE.delete(cacheKey)
+        ENTITY_CACHE.set(cacheKey, { prefix, suffix, messages: rawMessages.slice(), content, etag })
+        while (ENTITY_CACHE.size > ENTITY_CACHE_LIMIT) {
+          const oldest = ENTITY_CACHE.keys().next().value
+          if (oldest === undefined) break
+          ENTITY_CACHE.delete(oldest)
+        }
+      }
+      return { body: appendSyncField(content, sync), etag }
+    }
+  }
   const content = JSON.stringify(payloadWithoutSync)
   const etag = `"${createHash('sha256').update(sync.instanceId).update('\0').update(content).digest('hex').slice(0, 32)}"`
-  const syncJson = JSON.stringify(sync)
-  const body = content.length > 2 ? `${content.slice(0, -1)},"sync":${syncJson}}` : `{"sync":${syncJson}}`
-  return { body, etag }
+  return { body: appendSyncField(content, sync), etag }
 }
 
 /** Projects an already-authorized full TaskDetail with `sync` and a content ETag for conditional GET (`304`). */

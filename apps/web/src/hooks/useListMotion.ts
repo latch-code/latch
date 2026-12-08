@@ -82,38 +82,57 @@ export function usePresence<T>(
   context: string,
   settled?: () => void,
 ): Array<{ item: T; leaving: boolean }> {
-  const [state, setState] = useState<{ items: readonly T[]; context: string; leaving: Array<{ item: T; index: number }> }>({
-    items,
-    context,
-    leaving: [],
-  })
-  let current = state
-  if (state.items !== items || state.context !== context) {
-    const keys = new Set(items.map(keyOf))
-    const gone =
-      state.context === context && !reducedMotion()
-        ? state.items.flatMap((item, index) => (keys.has(keyOf(item)) ? [] : [{ item, index }]))
-        : []
-    const kept = state.context === context ? state.leaving.filter(entry => !keys.has(keyOf(entry.item))) : []
-    current = { items, context, leaving: [...kept, ...gone] }
-    setState(current)
+  const prevRef = useRef<{ items: readonly T[]; context: string }>({ items, context })
+  const [leaving, setLeaving] = useState<Array<{ item: T; index: number }>>([])
+  let nextLeaving = leaving
+  const prev = prevRef.current
+  if (prev.items !== items || prev.context !== context) {
+    prevRef.current = { items, context }
+    if (prev.context !== context) {
+      if (leaving.length > 0) {
+        nextLeaving = []
+        setLeaving(nextLeaving)
+      }
+    } else {
+      let keys: Set<string> | undefined
+      const gone =
+        !reducedMotion() && prev.items.length > 0
+          ? (() => {
+              keys = new Set(items.map(keyOf))
+              return prev.items.flatMap((item, index) => (keys!.has(keyOf(item)) ? [] : [{ item, index }]))
+            })()
+          : []
+      const kept =
+        leaving.length > 0
+          ? (() => {
+              keys ??= new Set(items.map(keyOf))
+              return leaving.filter(entry => !keys!.has(keyOf(entry.item)))
+            })()
+          : leaving
+      if (gone.length > 0 || kept.length !== leaving.length) {
+        nextLeaving = [...kept, ...gone]
+        setLeaving(nextLeaving)
+      }
+    }
   }
   useEffect(() => {
-    if (state.leaving.length === 0) return undefined
+    if (leaving.length === 0) return undefined
     const timer = setTimeout(() => {
-      setState(previous => ({ ...previous, leaving: [] }))
+      setLeaving([])
     }, LEAVE_MS)
     return () => {
       clearTimeout(timer)
     }
-  }, [state.leaving])
+  }, [leaving])
   const hadLeaving = useRef(false)
   useLayoutEffect(() => {
-    if (hadLeaving.current && state.leaving.length === 0) settled?.()
-    hadLeaving.current = state.leaving.length > 0
-  }, [state.leaving, settled])
-  const merged: Array<{ item: T; leaving: boolean }> = current.items.map(item => ({ item, leaving: false }))
-  for (const entry of current.leaving.toSorted((a, b) => a.index - b.index))
-    merged.splice(Math.min(entry.index, merged.length), 0, { item: entry.item, leaving: true })
+    if (hadLeaving.current && leaving.length === 0) settled?.()
+    hadLeaving.current = leaving.length > 0
+  }, [leaving, settled])
+  const merged: Array<{ item: T; leaving: boolean }> = items.map(item => ({ item, leaving: false }))
+  if (nextLeaving.length > 0) {
+    for (const entry of nextLeaving.toSorted((a, b) => a.index - b.index))
+      merged.splice(Math.min(entry.index, merged.length), 0, { item: entry.item, leaving: true })
+  }
   return merged
 }

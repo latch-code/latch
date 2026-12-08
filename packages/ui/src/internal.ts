@@ -133,9 +133,11 @@ export interface AnchorOptions {
   /**
    * Above its trigger, the layer holds the edge next to the trigger (`bottom`) rather than its top, so content that
    * grows after it opens (a list read once it is shown) grows away from the trigger at once instead of over it until the
-   * next placement. Off for a tooltip, whose glide animates `top`.
+   * next placement. Off for a tooltip, whose glide animates `transform`.
    */
   growAway?: boolean
+  /** Watch child resizes/mutations inside the layer; disable for tooltips whose React effect already re-pins on updates. */
+  watchContent?: boolean
 }
 
 /** Keeps a layer 8px inside the window. */
@@ -176,15 +178,15 @@ function visibleWindow(): { top: number; left: number; width: number; height: nu
 export function pinLayer(
   anchor: Element | PointAnchor,
   layer: HTMLElement,
-  { align, side, gap, maxHeight = Infinity, width: sizing = 'own', growAway = false }: AnchorOptions,
+  { align, side, gap, maxHeight = Infinity, width: sizing = 'own', growAway = false, watchContent = true }: AnchorOptions,
 ): () => void {
   // Once placed, the layer prefers the side it is on, so content that changes height does not make it jump across.
   const box = anchor.getBoundingClientRect()
   const start = visibleWindow()
   let chosen: 'bottom' | 'top' = side !== 'auto' ? side : box.top - start.top > start.top + start.height - box.bottom ? 'top' : 'bottom'
-  const place = () => {
-    const target = anchor.getBoundingClientRect()
-    const view = visibleWindow()
+  const place = (initialTarget?: DOMRect, initialView?: ReturnType<typeof visibleWindow>) => {
+    const target = initialTarget ?? anchor.getBoundingClientRect()
+    const view = initialView ?? visibleWindow()
     const margin = sizing === 'window' ? 0 : WINDOW_MARGIN
     if (sizing === 'anchor') layer.style.width = `${Math.min(target.width, Math.max(0, view.width - 2 * WINDOW_MARGIN))}px`
     else if (sizing === 'window') layer.style.width = `${view.width}px`
@@ -193,7 +195,7 @@ export function pinLayer(
     const clamp = layer.style.maxHeight
     if (clamp) layer.style.maxHeight = ''
     const height = layer.scrollHeight
-    layer.style.maxHeight = clamp
+    if (clamp) layer.style.maxHeight = clamp
     const width = layer.offsetWidth
     const below = view.top + view.height - target.bottom - gap - WINDOW_MARGIN
     const above = target.top - view.top - gap - WINDOW_MARGIN
@@ -219,44 +221,52 @@ export function pinLayer(
     }
     layer.style.left = `${Math.round(left)}px`
     // Held to the room even while the content fits, so content that grows past it is clamped from its first frame.
-    layer.style.maxHeight = growAway || height > room ? `${Math.floor(room)}px` : ''
+    const nextMaxHeight = growAway || height > room ? `${Math.floor(room)}px` : ''
+    if (layer.style.maxHeight !== nextMaxHeight) layer.style.maxHeight = nextMaxHeight
     layer.dataset.side = up ? 'top' : 'bottom'
     layer.dataset.align = align
   }
-  place()
-  pinnedLayers.set(layer, place)
-  addEventListener('resize', place)
+  place(box, start)
+  const replace = () => place()
+  pinnedLayers.set(layer, replace)
+  addEventListener('resize', replace)
   // A scroll that moves the trigger moves the layer with it; one elsewhere (inside the layer) leaves both in place.
   const scrolled = (event: Event) => {
     if (anchor instanceof Element && event.target instanceof Node && event.target.contains(anchor)) place()
   }
   addEventListener('scroll', scrolled, true)
-  window.visualViewport?.addEventListener('resize', place)
-  window.visualViewport?.addEventListener('scroll', place)
+  window.visualViewport?.addEventListener('resize', replace)
+  window.visualViewport?.addEventListener('scroll', replace)
   // What the layer holds, not the layer: placing changes only the layer's own box (its max-height), which is not
   // watched, so a placement never reports itself back. Content swapped in is watched from its first report.
   // A frame later: placing can resize what is watched (a list as wide as its input), which must not loop back at once.
   let frame = 0
-  const resized = new ResizeObserver(() => {
-    cancelAnimationFrame(frame)
-    frame = requestAnimationFrame(place)
-  })
-  if (sizing === 'anchor' && anchor instanceof Element) resized.observe(anchor)
-  const watch = () => {
-    for (const child of layer.children) resized.observe(child)
+  let resized: ResizeObserver | undefined
+  let swapped: MutationObserver | undefined
+  if (watchContent || (sizing === 'anchor' && anchor instanceof Element)) {
+    resized = new ResizeObserver(() => {
+      cancelAnimationFrame(frame)
+      frame = requestAnimationFrame(replace)
+    })
+    if (sizing === 'anchor' && anchor instanceof Element) resized.observe(anchor)
+    if (watchContent) {
+      const watch = () => {
+        for (const child of layer.children) resized!.observe(child)
+      }
+      watch()
+      swapped = new MutationObserver(watch)
+      swapped.observe(layer, { childList: true })
+    }
   }
-  watch()
-  const swapped = new MutationObserver(watch)
-  swapped.observe(layer, { childList: true })
   return () => {
-    if (pinnedLayers.get(layer) === place) pinnedLayers.delete(layer)
-    removeEventListener('resize', place)
+    if (pinnedLayers.get(layer) === replace) pinnedLayers.delete(layer)
+    removeEventListener('resize', replace)
     removeEventListener('scroll', scrolled, true)
-    window.visualViewport?.removeEventListener('resize', place)
-    window.visualViewport?.removeEventListener('scroll', place)
+    window.visualViewport?.removeEventListener('resize', replace)
+    window.visualViewport?.removeEventListener('scroll', replace)
     cancelAnimationFrame(frame)
-    resized.disconnect()
-    swapped.disconnect()
+    resized?.disconnect()
+    swapped?.disconnect()
   }
 }
 

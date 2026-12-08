@@ -8,6 +8,7 @@ import {
   type AttachmentSelection,
 } from '@latch-code/protocol'
 import { api, ApiError, ApiTimeoutError, errorMessage, MessageError, newRequestId, NoAnswerError, uploadAttachment } from '../core/api.ts'
+import { attachmentCapsCache } from '../core/sessionCache.ts'
 import { looksLikeImage, SHRINK_INPUT_BYTES, ShrinkRefusal, shrinkImage } from './imageShrink.ts'
 import { defineCopy } from '../core/i18n.ts'
 
@@ -336,7 +337,8 @@ export function useAttachments({
   const [, setTick] = useState(0)
   const items = tray.items
   const error = tray.error
-  const [caps, setCaps] = useState<AttachmentCapabilities>()
+  const [capsState, setCaps] = useState<AttachmentCapabilities>()
+  const caps = capsState ?? attachmentCapsCache.get(JSON.stringify({ selection, ...(sessionId ? { sessionId } : {}) }))
   const [checking, setChecking] = useState(false)
   /** Why the button does nothing, shown when it is pressed (there is no hover on a touch screen). */
   const [note, setNote] = useState('')
@@ -407,15 +409,18 @@ export function useAttachments({
   )
   const known = useRef(context)
   useEffect(() => {
-    // Capabilities and any refusal belong to the selection they were read for.
+    // Capabilities and any refusal belong to the selection they were read for; seed from warm cache when returning.
+    const warm = attachmentCapsCache.get(context)
     if (known.current !== context) {
-      setCaps(undefined)
+      setCaps(warm)
       setReadFailure(undefined)
+    } else if (warm && capsState === undefined) {
+      setCaps(warm)
     }
     known.current = context
     setNote('')
     const read = enabled && !connectionReported
-    setChecking(read)
+    setChecking(read && warm === undefined)
     if (!read) {
       if (connectionReported) setReadFailure(previous => (previous?.noAnswer ? undefined : previous))
       return
@@ -429,11 +434,13 @@ export function useAttachments({
     })
       .then(result => {
         if (controller.signal.aborted) return
+        attachmentCapsCache.set(context, result.capabilities)
         setCaps(result.capabilities)
         setReadFailure(undefined)
       })
       .catch(cause => {
         if (controller.signal.aborted) return
+        attachmentCapsCache.delete(context)
         setCaps(undefined)
         setReadFailure({ text: errorMessage(cause), noAnswer: cause instanceof NoAnswerError || cause instanceof ApiTimeoutError })
       })

@@ -1,4 +1,4 @@
-import { useState, type ReactNode } from 'react'
+import { useMemo, useRef, useState, type ReactNode } from 'react'
 import { escapeSecurityText, type TaskDetail, type WorkProposalSummary } from '@latch-code/protocol'
 import { Button, Icon, StatusWord } from '@latch-code/ui'
 import { Lightbulb, ListTodo } from 'lucide-react'
@@ -52,108 +52,127 @@ export function useSessionBoardProposals(
 ): ((turns: ReadonlyArray<{ key: string }>) => ReadonlyMap<string, ReactNode>) | undefined {
   const writes = shell.proposalWrites
   const [reviewing, setReviewing] = useState<TodoProposal | null>(null)
-  if (!detail) return undefined
-  const sessionId = detail.summary.id
-  const own = (shell.snapshot.workProposals ?? []).filter(row => row.from.sessionId === sessionId)
-  const accepted = (shell.snapshot.items ?? []).filter(item => item.from?.sessionId === sessionId)
-  const hasUnconfirmed = [...writes.states.values()].some(state => state.state !== 'refused' && state.sessionId === sessionId)
-  if (!own.length && !accepted.length && !hasUnconfirmed && !reviewing) return undefined
+  const sessionId = detail?.summary.id
+  const workProposals = shell.snapshot.workProposals
+  const snapshotItems = shell.snapshot.items
+  const own = useMemo(
+    () => (sessionId ? (workProposals ?? []).filter(row => row.from.sessionId === sessionId) : []),
+    [workProposals, sessionId],
+  )
+  const accepted = useMemo(
+    () => (sessionId ? (snapshotItems ?? []).filter(item => item.from?.sessionId === sessionId) : []),
+    [snapshotItems, sessionId],
+  )
+  const hasUnconfirmed = useMemo(
+    () => (sessionId ? [...writes.states.values()].some(state => state.state !== 'refused' && state.sessionId === sessionId) : false),
+    [writes.states, sessionId],
+  )
   const canDecide = shell.catalog !== undefined && shell.access.scopes.has('run')
-  const row = (proposal: WorkProposalSummary) =>
-    proposal.kind === 'change' && proposal.change ? (
-      <CardSuggestion
-        key={proposal.id}
-        proposal={proposal as ChangeProposal}
-        shell={shell}
-        write={writes.states.get(proposal.id)}
-        canDecide={canDecide}
-        onAccept={item => void writes.accept(item)}
-        onDismiss={item => void writes.dismiss(item)}
-        onRetry={id => void writes.retry(id)}
-        onForget={writes.forget}
-      />
-    ) : null
   const canTeamSplit =
-    !shell.board && shell.catalog?.features?.teams === true && canDecide && canStartTeam(detail.summary, shell.snapshot.teams)
-  const todos = todoProposals(own)
-  return turns => {
-    const keys = new Set(turns.map(turn => turn.key))
-    const last = turns.at(-1)?.key ?? ''
-    const placed = new Map<string, WorkProposalSummary[]>()
-    for (const proposal of own) {
-      const key = proposal.from.messageId && keys.has(proposal.from.messageId) ? proposal.from.messageId : last
-      placed.set(key, [...(placed.get(key) ?? []), proposal])
+    detail !== null
+    && !shell.board
+    && shell.catalog?.features?.teams === true
+    && canDecide
+    && canStartTeam(detail.summary, shell.snapshot.teams)
+  const shellRef = useRef(shell)
+  shellRef.current = shell
+  return useMemo(() => {
+    if (!detail || !sessionId || (!own.length && !accepted.length && !hasUnconfirmed && !reviewing)) return undefined
+    const currentShell = shellRef.current
+    const row = (proposal: WorkProposalSummary) =>
+      proposal.kind === 'change' && proposal.change ? (
+        <CardSuggestion
+          key={proposal.id}
+          proposal={proposal as ChangeProposal}
+          shell={currentShell}
+          write={writes.states.get(proposal.id)}
+          canDecide={canDecide}
+          onAccept={item => void writes.accept(item)}
+          onDismiss={item => void writes.dismiss(item)}
+          onRetry={id => void writes.retry(id)}
+          onForget={writes.forget}
+        />
+      ) : null
+    const todos = todoProposals(own)
+    return (turns: ReadonlyArray<{ key: string }>) => {
+      const keys = new Set(turns.map(turn => turn.key))
+      const last = turns.at(-1)?.key ?? ''
+      const placed = new Map<string, WorkProposalSummary[]>()
+      for (const proposal of own) {
+        const key = proposal.from.messageId && keys.has(proposal.from.messageId) ? proposal.from.messageId : last
+        placed.set(key, [...(placed.get(key) ?? []), proposal])
+      }
+      const nodes = new Map<string, ReactNode>()
+      for (const [key, rows] of placed)
+        nodes.set(
+          key,
+          <div key={`board-proposals:${key}`} className="work-board-session-proposals">
+            {rows.map(proposal => {
+              const todo = todos.find(item => item.id === proposal.id)
+              if (!todo) return row(proposal)
+              if (canTeamSplit && todo.teamSplit === true) {
+                return <TeamSplitCard key={todo.id} proposal={todo} detail={detail} writes={writes} shell={currentShell} />
+              }
+              return <TodoRow key={todo.id} proposal={todo} canDecide={canDecide} onReview={setReviewing} />
+            })}
+          </div>,
+        )
+      for (const item of accepted) {
+        const key = item.from?.messageId && keys.has(item.from.messageId) ? item.from.messageId : last
+        nodes.set(
+          key,
+          <>
+            {nodes.get(key)}
+            <div className="work-board-session-proposal" key={item.id}>
+              <Button size="xs" variant="ghost" icon={ListTodo} onClick={() => currentShell.openWorkItem(item.id)}>
+                {escapeSecurityText(item.title)}
+              </Button>
+            </div>
+          </>,
+        )
+      }
+      if (hasUnconfirmed)
+        nodes.set(
+          last,
+          <>
+            {nodes.get(last)}
+            <ProposalRecovery
+              snapshot={currentShell.snapshot}
+              writes={writes}
+              sessionId={sessionId}
+              onAccepted={ids => {
+                if (ids[0]) currentShell.openWorkItem(ids[0])
+              }}
+            />
+          </>,
+        )
+      if (reviewing?.from.sessionId === sessionId && !currentShell.board)
+        nodes.set(
+          last,
+          <>
+            {nodes.get(last)}
+            <ProposalReview
+              proposal={reviewing}
+              writes={writes}
+              shell={currentShell}
+              team={
+                currentShell.catalog?.features?.teams && canDecide && canStartTeam(detail.summary, currentShell.snapshot.teams)
+                  ? {
+                      lead: detail.summary,
+                      catalog: currentShell.catalog,
+                      deviceId: currentShell.snapshot.device.id,
+                      access: currentShell.access,
+                      refresh: currentShell.refresh,
+                    }
+                  : undefined
+              }
+              onClose={() => {
+                setReviewing(null)
+              }}
+            />
+          </>,
+        )
+      return nodes
     }
-    const nodes = new Map<string, ReactNode>()
-    for (const [key, rows] of placed)
-      nodes.set(
-        key,
-        <div key={`board-proposals:${key}`} className="work-board-session-proposals">
-          {rows.map(proposal => {
-            const todo = todos.find(item => item.id === proposal.id)
-            if (!todo) return row(proposal)
-            if (canTeamSplit && todo.teamSplit === true) {
-              return <TeamSplitCard key={todo.id} proposal={todo} detail={detail} writes={writes} shell={shell} />
-            }
-            return <TodoRow key={todo.id} proposal={todo} canDecide={canDecide} onReview={setReviewing} />
-          })}
-        </div>,
-      )
-    for (const item of accepted) {
-      const key = item.from?.messageId && keys.has(item.from.messageId) ? item.from.messageId : last
-      nodes.set(
-        key,
-        <>
-          {nodes.get(key)}
-          <div className="work-board-session-proposal" key={item.id}>
-            <Button size="xs" variant="ghost" icon={ListTodo} onClick={() => shell.openWorkItem(item.id)}>
-              {escapeSecurityText(item.title)}
-            </Button>
-          </div>
-        </>,
-      )
-    }
-    if (hasUnconfirmed)
-      nodes.set(
-        last,
-        <>
-          {nodes.get(last)}
-          <ProposalRecovery
-            snapshot={shell.snapshot}
-            writes={writes}
-            sessionId={sessionId}
-            onAccepted={ids => {
-              if (ids[0]) shell.openWorkItem(ids[0])
-            }}
-          />
-        </>,
-      )
-    if (reviewing?.from.sessionId === sessionId && !shell.board)
-      nodes.set(
-        last,
-        <>
-          {nodes.get(last)}
-          <ProposalReview
-            proposal={reviewing}
-            writes={writes}
-            shell={shell}
-            team={
-              shell.catalog?.features?.teams && canDecide && canStartTeam(detail.summary, shell.snapshot.teams)
-                ? {
-                    lead: detail.summary,
-                    catalog: shell.catalog,
-                    deviceId: shell.snapshot.device.id,
-                    access: shell.access,
-                    refresh: shell.refresh,
-                  }
-                : undefined
-            }
-            onClose={() => {
-              setReviewing(null)
-            }}
-          />
-        </>,
-      )
-    return nodes
-  }
+  }, [detail, sessionId, own, accepted, hasUnconfirmed, reviewing, canDecide, canTeamSplit, writes])
 }

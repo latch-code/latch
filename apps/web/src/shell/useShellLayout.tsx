@@ -1779,11 +1779,12 @@ export function useShellLayout({ harness, snapshot }: { harness: Harness; snapsh
     })
     return () => cancelAnimationFrame(frame)
   }, [computerTurn, conversationVisible, selectedId, current, confirmedDetailRead, reading.show, reading.contentRef, setToast])
-  const manageProviders = owner
-    ? () => {
-        openSettings('providers')
-      }
-    : undefined
+  const openProvidersSettings = useCallback(() => {
+    openSettings('providers')
+  }, [openSettings])
+  const manageProviders = owner ? openProvidersSettings : undefined
+  const openProjectBrowser = useCallback(() => setProjectBrowserOpen(true), [])
+  const closeProjectBrowser = useCallback(() => setProjectBrowserOpen(false), [])
   /** A project or 不选项目 from the list: the person was on their way to sending, so the input takes the keys again. */
   const chooseProject = (workspaceId: string) => {
     submission.updateChoice({ workspaceId, projectSkipped: workspaceId === 'default' })
@@ -3217,8 +3218,8 @@ export function useShellLayout({ harness, snapshot }: { harness: Harness; snapsh
     projectWorkSelection,
     setProjectWorkSelection,
     projectBrowserVisible,
-    browseCodeProjects: canBrowseCodeProjects ? () => setProjectBrowserOpen(true) : undefined,
-    closeProjectBrowser: () => setProjectBrowserOpen(false),
+    browseCodeProjects: canBrowseCodeProjects ? openProjectBrowser : undefined,
+    closeProjectBrowser,
     projectWorkDecisions,
     projectWorkRecipients,
     firstChatDrafts,

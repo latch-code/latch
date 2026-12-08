@@ -8,6 +8,7 @@ import {
   useMemo,
   useRef,
   useState,
+  useSyncExternalStore,
   type KeyboardEvent,
   type ReactNode,
   type RefObject,
@@ -178,12 +179,52 @@ interface Controls {
   continueInChat?: (agentId: string, anchor: SideQuestionAnchor, question: string, answer?: string) => boolean
 }
 
+interface SelectedMessageStore {
+  get(): string | undefined
+  set(next: string | undefined): void
+  subscribe(messageId: string, listener: () => void): () => void
+}
+
+function createSelectedMessageStore(): SelectedMessageStore {
+  let current: string | undefined
+  const listeners = new Map<string, Set<() => void>>()
+  const notify = (id: string | undefined) => {
+    if (id === undefined) return
+    const set = listeners.get(id)
+    if (set) for (const listener of set) listener()
+  }
+  return {
+    get: () => current,
+    set(next) {
+      if (current === next) return
+      const previous = current
+      current = next
+      notify(previous)
+      notify(next)
+    },
+    subscribe(messageId, listener) {
+      let set = listeners.get(messageId)
+      if (!set) {
+        set = new Set()
+        listeners.set(messageId, set)
+      }
+      set.add(listener)
+      return () => {
+        const group = listeners.get(messageId)
+        if (!group) return
+        group.delete(listener)
+        if (group.size === 0) listeners.delete(messageId)
+      }
+    },
+  }
+}
+
 const NO_TARGETS: readonly SideQuestionTarget[] = []
 const QuestionsContext = createContext<Questions['questions'] | undefined>(undefined)
 const AgentsContext = createContext<readonly CustomAgentSummary[] | undefined>(undefined)
 const PendingContext = createContext<ReactNode>(null)
 const EditorContext = createContext<{ place: string; form: ReactNode } | undefined>(undefined)
-const SelectedMessageContext = createContext<string | undefined>(undefined)
+const SelectedMessageStoreContext = createContext<SelectedMessageStore | null>(null)
 const ControlsContext = createContext<Controls | undefined>(undefined)
 export const useCodeSideQuestions = () => useContext(ControlsContext)
 export function useCodeSideQuestionEditor(place: string): ReactNode {
@@ -230,7 +271,8 @@ export function CodeSideQuestions({
   const [selectedTargetId, setSelectedTargetId] = useState('')
   const [refresh, setRefresh] = useState(0)
   const [denied, setDenied] = useState(false)
-  const [selectedMessage, setSelectedMessage] = useState<string>()
+  const selectedMessageStore = useRef<SelectedMessageStore | null>(null)
+  if (selectedMessageStore.current === null) selectedMessageStore.current = createSelectedMessageStore()
   const remembered = useRef(new Map<string, Draft>())
   const rememberedEpoch = useRef(privateEpoch)
   const sending = useRef<AbortController>(null)
@@ -267,7 +309,7 @@ export function CodeSideQuestions({
     setSelectedTargetId('')
     setMarker(undefined)
     setDenied(false)
-    setSelectedMessage(undefined)
+    selectedMessageStore.current.set(undefined)
   }
 
   const refuse = useCallback((cause: unknown) => {
@@ -328,7 +370,7 @@ export function CodeSideQuestions({
         if (controller.signal.aborted || currentRead.current !== readKey) return
         const containsTarget = (id: string) => next.targets.some(target => target.id === id)
         setDenied(false)
-        setData(next)
+        setData(previous => (previous && JSON.stringify(previous) === JSON.stringify(next) ? previous : next))
         setSelectedTargetId(id => (id && !containsTarget(id) ? '' : id))
         setDraft(previous =>
           previous?.targetAgentId && !previous.receipt && !previous.followUp && !containsTarget(previous.targetAgentId)
@@ -351,16 +393,20 @@ export function CodeSideQuestions({
   }, [path, key, readKey, connected, rapidPoll, refuse, settle])
 
   useEffect(() => {
-    if (!canAsk || !connected || !targetAvailable || held) return undefined
+    const store = selectedMessageStore.current!
+    if (!canAsk || !connected || !targetAvailable || held) {
+      store.set(undefined)
+      return undefined
+    }
     const changed = () => {
       const selected = window.getSelection()
       if (!selected?.anchorNode || selected.isCollapsed) {
-        setSelectedMessage(undefined)
+        store.set(undefined)
         return
       }
       const node = selected.anchorNode
       const element = node instanceof Element ? node : node.parentElement
-      setSelectedMessage(element?.closest<HTMLElement>('.message-user, .message-assistant')?.dataset.messageId)
+      store.set(element?.closest<HTMLElement>('.message-user, .message-assistant')?.dataset.messageId)
     }
     document.addEventListener('selectionchange', changed)
     return () => document.removeEventListener('selectionchange', changed)
@@ -639,7 +685,7 @@ export function CodeSideQuestions({
               ) : null
             }>
             <EditorContext.Provider value={editor}>
-              <SelectedMessageContext.Provider value={selectedMessage}>{children}</SelectedMessageContext.Provider>
+              <SelectedMessageStoreContext.Provider value={selectedMessageStore.current}>{children}</SelectedMessageStoreContext.Provider>
             </EditorContext.Provider>
           </PendingContext.Provider>
         </AgentsContext.Provider>
@@ -1247,13 +1293,22 @@ export function CodeSideTextQuestion({
   ask?: boolean
   answers?: boolean
 }) {
-  const selectedMessage = useContext(SelectedMessageContext)
+  const store = useContext(SelectedMessageStoreContext)
+  const subscribe = useCallback(
+    (listener: () => void) => (kind === 'message' && store ? store.subscribe(messageId, listener) : () => {}),
+    [kind, store, messageId],
+  )
+  const isSelected = useSyncExternalStore(
+    subscribe,
+    () => kind === 'message' && store?.get() === messageId,
+    () => false,
+  )
   return (
     <>
       {ask && raw && (
         <CodeSideAsk
           source={source}
-          hideUntilFocus={kind === 'message' && selectedMessage !== messageId}
+          hideUntilFocus={kind === 'message' && !isSelected}
           anchor={range => {
             if (!range || !source.current) return undefined
             if (kind === 'tool' && terminal && raw !== terminal) {

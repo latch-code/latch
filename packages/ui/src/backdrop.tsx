@@ -213,11 +213,14 @@ export function Backdrop({
       if (frame === 0) frame = requestAnimationFrame(measure)
     }
     function scrollMovesHole(scroller: Element): boolean {
-      // Only an explicitly protected reading viewport can scroll content while its hole stays in place.
-      if (!scroller.closest('[data-backdrop-scroll]') || scroller.contains(element) || floatingSecurity) return true
+      if (scroller.contains(element)) return true
       const focus = inputs.current.focus && inputs.current.focusTarget?.current
       if (focus && scroller.contains(focus)) return true
-      for (const region of regions) if (region !== scroller && scroller.contains(region)) return true
+      for (const region of regions) {
+        if (region === scroller) continue
+        if (scroller.contains(region)) return true
+      }
+      // If a scroller holds neither the canvas, nor focus, nor any tracked hole, scrolling it cannot move a hole.
       return false
     }
     function onScroll(event: Event): void {
@@ -236,9 +239,21 @@ export function Backdrop({
     // A region that appears, leaves, or is marked later.
     const marks = new MutationObserver(records => {
       for (const record of records) {
-        if (record.type === 'attributes' || [...record.addedNodes].some(holdsHole) || [...record.removedNodes].some(holdsHole)) {
+        if (record.type === 'attributes') {
           schedule()
           return
+        }
+        for (let i = 0; i < record.addedNodes.length; i++) {
+          if (holdsHole(record.addedNodes[i]!)) {
+            schedule()
+            return
+          }
+        }
+        for (let i = 0; i < record.removedNodes.length; i++) {
+          if (holdsHole(record.removedNodes[i]!)) {
+            schedule()
+            return
+          }
         }
       }
     })
