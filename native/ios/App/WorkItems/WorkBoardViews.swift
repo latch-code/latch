@@ -1107,15 +1107,16 @@ private struct WorkBoardSurface: View {
         switch card {
         case let .proposal(proposal):
             if model.canRun && model.connected {
+                // Override the list's selectedRow tint so destructive swipe actions stay red.
                 Button("不要", systemImage: "xmark", role: .destructive) {
                     Task { await quickDismissProposal(proposal) }
-                }
+                }.tint(PhoneTheme.redSolid)
             }
         case let .item(item, _, _, _):
             if model.canRun && model.connected {
                 Button("删除", systemImage: "trash", role: .destructive) {
                     openDeleteConfirm(item)
-                }
+                }.tint(PhoneTheme.redSolid)
                 Button("编辑", systemImage: "pencil") {
                     openEditSheet(item)
                 }.tint(PhoneTheme.ink2)

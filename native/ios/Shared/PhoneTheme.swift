@@ -26,6 +26,8 @@ enum PhoneTheme {
     static let amber = dynamic(0xB45309, 0xFBBF24)
     static let amberIcon = dynamic(0xD47306, 0xFBBF24)
     static let red = dynamic(0xB91C1C, 0xF87171)
+    /** Filled destructive controls that carry white ink, matching web's --red-solid. */
+    static let redSolid = dynamic(0xB91C1C, 0xDC2626)
     static let green = dynamic(0x15803D, 0x4ADE80)
     /** Links in a reply: blue words, as the web's --accent-ink. */
     static let accentInk = uiDynamic(0x1D52C4, 0x6B9BFA)

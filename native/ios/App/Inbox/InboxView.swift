@@ -626,7 +626,9 @@ private extension View {
                     Button(task["archived"].bool ? "取消归档" : "归档", systemImage: "archivebox") { swiped(); Task { await model.choose(.archive, task: task) } }
                         .tint(PhoneTheme.ink2).disabled(busy)
                     if !PhoneSessionMenu.active(task) {
-                        Button("删除", systemImage: "trash", role: .destructive) { Task { await model.choose(.delete, task: task) } }.disabled(busy)
+                        // Override the list's selectedRow tint so destructive swipe actions stay red.
+                        Button("删除", systemImage: "trash", role: .destructive) { Task { await model.choose(.delete, task: task) } }
+                            .tint(PhoneTheme.redSolid).disabled(busy)
                     }
                 }
         }
