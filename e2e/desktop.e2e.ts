@@ -1178,46 +1178,42 @@ describe.skipIf(latchEnv(process.env, 'ELECTRON_E2E') !== '1' || process.platfor
       expect(await advisory.getByRole('button', { name: '允许', exact: true }).locator('.ui-button-keys').count()).toBe(0)
       await captureThemes(page, 'native-desktop-advisory')
 
-      // While it waits for an answer, a confirmation that would outlive the session is held back, and the dock where it
-      // was asked for names the session: 查看 leaves settings for it.
-      const advisoryTitle = (await host.bridge.detail(advisoryId)).summary.title
+      // While it waits for an answer, an anonymous/CLI-invited enrollment is still refused with 409 presence-blocked
+      // without leaking session info, whereas an authenticated local Desktop confirmation proceeds to the system sheet
+      // with an active-L3 warning shown inline.
+      const activeL3Warning = '当前有 1 个完全访问会话正在运行或等待审批，请确认这项操作由你本人发起。'
       const confirmationsBefore = testHost.presence.requests.length
+      const blockedInvite = await testHost.invite(['view'])
+      const blockedEnroll = await testHost.raw('tls', 'api/enrollments', {
+        method: 'POST',
+        body: { publicKey: testDeviceKey().spki, name: '受限手机', invitation: blockedInvite.code },
+      })
+      expect(blockedEnroll.status).toBe(409)
+      const blockedEnrollBody = (await blockedEnroll.json()) as { error?: string; action?: string; blockingTasks?: unknown }
+      expect(blockedEnrollBody).toMatchObject({ error: 'presence-blocked', action: 'device.enroll' })
+      expect(blockedEnrollBody.blockingTasks).toBeUndefined()
+      expect(testHost.presence.requests.length).toBe(confirmationsBefore)
+
       await page.getByRole('navigation', { name: '主导航', exact: true }).getByRole('button', { name: '设置', exact: true }).click()
       const heldBack = page.locator('.settings-page')
       await openSection(heldBack, '设备')
       await page.locator(`[data-device-id="${phone.device.id}"] .settings-row-main`).click()
       const manage = heldBack.getByRole('switch', { name: '可以管理这台 Mac', exact: true })
       await manage.click()
-      const blockedDock = page.locator('.inline-confirm[data-confirmation-phase="paused"]')
-      await blockedDock.waitFor()
-      expect(await blockedDock.getAttribute('data-paused-reason')).toBe('blocked')
-      // Every session holding it back gets its own row: the Harness, the title, whether it runs or waits for you.
-      expect(await blockedDock.locator('.ui-notice-title').innerText()).toBe(
-        '有外部 Harness 的会话正在运行或等你处理，结束后才能为设备增加权限。',
-      )
-      const advisoryRow = blockedDock.locator(`.blocked-row[data-session-id="${advisoryId}"]`)
-      expect(await advisoryRow.locator('.blocked-row-title').innerText()).toBe(advisoryTitle)
-      expect(await advisoryRow.locator('.blocked-row-agent').innerText()).toBe('Fake Agent')
-      await advisoryRow.getByText('等你处理', { exact: true }).waitFor()
-      expect(await blockedDock.getByRole('button').count()).toBe(3)
-      for (const name of ['查看', '停止', '关闭']) await blockedDock.getByRole('button', { name, exact: true }).waitFor()
-      expect(testHost.presence.requests.length).toBe(confirmationsBefore)
-      await captureThemes(page, 'native-desktop-confirmation-blocked')
-      await expectUnmovedByInjectedStyles(page, [
-        '.inline-confirm',
-        '.inline-confirm .ui-notice',
-        '.inline-confirm .ui-button',
-        '.blocked-rows',
-        '.blocked-row',
-        '.blocked-row-text',
-        '.blocked-row-title',
-        '.blocked-row-agent',
-        '.blocked-row .ui-status-word',
-        '.blocked-row-actions',
-      ])
-      await blockedDock.getByRole('button', { name: '查看', exact: true }).click()
-      await blockedDock.waitFor({ state: 'detached' })
-      await heldBack.waitFor({ state: 'detached' })
+      const l3Raise = await testHost.presence.waitForRequest(15_000)
+      expect(l3Raise.preview.action).toBe('device.grant')
+      expect(l3Raise.preview.requester.listener).toBe('unix')
+      expect(l3Raise.preview.warnings).toContain(activeL3Warning)
+      const waitingDock = page.locator('.inline-confirm[data-confirmation-phase="waiting"]')
+      await waitingDock.waitFor()
+      await waitingDock.locator('.confirm-warnings li', { hasText: activeL3Warning }).waitFor()
+      expect(await page.locator('.presence-dock').count()).toBe(0)
+      await captureThemes(page, 'native-desktop-confirmation-l3-warning')
+      await expectUnmovedByInjectedStyles(page, ['.inline-confirm', '.confirm-warnings li'])
+      testHost.presence.denyNext()
+      await waitingDock.waitFor({ state: 'detached' })
+      expect(host.security.devices.get(phone.device.id)?.scopes).toEqual(['view'])
+      await closeSettings(heldBack)
       await advisory.locator('.approval-note').waitFor()
 
       await advisory.getByRole('button', { name: '拒绝', exact: true }).click()
@@ -1237,9 +1233,9 @@ describe.skipIf(latchEnv(process.env, 'ELECTRON_E2E') !== '1' || process.platfor
       await newSession.getByRole('textbox', { name: '新会话消息' }).fill('echo 开始')
       await newSession.getByRole('button', { name: '发送', exact: true }).click()
       expect(await page.locator('.composer-confirm .inline-confirm').count()).toBe(0)
-      await waitFor(async () => (await host.bridge.listTasks()).some(task => task.harnessId === secondAgent.id))
-      // A running agent holds a raise back too; 停止 ends it (this one stops at once when asked), and the
-      // raise then asks for confirmation.
+      await waitFor(async () => (await host.bridge.listTasks()).some(task => task.harnessId === secondAgent.id && task.status === 'idle'))
+      // While a full-access agent runs, Desktop phone pairing still issues a QR (no preemptive lockout) and local
+      // confirmations proceed to the system sheet with the active-L3 warning.
       const hanging = await helper.confirmed('tasks', {
         method: 'POST',
         body: { prompt: 'endturn', requestId: randomUUID(), mode: 'agent', harnessId: agent.id },
@@ -1247,52 +1243,33 @@ describe.skipIf(latchEnv(process.env, 'ELECTRON_E2E') !== '1' || process.platfor
       expect(hanging.status).toBe(201)
       const { sessionId: hangId }: { sessionId: string } = await hanging.json()
       await waitFor(async () => (await host.bridge.detail(hangId)).summary.status === 'running')
-      const hangTitle = (await host.bridge.detail(hangId)).summary.title
 
       await page.getByRole('navigation', { name: '主导航', exact: true }).getByRole('button', { name: '设置', exact: true }).click()
       const computer = page.locator('.settings-page')
-      // Pairing starts here, so the sheet names the running agent that would hold a phone back.
       await openSection(computer, '设备')
       await page.locator('.device-connect').click()
-      await page
-        .locator('.pair-sheet')
-        .getByText(`Fake Agent 正在运行「${hangTitle}」，结束后才能配对新设备。`, {
-          exact: true,
-        })
-        .waitFor()
-      // One sentence, and both ways out: open the session, or stop it.
-      const pairingBlocked = page.locator('.pair-sheet .ui-notice', { hasText: `正在运行「${hangTitle}」` })
-      expect(await pairingBlocked.getByRole('button').allInnerTexts()).toEqual(['查看', '停止'])
-      await captureThemes(page, 'native-desktop-pairing-blocked')
-      await page.locator('.pair-sheet').getByRole('button', { name: '关闭', exact: true }).click()
+      const pairingDuringL3 = page.locator('.pair-sheet')
+      const qrDuringL3 = pairingDuringL3.getByRole('img', { name: '原生客户端配对二维码', exact: true })
+      await qrDuringL3.waitFor()
+      expect(await pairingDuringL3.locator('.ui-notice').count()).toBe(0)
+      await pairingDuringL3.getByRole('button', { name: '关闭', exact: true }).click()
+      await qrDuringL3.waitFor({ state: 'detached' })
+      await waitFor(() => !host.security.enrollments.nativePairingOpen())
       await page.locator(`[data-device-id="${phone.device.id}"] .settings-row-main`).click()
       const manageRaise = computer.getByRole('switch', { name: '可以管理这台 Mac', exact: true })
-      await manageRaise.click()
-      await blockedDock.waitFor()
-      expect(await blockedDock.getAttribute('data-paused-reason')).toBe('blocked')
-      const hangRow = blockedDock.locator(`.blocked-row[data-session-id="${hangId}"]`)
-      expect(await hangRow.locator('.blocked-row-title').innerText()).toBe(hangTitle)
-      await hangRow.getByText('正在运行', { exact: true }).waitFor()
-      await hangRow.getByRole('button', { name: '停止', exact: true }).click()
-      await expect
-        .poll(async () => ({ status: (await host.bridge.detail(hangId)).summary.status, text: await blockedDock.innerText() }), {
-          timeout: 15_000,
-        })
-        .toMatchObject({ status: 'cancelled', text: expect.stringContaining(`「${hangTitle}」已经结束，可以再试一次了。`) })
-      await blockedDock.getByText(/可以再试一次了。$/u).waitFor()
-      expect(await blockedDock.getByRole('button').allInnerTexts()).toEqual(['好'])
-      await captureThemes(page, 'native-desktop-confirmation-blocked-ended')
-      await blockedDock.getByRole('button', { name: '好', exact: true }).click()
-      await blockedDock.waitFor({ state: 'detached' })
       await manageRaise.click()
       const raise = await testHost.presence.waitForRequest(15_000)
       expect(raise.preview.action).toBe('device.grant')
       expect(raise.preview.requester.listener).toBe('unix')
-      // The control that asked shows it waits; there is no card and no dock.
-      await page.locator('.inline-confirm[data-confirmation-phase="waiting"]').waitFor({ state: 'attached' })
+      expect(raise.preview.warnings).toContain(activeL3Warning)
+      // The control that asked shows it waits with the active-L3 warning inline; there is no dock.
+      await waitingDock.waitFor()
+      await waitingDock.locator('.confirm-warnings li', { hasText: activeL3Warning }).waitFor()
       expect(await page.locator('.presence-dock').count()).toBe(0)
       testHost.presence.denyNext()
-      await page.locator('.inline-confirm[data-confirmation-phase="waiting"]').waitFor({ state: 'detached' })
+      await waitingDock.waitFor({ state: 'detached' })
+      await host.bridge.cancel(hangId)
+      await waitFor(async () => (await host.bridge.detail(hangId)).summary.status === 'cancelled')
       // A browser connected here reads project files from the start; 也能看私有内容 takes the same one confirmation,
       // whose fixed sentence says 查看全部数据, and turning either off asks nothing.
       const files = computer.getByRole('switch', { name: '可以看项目文件', exact: true })
@@ -1663,8 +1640,8 @@ describe.skipIf(latchEnv(process.env, 'ELECTRON_E2E') !== '1' || process.platfor
       expect((await folderRecord()).opened).toEqual([])
       await page.screenshot({ path: 'test-results/native-desktop-projects.png', animations: 'disabled' })
 
-      // While a full-access session runs, a raise is refused where it was asked for, without reaching the system sheet:
-      // the card names the session and offers to stop it or open it.
+      // While a full-access session runs, an authenticated local raise reaches the system sheet with the active-L3
+      // warning and succeeds once approved; lowering it back still requires no confirmation.
       const running = await helper.confirmed('tasks', {
         method: 'POST',
         body: { prompt: 'endturn', requestId: randomUUID(), mode: 'agent', harnessId: agent.id },
@@ -1672,26 +1649,27 @@ describe.skipIf(latchEnv(process.env, 'ELECTRON_E2E') !== '1' || process.platfor
       expect(running.status).toBe(201)
       const { sessionId: runningId }: { sessionId: string } = await running.json()
       await waitFor(async () => (await host.bridge.detail(runningId)).summary.status === 'running')
-      const runningTitle = (await host.bridge.detail(runningId)).summary.title
       const beforeRunningConfirmation = testHost.presence.requests.length
       await openSection(computer, '设备')
       await page.locator(`[data-device-id="${phone.device.id}"] .settings-row-main`).click()
-      await computer.getByRole('switch', { name: '可以管理这台 Mac', exact: true }).click()
-      const refused = page.locator('.inline-confirm[data-confirmation-phase="paused"]')
-      await refused.waitFor()
-      await refused.getByText('有外部 Harness 的会话正在运行或等你处理，结束后才能为设备增加权限。', { exact: true }).waitFor()
-      await refused.locator(`.blocked-row[data-session-id="${runningId}"]`).getByText('正在运行', { exact: true }).waitFor()
-      expect(testHost.presence.requests.length).toBe(beforeRunningConfirmation)
+      const manageDuringRunning = computer.getByRole('switch', { name: '可以管理这台 Mac', exact: true })
+      await manageDuringRunning.click()
+      const runningRaise = await testHost.presence.waitForRequest(15_000)
+      expect(runningRaise.preview.action).toBe('device.grant')
+      expect(runningRaise.preview.warnings).toContain(activeL3Warning)
+      await waitingDock.waitFor()
+      await waitingDock.locator('.confirm-warnings li', { hasText: activeL3Warning }).waitFor()
+      expect(testHost.presence.requests.length).toBe(beforeRunningConfirmation + 1)
       expect(await page.locator('.presence-dock').count()).toBe(0)
-      await captureThemes(page, 'native-desktop-confirmation-blocked')
-      await refused.getByRole('button', { name: '停止', exact: true }).click()
-      await expect
-        .poll(async () => ({ status: (await host.bridge.detail(runningId)).summary.status, text: await refused.innerText() }), {
-          timeout: 15_000,
-        })
-        .toMatchObject({ status: 'cancelled', text: expect.stringContaining(`「${runningTitle}」已经结束，可以再试一次了。`) })
-      await refused.getByRole('button', { name: '好', exact: true }).click()
-      await refused.waitFor({ state: 'detached' })
+      testHost.presence.approveNext()
+      await waitFor(() => host.security.devices.get(phone.device.id)?.scopes.includes('admin') === true)
+      await expect.poll(() => manageDuringRunning.getAttribute('aria-checked')).toBe('true')
+      const beforeManageLower = testHost.presence.requests.length
+      await manageDuringRunning.click()
+      await waitFor(() => host.security.devices.get(phone.device.id)?.scopes.includes('admin') === false)
+      expect(testHost.presence.requests.length).toBe(beforeManageLower)
+      await host.bridge.cancel(runningId)
+      await waitFor(async () => (await host.bridge.detail(runningId)).summary.status === 'cancelled')
       await closeSettings(computer)
       await page.locator(`[data-task-id="${runningId}"]`).click()
       await page.locator(`[data-task-id="${runningId}"][aria-current="page"]`).waitFor()

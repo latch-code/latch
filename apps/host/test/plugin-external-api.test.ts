@@ -157,8 +157,11 @@ it('joins the same in-flight stage after its preview expires and rejects a diffe
     )
     await refusal(await owner.request(`${routes}/stage`, { body: { ...request, revision: '0'.repeat(64) } }), 409, 'request-conflict')
     retry = owner.request(`${routes}/stage`, { body: request })
-    // Both stage requests stay in progress until the reader releases its bytes.
-    await expect.poll(async () => (await owner.request('plugin-packages')).status).toBe(429)
+    // Both stage requests stay in progress in the write pool until the reader releases its bytes; reads stay open.
+    await expect
+      .poll(async () => (await owner.request(`${routes}/stage`, { body: { ...request, requestId: randomUUID() } })).status)
+      .toBe(429)
+    expect((await owner.request('plugin-packages')).status).toBe(200)
     releaseStageRead()
     const [original, joined] = await Promise.all([first, retry])
     expect(original.status).toBe(201)
