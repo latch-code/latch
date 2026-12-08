@@ -156,7 +156,6 @@ const avatar = z.discriminatedUnion('kind', [
   z.strictObject({ kind: z.literal('image'), image: hash, ...face }),
 ])
 const notifications = z.strictObject({ completed: z.boolean(), failed: z.boolean(), waiting: z.boolean() })
-const createSchema = config.extend({ requestId, avatar: faceAvatar.optional() })
 function consultationFields<T extends z.ZodType>(flag: T) {
   return {
     canConsultAgents: flag,
@@ -170,6 +169,12 @@ function consultationFields<T extends z.ZodType>(flag: T) {
 }
 const consultationSettings = consultationFields(z.boolean().optional())
 const storedConsultationSettings = consultationFields(z.literal(true).optional())
+const createSchema = config.extend({
+  requestId,
+  avatar: faceAvatar.optional(),
+  ...consultationSettings,
+  githubRepos: githubRepos.optional(),
+})
 const patchSchema = z.strictObject({
   workComputer: workComputer.nullable().optional(),
   name: name.optional(),
@@ -1083,11 +1088,53 @@ export class CustomAgents {
   create(input: CustomAgentCreate, actor: AgentActor): Promise<AgentMutation<CustomAgent>> {
     const parsed = createSchema.parse(input)
     return this.mutate('create', 'agent', '', parsed, actor, state => {
+      const hasLocalGrant =
+        parsed.canConsultAgents === true
+        || parsed.canConsultDeepSeek === true
+        || parsed.canConsultLocalAgents === true
+        || parsed.useOwnPermissionsForConsultations === true
+        || parsed.canDispatchCode === true
+        || parsed.canSearchWeb === true
+        || parsed.canUseGitHub === true
+        || (parsed.githubRepos?.length ?? 0) > 0
+      if (parsed.workComputer && hasLocalGrant)
+        throw new AppError(400, 'agent-work-computer-local', '工作电脑上的 Agent 不能在原电脑开启本机能力，请在目标电脑配置。')
       if (state.agents.length >= MAX_AGENTS) throw new AppError(409, 'agent-limit', `最多保存 ${MAX_AGENTS} 个 Agent。`)
-      const { requestId: _, avatar: chosen, ...definition } = parsed,
-        at = this.at(),
-        id = `agt_${randomUUID()}`
-      state.agents.push({ ...definition, id, avatar: chosen ?? avatarFor(state.agents), revision: 1, createdAt: at, updatedAt: at })
+      const {
+        requestId: _,
+        avatar: chosen,
+        canConsultAgents,
+        canConsultDeepSeek,
+        canConsultLocalAgents,
+        useOwnPermissionsForConsultations,
+        canDispatchCode,
+        canSearchWeb,
+        canUseGitHub,
+        githubRepos: nextRepos,
+        ...definition
+      } = parsed
+      const grants: StoredConsultation = {}
+      applyConsultationPatch(grants, {
+        canConsultAgents,
+        canConsultDeepSeek,
+        canConsultLocalAgents,
+        useOwnPermissionsForConsultations,
+        canDispatchCode,
+        canSearchWeb,
+        canUseGitHub,
+      })
+      const at = this.at()
+      const id = `agt_${randomUUID()}`
+      state.agents.push({
+        ...definition,
+        ...grants,
+        ...(nextRepos?.length ? { githubRepos: nextRepos } : {}),
+        id,
+        avatar: chosen ?? avatarFor(state.agents),
+        revision: 1,
+        createdAt: at,
+        updatedAt: at,
+      })
       state.chats[id] = { state: 'empty' }
       return { target: id, customAgentId: id, permission: standardAgentMode(parsed.harnessId, parsed.engineOptions) }
     }).then(result => ({ ...result, value: this.get(result.value) }))

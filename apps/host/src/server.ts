@@ -187,6 +187,8 @@ import {
   type ModelRef,
   type PermissionLevel,
   type PluginInfo,
+  type PluginToolTrust,
+  type PluginToolTrustItem,
   INITIAL_NPM_REGISTRY_REVISION,
   type PresenceAction,
   type ProviderDestination,
@@ -320,7 +322,16 @@ import {
 } from './paths.ts'
 import { GitClones, parseCloneUrl } from './git-clone.ts'
 import { foldersHash, newProject, planFolders, reorderFolders, type FolderRefusal, type ProjectPrimary } from './projects.ts'
-import { PolicyStore, isLowering, policyDiff, type Policy } from './policy.ts'
+import {
+  PLUGIN_TOOL_TRUST_PLUGIN_ID,
+  PLUGIN_TOOL_TRUST_TOOL_NAME,
+  PolicyStore,
+  isLowering,
+  policyDiff,
+  withPluginToolTrust,
+  withoutPluginToolTrust,
+  type Policy,
+} from './policy.ts'
 import {
   checkSessionHistoryFolder,
   defaultAccountFolder,
@@ -343,6 +354,7 @@ import {
 import { PresenceService, createPresenceBackend, paramsHash, policySubject, type PresenceBackend } from './presence.ts'
 import {
   BROWSER_PLUGIN,
+  BUILTIN_TOOL_PLUGINS,
   DEVICE_PLUGIN,
   classifyDeviceCall,
   classifyStandardCall,
@@ -1167,6 +1179,22 @@ const policyPatchSchema = z
     unattended: z.strictObject({ maxLevel: levelSchema }).optional(),
   })
   .strict()
+
+const pluginToolTrustPutSchema = z.union([
+  z.strictObject({
+    toolName: z.string().regex(PLUGIN_TOOL_TRUST_TOOL_NAME, '工具名称格式无效'),
+    trust: z.enum(['ask', 'session', 'auto']),
+  }),
+  z.strictObject({
+    reset: z.literal(true),
+  }),
+])
+
+const PLUGIN_TOOL_TRUST_LABEL: Record<PluginToolTrust, string> = {
+  ask: '每次确认',
+  session: '按会话',
+  auto: '不再询问',
+}
 
 export interface ServerOptions {
   dataDir: string
@@ -7612,6 +7640,10 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
       return registry.list().find(plugin => plugin.id === id)
     }
 
+    function isBuiltInOrManagedPlugin(id: string): boolean {
+      return builtInPlugins.has(id) || BUILTIN_TOOL_PLUGINS.has(id) || pluginInfo(id)?.managed !== undefined
+    }
+
     /**
      * The plugin list as settings shows it, where `activeRuns` counts sessions running on a plugin: the runs that lease
      * it (a provider or tools) plus the running sessions of the harnesses it registers. A mounted harness with no
@@ -7626,6 +7658,9 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
       return registry.list().map(plugin => {
         const sessions = pluginHarnesses(plugin.id).reduce((sum, id) => sum + (running.get(id) ?? 0), 0)
         const pages = plugin.enabled ? [...workspacePages].filter(page => page.pluginId === plugin.id) : []
+        const hasToolTrust =
+          !isBuiltInOrManagedPlugin(plugin.id)
+          && (registry.pluginTools(plugin.id).length > 0 || policy.pluginToolTrustEntries(plugin.id).length > 0)
         return {
           ...plugin,
           capabilities: [
@@ -7637,8 +7672,36 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
           ...(pluginAssets.has(plugin.id) ? { editable: true as const } : {}),
           ...(builtInPlugins.has(plugin.id) ? { builtIn: true as const } : {}),
           ...(pluginServices.views(plugin.id, false) ? { services: true as const } : {}),
+          ...(hasToolTrust ? { toolTrust: true as const } : {}),
         }
       })
+    }
+
+    function pluginToolTrustView(pluginId: string, allowEmpty = false): PluginToolTrustItem[] {
+      if (!PLUGIN_TOOL_TRUST_PLUGIN_ID.test(pluginId)) throw new AppError(404, 'plugin-not-found', '找不到该插件')
+      if (isBuiltInOrManagedPlugin(pluginId))
+        throw new AppError(400, 'built-in-plugin', '内置或受管插件的工具权限由 Latch 固定管理，不能单独放宽。')
+      const saved = policy.pluginToolTrustEntries(pluginId)
+      if (!allowEmpty && !pluginInfo(pluginId) && !settingsAssets?.has(pluginId) && saved.length === 0)
+        throw new AppError(404, 'plugin-not-found', '找不到该插件')
+      const savedMap = new Map(saved.map(entry => [entry.toolName, entry.trust]))
+      const registered = registry.pluginTools(pluginId)
+      const seen = new Set<string>()
+      const items: PluginToolTrustItem[] = registered.map(tool => {
+        seen.add(tool.name)
+        return {
+          name: tool.name,
+          ...(tool.title ? { title: tool.title } : {}),
+          ...(tool.description ? { description: tool.description } : {}),
+          trust: savedMap.get(tool.name) ?? 'ask',
+          registered: true,
+        }
+      })
+      for (const entry of saved) {
+        if (seen.has(entry.toolName)) continue
+        items.push({ name: entry.toolName, trust: entry.trust, registered: false })
+      }
+      return items
     }
 
     /**
@@ -8983,6 +9046,8 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
       const pluginId = toolOwner(input.toolName)
       const browser = pluginId === BROWSER_PLUGIN && isBrowserTool(input.toolName) ? browserFacts(input) : undefined
       const github = input.fromHost && pluginId === undefined && input.toolName === GITHUB_READ_TOOL
+      const pluginToolTrust =
+        pluginId !== undefined && !isBuiltInOrManagedPlugin(pluginId) ? policy.pluginToolTrust(pluginId, input.toolName) : undefined
       const classified = classifyStandardCall({
         pluginId,
         toolName: input.toolName,
@@ -8990,6 +9055,7 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
         demo: options.demo,
         folders: await callFolders(input),
         ...(browser ? { browser } : {}),
+        ...(pluginToolTrust ? { pluginToolTrust } : {}),
         // After a GitHub read in this run a page fetch asks: its address could carry what was read there.
         directWebRead: !!(
           input.sessionId
@@ -9014,7 +9080,7 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
       if (input.sessionId && github) {
         githubClassified.set(githubCallKey(input.sessionId, input.arguments), classified.risk === 'R0' ? 'R0' : 'R2')
         if (githubClassified.size > 512) githubClassified.delete(githubClassified.keys().next().value!)
-      } else if (input.sessionId && classified.risk === 'R2') {
+      } else if (input.sessionId && (classified.risk === 'R2' || classified.external === true)) {
         // As the runtime does: whatever a call the Host does not know may read counts as outside from before it runs.
         githubRuns.outside(input.sessionId)
       }
@@ -9604,11 +9670,11 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
     }
 
     async function classifyToolCall(input: ToolRiskInput): Promise<ToolRisk> {
-      const { risk, reason } = await classifyCall(input)
+      const { risk, reason, external } = await classifyCall(input)
       // Right before the call: the class it is approved at goes with it to main.
       if (isBrowserTool(input.toolName)) browserRisks.set(input.sessionId, { key: browserKey(input.toolName, input.arguments), risk })
       // The reason lets the session's level keep Latch's own code and sensitive fields asking.
-      return reason ? { risk, reason } : { risk }
+      return { risk, ...(reason ? { reason } : {}), ...(external ? { external } : {}) }
     }
 
     /**
@@ -11235,6 +11301,23 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
         await pluginServices
           .removeData((pluginId, owner) => pluginId === id && owner === installId)
           .catch(error => logNoted('plugin-services-failed', { id, error }, `插件 ${id} 的服务数据未能删除：${errorText(error)}`))
+        // Saved tool-approval relaxations go with the installation so a later plugin reusing this ID starts at R2.
+        if (policy.pluginToolTrustEntries(id).length > 0) {
+          for (let attempt = 1; attempt <= BASE_RETRIES; attempt++) {
+            const current = policy.get()
+            const currentHash = policy.hash()
+            const lowered = withoutPluginToolTrust(current, id)
+            if (policyDiff(current, lowered).length === 0) break
+            try {
+              await policy.update(lowered, { listener: 'host' }, 'none', currentHash)
+              break
+            } catch (error) {
+              if (attempt < BASE_RETRIES && codeOf(error) === 'policy-changed') continue
+              logNoted('plugin-settings-failed', { id, error }, `插件 ${id} 的工具权限未能清理：${errorText(error)}`)
+              break
+            }
+          }
+        }
       },
       builds: appBuilds,
       // The tools never read the Host's own data, wherever it lives.
@@ -12628,6 +12711,7 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
           pluginPackages: true,
           pluginNpmRegistry: true,
           pluginExternalSources: true,
+          pluginToolTrust: true,
           ...(makeOwnFolders ? { pluginCreation: true as const } : {}),
           singleAgentChat: true,
           projectSessionLookup: true,
@@ -16770,6 +16854,89 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
         const view = await pluginProvides(safeDecode(providesMatch[1]!))
         recheck(caller, 'admin')
         json(res, view satisfies PluginProvidesView)
+        return true
+      }
+      const toolTrustMatch = /^\/link\/api\/plugins\/([^/]+)\/tool-trust$/u.exec(path)
+      if (toolTrustMatch) {
+        requireScope(caller, 'admin')
+        const pluginId = safeDecode(toolTrustMatch[1]!)
+        if (method === 'GET') {
+          json(res, { tools: pluginToolTrustView(pluginId) })
+          return true
+        }
+        if (method !== 'PUT') throw new AppError(405, 'method-not-allowed', '不支持这个方法')
+        if (caller.device) limits.classC.take(caller.device.id)
+        const input = pluginToolTrustPutSchema.parse(await jsonBody(req))
+        recheck(caller, 'admin')
+        if (!PLUGIN_TOOL_TRUST_PLUGIN_ID.test(pluginId)) throw new AppError(404, 'plugin-not-found', '找不到该插件')
+        if (isBuiltInOrManagedPlugin(pluginId))
+          throw new AppError(400, 'built-in-plugin', '内置或受管插件的工具权限由 Latch 固定管理，不能单独放宽。')
+        if (!pluginInfo(pluginId) && !settingsAssets?.has(pluginId) && policy.pluginToolTrustEntries(pluginId).length === 0)
+          throw new AppError(404, 'plugin-not-found', '找不到该插件')
+        const patched = (base: Policy): Policy =>
+          'reset' in input ? withoutPluginToolTrust(base, pluginId) : withPluginToolTrust(base, pluginId, input.toolName, input.trust)
+        const previous = policy.get()
+        const baseHash = policy.hash()
+        const next = patched(previous)
+        const diff = policyDiff(previous, next)
+        if (!diff.length) {
+          json(res, { tools: pluginToolTrustView(pluginId, true) })
+          return true
+        }
+        const changed = () => new AppError(409, 'policy-changed', '安全策略已被修改，请刷新后重试')
+        let written: { audited: boolean }
+        if (isLowering(previous, next)) {
+          written = await serialIn('policy', caller, 'admin', async () => {
+            for (let attempt = 1; ; attempt++) {
+              const current = policy.get()
+              const currentHash = policy.hash()
+              const lowered = patched(current)
+              if (policyDiff(current, lowered).length === 0) return { audited: true }
+              if (!isLowering(current, lowered)) throw changed()
+              try {
+                return await policy.update(lowered, actorOf(caller), 'none', currentHash)
+              } catch (error) {
+                if (attempt >= BASE_RETRIES || codeOf(error) !== 'policy-changed') throw error
+              }
+            }
+          })
+        } else {
+          if ('reset' in input) throw changed()
+          const plugin = pluginInfo(pluginId)
+          const tool = registry.pluginTools(pluginId).find(item => item.name === input.toolName)
+          if (!plugin || !plugin.enabled || !tool)
+            throw new AppError(400, 'plugin-tool-not-found', '找不到该插件当前已启用的工具，请刷新后重试。')
+          const prevTrust: PluginToolTrust = policy.pluginToolTrust(pluginId, input.toolName) ?? 'ask'
+          const warning =
+            input.trust === 'auto'
+              ? '设为「不再询问」后，该工具在对话与后台自动运行中都将直接执行，不再弹窗确认。'
+              : '设为「按会话」后，你在对话中可选择「本会话始终允许」，但后台自动运行仍会询问。'
+          const stepup = await confirm(
+            req,
+            caller,
+            'policy.change',
+            { baseHash, nextHash: sha256Hex(canonicalJson(next)) },
+            policySubject(previous, next),
+            [
+              { label: '插件', value: `${plugin.name} (${pluginId})` },
+              { label: '工具', value: tool.title ? `${tool.title} (${tool.name})` : tool.name },
+              { label: '权限', value: `${PLUGIN_TOOL_TRUST_LABEL[prevTrust]} → ${PLUGIN_TOOL_TRUST_LABEL[input.trust]}` },
+            ],
+            [warning],
+            tool.title ? `${plugin.name} · ${tool.title}` : `${plugin.name} · ${tool.name}`,
+          )
+          written = await serialIn('policy', caller, 'admin', () => {
+            if (isBuiltInOrManagedPlugin(pluginId))
+              throw new AppError(400, 'built-in-plugin', '内置或受管插件的工具权限由 Latch 固定管理，不能单独放宽。')
+            const live = pluginInfo(pluginId)
+            if (!live?.enabled || !registry.pluginTools(pluginId).some(item => item.name === input.toolName))
+              throw new AppError(409, 'plugin-tool-changed', '该插件或其工具已变化，请刷新后重试。')
+            return policy.update(next, actorOf(caller), stepup, baseHash)
+          })
+        }
+        if (!written.audited) res.setHeader('x-latch-audit', 'failed')
+        refresh()
+        json(res, { tools: pluginToolTrustView(pluginId, true) })
         return true
       }
       const pluginMatch = path.match(/^\/link\/api\/plugins\/([^/]+)$/)

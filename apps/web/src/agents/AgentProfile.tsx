@@ -75,12 +75,14 @@ const COPY = defineCopy(
     allTools: '全部已启用的工具插件',
     noTools: '未选择工具插件',
     settings: '设置',
+    openHome: '打开主页',
     delegatedCode: '派出的代码任务',
     startingCodeTask: '正在启动代码任务',
     untitledSession: '未命名会话',
     delegatedState: {
       starting: '启动中',
       waiting: '等你处理',
+      delivery: '待交付',
       running: '运行中',
       returned: '已回传',
       failed: '失败',
@@ -118,12 +120,14 @@ const COPY = defineCopy(
     allTools: 'All enabled tool plugins',
     noTools: 'No tool plugins selected',
     settings: 'Settings',
+    openHome: 'Open Home',
     delegatedCode: 'Delegated code tasks',
     startingCodeTask: 'Starting code task',
     untitledSession: 'Untitled session',
     delegatedState: {
       starting: 'Starting',
       waiting: 'Needs you',
+      delivery: 'Ready to deliver',
       running: 'Running',
       returned: 'Returned',
       failed: 'Failed',
@@ -337,15 +341,25 @@ export function AgentProfile({
                 )}
               </div>
             </div>
-            <Button
-              className="agent-profile-settings"
-              disabled={!value}
-              onClick={() => {
-                writes.clear()
-                setView('settings')
-              }}>
-              {COPY.settings}
-            </Button>
+            <div className="agent-profile-primary-actions">
+              <Button
+                className="agent-profile-settings"
+                disabled={!value}
+                onClick={() => {
+                  writes.clear()
+                  setView('settings')
+                }}>
+                {COPY.settings}
+              </Button>
+              <Button
+                variant="ghost"
+                onClick={() => {
+                  if (phone) shell.closeProfile()
+                  shell.openMyAgent({ id: owner, tab: 'home' })
+                }}>
+                {COPY.openHome}
+              </Button>
+            </div>
             <div className="agent-profile-section">
               <Tabs<ProfileTab>
                 className="agent-profile-tabs"
@@ -381,7 +395,9 @@ export function AgentProfile({
                                   : handoff.status === 'start-unknown'
                                     ? { word: COPY.delegatedState.unknown, tone: 'warn' as const }
                                     : handoff.status === 'returned'
-                                      ? { word: COPY.delegatedState.returned, tone: 'done' as const }
+                                      ? handoff.hasDeliveryDraft
+                                        ? { word: COPY.delegatedState.delivery, tone: 'warn' as const }
+                                        : { word: COPY.delegatedState.returned, tone: 'done' as const }
                                       : target && waitsOnYou(target)
                                         ? { word: COPY.delegatedState.waiting, tone: 'warn' as const }
                                         : target?.status === 'running'

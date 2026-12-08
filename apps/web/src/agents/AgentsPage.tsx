@@ -16,6 +16,7 @@ import { useAgentList } from './useAgentData.ts'
 import { HelperCreate } from './HelperCreate.tsx'
 import { AgentImport } from './AgentTransfer.tsx'
 import { AgentChat } from './AgentChat.tsx'
+import { AgentWorkbench } from './AgentWorkbench.tsx'
 import { AgentsHome } from './AgentsHome.tsx'
 import { AgentTopics, hasAgentTopics } from './AgentTopics.tsx'
 import { AgentSchedules } from './AgentSchedules.tsx'
@@ -209,9 +210,13 @@ export function AgentsPage({ shell }: { shell: ShellState }) {
           }
           aria-hidden={(phone && !pushed) || undefined}
           inert={(phone && !pushed) || undefined}>
-          {chat && (!phone || pushed) && (
-            <AgentChat key={JSON.stringify([shell.firstChatDraftScope, id])} shell={shell} owner={id} onBack={back} />
-          )}
+          {chat
+            && (!phone || pushed)
+            && (target?.tab === 'home' ? (
+              <AgentWorkbench key={`home:${id}`} shell={shell} owner={id} onBack={back} />
+            ) : (
+              <AgentChat key={JSON.stringify([shell.firstChatDraftScope, id])} shell={shell} owner={id} onBack={back} />
+            ))}
           {/* A phone's root page is the roster; the 总览 is a wide window's. */}
           {home && !phone && <AgentsHome shell={shell} />}
           {topics && <AgentTopics shell={shell} onBack={back} />}
@@ -245,16 +250,20 @@ export function AgentsPage({ shell }: { shell: ShellState }) {
                   )}
                   {!locked && !importing && snapshot.catalog && (
                     <div className="agent-page">
-                      <Button
-                        variant="ghost"
-                        className="agents-import"
-                        disabled={offline || writes.saving || writes.held}
-                        onClick={() => {
-                          writes.clear()
-                          setImporting(true)
-                        }}>
-                        {COPY.importFile}
-                      </Button>
+                      <div className="agents-create-head">
+                        {!phone && <h1 className="settings-title">{COPY.newAgent}</h1>}
+                        <Button
+                          size="sm"
+                          variant="outline"
+                          className="agents-import"
+                          disabled={offline || writes.saving || writes.held}
+                          onClick={() => {
+                            writes.clear()
+                            setImporting(true)
+                          }}>
+                          {COPY.importFile}
+                        </Button>
+                      </div>
                       {snapshot.catalog.features?.agentWorkComputer && shell.access.local && canCreate && (
                         <AgentWorkComputerField
                           target={workComputer}
@@ -267,7 +276,8 @@ export function AgentsPage({ shell }: { shell: ShellState }) {
                       )}
                       <HelperCreate
                         workComputer={workComputer}
-                        key={snapshot.device.id}
+                        initialTemplate={target?.template}
+                        key={`${snapshot.device.id}:${target?.template ?? ''}`}
                         catalog={snapshot.catalog}
                         access={shell.access}
                         agents={listedAgents(snapshot) ?? []}

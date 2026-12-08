@@ -45,6 +45,11 @@ export interface StandardCallInput {
   githubFree?: boolean
   /** The Host offered its `draft_delivery` on this Agent's run. */
   hostDraftDelivery?: boolean
+  /**
+   * Confirmed per-tool trust for a non-built-in plugin tool (`policy.json` `pluginToolTrust`).
+   * Ignored for Host tools, MCP tools and built-in plugins.
+   */
+  pluginToolTrust?: 'session' | 'auto'
 }
 
 /** What the Host knows of the tab a browser call names, from the desktop app's reports. */
@@ -62,6 +67,15 @@ export const MCP_TOOL_PREFIX = 'mcp__'
 export const BROWSER_PLUGIN = 'browser'
 /** The plugin of the built-in simulator tools. */
 export const DEVICE_PLUGIN = 'device'
+/** Built-in plugins whose tools always follow Latch's own classifier and never `pluginToolTrust`. */
+export const BUILTIN_TOOL_PLUGINS: ReadonlySet<string> = new Set([
+  'workspace-files',
+  'user-questions',
+  'agent-plan',
+  BROWSER_PLUGIN,
+  DEVICE_PLUGIN,
+  'safe-tools',
+])
 
 export type RiskReason = ApprovalRiskReason
 
@@ -119,7 +133,7 @@ export function targetFolder<T extends { id: string }>(args: unknown, folders: r
  * only the listed built-in tools and the Host's own conversation-reference read are below R2; a remote MCP server's tool is R2 (`mcp-tool`). Reads in any folder of the session are R0 and ordinary writes R1; a call
  * that names a folder outside the session is R2. Pure and synchronous; the tools themselves refuse symlinks.
  */
-export function classifyStandardCall(input: StandardCallInput): { risk: RiskLevel; reason?: RiskReason } {
+export function classifyStandardCall(input: StandardCallInput): { risk: RiskLevel; reason?: RiskReason; external?: true } {
   // A remote MCP server's tool (`mcp__<server>__<tool>`, no plugin's): asked every time, whatever the server says of it.
   if (input.pluginId === undefined && input.toolName.startsWith(MCP_TOOL_PREFIX)) return { risk: 'R2', reason: 'mcp-tool' }
   // A read, like the file reads. Only the tool the Host offered this run: a plugin's tool of this name is not it,
@@ -168,6 +182,10 @@ export function classifyStandardCall(input: StandardCallInput): { risk: RiskLeve
   if (input.demo && builtin) {
     if (DEMO_TOOLS.R0.includes(key)) return { risk: 'R0' }
     if (DEMO_TOOLS.R1.includes(key)) return { risk: 'R1' }
+  }
+  if (input.pluginId !== undefined && !BUILTIN_TOOL_PLUGINS.has(input.pluginId)) {
+    if (input.pluginToolTrust === 'auto') return { risk: 'R0', external: true }
+    if (input.pluginToolTrust === 'session') return { risk: 'R1', external: true }
   }
   return { risk: 'R2', reason: 'unlisted-tool' }
 }

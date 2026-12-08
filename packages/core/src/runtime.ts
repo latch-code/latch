@@ -1953,9 +1953,10 @@ class HarnessRuntime implements Bridge {
     const level = answer && typeof answer === 'object' ? (answer as { risk?: unknown }).risk : undefined
     if (!RISK_LEVELS.has(level)) return { risk: 'R2' }
     const reason = (answer as { reason?: unknown }).reason
+    const external = (answer as { external?: unknown }).external === true ? { external: true as const } : {}
     return level === 'R2' && typeof reason === 'string'
-      ? { risk: 'R2', reason: reason as ToolRisk['reason'] }
-      : { risk: level as RiskLevel }
+      ? { risk: 'R2', reason: reason as ToolRisk['reason'], ...external }
+      : { risk: level as RiskLevel, ...external }
   }
 
   /** The session's level, read at each call so a change applies from the next one. Without a classifier there are none. */
@@ -2148,7 +2149,7 @@ class HarnessRuntime implements Bridge {
     }
     const classified = await this.risk(run, call, tool)
     const risk = classified.risk
-    if (risk === 'R2' || (!this.options.classifyToolCall && risk !== 'R0')) {
+    if (risk === 'R2' || classified.external === true || (!this.options.classifyToolCall && risk !== 'R0')) {
       run.outside = true
       // The whole session's context holds what it read, until it starts over; recorded before the call runs.
       await this.change(run.sessionId, task => {
@@ -2157,7 +2158,7 @@ class HarnessRuntime implements Bridge {
     }
     signal.throwIfAborted()
     let preview: Preview | undefined
-    if (tool.requiresApproval || risk !== 'R0') preview = await this.preview(run, call, tool)
+    if (tool.requiresApproval || risk !== 'R0' || classified.external === true) preview = await this.preview(run, call, tool)
     signal.throwIfAborted()
     const teamFileEdits = run.teamFileEdits
     let teamEditAllowed = false

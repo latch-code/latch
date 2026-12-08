@@ -1102,7 +1102,8 @@ it('gives a Host with no Agents one way on, 新建 Agent, on a phone, a tablet a
     const shots = async (page: Page, width: number) => {
       const empty = page.locator('[data-empty="agents"]').filter({ visible: true })
       await empty.waitFor()
-      expect(await empty.getByRole('button').allTextContents()).toEqual(['新建 Agent'])
+      await empty.getByRole('button', { name: '新建 Agent', exact: true }).waitFor()
+      expect(await empty.locator('[data-onboard-template]').count()).toBeGreaterThanOrEqual(5)
       expect(await page.locator('[data-agent-id]').count()).toBe(0)
       expect(await page.getByText('通用', { exact: true }).count()).toBe(0)
       await settled(page)
@@ -1139,6 +1140,75 @@ it('gives a Host with no Agents one way on, 新建 Agent, on a phone, a tablet a
     await narrow.getByRole('form', { name: '新建 Agent' }).waitFor()
     await phone.close()
     expect((await owner.json<CustomAgentList>('custom-agents')).agents).toEqual([])
+  } finally {
+    await browser.close()
+    await host.close()
+  }
+})
+
+it('creates an Agent from a template with core capabilities and navigates its Per-Agent Home across desktop, tablet, and phone', async () => {
+  await mkdir(OUT, { recursive: true })
+  const host = await startTestHost({ plugins: [fixture] })
+  const browser = await chromium.launch(browserLaunchOptions())
+  try {
+    const owner = await host.enroll({ listener: 'unix' })
+    const context = await browser.newContext({ viewport: { width: 1440, height: 900 }, reducedMotion: 'reduce' })
+    await stillMotion(context)
+    const page = await context.newPage()
+    page.setDefaultTimeout(15_000)
+    await fullScopeBrowser(page, host, owner, '模板与主页')
+    await place(page, '我的 Agent').click()
+
+    // Start from the empty state by clicking the 「研发统筹」 template card directly.
+    const templateCard = page.locator('[data-onboard-template="chief"]').filter({ visible: true })
+    await templateCard.waitFor()
+    await templateCard.click()
+    await page.getByRole('list', { name: '候选' }).getByRole('button', { name: 'Latch 内置', exact: true }).click()
+
+    const form = page.getByRole('form', { name: '新建 Agent' })
+    await expect.poll(() => form.getByLabel('名字').inputValue()).toBe('研发统筹')
+    await form.getByRole('switch', { name: '允许派出代码任务' }).waitFor()
+    expect(await form.getByRole('switch', { name: '允许派出代码任务' }).getAttribute('aria-checked')).toBe('true')
+    await page.screenshot({ path: `${OUT}/template-create-1440-light.png`, animations: 'disabled' })
+    await form.getByRole('button', { name: '创建', exact: true }).click()
+
+    // Opens directly into empty chat with active capability pills and tailored starters.
+    await page.getByRole('textbox', { name: '给研发统筹发消息', exact: true }).waitFor()
+    const created = (await owner.json<CustomAgentList>('custom-agents')).agents[0]!
+    expect(created).toMatchObject({ name: '研发统筹', canDispatchCode: true, canSearchWeb: true, canUseGitHub: true })
+    await page.screenshot({ path: `${OUT}/template-chat-1440-light.png`, animations: 'disabled' })
+
+    // Switch to Per-Agent Home via the header segmented control.
+    const viewSwitch = page.getByRole('radiogroup', { name: '视图切换', exact: true }).filter({ visible: true })
+    await viewSwitch.getByRole('radio', { name: '主页', exact: true }).click()
+    const workbench = page.locator('[data-agent-workbench]')
+    await workbench.waitFor()
+    await workbench.getByText('代码派发', { exact: true }).waitFor()
+    await noHorizontalOverflow(page)
+    for (const [width, height, colorScheme] of [
+      [1440, 900, 'light'],
+      [1440, 900, 'dark'],
+      [820, 1024, 'light'],
+      [390, 844, 'light'],
+      [390, 844, 'dark'],
+    ] as const) {
+      await page.setViewportSize({ width, height })
+      await page.emulateMedia({ colorScheme })
+      await noHorizontalOverflow(page)
+      // Verify workbench cards stay strictly inside the viewport (no inner scroll clipping).
+      const overflow = await workbench.evaluate((root, vw) => {
+        const cards = [...root.querySelectorAll('.agent-wb-hero, .agent-wb-card, .agent-wb-empty')]
+        return cards.some(card => card.getBoundingClientRect().right > vw + 1)
+      }, width)
+      expect(overflow).toBe(false)
+      await page.screenshot({ path: `${OUT}/agent-workbench-${width}-${colorScheme}.png`, animations: 'disabled' })
+    }
+    // On phone width, the header uses a compact toggle button to return to chat without crowding the name.
+    await page.locator('.topbar').getByRole('button', { name: '对话', exact: true }).click()
+    await page.getByRole('textbox', { name: '给研发统筹发消息', exact: true }).waitFor()
+    await page.locator('.topbar').getByRole('button', { name: '主页', exact: true }).click()
+    await workbench.waitFor()
+    await context.close()
   } finally {
     await browser.close()
     await host.close()

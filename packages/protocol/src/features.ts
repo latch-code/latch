@@ -40,6 +40,8 @@ export interface HostFeatures {
   /** This Host supports a locally approved registry for previewing and staging npm releases. */
   pluginNpmRegistry?: true
   pluginExternalSources?: true
+  /** Per-tool approval trust for third-party plugins (`GET/PUT /plugins/:id/tool-trust`). */
+  pluginToolTrust?: true
   /** This computer can prepare a fresh session with offline plugin-authoring material. */
   pluginCreation?: true
   filePreview?: true

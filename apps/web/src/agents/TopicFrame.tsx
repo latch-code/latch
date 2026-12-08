@@ -1,5 +1,5 @@
 import { useEffect, type ReactNode } from 'react'
-import { Button, ScheduleGlyph, StatusWord } from '@latch-code/ui'
+import { Button, Count, IconButton, MessageGlyph, OverviewGlyph, ScheduleGlyph, SegmentedControl, StatusWord } from '@latch-code/ui'
 import { api } from '../core/api.ts'
 import { defineCopy, formatNumber, plural } from '../core/i18n.ts'
 
@@ -16,6 +16,7 @@ import { MODE_COPY } from '../core/securityCopy.ts'
 import { CONNECTION_COPY } from '../core/hostState.ts'
 import { draftConfig, withLadderMode, type ComposerChoice } from '../composerChoice.ts'
 import { AGENT_SPACE_COPY } from './spaceCopy.ts'
+import { agentNeedsYouCount } from './workbench.ts'
 
 const COPY = defineCopy(
   {
@@ -24,6 +25,9 @@ const COPY = defineCopy(
     viewOnly: '这台设备只能查看',
     afterTurn: '这一轮结束后可用',
     confirmingOptions: '正在确认会话选项',
+    viewSwitch: '视图切换',
+    chatTab: '对话',
+    homeTab: '主页',
   },
   {
     deleted: 'Deleted',
@@ -31,6 +35,9 @@ const COPY = defineCopy(
     viewOnly: 'This device is read only',
     afterTurn: 'Available after this turn',
     confirmingOptions: 'Confirming session options',
+    viewSwitch: 'Switch view',
+    chatTab: 'Chat',
+    homeTab: 'Home',
   },
 )
 
@@ -44,6 +51,7 @@ export function TopicFrame({
   current,
   title,
   actions,
+  viewMode = 'chat',
 }: {
   shell: ShellState
   owner: string
@@ -51,6 +59,8 @@ export function TopicFrame({
   /** The open topic's title. */
   title?: string | undefined
   actions?: ReactNode
+  /** Whether the frame sits over the Agent's chat or its Home workbench. */
+  viewMode?: 'chat' | 'home'
 }) {
   const { snapshot, connection, phone, access } = shell
   const frozen = useLastConfirmed(connection, snapshot)
@@ -148,6 +158,7 @@ export function TopicFrame({
   ) : null
   const unavailable = !word && found && !found.available ? <Unavailable reason={found.unavailableReason} onRepair={repair} /> : undefined
   const canReadProfile = readsAgents(snapshot) && access.scopes.has('view') && !gone
+  const needsYou = canReadProfile ? agentNeedsYouCount(snapshot, owner, shell.stopping) : 0
   return (
     <AgentFrame
       name={name}
@@ -171,6 +182,37 @@ export function TopicFrame({
       onProfile={canReadProfile ? () => shell.toggleProfile(owner) : undefined}
       actions={
         <>
+          {canReadProfile && !phone && (
+            <SegmentedControl<'chat' | 'home'>
+              className="agent-view-switch"
+              label={COPY.viewSwitch}
+              size="sm"
+              value={viewMode}
+              options={[
+                { value: 'chat', label: COPY.chatTab },
+                {
+                  value: 'home',
+                  label: COPY.homeTab,
+                  ...(needsYou > 0 && viewMode === 'chat' ? { badge: <Count value={needsYou} tone="warn" /> } : {}),
+                },
+              ]}
+              onValueChange={next => {
+                if (next === viewMode) return
+                if (next === 'home') shell.openMyAgent({ id: owner, tab: 'home' })
+                else shell.openMyAgent({ id: owner, tab: 'delegate' })
+              }}
+            />
+          )}
+          {canReadProfile && phone && (
+            <span className="agent-view-toggle-phone" data-attention={needsYou > 0 && viewMode === 'chat' ? '' : undefined}>
+              <IconButton
+                size="sm"
+                icon={viewMode === 'home' ? MessageGlyph : OverviewGlyph}
+                label={viewMode === 'home' ? COPY.chatTab : COPY.homeTab}
+                onClick={() => shell.openMyAgent({ id: owner, tab: viewMode === 'home' ? 'delegate' : 'home' })}
+              />
+            </span>
+          )}
           {canReadProfile && !phone && shell.catalog?.features?.automations && schedules.length > 0 && (
             <Button
               variant="ghost"

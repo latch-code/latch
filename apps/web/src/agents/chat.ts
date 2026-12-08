@@ -62,6 +62,7 @@ export type AgentOpening =
  */
 export function openAgent(target: MyAgentTarget | undefined, snapshot: Pick<AppSnapshot, 'agentChats' | 'catalog'>): AgentOpening {
   if (!target || target.id === 'new') return target ? { kind: 'page', target } : { kind: 'page' }
+  if (target.tab === 'home') return { kind: 'page', target: { id: target.id, tab: 'home' } }
   const section = profileSection(target.tab)
   const chat = personalChat(snapshot, target.id)
   if (chat?.state === 'ready') return { kind: 'topic', sessionId: chat.sessionId, owner: target.id, ...(section ? { section } : {}) }
@@ -108,6 +109,6 @@ export function topicWords(task: TaskSummary, frozen: boolean): string | undefin
  * shown. A person who moved elsewhere before the answer stays there (docs/STREAMING.md); the topic is in 话题 ▾.
  */
 export function newTopicShowing(route: Pick<ShellRoute, 'entry' | 'myAgent'>, owner: string): boolean {
-  // 我的 Agent shows an Agent's id only as its new topic: a topic itself is a session.
-  return route.entry === 'agents' && route.myAgent?.id === owner
+  // 我的 Agent shows an Agent's id as its empty chat unless `tab === 'home'` shows its workbench.
+  return route.entry === 'agents' && route.myAgent?.id === owner && route.myAgent?.tab !== 'home'
 }

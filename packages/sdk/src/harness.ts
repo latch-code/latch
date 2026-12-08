@@ -23,6 +23,8 @@ import type {
 export interface ToolRisk {
   risk: RiskLevel
   reason?: ApprovalRiskReason
+  /** Third-party plugin tool relaxed below R2: still marks the session as holding external content and shows a preview. */
+  external?: true
 }
 
 export interface ToolRiskInput {

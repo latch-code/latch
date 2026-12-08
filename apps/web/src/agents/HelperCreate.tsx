@@ -18,6 +18,7 @@ import {
   InlineNotice,
   ICON_STROKE,
   StatusWord,
+  SwitchRow,
   TextAreaField,
   TextField,
   Tooltip,
@@ -40,11 +41,13 @@ import type { AgentCreationToken } from '../core/agentCreation.ts'
 import { AgentAvatar } from './AgentAvatar.tsx'
 import { AgentCapabilities, WriteNotice } from './AgentForm.tsx'
 import { DraftAvatarPicker } from './AvatarPicker.tsx'
+import { GitHubSetting } from './GitHubSetting.tsx'
 import { ABILITY_WORDS, firstFace, helperCandidates, helperCardLine, helperMode, isolationBrief, type HelperCandidate } from './helpers.ts'
 import { agentDefaultChoice, usesHostModels, withAgentDefaultChoice, type AgentDraft } from './model.ts'
 import { DraftModelControl } from '../composer/ModelPanel.tsx'
 import { BeforeActing } from './parts.tsx'
 import { AGENT_SPACE_COPY } from './spaceCopy.ts'
+import { agentTemplates, findAgentTemplate, templateBadges, type AgentTemplate } from './templates.ts'
 import { writeFor, type AgentWrites } from './useAgentWrites.ts'
 import type { HelperAbility } from '@latch-code/protocol'
 
@@ -89,6 +92,16 @@ const COPY = defineCopy(
     ownFolder: '它自己的文件夹',
     ownFolderDetail: '不是隔离：它仍能读写这台 Mac 上别处的文件。选了项目，首次聊天就在项目里做。',
     create: '创建',
+    templatesTitle: '从场景模板开始',
+    templatesClear: '改用空白',
+    powerSection: '核心能力',
+    dispatchCode: '允许派出代码任务',
+    dispatchCodeBrief: '每轮最多 3 个',
+    dispatchCodeDetail: '你直接发消息时，它可以在已保存的项目中开启独立工作树代码任务，结果自动回传到对话与主页。',
+    webSearch: '允许联网搜索与读取网页',
+    webSearchBrief: '结果标为外部资料',
+    webSearchDetail: '可使用「设置 › 模型」中配置的搜索服务并读取公开网页正文。',
+    scheduleHint: (name: string) => `创建后可在主页一键添加「${name}」（默认关闭，由你确认后才运行）。`,
   },
   {
     abilities: 'Capabilities',
@@ -131,6 +144,17 @@ const COPY = defineCopy(
     ownFolder: 'Its own folder',
     ownFolderDetail: 'The Agent can still read and write files elsewhere on this Mac. Choose a project to start its first chat there.',
     create: 'Create',
+    templatesTitle: 'Start from a template',
+    templatesClear: 'Start blank',
+    powerSection: 'Core capabilities',
+    dispatchCode: 'Allow dispatching code tasks',
+    dispatchCodeBrief: 'Up to 3 per turn',
+    dispatchCodeDetail:
+      'When you message this Agent directly, it can start isolated worktree Code sessions and return results to chat and Home.',
+    webSearch: 'Allow web search and page reading',
+    webSearchBrief: 'Marked as external material',
+    webSearchDetail: 'Uses the search service configured in Settings › Models and reads public web pages.',
+    scheduleHint: (name: string) => `After creating, you can add “${name}” from Home in one click (created paused until you turn it on).`,
   },
 )
 
@@ -250,6 +274,10 @@ interface HelperDraft {
   model?: ModelRef
   engineOptions?: Record<string, string>
   defaultProjectId?: string
+  canDispatchCode?: boolean
+  canSearchWeb?: boolean
+  canUseGitHub?: boolean
+  githubRepos?: string[]
 }
 
 /** The request 创建 sends: the Harness, fixed from now on, and what the person wrote; nothing the Harness cannot use. */
@@ -258,20 +286,85 @@ export function helperRequest(
   draft: HelperDraft,
   workComputer?: CustomAgentSummary['workComputer'],
 ) {
+  const mode = helperMode(harness)
+  const canDelegateTools = !workComputer && mode === 'agent' && (harness.id === 'standard' || harness.skills === 'server')
+  const repos = !workComputer && draft.canUseGitHub ? (draft.githubRepos ?? []) : []
   return {
     ...(workComputer ? { workComputer } : {}),
     name: draft.name.trim(),
     description: draft.description.trim(),
     instructions: draft.instructions,
     harnessId: harness.id,
-    mode: helperMode(harness),
+    mode,
     skills: harness.skills ? (draft.skills ?? []) : [],
     ...(harness.agentContext === 'private' && draft.tools !== undefined ? { tools: draft.tools } : {}),
     avatar: draft.avatar,
     ...(draft.model ? { model: draft.model } : {}),
     ...(draft.engineOptions && Object.keys(draft.engineOptions).length ? { engineOptions: draft.engineOptions } : {}),
     ...(draft.defaultProjectId ? { defaultProjectId: draft.defaultProjectId } : {}),
+    ...(canDelegateTools && draft.canDispatchCode ? { canDispatchCode: true } : {}),
+    ...(canDelegateTools && draft.canSearchWeb ? { canSearchWeb: true } : {}),
+    ...(!workComputer && draft.canUseGitHub ? { canUseGitHub: true } : {}),
+    ...(repos.length ? { githubRepos: repos } : {}),
   }
+}
+
+function TemplatePicker({
+  selected,
+  disabled,
+  onPick,
+  onClear,
+}: {
+  selected: string | undefined
+  disabled: boolean
+  onPick: (template: AgentTemplate) => void
+  onClear: () => void
+}) {
+  const templates = agentTemplates()
+  return (
+    <section className="helper-templates" aria-label={COPY.templatesTitle}>
+      <header className="helper-templates-head">
+        <h2 className="agent-profile-heading">{COPY.templatesTitle}</h2>
+        {selected && (
+          <Button size="xs" variant="ghost" disabled={disabled} onClick={onClear}>
+            {COPY.templatesClear}
+          </Button>
+        )}
+      </header>
+      <ul className="helper-template-grid" aria-label={COPY.templatesTitle}>
+        {templates.map(template => {
+          const active = template.id === selected
+          const badges = templateBadges(template)
+          return (
+            <li key={template.id}>
+              <button
+                type="button"
+                className="helper-template-card"
+                data-template-id={template.id}
+                aria-pressed={active}
+                disabled={disabled}
+                onClick={() => (active ? onClear() : onPick(template))}>
+                <span className="helper-template-head">
+                  <AgentAvatar avatar={{ kind: 'face', ...template.face }} size={28} />
+                  <span className="helper-template-name">{template.name}</span>
+                </span>
+                <span className="helper-template-line">{template.tagline}</span>
+                {badges.length > 0 && (
+                  <span className="helper-template-tags">
+                    {badges.map(badge => (
+                      <span key={badge} className="helper-template-tag">
+                        {badge}
+                      </span>
+                    ))}
+                  </span>
+                )}
+              </button>
+            </li>
+          )
+        })}
+      </ul>
+    </section>
+  )
 }
 
 /**
@@ -291,6 +384,7 @@ export function HelperCreate({
   onManageProviders,
   onOptionsRead,
   workComputer,
+  initialTemplate,
 }: {
   catalog: HostCatalog
   access: DeviceAccess
@@ -307,15 +401,34 @@ export function HelperCreate({
   /** After the chosen Harness's lists were read: brings the catalog that carries them. */
   onOptionsRead?: () => void | Promise<void>
   workComputer?: CustomAgentSummary['workComputer']
+  /** Pre-fills the creation form from a template when opened via a quick-start template card. */
+  initialTemplate?: string | undefined
 }) {
   const { ready, waiting } = helperCandidates(catalog)
-  const [name, setName] = useState('')
-  const [description, setDescription] = useState('')
+  const starting = findAgentTemplate(initialTemplate)
+  const [templateId, setTemplateId] = useState<string | undefined>(() => starting?.id)
+  const [name, setName] = useState(() => starting?.name ?? '')
+  const [description, setDescription] = useState(() => starting?.description ?? '')
+  const [templateExtras, setTemplateExtras] = useState<{
+    instructions: string
+    avatar?: AvatarValue
+    canDispatchCode?: boolean
+    canSearchWeb?: boolean
+    canUseGitHub?: boolean
+  }>(() =>
+    starting
+      ? {
+          instructions: starting.instructions,
+          avatar: { kind: 'face', ...starting.face },
+          ...starting.capabilities,
+        }
+      : { instructions: '' },
+  )
   const [draft, setDraft] = useState<Omit<HelperDraft, 'name' | 'description'> | null>(null)
   const [choosing, setChoosing] = useState(true)
   const [more, setMore] = useState(false)
   const [capabilities, setCapabilities] = useState(false)
-  const [words, setWords] = useState(false)
+  const [words, setWords] = useState(() => Boolean(starting?.instructions))
   const [abandon, setAbandon] = useState<AgentCreationToken>()
   const state = writeFor(writes.state, 'agent:new')
   const hadCreation = useRef(false)
@@ -323,14 +436,57 @@ export function HelperCreate({
   useEffect(() => {
     if (hadCreation.current && !writes.held && !writes.saving && state === null) {
       setDraft(null)
+      setTemplateId(undefined)
+      setTemplateExtras({ instructions: '' })
       setName('')
       setDescription('')
+      setWords(false)
       setChoosing(true)
       hadCreation.current = false
     }
   }, [writes.held, writes.saving, state])
+  const applyTemplate = (template: AgentTemplate) => {
+    setTemplateId(template.id)
+    setName(template.name)
+    setDescription(template.description)
+    const avatar: AvatarValue = { kind: 'face', ...template.face }
+    setTemplateExtras({ instructions: template.instructions, avatar, ...template.capabilities })
+    setWords(true)
+    setDraft(previous =>
+      previous
+        ? {
+            ...previous,
+            avatar,
+            instructions: template.instructions,
+            canDispatchCode: Boolean(template.capabilities.canDispatchCode),
+            canSearchWeb: Boolean(template.capabilities.canSearchWeb),
+            canUseGitHub: Boolean(template.capabilities.canUseGitHub),
+          }
+        : previous,
+    )
+  }
+  const clearTemplate = () => {
+    setTemplateId(undefined)
+    setName('')
+    setDescription('')
+    setTemplateExtras({ instructions: '' })
+    setWords(false)
+    setDraft(previous =>
+      previous
+        ? {
+            ...previous,
+            instructions: '',
+            canDispatchCode: false,
+            canSearchWeb: false,
+            canUseGitHub: false,
+            githubRepos: [],
+          }
+        : previous,
+    )
+  }
   const locked = disabled || writes.saving || writes.held
   const chosen = draft ? ready.find(item => item.harness.id === draft.harnessId) : undefined
+  const activeTemplate = findAgentTemplate(templateId)
   const update = (patch: Partial<Omit<HelperDraft, 'name' | 'description'>>) => {
     setDraft(previous => (previous ? { ...previous, ...patch } : previous))
   }
@@ -338,12 +494,16 @@ export function HelperCreate({
     setDraft(previous => ({
       ...(previous?.skills ? { skills: previous.skills } : {}),
       ...(previous?.tools ? { tools: previous.tools } : {}),
-      instructions: previous?.instructions ?? '',
+      instructions: previous?.instructions ?? templateExtras.instructions,
       harnessId: candidate.harness.id,
-      avatar: previous?.avatar ?? firstFace(candidate.card, agents),
+      avatar: previous?.avatar ?? templateExtras.avatar ?? firstFace(candidate.card, agents),
       ...(previous?.defaultProjectId ? { defaultProjectId: previous.defaultProjectId } : {}),
       ...(previous?.harnessId === candidate.harness.id && previous.model ? { model: previous.model } : {}),
       ...(previous?.harnessId === candidate.harness.id && previous.engineOptions ? { engineOptions: previous.engineOptions } : {}),
+      canDispatchCode: previous?.canDispatchCode ?? Boolean(templateExtras.canDispatchCode),
+      canSearchWeb: previous?.canSearchWeb ?? Boolean(templateExtras.canSearchWeb),
+      canUseGitHub: previous?.canUseGitHub ?? Boolean(templateExtras.canUseGitHub),
+      ...(previous?.githubRepos ? { githubRepos: previous.githubRepos } : {}),
     }))
     setChoosing(false)
   }
@@ -351,7 +511,7 @@ export function HelperCreate({
   if ((writes.held || writes.saving) && state) {
     return (
       <div className="helper-create agent-form" aria-label={AGENT_SPACE_COPY.newAgent} role="form">
-        <h1 className="settings-title">{COPY.check}</h1>
+        <h2 className="agent-profile-heading">{COPY.check}</h2>
         {writes.saving && <InlineNotice>{COPY.checking}</InlineNotice>}
         <WriteNotice state={state} onRetry={() => void writes.retry<CustomAgent>().then(saved => saved && onCreated(saved))} />
         <div className="agent-form-actions">
@@ -442,7 +602,7 @@ export function HelperCreate({
           event.preventDefault()
           void createEntry()
         }}>
-        <h1 className="settings-title">{COPY.cloudEntry}</h1>
+        <h2 className="agent-profile-heading">{COPY.cloudEntry}</h2>
         <Hint label={COPY.entryBrief} className="agent-profile-quiet">
           {COPY.entryIdentity}
           {!chosen && (
@@ -469,7 +629,7 @@ export function HelperCreate({
   if (choosing || !draft || !chosen) {
     return (
       <div className="helper-create agent-form" aria-label={AGENT_SPACE_COPY.newAgent} role="form">
-        <h1 className="settings-title">{AGENT_SPACE_COPY.newAgent}</h1>
+        <TemplatePicker selected={templateId} disabled={locked} onPick={applyTemplate} onClear={clearTemplate} />
         {identity}
         <h2 className="agent-profile-heading">{COPY.choose}</h2>
         {ready.length ? (
@@ -560,6 +720,41 @@ export function HelperCreate({
         )}
       </div>
       {identity}
+      {helperMode(harness) === 'agent' && (
+        <section className="agent-form-section helper-power-section" aria-label={COPY.powerSection}>
+          <header>
+            <h3>{COPY.powerSection}</h3>
+          </header>
+          {(harness.id === 'standard' || harness.skills === 'server') && (
+            <>
+              <SwitchRow
+                title={COPY.dispatchCode}
+                description={<Hint label={COPY.dispatchCodeBrief}>{COPY.dispatchCodeDetail}</Hint>}
+                checked={Boolean(draft.canDispatchCode)}
+                disabled={locked}
+                onCheckedChange={value => update({ canDispatchCode: value })}
+              />
+              <SwitchRow
+                title={COPY.webSearch}
+                description={<Hint label={COPY.webSearchBrief}>{COPY.webSearchDetail}</Hint>}
+                checked={Boolean(draft.canSearchWeb)}
+                disabled={locked}
+                onCheckedChange={value => update({ canSearchWeb: value })}
+              />
+            </>
+          )}
+          <GitHubSetting
+            on={Boolean(draft.canUseGitHub)}
+            repos={draft.githubRepos ?? []}
+            disabled={locked}
+            onChange={value => update({ canUseGitHub: value })}
+            onReposChange={githubRepos => update({ githubRepos })}
+          />
+          {activeTemplate?.suggestedSchedule && (
+            <p className="agent-profile-quiet">{COPY.scheduleHint(activeTemplate.suggestedSchedule.name)}</p>
+          )}
+        </section>
+      )}
       <div className="helper-fold">
         <FoldHeader open={words} onOpenChange={setWords}>
           {COPY.instructionsMore}

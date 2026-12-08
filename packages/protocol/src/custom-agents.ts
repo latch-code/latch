@@ -225,7 +225,13 @@ export type CustomAgentSummary = Omit<CustomAgent, 'instructions' | 'skills' | '
   generalFacts?: { sent: number; total: number }
 }
 /** `avatar`: the face chosen while creating (never a picture); absent, the Host assigns an unused one. */
-export type CustomAgentCreate = CustomAgentConfig & { requestId: string; avatar?: AgentAvatar }
+export type CustomAgentCreate = CustomAgentConfig
+  & AgentConsultationSettings & {
+    requestId: string
+    avatar?: AgentAvatar
+    /** Watched repositories `github_read` may read without asking (`GITHUB_REPOS_MAX`). */
+    githubRepos?: string[]
+  }
 /** `harnessId` may only repeat the Agent's own: another one is refused with 409 `agent-harness-fixed`. */
 export type CustomAgentPatch = Partial<Omit<CustomAgentConfig, 'model' | 'tools' | 'defaultProjectId' | 'workComputer' | 'engineOptions'>>
   & AgentConsultationSettings & {

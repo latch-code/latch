@@ -11,7 +11,7 @@ import {
   type PluginPackageSummary,
 } from '@latch-code/protocol'
 import { api, errorMessage, inlineError } from '../core/api.ts'
-import type { DeviceAccess } from '../core/permissions.ts'
+import { hostView, type DeviceAccess } from '../core/permissions.ts'
 import { Button, ChevronRightGlyph, EmptyState, Icon, InlineNotice, Switch, PlusGlyph } from '@latch-code/ui'
 import { Loading, SectionHeading, SettingsGroup, SettingsRow } from './common.tsx'
 import { readDenied } from './modelSettingsReads.ts'
@@ -26,6 +26,7 @@ import { PluginSettingsPage } from '../plugin-pages/PluginSettingsPage.tsx'
 import { appRef, settingsPage } from '../plugin-pages/model.ts'
 import { PluginProvidesGroup } from './PluginProvidesGroup.tsx'
 import { PluginServicesGroup } from './PluginServicesGroup.tsx'
+import { PluginToolTrustGroup } from './PluginToolTrustGroup.tsx'
 import { isPluginPackageReview, PluginSourceText } from './PluginMutationReview.tsx'
 import { VisibleText } from '../components/VisibleText.tsx'
 import { isAppleMobile } from '../plugin-marketplace/route.ts'
@@ -669,6 +670,20 @@ export function PluginsSettings({
           <>
             {selected.plugin && (
               <PluginProvidesGroup key={`provides:${selected.plugin.id}`} pluginId={selected.plugin.id} revision={snapshot.revision} />
+            )}
+            {selected.plugin?.toolTrust && snapshot.catalog?.features?.pluginToolTrust && (
+              <PluginToolTrustGroup
+                key={`tool-trust:${selected.plugin.id}`}
+                pluginId={selected.plugin.id}
+                local={access.local}
+                presence={hostView(snapshot)?.presence}
+                revision={snapshot.revision}
+                disabled={busy !== null || assets.locked}
+                onChanged={() => {
+                  void load()
+                  onChanged()
+                }}
+              />
             )}
             {selected.plugin?.settings && (
               <PluginSettingsGroup

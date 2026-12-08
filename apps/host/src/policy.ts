@@ -6,7 +6,7 @@ import { z } from 'zod'
 import { AppError } from '@latch-code/sdk'
 import { canonicalJson, sha256Hex, writeFileAtomic } from '@latch-code/core/node-kit'
 import type { AuditActor, AuditLog, StepupMethod } from './audit.ts'
-import { INITIAL_NPM_REGISTRY_REVISION } from '@latch-code/protocol'
+import { INITIAL_NPM_REGISTRY_REVISION, type PluginToolTrust } from '@latch-code/protocol'
 import { npmRegistrySchema } from './npm-source.ts'
 
 const FILE = 'policy.json'
@@ -45,6 +45,19 @@ export function isConfirmedAddressEntry(value: string): boolean {
 
 const level = z.enum(['L0', 'L1', 'L2', 'L3'])
 const LEVEL_RANK: Record<z.infer<typeof level>, number> = { L0: 0, L1: 1, L2: 2, L3: 3 }
+
+export type PluginToolTrustLevel = Exclude<PluginToolTrust, 'ask'>
+const PLUGIN_TOOL_TRUST_RANK: Record<PluginToolTrust, number> = { ask: 0, session: 1, auto: 2 }
+
+export const PLUGIN_TOOL_TRUST_PLUGIN_ID = /^[A-Za-z0-9_-]{1,64}$/u
+export const PLUGIN_TOOL_TRUST_TOOL_NAME = /^[A-Za-z0-9_.:-]{1,128}$/u
+
+export const pluginToolTrustEntrySchema = z.strictObject({
+  pluginId: z.string().regex(PLUGIN_TOOL_TRUST_PLUGIN_ID, '插件标识格式无效'),
+  toolName: z.string().regex(PLUGIN_TOOL_TRUST_TOOL_NAME, '工具名称格式无效'),
+  trust: z.enum(['session', 'auto']),
+})
+export type PluginToolTrustEntry = z.infer<typeof pluginToolTrustEntrySchema>
 
 export const policySchema = z.strictObject({
   version: z.literal(1),
@@ -87,6 +100,15 @@ export const policySchema = z.strictObject({
     .optional(),
   /** One confirmed credential-free npm registry, or an explicit opt-out. */
   pluginNpmRegistry: npmRegistrySchema.optional(),
+  /**
+   * Per-tool approval relaxations explicitly confirmed on this computer for third-party plugins.
+   * Absent entries stay at the R2 fallback (`ask`). Built-in and Host tools ignore this table.
+   */
+  pluginToolTrust: z
+    .array(pluginToolTrustEntrySchema)
+    .max(256)
+    .refine(list => new Set(list.map(item => `${item.pluginId}:${item.toolName}`)).size === list.length, '插件工具权限条目不能重复')
+    .optional(),
   keyBackend: z.literal('file'),
   /** Scheduled runs enforce this ceiling, idle limit and approval TTL; no automatic approvals. */
   unattended: z.strictObject({
@@ -160,6 +182,16 @@ export function isLowering(prev: Policy, next: Policy): boolean {
       case 'pluginNpmRegistry.revision':
         if (next.pluginNpmRegistry?.registry != null) return false
         break
+      case 'pluginToolTrust': {
+        const prevRank = new Map(
+          (prev.pluginToolTrust ?? []).map(item => [`${item.pluginId}:${item.toolName}`, PLUGIN_TOOL_TRUST_RANK[item.trust]]),
+        )
+        for (const item of next.pluginToolTrust ?? []) {
+          const before = prevRank.get(`${item.pluginId}:${item.toolName}`) ?? 0
+          if (PLUGIN_TOOL_TRUST_RANK[item.trust] > before) return false
+        }
+        break
+      }
       case 'unattended.maxLevel':
         if (LEVEL_RANK[next.unattended.maxLevel] > LEVEL_RANK[prev.unattended.maxLevel]) return false
         break
@@ -168,6 +200,29 @@ export function isLowering(prev: Policy, next: Policy): boolean {
     }
   }
   return true
+}
+
+function sortPluginToolTrust(entries: readonly PluginToolTrustEntry[]): PluginToolTrustEntry[] {
+  return [...entries].sort((a, b) => a.pluginId.localeCompare(b.pluginId) || a.toolName.localeCompare(b.toolName))
+}
+
+/** Returns a copy of `policy` with one third-party plugin tool's trust set (or removed when set back to `ask`). */
+export function withPluginToolTrust(policy: Policy, pluginId: string, toolName: string, trust: PluginToolTrust): Policy {
+  const next = structuredClone(policy)
+  const rest = (next.pluginToolTrust ?? []).filter(item => !(item.pluginId === pluginId && item.toolName === toolName))
+  const list = trust === 'ask' ? rest : sortPluginToolTrust([...rest, { pluginId, toolName, trust }])
+  if (list.length > 0) next.pluginToolTrust = list
+  else delete next.pluginToolTrust
+  return next
+}
+
+/** Returns a copy of `policy` with every saved tool-trust relaxation for `pluginId` removed. */
+export function withoutPluginToolTrust(policy: Policy, pluginId: string): Policy {
+  const next = structuredClone(policy)
+  const rest = (next.pluginToolTrust ?? []).filter(item => item.pluginId !== pluginId)
+  if (rest.length > 0) next.pluginToolTrust = sortPluginToolTrust(rest)
+  else delete next.pluginToolTrust
+  return next
 }
 
 /** Files from before device scopes became the one limit on what a device may do hold `local` and `remote`; they mean nothing now. */
@@ -194,6 +249,13 @@ export class PolicyStore {
     return this.policy.pluginNpmRegistry
       ? { ...this.policy.pluginNpmRegistry }
       : { registry: null, revision: INITIAL_NPM_REGISTRY_REVISION }
+  }
+  pluginToolTrust(pluginId: string, toolName: string): PluginToolTrustLevel | undefined {
+    return this.policy.pluginToolTrust?.find(item => item.pluginId === pluginId && item.toolName === toolName)?.trust
+  }
+  pluginToolTrustEntries(pluginId?: string): PluginToolTrustEntry[] {
+    const list = this.policy.pluginToolTrust ?? []
+    return (pluginId ? list.filter(item => item.pluginId === pluginId) : list).map(item => ({ ...item }))
   }
 
   private constructor(

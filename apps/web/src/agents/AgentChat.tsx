@@ -32,6 +32,10 @@ const COPY = defineCopy(
     missing: '找不到这个 Agent',
     maybeDeleted: '它可能已在别处删除。',
     backList: '回到列表',
+    capCode: '代码派发',
+    capGitHub: 'GitHub',
+    capWeb: '联网搜索',
+    configureCaps: '开启代码派发或 GitHub',
   },
   {
     opening: (name: string) => `Start with ${name}`,
@@ -39,6 +43,10 @@ const COPY = defineCopy(
     missing: 'Agent not found',
     maybeDeleted: 'It may have been deleted elsewhere.',
     backList: 'Back to list',
+    capCode: 'Code tasks',
+    capGitHub: 'GitHub',
+    capWeb: 'Web search',
+    configureCaps: 'Enable code tasks or GitHub',
   },
 )
 
@@ -57,6 +65,9 @@ export function agentOpening(shell: Pick<ShellState, 'snapshot' | 'catalog'>, ow
     canAutomate: catalog?.features?.automations === true && agent?.canAutomate === true,
     project,
     projectProgress: recentProjectQuestion(snapshot, owner, agent, hostNow()),
+    canDispatchCode: Boolean(agent?.canDispatchCode),
+    canUseGitHub: Boolean(agent?.canUseGitHub),
+    canSearchWeb: Boolean(agent?.canSearchWeb),
   })
 }
 
@@ -79,10 +90,29 @@ function Opening({
 }) {
   const agent = findAgent(shell.snapshot, owner)
   const actions = agentOpening(shell, owner)
+  const caps = [
+    ...(agent?.canDispatchCode ? [COPY.capCode] : []),
+    ...(agent?.canUseGitHub ? [COPY.capGitHub] : []),
+    ...(agent?.canSearchWeb ? [COPY.capWeb] : []),
+  ]
+  const canConfigure = Boolean(agent && !agent.workComputer && shell.access.scopes.has('run') && !disabled)
   return (
     <section className="agent-opening" aria-label={COPY.opening(name)}>
       {/* The header right above says who it is and what it is for; here it only turns to the person. */}
       <AgentAvatar avatar={agent?.avatar ?? 'unknown'} size={40} />
+      {caps.length > 0 ? (
+        <ul className="agent-opening-caps" aria-label={COPY.opening(name)}>
+          {caps.map(item => (
+            <li key={item} className="agent-wb-cap">
+              {item}
+            </li>
+          ))}
+        </ul>
+      ) : canConfigure && agent?.mode === 'agent' ? (
+        <Button size="xs" variant="ghost" className="agent-opening-configure" onClick={() => shell.openProfile(owner, 'settings')}>
+          {COPY.configureCaps}
+        </Button>
+      ) : null}
       <div className="agent-opening-actions" role="group" aria-label={COPY.suggestions}>
         {actions.map(action => (
           <Button

@@ -13,6 +13,8 @@ import {
   isLowering,
   policyDiff,
   policySchema,
+  withPluginToolTrust,
+  withoutPluginToolTrust,
   type Policy,
 } from '../src/policy.ts'
 
@@ -233,6 +235,40 @@ describe('isLowering', () => {
         }),
       ),
     ).toBe(false)
+  })
+
+  it('validates pluginToolTrust and treats widening as raising and tightening as lowering', () => {
+    const parse = (pluginToolTrust: unknown) => policySchema.safeParse({ ...defaultPolicy('darwin'), pluginToolTrust }).success
+    expect(parse(undefined)).toBe(true)
+    expect(parse([{ pluginId: 'ext-notify', toolName: 'send_msg', trust: 'session' }])).toBe(true)
+    expect(parse([{ pluginId: 'ext-notify', toolName: 'send_msg', trust: 'auto' }])).toBe(true)
+    expect(parse([{ pluginId: 'ext-notify', toolName: 'send_msg', trust: 'ask' }])).toBe(false)
+    expect(parse([{ pluginId: 'ext-notify', toolName: 'send_msg', trust: 'auto', extra: true }])).toBe(false)
+    expect(
+      parse([
+        { pluginId: 'ext-notify', toolName: 'send_msg', trust: 'session' },
+        { pluginId: 'ext-notify', toolName: 'send_msg', trust: 'auto' },
+      ]),
+    ).toBe(false)
+    expect(parse([{ pluginId: 'bad id', toolName: 'send_msg', trust: 'session' }])).toBe(false)
+    expect(parse([{ pluginId: 'ext-notify', toolName: 'bad tool', trust: 'session' }])).toBe(false)
+
+    const session = withPluginToolTrust(base, 'ext-notify', 'send_msg', 'session')
+    const auto = withPluginToolTrust(session, 'ext-notify', 'send_msg', 'auto')
+    const both = withPluginToolTrust(auto, 'ext-notify', 'list_msgs', 'session')
+    const backToAsk = withPluginToolTrust(session, 'ext-notify', 'send_msg', 'ask')
+    expect(backToAsk.pluginToolTrust).toBeUndefined()
+
+    expect(isLowering(base, session)).toBe(false)
+    expect(isLowering(base, auto)).toBe(false)
+    expect(isLowering(session, auto)).toBe(false)
+    expect(isLowering(auto, session)).toBe(true)
+    expect(isLowering(auto, base)).toBe(true)
+    expect(isLowering(session, backToAsk)).toBe(true)
+    expect(isLowering(both, withoutPluginToolTrust(both, 'ext-notify'))).toBe(true)
+    // Lowering one tool while widening another still raises overall.
+    const mixed = withPluginToolTrust(withPluginToolTrust(both, 'ext-notify', 'send_msg', 'ask'), 'ext-notify', 'list_msgs', 'auto')
+    expect(isLowering(both, mixed)).toBe(false)
   })
 
   it('describes changes as display lines', () => {

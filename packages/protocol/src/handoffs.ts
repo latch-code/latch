@@ -146,5 +146,7 @@ export interface HandoffSummary {
   returnScope: HandoffReturnScope
   /** As `Handoff.autoReturn`: nobody needs to return this one by hand. */
   autoReturn?: true
+  /** Present only when the reader may see the target session and the dispatching Agent drafted a delivery for it. */
+  hasDeliveryDraft?: true
   updatedAt: string
 }

@@ -12,6 +12,7 @@ import {
   BlockedGlyph,
   IconButton,
   MoreGlyph,
+  OverviewGlyph,
   SettingsGlyph,
   TrashGlyph,
   RunningGlyph,
@@ -44,6 +45,7 @@ const COPY = defineCopy(
     act: '去处理',
     next: (time: string) => `下次 ${time}`,
     actions: (name: string) => `${name} 的操作`,
+    home: '主页',
     settings: '设置',
     deleteAgent: '删除 Agent',
     moreActions: (name: string) => `更多操作：${name}`,
@@ -60,6 +62,7 @@ const COPY = defineCopy(
     act: 'Review',
     next: (time: string) => `Next run ${time}`,
     actions: (name: string) => `Actions for ${name}`,
+    home: 'Home',
     settings: 'Settings',
     deleteAgent: 'Delete Agent',
     moreActions: (name: string) => `More actions for ${name}`,
@@ -299,6 +302,12 @@ export function AgentsSpaceList({ shell, page = false, resume }: { shell: ShellS
           {
             id: 'agent',
             items: [
+              {
+                id: 'home',
+                label: COPY.home,
+                leading: <Icon icon={OverviewGlyph} size={14} />,
+                onSelect: () => shell.openMyAgent({ id: row.id, tab: 'home' }),
+              },
               {
                 id: 'settings',
                 label: COPY.settings,

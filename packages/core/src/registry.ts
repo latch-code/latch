@@ -784,6 +784,17 @@ export class PluginRegistry implements RuntimeRegistry {
     )
   }
 
+  /** Tools registered by an enabled plugin, for Settings › Plugins tool-approval trust. */
+  pluginTools(pluginId: string): Array<{ name: string; title?: string; description?: string }> {
+    const entry = this.entries.get(pluginId)
+    if (!entry || !entry.enabled) return []
+    return entry.tools.map(tool => ({
+      name: tool.name,
+      ...(tool.title ? { title: tool.title } : {}),
+      ...(tool.description ? { description: tool.description } : {}),
+    }))
+  }
+
   private panelInfo(entry: Entry, panel: UiPanelDefinition | (ClientPanelDefinition & { hash: string })): UiPanelInfo {
     return {
       id: `${entry.plugin.id}:${panel.id}`,

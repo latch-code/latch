@@ -479,15 +479,15 @@ context.registerMethod({
 
 | 等级 | 哪些调用 | 审批 |
 | --- | --- | --- |
-| R0 | 内置 `list_folders`，会话任一文件夹中的 `list_files`、`read_file`；内置 `ask_user`；Host 自己的 `read_conversation_reference`（不属于任何插件，读取前后由 Host 核对并审计，见 [ARCHITECTURE](ARCHITECTURE.md)；同名的插件工具仍是 R2）；显式开启的个人 Agent 协作工具（目标运行沿用无人值守审批）；Host 的 `draft_delivery`（只存交付草稿，见 [ARCHITECTURE](ARCHITECTURE.md)；同名的插件工具仍是 R2）；内置浏览器工具里只看不动的（`BROWSER_READS`）与关闭 Agent 自己开的标签；`--demo` 时的 `long_task` | 直接执行 |
-| R1 | 内置 `write_file` 写会话任一文件夹内的普通路径；内置浏览器工具的其余操作，关闭人开的标签；`--demo` 时的 `write_report` | 每次询问，可选「本会话始终允许」；会话的[权限档位](#权限档位)可以不问 |
+| R0 | 内置 `list_folders`，会话任一文件夹中的 `list_files`、`read_file`；内置 `ask_user`；Host 自己的 `read_conversation_reference`（不属于任何插件，读取前后由 Host 核对并审计，见 [ARCHITECTURE](ARCHITECTURE.md)；同名的插件工具仍是 R2）；显式开启的个人 Agent 协作工具（目标运行沿用无人值守审批）；Host 的 `draft_delivery`（只存交付草稿，见 [ARCHITECTURE](ARCHITECTURE.md)；同名的插件工具仍是 R2）；内置浏览器工具里只看不动的（`BROWSER_READS`）与关闭 Agent 自己开的标签；`--demo` 时的 `long_task`；经本机确认在 `policy.json` `pluginToolTrust` 中设为 `auto`（「不再询问」）的第三方插件工具 | 直接执行（第三方插件工具仍记录调用预览并标记会话已读外部内容） |
+| R1 | 内置 `write_file` 写会话任一文件夹内的普通路径；内置浏览器工具的其余操作，关闭人开的标签；`--demo` 时的 `write_report`；经本机确认在 `policy.json` `pluginToolTrust` 中设为 `session`（「按会话」）的第三方插件工具 | 每次询问，可选「本会话始终允许」；会话的[权限档位](#权限档位)可以不问；无人值守运行仍每次询问 |
 | R2 | 其余全部，见下 | 每次询问，没有「始终允许」，即使同一工具此前在本会话被始终允许 |
 
 R2 的情形与原因（`riskReason`）：
 
 | 原因 | 情形 |
 | --- | --- |
-| `unlisted-tool` | 所有第三方插件注册的工具，只读的也一样 |
+| `unlisted-tool` | 所有未在 `policy.json` `pluginToolTrust` 放宽的第三方插件工具，只读的也一样 |
 | `mcp-tool` | 远程 MCP 服务器的工具（`mcp__` 开头、不属于任何插件）；服务器对工具的自述（只读之类的提示）不降低分级，同名的插件工具按插件工具分级（[MCP.md](MCP.md#远程地址)） |
 | `outside-workspace` | 内置文件工具的 `folder` 不是会话的文件夹，或写入路径越出所选文件夹 |
 | `unresolved-path` | 写入路径为空、是绝对路径或无法解析 |
@@ -499,7 +499,8 @@ R2 的情形与原因（`riskReason`）：
 | `github-read` | Host 的 `github_read` 读不在 Agent 仓库列表里的仓库，或本轮已有外部内容；人这一轮亲手写的 issue 或 PR 链接为 R0 |
 
 - 第三方工具的 `requiresApproval: false` 被忽略。它只在没有分级器的场合（直接用 `createRuntime` 的测试）决定是否询问。
-- 分级器抛错或返回未知值按 R2。分级器返回等级，或 `{ risk, reason }`（`ToolRisk`）：R2 带 Host 的原因，供权限档位判断。
+- 第三方插件工具的审批默认一律落回 R2（`每次确认`）。人可以在 **设置 › 插件 › `<插件>` › 工具权限**（`GET`/`PUT /link/api/plugins/:id/tool-trust`）为单个第三方插件工具显式放宽到 `session`（按会话，R1）或 `auto`（不再询问，R0）：放宽只允许在本机经 `PresenceService` 确认并写入 `policy.json` 的 `pluginToolTrust`（先审计 `policy.changed`），收紧与重置无需确认且任意 `admin` 设备可执行；内置插件、受管插件、Host 工具与远程 MCP 工具始终忽略 `pluginToolTrust`。放宽后的第三方工具返回 `external: true`，仍会记录工具预览并标记会话已读外部内容（`outsideRead`）。卸载插件包时自动清除该插件已保存的 `pluginToolTrust` 条目。
+- 分级器抛错或返回未知值按 R2。分级器返回等级，或 `{ risk, reason, external }`（`ToolRisk`）：R2 带 Host 的原因，供权限档位判断；`external: true` 保留外部内容标记与预览记录。
 - 审批的 `risk` 由 Host 按当前分级重算：不低于运行时记录的值，至少 R1；Driver 自报的 `riskReason` 被丢弃。Host 重启后旧审批失效，不会被重新批准。
 - 允许 R2 要 `approve:elevated`，允许 R1 要 `approve:standard`；拒绝与取消只要 `view`。都不弹本机确认，每次决定有审计。
 - 浏览器工具的分级不看标签现在在哪（它可以在分级与执行之间变）：标签不在这台 Mac 的本机地址上时，除列标签与关标签外 broker 一律拒绝，不论批准与否，所以「本会话始终允许」带不到别的地址。外部 Harness 经工具网关用同一组工具时 R0 与 R1 直接执行并审计，R2 一律拒绝（`elevated-refused`）。其余规则见 [ARCHITECTURE.md](ARCHITECTURE.md#设备与浏览器)。

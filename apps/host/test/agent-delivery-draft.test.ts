@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { promisify } from 'node:util'
 import { afterEach, expect, test, vi } from 'vitest'
-import type { CustomAgent, CustomAgentPatch, Handoff, HandoffList, TaskDetail, WorkspaceInfo } from '@latch-code/protocol'
+import type { AppSnapshot, CustomAgent, CustomAgentPatch, Handoff, HandoffList, TaskDetail, WorkspaceInfo } from '@latch-code/protocol'
 import { AppError, type ModelProvider } from '@latch-code/sdk'
 import { FAKE_ACP_AGENT } from '@latch-code/testkit'
 import { LIST_CODE_PROJECTS, START_CODE_SESSION } from '../src/agent-consultations.ts'
@@ -292,8 +292,12 @@ test('a failing audit keeps nothing; a kept draft survives a restart; a device t
   await turn(user, chat, [draftCall(target)])
   const kept = (await user.json<Handoff>(`handoffs/${handoff.id}`)).deliveryDraft
   expect(kept).toMatchObject(DRAFT)
+  const fullSnap = await user.json<AppSnapshot>('snapshot')
+  expect(fullSnap.handoffs?.find(item => item.id === handoff.id)?.hasDeliveryDraft).toBe(true)
 
   await user.json(`devices/${phone.id}`, { method: 'PATCH', body: { dataScope: 'work' } })
+  const limitedSnap = await phone.json<AppSnapshot>('snapshot')
+  expect(limitedSnap.handoffs?.find(item => item.id === handoff.id)?.hasDeliveryDraft).toBeUndefined()
   const limited = await phone.json<Handoff>(`handoffs/${handoff.id}`)
   expect(limited).toMatchObject({ id: handoff.id, status: 'returned' })
   expect(limited.deliveryDraft).toBeUndefined()

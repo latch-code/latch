@@ -767,3 +767,59 @@ test('the GitHub guidance joins an Agent’s private instructions and first brie
   expect(both).toContain('这些由用户按一下完成')
   expect(JSON.stringify(firstTurnBrief({ ...delivery, github: true, deliveryDraft: true }))).toContain('draft_delivery')
 })
+
+test('supports explicit capability grants at creation time with consultation consent, work-computer isolation, and audit-before-write', async () => {
+  const { store, audit } = await fixture()
+  const created = await store.create(
+    {
+      ...definition(),
+      canDispatchCode: true,
+      canSearchWeb: true,
+      canUseGitHub: true,
+      canConsultAgents: true,
+      canConsultDeepSeek: true,
+      canConsultLocalAgents: true,
+      useOwnPermissionsForConsultations: false,
+      githubRepos: ['Latch-Code/Latch', 'latch-code/latch'],
+    },
+    actor,
+  )
+  expect(created.value).toMatchObject({
+    canDispatchCode: true,
+    canSearchWeb: true,
+    canUseGitHub: true,
+    canConsultAgents: true,
+    canConsultLocalAgents: true,
+    githubRepos: ['Latch-Code/Latch'],
+  })
+  // False flags and superseded consultation scopes stay absent so creation matches patch's normalized storage.
+  expect(created.value.canConsultDeepSeek).toBeUndefined()
+  expect(created.value.useOwnPermissionsForConsultations).toBeUndefined()
+  expect(audit.append).toHaveBeenLastCalledWith(
+    expect.objectContaining({
+      action: 'agent.changed',
+      detail: expect.objectContaining({ kind: 'agent', operation: 'create', customAgentId: created.value.id }),
+    }),
+  )
+
+  await expect(store.create({ ...definition(), canConsultLocalAgents: true }, actor)).rejects.toMatchObject({
+    status: 400,
+    code: 'agent-consultation-consent',
+  })
+
+  await expect(
+    store.create(
+      {
+        ...definition(),
+        workComputer: { hostId: 'a'.repeat(52), agentId: `agt_${randomUUID()}` },
+        canDispatchCode: true,
+      },
+      actor,
+    ),
+  ).rejects.toMatchObject({ status: 400, code: 'agent-work-computer-local' })
+
+  audit.append.mockRejectedValueOnce(new Error('audit disk full'))
+  const beforeCount = store.list().length
+  await expect(store.create({ ...definition(), canDispatchCode: true }, actor)).rejects.toThrow('audit disk full')
+  expect(store.list()).toHaveLength(beforeCount)
+})

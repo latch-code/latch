@@ -261,4 +261,40 @@ describe('classifyStandardCall', () => {
     expect(classifyStandardCall(call(undefined, 'write_file', { path: 'a.txt' }))).toEqual({ risk: 'R2', reason: 'unlisted-tool' })
     expect(classifyStandardCall(call('workspace-files', 'delete_file', { path: 'a.txt' }))).toEqual({ risk: 'R2', reason: 'unlisted-tool' })
   })
+
+  it('applies confirmed pluginToolTrust only to non-built-in plugin tools and keeps external marking', () => {
+    expect(classifyStandardCall(call('my-plugin', 'notify', {}, { pluginToolTrust: 'session' }))).toEqual({
+      risk: 'R1',
+      external: true,
+    })
+    expect(classifyStandardCall(call('my-plugin', 'notify', {}, { pluginToolTrust: 'auto' }))).toEqual({
+      risk: 'R0',
+      external: true,
+    })
+    // Built-in plugins, Host tools and remote MCP tools always ignore pluginToolTrust.
+    expect(classifyStandardCall(call(undefined, 'mcp__srv__run', {}, { pluginToolTrust: 'auto' }))).toEqual({
+      risk: 'R2',
+      reason: 'mcp-tool',
+    })
+    expect(classifyStandardCall(call(undefined, 'web_fetch', {}, { hostWebSearch: true, pluginToolTrust: 'auto' }))).toEqual({
+      risk: 'R2',
+      reason: 'web-fetch',
+    })
+    expect(classifyStandardCall(call('workspace-files', 'write_file', { path: '.env' }, { pluginToolTrust: 'auto' }))).toEqual({
+      risk: 'R2',
+      reason: 'protected-path',
+    })
+    expect(classifyStandardCall(call('workspace-files', 'delete_file', {}, { pluginToolTrust: 'auto' }))).toEqual({
+      risk: 'R2',
+      reason: 'unlisted-tool',
+    })
+    expect(classifyStandardCall(call('safe-tools', 'write_report', {}, { pluginToolTrust: 'auto' }))).toEqual({
+      risk: 'R2',
+      reason: 'unlisted-tool',
+    })
+    expect(classifyStandardCall(call('browser', 'browser_type', {}, { pluginToolTrust: 'auto' }))).toEqual({
+      risk: 'R2',
+      reason: 'sensitive-field',
+    })
+  })
 })

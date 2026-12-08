@@ -583,6 +583,13 @@ export class Handoffs {
         status: item.status,
         returnScope: item.returnScope,
         ...(returnsItself(item) ? { autoReturn: true as const } : {}),
+        ...(item.deliveryDraft
+        && !item.contentRemoved
+        && (item.status === 'started' || item.status === 'returned')
+        && item.targetSessionId !== undefined
+        && visible.has(item.targetSessionId)
+          ? { hasDeliveryDraft: true as const }
+          : {}),
         updatedAt: item.updatedAt,
       }))
   }

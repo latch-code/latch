@@ -2317,6 +2317,24 @@
 .plugin-reach .settings-row-title {
   font-weight: 500;
 }
+.plugin-tool-name {
+  font-family: var(--mono);
+}
+.plugin-tool-trust-control {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--sp-8);
+  flex-shrink: 0;
+}
+@media (max-width: 600px) {
+  .plugin-tool-trust-row {
+    flex-wrap: wrap;
+    row-gap: var(--sp-8);
+  }
+  .plugin-tool-trust-control {
+    margin-inline-start: auto;
+  }
+}
 /* 项目: one line under the name holds the count and a path that gives way in the middle. */
 .project-row-where {
   display: flex;
