@@ -499,7 +499,9 @@ describe('Host web search routes, external tainting, General Harness switching, 
     const broker = new BrowserBroker({ auditCall: async () => {} })
     const providerId = broker.register('dev_desktop')
     const fakeRes = {
+      destroyed: false,
       writableEnded: false,
+      writableLength: 0,
       writeHead: () => fakeRes,
       write: (chunk: string) => {
         const match = /^event: ([^\n]+)\ndata: ([^\n]+)\n\n$/u.exec(chunk)
@@ -509,6 +511,10 @@ describe('Host web search routes, external tainting, General Harness switching, 
       end: () => {
         fakeRes.writableEnded = true
       },
+      destroy: () => {
+        fakeRes.destroyed = true
+      },
+      on: () => fakeRes,
       once: () => fakeRes,
     }
     expect(broker.openStream('dev_desktop', providerId, fakeRes as never)).toBe(true)

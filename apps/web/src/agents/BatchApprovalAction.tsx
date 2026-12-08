@@ -10,7 +10,7 @@ const COPY = defineCopy(
   {
     trigger: (count: number) => `一键允许全部（${formatNumber(count)}）`,
     title: (count: number) => `确认批量允许（${formatNumber(count)} 项）`,
-    description: '每项都会按「允许一次」分别提交并记录审计；如某项需要单独细看，可先取消勾选。',
+    description: '每项都会按「允许一次」分别提交并写入安全记录；如某项需要单独细看，可先取消勾选。',
     cancel: '取消',
     confirm: (count: number) => `确认允许（${formatNumber(count)} 项）`,
     running: (done: number, total: number) => `正在处理 ${formatNumber(done)} / ${formatNumber(total)}…`,

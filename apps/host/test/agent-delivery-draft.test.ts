@@ -311,6 +311,8 @@ test('a failing audit keeps nothing; a kept draft survives a restart; a device t
 
 test('through the ACP tool gateway: listed only with both switches, and a draft of its own dispatched session is kept', async () => {
   const { user, state } = await setup()
+  // Tighten the unattended ceiling to L1 so the ACP Harness (L3) waits for the person's next turn.
+  await user.json('policy', { method: 'PATCH', body: { unattended: { maxLevel: 'L1' } } })
   await user.confirmedJson('agents', {
     body: { id: 'draft-acp', name: 'Fake ACP', command: process.execPath, args: [FAKE_ACP_AGENT], env: { FAKE_ACP_MCP: 'dsh' } },
   })

@@ -25,7 +25,7 @@ const NEWS_INTRO = 'PR 的新消息'
 const CARRIED_NEWS = '不含评论内容'
 const COMMENT = 'Please cover the empty currency list'
 
-async function setup(options: { agentHarness?: 'acp' } = {}) {
+async function setup(options: { agentHarness?: 'acp'; maxLevel?: 'L1' } = {}) {
   const root = await realpath(await mkdtemp(join(tmpdir(), 'latch-pr-news-')))
   cleanups.push(() => rm(root, { recursive: true, force: true }))
   const home = join(root, 'home')
@@ -91,6 +91,7 @@ async function setup(options: { agentHarness?: 'acp' } = {}) {
   })
   cleanups.push(() => host.close())
   const user = await host.enroll({ listener: 'unix' })
+  if (options.maxLevel === 'L1') await user.json('policy', { method: 'PATCH', body: { unattended: { maxLevel: 'L1' } } })
   if (options.agentHarness === 'acp')
     await user.confirmedJson('agents', {
       body: { id: 'news-acp', name: 'Fake ACP', command: process.execPath, args: [FAKE_ACP_AGENT], env: { FAKE_ACP_MCP: 'dsh' } },
@@ -280,7 +281,7 @@ test("news of a followed PR reaches the dispatching Agent's chat as an unattende
 }, 90_000)
 
 test("news the chat cannot take now rides with the person's next turn as facts only; switching GitHub off drops what waits", async () => {
-  const setupResult = await setup({ agentHarness: 'acp' })
+  const setupResult = await setup({ agentHarness: 'acp', maxLevel: 'L1' })
   const { host, user, gh, agent, state } = setupResult
   const steps = [{ tool: START_CODE_SESSION, args: { projectId: state.projectId, requirements: 'Fix the retry timer.', worktree: false } }]
   const chat = await user.confirmedJson<{ sessionId: string }>('tasks', {
