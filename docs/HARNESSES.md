@@ -356,7 +356,7 @@ Agent 详情页的「测试启动」：`POST /link/api/agents/:id/probe { reques
 - **预热（`Bridge.warm`）。** 打开某个 Agent 的唯一聊天时，Host 可以让驱动先启动这个会话的进程并恢复会话，与下一轮的绑定相同，但不发提示、不调模型。只在同一定义的进程数低于 `maxProcesses` 时做：到上限时放弃，从不为它停掉别的会话的进程；会话在运行、等你处理或另有操作时不做；先做一轮会做的检查（`assertUsable`、`assertWorkspace`、`assertLaunch`），不通过就不启动。失败只是没有预热，下一轮照常启动并说明原因；预热的进程在第一轮用到它之前崩溃不计入连续崩溃暂停。只有 `run` 加数据范围 `all` 的设备能触发，先审计 `agent.warm.requested`，写不进就不预热；Host 只用自己记录的聊天槽，不接受客户端给的会话 ID。
 - **崩溃。** 会话转为 `failed`，`runEnd` 为 `process-exited` 并列出结果未知的调用，`runOutcome` 仍是 `interrupted`（见 [STREAMING.md](./STREAMING.md#运行的真实状态)）。重启从 250 ms 起按最近崩溃次数加倍（最多 5 秒）；同一定义一分钟内崩溃 3 次，暂停自动重启一分钟（503 `agent-paused`）。
 - **stderr。** 持续读入 64 KiB 环形缓冲，只在启动失败或崩溃时以脱敏的短摘要写进 Host 日志，不进会话记录。
-- **脱敏。** 回复、思考与工具输出按 Agent 上报的内容进入会话。Codex、Claude 和 Cursor 的原生命令输出写入主会话或子 Agent 的工具记录前，先遮蔽 Host 已登记的秘密值和可识别的凭据。Agent 报告的错误、提示、压缩失败与停止原因还会遮蔽定义的变量值、Host 的秘密变量与网关凭据，再经 `redactSecrets` 处理。
+- **脱敏。** 回复、思考与工具输出按 Agent 上报的内容进入会话，只先按确切值遮蔽 Host 已登记的秘密值（如 MCP 服务器的秘密变量）；子 Agent 上报的、审批请求里的调用与选项名称也一样，选项 ID 原样答回。Codex、Claude 和 Cursor 的原生命令输出写入主会话或子 Agent 的工具记录前，先遮蔽 Host 已登记的秘密值和可识别的凭据。Agent 报告的错误、提示、压缩失败与停止原因还会遮蔽定义的变量值、Host 的秘密变量与网关凭据，再经 `redactSecrets` 处理。
 - **握手时限。** `initialize` 最多 30 秒（`handshakeTimeoutMs`），`session/new`、`session/resume`、`session/load` 与分叉最多 60 秒（`sessionSetupTimeoutMs`），一般请求 120 秒。到时结束整个进程组，这一轮以 504 `agent-handshake-timeout` 失败。提示词一轮本身不设时限。
 - **协议版本**必须是 1，否则启动失败。
 
@@ -915,7 +915,7 @@ Latch 内置的档位由 Latch 自己执行：它不改调用的风险等级，�
 | --- | --- |
 | `agent_message_chunk` | 流式正文与 `liveMessageId`；消息 ID 为 `msg:<messageId>` 或首个片段时生成的 UUID，结算后不变 |
 | `agent_thought_chunk` | `liveReasoning`，结算到消息的 `reasoning` |
-| `tool_call` / `tool_call_update` | 工具消息 `tool:<轮次>:<toolCallId>`，状态 pending/in_progress/completed/failed → queued/running/completed/failed。diff 的 `oldText` 为 `null` 记 `previous: 'none'`（新文件），为字符串记 `'text'`，缺少时不设（原内容未知） |
+| `tool_call` / `tool_call_update` | 工具消息 `tool:<轮次>:<toolCallId>`，状态 pending/in_progress/completed/failed → queued/running/completed/failed。diff 的 `oldText` 为 `null` 记 `previous: 'none'`（新文件），为字符串记 `'text'`，缺少时不设（原内容未知）。运行中的调用只带输出（`content`、`rawOutput`）的更新立即写进这一行，会话的 revision 与通知每 125 ms 至多一次；子 Agent 接着写的回复和它运行中调用的输出相同。状态变化、结算、审批、新的一步与这一轮结束立即通知 |
 | `session/request_permission` | 审批（`advisory: true`、`risk: 'R2'`），只含过滤后的选项；`toolCallId` 为 `<轮次>:<toolCallId>` |
 | `plan` | `TaskDetail.plan`（整体替换） |
 | `configOptions`，或旧式 `models` / `modes` | `TaskDetail.config`（只保留下拉选项）；`setConfig` 调用 `session/set_config_option`、`set_model` 或 `set_mode` |
@@ -927,7 +927,7 @@ Latch 内置的档位由 Latch 自己执行：它不改调用的风险等级，�
 
 - 未知的更新类型被忽略。
 - 上限：单条工具文本 64 KiB；每个工具最多 32 个 diff，原内容与新内容各截到 128 KiB；单行协议消息超过 64 MiB 终止进程。
-- 时间都由 Host 的时钟（`HarnessHostOptions.clock`）记录，含义见 [STREAMING.md](./STREAMING.md)「时间与用量」。一轮从 Latch 接受提示开始：提示发出前 `activity` 是 `starting`，发出后是 `model`。一轮结束时由 Latch 替它结算的工具，只有运行过的才写 `completedAt`。
+- 时间都由 Host 的时钟（`HarnessHostOptions.clock`）记录，含义见 [STREAMING.md](./STREAMING.md)「时间与用量」。一轮从 Latch 接受提示开始：记录项目目录时 `activity` 是 `tracking`，之后到提示发出前是 `starting`，发出后是 `model`。一轮结束时由 Latch 替它结算的工具，只有运行过的才写 `completedAt`。
 - 每一步助手消息记下当时的模型 `Message.model` 与思考深度 `Message.thinking`（`thought_level` 选项的当前值）。
 
 ### 开始前的选项
@@ -1156,6 +1156,7 @@ Latch 只处理 Agent 发来的 `session/request_permission` 与上一节的提�
 ## 持久化与恢复
 
 - 数据在 `<数据目录>/harnesses/<agent-id>/acp.json`，与 Standard 相同的原子写入与锁文件，字段由 `packages/harness-acp/src/store.ts` 的 zod schema 校验。请求回执与用户消息在发送 `session/prompt` 之前写入；用户消息保留 `requestId`。
+- 其他变化合并在 150 ms 内写入；只有运行中调用的输出（含子 Agent 接着写的回复）变了时最多等 2 秒，随下一次写入一起落盘。重启后这样的调用本来就是结果未知，丢的只是它最后不到 2 秒的输出。
 - Host 重启后，运行中或待审批的会话转为 `interrupted`，不自动重发输入。
 - **继续进程已退出的会话。** 先核对启动指纹（含项目配置），再依次尝试 `session/resume`、`session/load`（丢弃重放的历史，Latch 已保存），然后读回权限模式；都不支持时 409 `harness-session-lost`。没有启动指纹记录的会话是 409 `l3-confirmation-missing`。
 - **删除会话**删除 Latch 的记录、结束进程并清理临时目录。只有 Agent 声明支持时才调用 `session/delete`，从新到旧：清空过上下文或换过路线的会话，之前的 Agent 会话也一并删除（`earlierSessionIds`），分叉的历史可能引用它分叉自的那一条，先删新的才删得掉。Agent 拒绝删除时只删 Latch 的记录，Host 日志写明它留下了什么与它的原话（脱敏）。
