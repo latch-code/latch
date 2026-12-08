@@ -286,6 +286,25 @@ describe('run silence', () => {
     expect(summary(iso(2000), request)).toBe(summary(iso(3000), request))
   })
 
+  it('ignores running sub-minute updatedAt ticks and usage counters in listSignature, while reacting to status and minute changes', () => {
+    const base: TaskSummary = {
+      harnessId: 'standard',
+      id: 's1',
+      title: 'Run',
+      status: 'running',
+      updatedAt: iso(1_000),
+      usage: { inputTokens: 100, outputTokens: 20 },
+      live: { runId: 'r', activity: 'tool', since: iso(0), lastEventAt: iso(1_000) },
+    }
+    const sig = (patch: Partial<TaskSummary>) => JSON.stringify(listSignature({ ...base, ...patch }))
+    // Same-minute updatedAt bumps and token usage updates during a running turn do not churn other sessions' lists.
+    expect(sig({ updatedAt: iso(15_000), usage: { inputTokens: 9000, outputTokens: 400 } })).toBe(sig({}))
+    // Crossing a minute boundary updates relative time in the list.
+    expect(sig({ updatedAt: iso(65_000) })).not.toBe(sig({}))
+    // Finishing a run immediately changes the signature even within the same minute.
+    expect(sig({ status: 'idle', live: undefined })).not.toBe(sig({}))
+  })
+
   it('notices a silent run moving on without a notification, and its next silence', async () => {
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
     try {

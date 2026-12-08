@@ -435,8 +435,8 @@ export function ConversationView({
     changes: catalog?.features?.changes === true,
     dataScope: snapshot.device.dataScope,
     phone,
-    // This device's unconfirmed message holds the composer until it settles; an edit would take its place.
-    held: () => (submission.pending ? SHELL_COPY.pendingEdit : undefined),
+    // This device's unconfirmed new-session message holds the new composer until it settles; an edit would take its place.
+    held: () => (submission.pendingFor('new') ? SHELL_COPY.pendingEdit : undefined),
     onToast: (text, tone = 'ok') => setToast({ text, tone }),
     onEdit: (_message, before, draft) => {
       if (!current) return

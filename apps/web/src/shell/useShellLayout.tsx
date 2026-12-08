@@ -1273,7 +1273,7 @@ export function useShellLayout({ harness, snapshot }: { harness: Harness; snapsh
     const opening = openAgent(target, snapshot)
     const owner = opening.kind === 'topic' ? opening.owner : opening.target?.id !== 'new' ? opening.target?.id : undefined
     if (owner && opening.section) setProfile(previous => ({ owner, section: opening.section, nonce: (previous?.nonce ?? 0) + 1 }))
-    if (opening.kind === 'topic' && (target?.tab || delegation.pending?.customAgentId !== opening.owner)) {
+    if (opening.kind === 'topic' && (target?.tab || delegation.pendingFor(opening.owner) === null)) {
       if (opening.sessionId !== selectedId) choose(opening.sessionId)
       setRoute({ entry: 'sessions' })
       return
@@ -1305,12 +1305,12 @@ export function useShellLayout({ harness, snapshot }: { harness: Harness; snapsh
     const chat = personalChat(snapshot, owner)
     if (!chat || chat.state === 'starting') return
     if (chat.state === 'empty') {
-      if (delegation.pending || delegation.sending) return
+      if (delegation.isBusy(owner)) return
       if (!newTopicShowing(routeRef.current, owner)) openMyAgent({ id: owner })
       if (newTopicShowing(routeRef.current, owner)) setAgentDraftSeed({ owner, text, scope: firstChatDrafts })
       return
     }
-    if (chat.state !== 'ready' || submission.pending || submission.sending) return
+    if (chat.state !== 'ready' || submission.isTargetBusy(`session:${chat.sessionId}`)) return
     if (selectedId === chat.sessionId && conversationVisible) {
       submission.setDraft(previous => fillDraft(previous, text))
       focusNextFrame(composerRef)
@@ -1345,15 +1345,14 @@ export function useShellLayout({ harness, snapshot }: { harness: Harness; snapsh
       || summary.origin
       || summary.pluginCreation
       || !catalog?.features?.sideQuestions
-      || submission.pending
-      || submission.sending
     )
       return false
     const agent = findAgent(snapshot, owner)
     if (!agent?.available || agent.workComputer) return false
     const slot = personalChat(snapshot, owner)
-    if (slot?.state === 'empty') return agent.harnessId === 'standard' && !delegation.sending && !delegation.pending
+    if (slot?.state === 'empty') return agent.harnessId === 'standard' && !delegation.isBusy(owner)
     if (slot?.state !== 'ready') return false
+    if (submission.isTargetBusy(`session:${slot.sessionId}`)) return false
     const target = snapshot.tasks.find(task => task.id === slot.sessionId)
     return (
       !!target
@@ -1857,6 +1856,7 @@ export function useShellLayout({ harness, snapshot }: { harness: Harness; snapsh
   const newChoicesLocked =
     submission.pending !== null
     || submission.sending
+    || session.preparingSend
     || attachmentDraft.preparing
     || (route.start ? session.homeComposerState.gate : gate).kind !== 'open'
   // The open column stands beside the conversation, which keeps its minimum width between the two.
@@ -2910,8 +2910,7 @@ export function useShellLayout({ harness, snapshot }: { harness: Harness; snapsh
       !context
       || quote.contextKey !== fileContextKey(context)
       || (!fromDraft && active)
-      || submission.pending
-      || submission.sending
+      || (fromDraft ? submission.isTargetBusy(session.creator ? 'creator' : 'new') : submission.pending !== null || submission.sending)
       || (fromDraft ? session.homeComposerState.gate : gate).kind !== 'open'
     )
       return

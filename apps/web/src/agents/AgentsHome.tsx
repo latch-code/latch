@@ -147,7 +147,7 @@ function FirstTask({ shell, row }: { shell: ShellState; row: RosterRow }) {
   const chat = personalChat(snapshot, owner)
   const canRun = access.scopes.has('run')
   const online = connection === 'connected'
-  const pending = shell.delegation.pending?.customAgentId === owner
+  const pending = shell.delegation.pendingFor(owner) !== null
   const canAddress = chat?.state === 'ready' || pending || (online && canRun && chat?.state === 'empty' && !row.unavailable)
   const blocked = !pending && chat?.state === 'empty' && row.unavailable
   const starters = canAddress && canRun && online && chat?.state !== 'starting' && !pending ? agentOpening(shell, owner) : []
@@ -172,7 +172,7 @@ function FirstTask({ shell, row }: { shell: ShellState; row: RosterRow }) {
               size="sm"
               className="agent-opening-action"
               data-starter={action.id}
-              disabled={shell.delegation.sending}
+              disabled={shell.delegation.sendingFor(owner)}
               onClick={() => {
                 shell.fillAgentDraft(owner, action.text)
               }}>
@@ -322,7 +322,7 @@ export function AgentsHome({ shell, compact = false }: { shell: ShellState; comp
                     now={now}
                     action={() => {
                       const owner = topicOwner(recent)
-                      if (owner && shell.delegation.pending?.customAgentId === owner) shell.openMyAgent({ id: owner })
+                      if (owner && shell.delegation.pendingFor(owner) !== null) shell.openMyAgent({ id: owner })
                       else shell.choose(recent.id)
                     }}
                     link={COPY.continueChat}

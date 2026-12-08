@@ -713,6 +713,7 @@ export function createRuntime(options: RuntimeOptions): Bridge {
 
 class HarnessRuntime implements Bridge {
   private readonly fileTracking: RunFileTracking
+  private readonly detailMessagesCache = new WeakMap<Message[], Message[]>()
   private readonly options: RuntimeOptions
   private readonly clock: () => number
   private state = emptyRuntimeState()
@@ -881,7 +882,7 @@ class HarnessRuntime implements Bridge {
       const { draft, value } = update()
       if (!draft) return value
       try {
-        await this.store.commit(draft)
+        await this.store.commit(draft, { immutableTasks: true })
       } catch (error) {
         this.storageFailure = error
         this.fileTracking.dispose()
@@ -1034,25 +1035,32 @@ class HarnessRuntime implements Bridge {
     const requestContext = run?.contextStep ? latestRequest(run.contextStep) : task.requestContext
     const contextSteps = run?.contextStep ? withContextStep(task.contextSteps, run.contextStep) : task.contextSteps
     const fileChanges = this.fileTracking.projection(sessionId, task.summary.runId)
-    return structuredClone({
-      ...(requestContext ? { requestContext } : {}),
-      ...(contextSteps ? { contextSteps } : {}),
-      summary: this.projected(task),
-      messages: task.messages,
-      approvals: task.approval ? [task.approval] : [],
-      liveText: visibleLive?.text ?? '',
-      cursor: task.revision,
-      ...(fileChanges ? { fileChanges } : {}),
-      ...(visibleLive ? { liveMessageId: visibleLive.id } : {}),
-      ...(visibleLive?.reasoning ? { liveReasoning: visibleLive.reasoning, ...visibleLive.reasoningTimer.live() } : {}),
-      ...(run?.activity ? { activity: run.activity } : {}),
-      ...(run ? run.clock.live() : {}),
-      ...(run?.lastOutputAt !== undefined ? { lastOutputAt: isoTime(run.lastOutputAt) } : {}),
-      ...(task.plan?.length ? { plan: task.plan } : {}),
-      ...(run && this.steerable(run) ? { steer: true as const } : {}),
-      clearContext: true,
-      ...this.permissionDetail(task),
-    })
+    let clonedMessages = this.detailMessagesCache.get(task.messages)
+    if (!clonedMessages) {
+      clonedMessages = structuredClone(task.messages)
+      this.detailMessagesCache.set(task.messages, clonedMessages)
+    }
+    return {
+      ...structuredClone({
+        ...(requestContext ? { requestContext } : {}),
+        ...(contextSteps ? { contextSteps } : {}),
+        summary: this.projected(task),
+        approvals: task.approval ? [task.approval] : [],
+        liveText: visibleLive?.text ?? '',
+        cursor: task.revision,
+        ...(fileChanges ? { fileChanges } : {}),
+        ...(visibleLive ? { liveMessageId: visibleLive.id } : {}),
+        ...(visibleLive?.reasoning ? { liveReasoning: visibleLive.reasoning, ...visibleLive.reasoningTimer.live() } : {}),
+        ...(run?.activity ? { activity: run.activity } : {}),
+        ...(run ? run.clock.live() : {}),
+        ...(run?.lastOutputAt !== undefined ? { lastOutputAt: isoTime(run.lastOutputAt) } : {}),
+        ...(task.plan?.length ? { plan: task.plan } : {}),
+        ...(run && this.steerable(run) ? { steer: true as const } : {}),
+        clearContext: true,
+        ...this.permissionDetail(task),
+      }),
+      messages: clonedMessages.slice(),
+    }
   }
 
   /**

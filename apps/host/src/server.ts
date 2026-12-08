@@ -4120,7 +4120,9 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
     let revision = 0
     const streams = new Map<ServerResponse, EventStream>()
     const deltaCache = new TaskDeltaCache()
-    const nativeReplay = new NativeReplay(instanceId)
+    /** Sessions a native device has watched on this Host run, so brief disconnects still replay their task-state frames. */
+    const nativeWatchedSessions = new Set<string>()
+    const nativeReplay = new NativeReplay(instanceId, { active: () => nativeRoutes.enabled() || nativeWatchedSessions.size > 0 })
     const pendingTasks = new Map<string, number>()
     const summaries = new Map<string, string>()
     // One decision per approval at a time, so a retried request sees the first one's outcome.
@@ -13232,17 +13234,55 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
           for (const res of streams.keys()) send(res, event)
         }
         let fallback = false
-        for (const [sessionId] of tasks) {
-          let detail: TaskDetail
+        const watchedSessions = new Set<string>()
+        for (const stream of streams.values()) if (stream.sessionId) watchedSessions.add(stream.sessionId)
+        type TaskFlushItem =
+          | { kind: 'error'; sessionId: string }
+          | { kind: 'summary'; sessionId: string; summary: TaskSummary; approvals: Approval[] }
+          | { kind: 'detail'; sessionId: string; detail: TaskDetail }
+        const readTask = async (sessionId: string): Promise<TaskFlushItem> => {
+          const needsDetail = watchedSessions.has(sessionId) || nativeWatchedSessions.has(sessionId) || !hub!.hasFastSummary(sessionId)
           try {
-            detail = await decoratedDetail(sessionId)
+            if (!needsDetail) {
+              const summary = questionSummary(await hub!.summary(sessionId))
+              const rawApprovals = hub!.approvals().filter(approval => approval.sessionId === sessionId)
+              // Drivers that report approvals only inside detail() fall back to detail while awaiting approval.
+              if (summary.status !== 'waiting-approval' || rawApprovals.length > 0) {
+                const level = hub!.levelOf(summary.harnessId)
+                const approvals = rawApprovals.length
+                  ? await Promise.all(rawApprovals.map(approval => decorate(approval, level, summary)))
+                  : []
+                return { kind: 'summary', sessionId, summary, approvals }
+              }
+            }
+            return { kind: 'detail', sessionId, detail: await decoratedDetail(sessionId) }
           } catch {
+            return { kind: 'error', sessionId }
+          }
+        }
+        const results = await Promise.all(tasks.map(([sessionId]) => readTask(sessionId)))
+        for (const item of results) {
+          const { sessionId } = item
+          if (item.kind === 'error') {
             // Deleted or unreadable: one refresh per batch lets clients resync from the snapshot.
             for (const stream of streams.values()) if (stream.sessionId === sessionId) stream.delta?.clear()
             summaries.delete(sessionId)
+            nativeWatchedSessions.delete(sessionId)
             fallback = true
             continue
           }
+          if (item.kind === 'summary') {
+            consultationReplies.observed(item.summary)
+            const signature = JSON.stringify([listSignature(item.summary), item.approvals])
+            const summaryChanged = summaries.get(sessionId) !== signature
+            summaries.set(sessionId, signature)
+            if (!summaryChanged) continue
+            const invalidated = nativeReplay.publish({ type: 'tasks-invalidated', instanceId, revision: globalRevision, sessionId })
+            if (privateSession(item.summary) || hub!.agentPrivate(sessionId)) privateHints.add(invalidated)
+            for (const [res, stream] of streams) if (stream.sessionId !== sessionId) send(res, invalidated)
+            continue
+          }
+          const { detail } = item
           consultationReplies.observed(detail.summary)
           const signature = JSON.stringify([listSignature(detail.summary), detail.approvals])
           const summaryChanged = summaries.get(sessionId) !== signature
@@ -18473,6 +18513,11 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
           'x-accel-buffering': 'no',
         })
         const meter = traffic.stream(caller.connection.listener)
+        if (nativeOpening && sessionId) {
+          nativeWatchedSessions.delete(sessionId)
+          nativeWatchedSessions.add(sessionId)
+          while (nativeWatchedSessions.size > 64) nativeWatchedSessions.delete(nativeWatchedSessions.values().next().value!)
+        }
         streams.set(res, {
           deviceId: caller.device.id,
           credentialHash: caller.credentialHash,

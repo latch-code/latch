@@ -1,6 +1,17 @@
 import { expect, test, vi } from 'vitest'
 import type { AppSnapshot, TaskDetail } from '@latch-code/protocol'
-import { ApiError, ApiTimeoutError, NoAnswerError, fromInput, readPending, writePending, type PendingSubmission } from '../src/core/api.ts'
+import {
+  ApiError,
+  ApiTimeoutError,
+  NoAnswerError,
+  fromInput,
+  readPending,
+  readPendingMap,
+  removePendingEntry,
+  writePending,
+  writePendingEntry,
+  type PendingSubmission,
+} from '../src/core/api.ts'
 import {
   abandonSubmission,
   deliveredSubmission,
@@ -9,6 +20,7 @@ import {
   markFlight,
   queuedTwin,
   readFlight,
+  readFlights,
   readPendingReason,
   releaseStored,
   sendingMessageFor,
@@ -270,4 +282,52 @@ test('a prompt sent again stays marked as one after a reload, so its delivery ne
 test('a prompt sent again took nothing of the input, so its delivery leaves the input’s attachments and file references', () => {
   expect(fromInput({ resent: true })).toBe(false)
   expect(fromInput({})).toBe(true)
+})
+
+test('stores unconfirmed submissions, reasons and in-flight marks independently per target and requestId', () => {
+  const store = memoryStore()
+  try {
+    const first: PendingSubmission = { requestId: 'req-a', prompt: '会话 A', sessionId: 'session-a' }
+    const second: PendingSubmission = { requestId: 'req-b', prompt: '会话 B', sessionId: 'session-b' }
+    const fresh: PendingSubmission = { requestId: 'req-new', prompt: '新会话' }
+    writePendingEntry('k', first)
+    // Single-entry storage remains v1-compatible.
+    expect(JSON.parse(store.get('k')!)).toEqual(first)
+    writePendingEntry('k', second)
+    writePendingEntry('k', fresh)
+    const all = readPendingMap('k')
+    expect(all.get('session:session-a')).toEqual(first)
+    expect(all.get('session:session-b')).toEqual(second)
+    expect(all.get('new')).toEqual(fresh)
+
+    writePendingReason('k', 'req-a', '会话 A 超时')
+    writePendingReason('k', 'req-b', '会话 B 断线')
+    expect(readPendingReason('k', 'req-a')).toBe('会话 A 超时')
+    expect(readPendingReason('k', 'req-b')).toBe('会话 B 断线')
+
+    markFlight('k', 'req-a', 1_000)
+    markFlight('k', 'req-b', 2_000)
+    expect([...readFlights('k', 2_000).keys()]).toEqual(['req-a', 'req-b'])
+    expect(readFlight('k', 2_000, 'req-a')?.requestId).toBe('req-a')
+    expect(readFlight('k', 2_000, 'req-b')?.requestId).toBe('req-b')
+    endFlight('k', 'req-a')
+    expect(readFlight('k', 2_000, 'req-a')).toBeNull()
+    expect(readFlight('k', 2_000, 'req-b')?.requestId).toBe('req-b')
+
+    // Settling one target leaves the other targets and their reasons untouched.
+    releaseStored('k', 'req-a')
+    expect(readPendingMap('k').has('session:session-a')).toBe(false)
+    expect(readPendingMap('k').get('session:session-b')).toEqual(second)
+    expect(readPendingMap('k').get('new')).toEqual(fresh)
+    expect(readPendingReason('k', 'req-a')).toBe('')
+    expect(readPendingReason('k', 'req-b')).toBe('会话 B 断线')
+
+    removePendingEntry('k', 'req-b')
+    expect(readPendingMap('k').size).toBe(1)
+    expect(JSON.parse(store.get('k')!)).toEqual(fresh)
+    removePendingEntry('k', 'req-new')
+    expect(store.has('k')).toBe(false)
+  } finally {
+    vi.unstubAllGlobals()
+  }
 })

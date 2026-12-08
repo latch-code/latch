@@ -208,11 +208,12 @@ export function NewTopic({
   }, [agent?.id, agent?.revision])
   // The helper's own Harness, never one picked here.
   const harness = agent && agentHarnesses(catalog ?? undefined).find(item => item.id === agent.harnessId)
-  const pending = delegation.pending
-  const mine = pending?.customAgentId === owner
+  const pending = delegation.pendingFor(owner)
+  const sending = delegation.sendingFor(owner)
+  const reason = delegation.reasonFor(owner)
   const chat = personalChat(snapshot, owner)
-  const refused = delegation.refused?.customAgentId === owner ? delegation.refused : null
-  const locked = delegation.sending || pending !== null
+  const refused = delegation.refusedFor(owner)
+  const locked = sending || pending !== null
   const attachable = catalog?.features?.attachments === true && access.scopes.has('run')
   const attachments = useAttachments({
     enabled: attachable,
@@ -241,7 +242,7 @@ export function NewTopic({
   useEffect(() => {
     const back = wasOffline.current && !offline
     wasOffline.current = offline
-    if (back && mine && !delegation.sending) void delegation.retry(accepted).then(opened)
+    if (back && pending !== null && !sending) void delegation.retry(owner, accepted).then(opened)
   }, [offline])
   useEffect(() => {
     if (refused?.code === 'attachment-released' && attachments.items.some(item => item.ref && item.status !== 'refused'))
@@ -316,7 +317,7 @@ export function NewTopic({
     onCarry: () => setCarrying(true),
     onProject: chooseProject,
   })
-  const ready = chat?.state === 'ready' && !mine ? chat : undefined
+  const ready = chat?.state === 'ready' && pending === null ? chat : undefined
   const continueChat = ready ? (
     <div className="agent-continue">
       <Button
@@ -345,25 +346,18 @@ export function NewTopic({
           draft={draft}
           onDraft={setDraft}
           pending={pending}
-          {...(pending && !mine && pending.customAgentId
-            ? {
-                onOpenPending: () => {
-                  shell.setRoute({ entry: 'agents', myAgent: { id: pending.customAgentId! } })
-                },
-              }
-            : {})}
-          sending={delegation.sending}
+          sending={sending}
           error={refused ? COPY.refused(refused.message) : ''}
-          {...(mine && delegation.reason ? { pendingReason: delegation.reason } : {})}
+          {...(reason ? { pendingReason: reason } : {})}
           onRetry={() => {
-            void delegation.retry(accepted).then(opened)
+            void delegation.retry(owner, accepted).then(opened)
           }}
-          {...(mine
+          {...(pending !== null
             ? {
                 onAbandon: () => {
-                  const back = delegation.abandon()
+                  const back = delegation.abandon(owner)
                   if (back) {
-                    if (pending?.attachmentIds?.length) {
+                    if (pending.attachmentIds?.length) {
                       attachments.clear()
                       attachments.explain(COPY.addAttachmentsAgain)
                     }

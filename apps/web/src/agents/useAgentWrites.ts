@@ -5,9 +5,10 @@ import {
   ApiError,
   ClientError,
   newRequestId,
-  readPending,
+  readPendingMap,
+  removePendingEntry,
   submissionRequest,
-  writePending,
+  writePendingEntry,
   type PendingSubmission,
 } from '../core/api.ts'
 import { AgentCreation, type AgentCreationToken } from '../core/agentCreation.ts'
@@ -290,9 +291,12 @@ export function writeFor(state: WriteState | null, key: string): WriteState | nu
   return state?.write.key === key ? state : null
 }
 
+const delegationSlot = (submission: PendingSubmission): string => submission.customAgentId ?? submission.requestId
+
 /**
- * The delegation this device sent and has no answer for: stored before it is sent and cleared only on the Host's
- * definitive answer, apart from the new session's draft, so one never holds the other back.
+ * The delegations this device sent and has no answer for, tracked independently per Agent: stored before each is sent
+ * and cleared only on the Host's definitive answer, so one slow or unconfirmed Agent never blocks another Agent or the
+ * new-session draft.
  */
 export function useDelegation(
   snapshot: Pick<AppSnapshot, 'device'>,
@@ -301,81 +305,164 @@ export function useDelegation(
   onMemoryRefused?: (reason: string) => void,
 ) {
   const key = `latch.delegation.${location.origin}.${snapshot.device.id}`
-  const [pending, setPending] = useState<PendingSubmission | null>(() => readPending(key))
-  const [sending, setSending] = useState(false)
-  const [refused, setRefused] = useState<{ customAgentId: string; message: string; code?: string } | null>(null)
-  /** Why the pending start is still unconfirmed after this page's last try; '' before one. */
-  const [reason, setReason] = useState('')
-  const busy = useRef(false)
+  const [pendingByOwner, setPendingByOwner] = useState<ReadonlyMap<string, PendingSubmission>>(() => readPendingMap(key, delegationSlot))
+  const [sendingOwners, setSendingOwners] = useState<ReadonlySet<string>>(() => new Set())
+  const [refusedByOwner, setRefusedByOwner] = useState<ReadonlyMap<string, { customAgentId: string; message: string; code?: string }>>(
+    () => new Map(),
+  )
+  /** Why each pending start is still unconfirmed after this page's last try, keyed by owner. */
+  const [reasonsByOwner, setReasonsByOwner] = useState<ReadonlyMap<string, string>>(() => new Map())
+  const busyOwners = useRef(new Set<string>())
   useEffect(() => {
-    setPending(readPending(key))
+    setPendingByOwner(readPendingMap(key, delegationSlot))
   }, [key])
+  const setSendingOwner = useCallback((owner: string, on: boolean) => {
+    if (on) busyOwners.current.add(owner)
+    else busyOwners.current.delete(owner)
+    setSendingOwners(previous => {
+      if (on ? previous.has(owner) : !previous.has(owner)) return previous
+      const next = new Set(previous)
+      if (on) next.add(owner)
+      else next.delete(owner)
+      return next
+    })
+  }, [])
   const send = async (submission: PendingSubmission, onAccepted?: (sessionId: string | undefined) => void): Promise<string | undefined> => {
-    if (busy.current) return undefined
-    busy.current = true
+    const owner = delegationSlot(submission)
+    if (busyOwners.current.has(owner)) return undefined
+    setSendingOwner(owner, true)
     try {
-      writePending(key, submission)
+      writePendingEntry(key, submission, delegationSlot)
     } catch {
-      busy.current = false
-      setRefused({ customAgentId: submission.customAgentId ?? '', message: COPY.couldNotSave })
+      setSendingOwner(owner, false)
+      setRefusedByOwner(previous =>
+        new Map(previous).set(owner, { customAgentId: submission.customAgentId ?? '', message: COPY.couldNotSave }),
+      )
       return undefined
     }
-    setPending(submission)
-    setSending(true)
-    setRefused(null)
-    setReason('')
+    setPendingByOwner(previous => new Map(previous).set(owner, submission))
+    setRefusedByOwner(previous => {
+      if (!previous.has(owner)) return previous
+      const next = new Map(previous)
+      next.delete(owner)
+      return next
+    })
+    setReasonsByOwner(previous => {
+      if (!previous.has(owner)) return previous
+      const next = new Map(previous)
+      next.delete(owner)
+      return next
+    })
     try {
       const { path, body } = submissionRequest(submission)
       const result = await api<{ sessionId?: string; memoryRefused?: string }>(path, { method: 'POST', body })
-      writePending(key, null)
+      removePendingEntry(key, submission.requestId, delegationSlot)
       if (submission.customAgentId) clearAttachmentTray(`topic:${submission.customAgentId}`)
-      setPending(null)
+      setPendingByOwner(previous => {
+        if (previous.get(owner)?.requestId !== submission.requestId) return previous
+        const next = new Map(previous)
+        next.delete(owner)
+        return next
+      })
       if (result.memoryRefused) onMemoryRefused?.(result.memoryRefused)
       onAccepted?.(result.sessionId)
       await refresh()
       return result.sessionId
     } catch (error) {
       const outcome = writeOutcome(error)
-      setReason(unconfirmedReason(error) ?? (outcome.kind === 'unknown' ? outcome.message : ''))
+      const reasonText = unconfirmedReason(error) ?? (outcome.kind === 'unknown' ? outcome.message : '')
+      setReasonsByOwner(previous => {
+        if (!reasonText) {
+          if (!previous.has(owner)) return previous
+          const next = new Map(previous)
+          next.delete(owner)
+          return next
+        }
+        return new Map(previous).set(owner, reasonText)
+      })
       if (outcome.kind !== 'unknown') {
-        writePending(key, null)
-        setPending(null)
-        setRefused({
-          customAgentId: submission.customAgentId ?? '',
-          message: outcome.message,
-          ...(outcome.kind === 'refused' && outcome.code ? { code: outcome.code } : {}),
+        removePendingEntry(key, submission.requestId, delegationSlot)
+        setPendingByOwner(previous => {
+          if (previous.get(owner)?.requestId !== submission.requestId) return previous
+          const next = new Map(previous)
+          next.delete(owner)
+          return next
         })
+        setRefusedByOwner(previous =>
+          new Map(previous).set(owner, {
+            customAgentId: submission.customAgentId ?? '',
+            message: outcome.message,
+            ...(outcome.kind === 'refused' && outcome.code ? { code: outcome.code } : {}),
+          }),
+        )
         if (outcome.kind === 'refused' && refusalChangesList(outcome.code)) void refresh()
       }
       return undefined
     } finally {
-      busy.current = false
-      setSending(false)
+      setSendingOwner(owner, false)
     }
   }
+  const firstPending = pendingByOwner.values().next().value ?? null
+  const firstRefused = refusedByOwner.values().next().value ?? null
+  const pendingFor = useCallback((owner: string) => pendingByOwner.get(owner) ?? null, [pendingByOwner])
+  const sendingFor = useCallback((owner: string) => sendingOwners.has(owner), [sendingOwners])
+  const isBusy = useCallback((owner: string) => sendingOwners.has(owner) || pendingByOwner.has(owner), [sendingOwners, pendingByOwner])
+  const refusedFor = useCallback((owner: string) => refusedByOwner.get(owner) ?? null, [refusedByOwner])
+  const reasonFor = useCallback((owner: string) => reasonsByOwner.get(owner) ?? '', [reasonsByOwner])
   return {
-    pending,
-    sending,
-    refused,
-    dismissRefused: () => {
-      setRefused(null)
+    pending: firstPending,
+    sending: sendingOwners.size > 0,
+    refused: firstRefused,
+    pendingFor,
+    sendingFor,
+    isBusy,
+    refusedFor,
+    reasonFor,
+    dismissRefused: (owner?: string) => {
+      if (owner === undefined) {
+        setRefusedByOwner(new Map())
+        return
+      }
+      setRefusedByOwner(previous => {
+        if (!previous.has(owner)) return previous
+        const next = new Map(previous)
+        next.delete(owner)
+        return next
+      })
     },
     start: (
       submission: Omit<PendingSubmission, 'requestId'> & { customAgentId: string },
       onAccepted?: (sessionId: string | undefined) => void,
     ) => send({ ...submission, requestId: newRequestId() }, onAccepted),
-    retry: (onAccepted?: (sessionId: string | undefined) => void) => (pending ? send(pending, onAccepted) : Promise.resolve(undefined)),
-    reason,
+    retry: (ownerOrAccepted?: string | ((sessionId: string | undefined) => void), onAccepted?: (sessionId: string | undefined) => void) => {
+      const target = typeof ownerOrAccepted === 'string' ? (pendingByOwner.get(ownerOrAccepted) ?? null) : firstPending
+      const callback = typeof ownerOrAccepted === 'string' ? onAccepted : ownerOrAccepted
+      return target ? send(target, callback) : Promise.resolve(undefined)
+    },
+    reason: firstPending ? (reasonsByOwner.get(delegationSlot(firstPending)) ?? '') : '',
     /**
      * 放弃这次提交: this device stops waiting for the start's answer and gets its text back. A start the Host did get
      * appears as the Agent's chat. Its draft remains separate until the person opens that chat.
      */
-    abandon: (): { customAgentId: string | undefined; text: string } | null => {
-      if (busy.current || pending === null) return null
-      const home = abandonSubmission(key, pending)
-      setPending(null)
-      setReason('')
-      return { customAgentId: pending.customAgentId, text: home.text }
+    abandon: (owner?: string): { customAgentId: string | undefined; text: string } | null => {
+      const target = owner !== undefined ? (pendingByOwner.get(owner) ?? null) : firstPending
+      if (target === null) return null
+      const slot = delegationSlot(target)
+      if (busyOwners.current.has(slot)) return null
+      const home = abandonSubmission(key, target, delegationSlot)
+      setPendingByOwner(previous => {
+        if (previous.get(slot)?.requestId !== target.requestId) return previous
+        const next = new Map(previous)
+        next.delete(slot)
+        return next
+      })
+      setReasonsByOwner(previous => {
+        if (!previous.has(slot)) return previous
+        const next = new Map(previous)
+        next.delete(slot)
+        return next
+      })
+      return { customAgentId: target.customAgentId, text: home.text }
     },
   }
 }

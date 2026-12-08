@@ -1,5 +1,5 @@
 import { looksSecret, splitChangeNote, type AppSnapshot, type TaskDetail, type WorkItemStartAnswer } from '@latch-code/protocol'
-import { errorMessage, inlineError, isUncertain, readPending, writePending, type PendingSubmission } from './api.ts'
+import { errorMessage, inlineError, isUncertain, removePendingEntry, type PendingSubmission } from './api.ts'
 import { CONNECTION_COPY } from './hostState.ts'
 
 /** Client presentation only. The Host's messages and receipt remain the authority. */
@@ -76,42 +76,68 @@ export function unconfirmedReason(cause: unknown, online = typeof navigator === 
 }
 
 /**
- * Gives up this device's unconfirmed submission: storage lets go of it (unless another window already replaced it), and
+ * Gives up one unconfirmed submission: storage lets go of it (unless another window already replaced it), and
  * its text goes back to where it was written. The Host's record, if it got it, stays as it is.
  */
-export function abandonSubmission(key: string, submission: PendingSubmission): { sessionId: string | null; text: string } {
-  releaseStored(key, submission.requestId)
+export function abandonSubmission(
+  key: string,
+  submission: PendingSubmission,
+  slotOf?: (submission: PendingSubmission) => string,
+): { sessionId: string | null; text: string } {
+  releaseStored(key, submission.requestId, slotOf)
   return { sessionId: submission.sessionId ?? null, text: submission.prompt }
 }
 
 /** Removes the stored submission only while it is still this one: another window of this device may have stored a newer one. */
-export function releaseStored(key: string, requestId: string): void {
-  if (readPending(key)?.requestId === requestId) writePending(key, null)
+export function releaseStored(key: string, requestId: string, slotOf?: (submission: PendingSubmission) => string): void {
+  removePendingEntry(key, requestId, slotOf)
   if (readPendingReason(key, requestId) !== '') writePendingReason(key, requestId, '')
 }
 
 const reasonKey = (key: string) => `${key}.reason`
+const MAX_STORED_REASONS = 64
+
+function readPendingReasons(key: string): Map<string, string> {
+  const result = new Map<string, string>()
+  try {
+    const value: unknown = JSON.parse(localStorage.getItem(reasonKey(key)) ?? 'null')
+    if (typeof value !== 'object' || value === null) return result
+    const item = value as Record<string, unknown>
+    if (item.version === 2 && typeof item.reasons === 'object' && item.reasons !== null && !Array.isArray(item.reasons)) {
+      for (const [id, reason] of Object.entries(item.reasons as Record<string, unknown>)) {
+        if (typeof reason === 'string' && reason) result.set(id, reason.slice(0, 500))
+        if (result.size >= MAX_STORED_REASONS) break
+      }
+      return result
+    }
+    if (typeof item.requestId === 'string' && typeof item.reason === 'string' && item.reason)
+      result.set(item.requestId, item.reason.slice(0, 500))
+  } catch {
+    /* Corrupted storage reads as empty. */
+  }
+  return result
+}
 
 /**
  * Why the stored submission is still unconfirmed, as its last try heard it, so a reload says the same and not the
  * fallback 没有收到电脑的答复. '' when none was kept, or it was kept for another request.
  */
 export function readPendingReason(key: string, requestId: string): string {
-  try {
-    const value: unknown = JSON.parse(localStorage.getItem(reasonKey(key)) ?? 'null')
-    if (typeof value !== 'object' || value === null) return ''
-    const item = value as Record<string, unknown>
-    return item.requestId === requestId && typeof item.reason === 'string' ? item.reason.slice(0, 500) : ''
-  } catch {
-    return ''
-  }
+  return readPendingReasons(key).get(requestId) ?? ''
 }
 
 /** Keeps, or with '' drops, the reason; one that looks like a secret stays in memory only, as a draft would. */
 export function writePendingReason(key: string, requestId: string, reason: string): void {
   try {
-    if (!reason || looksSecret(reason)) localStorage.removeItem(reasonKey(key))
-    else localStorage.setItem(reasonKey(key), JSON.stringify({ requestId, reason: reason.slice(0, 500) }))
+    const reasons = readPendingReasons(key)
+    if (!reason || looksSecret(reason)) reasons.delete(requestId)
+    else reasons.set(requestId, reason.slice(0, 500))
+    while (reasons.size > MAX_STORED_REASONS) reasons.delete(reasons.keys().next().value!)
+    if (reasons.size === 0) localStorage.removeItem(reasonKey(key))
+    else if (reasons.size === 1) {
+      const [id, text] = reasons.entries().next().value!
+      localStorage.setItem(reasonKey(key), JSON.stringify({ requestId: id, reason: text }))
+    } else localStorage.setItem(reasonKey(key), JSON.stringify({ version: 2, reasons: Object.fromEntries(reasons) }))
   } catch {
     /* Storage unavailable: the reason lives in memory only. */
   }
@@ -132,24 +158,63 @@ export function queuedTwin(pending: PendingSubmission | null, detail: TaskDetail
 /** How long a window's send or retry is taken to be in flight: past the 15 s request timeout, so a closed window holds nothing. */
 export const FLIGHT_MS = 20_000
 const flightKey = (key: string) => `${key}.sending`
+const MAX_FLIGHTS = 64
 
-/** A window of this device is sending or retrying this submission now; other windows do not offer 放弃 meanwhile. */
-export function readFlight(key: string, now = Date.now()): { requestId: string; until: number } | null {
+function readRawFlights(key: string): Map<string, number> {
+  const result = new Map<string, number>()
   try {
     const value: unknown = JSON.parse(localStorage.getItem(flightKey(key)) ?? 'null')
-    if (typeof value !== 'object' || value === null) return null
-    const { requestId, until } = value as Record<string, unknown>
-    return typeof requestId === 'string' && typeof until === 'number' && until > now && until <= now + FLIGHT_MS
-      ? { requestId, until }
-      : null
+    if (typeof value !== 'object' || value === null) return result
+    const record = value as Record<string, unknown>
+    if (record.version === 2 && typeof record.flights === 'object' && record.flights !== null && !Array.isArray(record.flights)) {
+      for (const [id, until] of Object.entries(record.flights as Record<string, unknown>)) {
+        if (typeof until === 'number') result.set(id, until)
+        if (result.size >= MAX_FLIGHTS) break
+      }
+      return result
+    }
+    const { requestId, until } = record
+    if (typeof requestId === 'string' && typeof until === 'number') result.set(requestId, until)
   } catch {
-    return null
+    /* Corrupted storage reads as empty. */
   }
+  return result
+}
+
+/** Active in-flight sends or retries across windows of this device, keyed by requestId. */
+export function readFlights(key: string, now = Date.now()): Map<string, number> {
+  const result = new Map<string, number>()
+  for (const [id, until] of readRawFlights(key)) {
+    if (until > now && until <= now + FLIGHT_MS) result.set(id, until)
+  }
+  return result
+}
+
+function writeFlights(key: string, flights: Map<string, number>): void {
+  if (flights.size === 0) localStorage.removeItem(flightKey(key))
+  else if (flights.size === 1) {
+    const [requestId, until] = flights.entries().next().value!
+    localStorage.setItem(flightKey(key), JSON.stringify({ requestId, until }))
+  } else localStorage.setItem(flightKey(key), JSON.stringify({ version: 2, flights: Object.fromEntries(flights) }))
+}
+
+/** A window of this device is sending or retrying a submission now; other windows do not offer 放弃 meanwhile. */
+export function readFlight(key: string, now = Date.now(), requestId?: string): { requestId: string; until: number } | null {
+  const flights = readFlights(key, now)
+  if (requestId !== undefined) {
+    const until = flights.get(requestId)
+    return until === undefined ? null : { requestId, until }
+  }
+  const first = flights.entries().next().value
+  return first ? { requestId: first[0], until: first[1] } : null
 }
 
 export function markFlight(key: string, requestId: string, now = Date.now()): void {
   try {
-    localStorage.setItem(flightKey(key), JSON.stringify({ requestId, until: now + FLIGHT_MS }))
+    const flights = readFlights(key, now)
+    flights.set(requestId, now + FLIGHT_MS)
+    while (flights.size > MAX_FLIGHTS) flights.delete(flights.keys().next().value!)
+    writeFlights(key, flights)
   } catch {
     /* Without storage there is no other window to tell. */
   }
@@ -157,9 +222,9 @@ export function markFlight(key: string, requestId: string, now = Date.now()): vo
 
 export function endFlight(key: string, requestId: string): void {
   try {
-    const value: unknown = JSON.parse(localStorage.getItem(flightKey(key)) ?? 'null')
-    if (typeof value === 'object' && value !== null && (value as Record<string, unknown>).requestId === requestId)
-      localStorage.removeItem(flightKey(key))
+    const flights = readRawFlights(key)
+    if (!flights.delete(requestId)) return
+    writeFlights(key, flights)
   } catch {
     /* Nothing was marked. */
   }

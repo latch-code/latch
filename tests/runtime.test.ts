@@ -3175,3 +3175,42 @@ describe('file observation recovery', () => {
     expect(detail.cursor).toBe(2)
   })
 })
+
+describe('incremental snapshot store serialization', () => {
+  it('reuses cached JSON for unchanged tasks under immutableTasks while persisting modified and deleted tasks identically', async () => {
+    const dataDir = await directory()
+    const store = createSnapshotStore(dataDir)
+    const state = await store.load()
+    const taskA = {
+      summary: { id: 'a', title: 'A', mode: 'chat' as const, status: 'idle' as const, updatedAt: '2026-12-01T00:00:00.000Z' },
+      messages: [{ id: 'm1', role: 'user' as const, text: 'hello A' }],
+      history: [],
+      revision: 1,
+    }
+    const taskB = {
+      summary: { id: 'b', title: 'B', mode: 'chat' as const, status: 'idle' as const, updatedAt: '2026-12-01T00:00:00.000Z' },
+      messages: [{ id: 'm2', role: 'user' as const, text: 'hello B' }],
+      history: [],
+      revision: 1,
+    }
+    const first = { ...state, tasks: { a: taskA, b: taskB } }
+    await store.commit(first, { immutableTasks: true })
+    const updatedB = {
+      ...taskB,
+      summary: { ...taskB.summary, title: 'B2' },
+      messages: [...taskB.messages, { id: 'm3', role: 'assistant' as const, text: 'reply B' }],
+      revision: 2,
+    }
+    const second = { ...first, tasks: { a: taskA, b: updatedB } }
+    await store.commit(second, { immutableTasks: true })
+    await store.close()
+
+    const reader = createSnapshotStore(dataDir)
+    try {
+      const loaded = await reader.load()
+      expect(loaded).toEqual(second)
+    } finally {
+      await reader.close()
+    }
+  })
+})

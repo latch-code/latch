@@ -1,10 +1,10 @@
 import { useCallback, useEffect, useState } from 'react'
 import type { ReservedAttachments as Reserved } from '@latch-code/protocol'
 import { Button, ConfirmDialog, Hint } from '@latch-code/ui'
-import { api, ApiError, errorMessage, newRequestId, readPending, MessageError } from '../../core/api.ts'
+import { api, ApiError, errorMessage, newRequestId, readPendingMap, MessageError } from '../../core/api.ts'
 import { defineCopy, formatNumber, plural, useLocale } from '../../core/i18n.ts'
 import { sizeText } from '../../hooks/useAttachments.ts'
-import { heldSubmission } from '../../hooks/useSubmission.ts'
+import { heldSubmissions } from '../../hooks/useSubmission.ts'
 import { SettingsGroup, SettingsRow } from '../common.tsx'
 
 const COPY = defineCopy(
@@ -67,10 +67,14 @@ export function ReservedAttachments({ deviceId }: { deviceId: string }) {
     void load().catch(() => setReserved(null))
   }, [load])
   if (!reserved || (reserved.count === 0 && released === null)) return null
-  // This device's unconfirmed submission keeps what it carries: a retry of it needs them. Stored, or held in memory when
-  // storage cannot keep it.
-  const held = [readPending(`latch.pending.${location.origin}.${deviceId}`), heldSubmission()]
-  const keep = new Set(held.flatMap(item => (item ? [item.requestId] : [])))
+  // This device's unconfirmed submissions keep what they carry: retrying any of them needs them. Stored, or held in
+  // memory when storage cannot keep them.
+  const held = [
+    ...readPendingMap(`latch.pending.${location.origin}.${deviceId}`).values(),
+    ...readPendingMap(`latch.delegation.${location.origin}.${deviceId}`, item => item.customAgentId ?? item.requestId).values(),
+    ...heldSubmissions(),
+  ]
+  const keep = new Set(held.map(item => item.requestId))
   const shown = reserved.items.filter(item => item.releasable && !keep.has(item.requestId))
   const shownBytes = shown.reduce((sum, item) => sum + item.bytes, 0)
   const kept = reserved.count - shown.length

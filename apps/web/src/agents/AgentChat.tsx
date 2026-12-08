@@ -132,7 +132,8 @@ export function AgentChat({ shell, owner, onBack }: { shell: ShellState; owner: 
   }, [shell.firstChatDrafts, shell.access.scopes, owner, draft, locked])
   const [, setDraft] = draftState
   const chat = personalChat(snapshot, owner)
-  const pendingHere = shell.delegation.pending?.customAgentId === owner
+  const pendingHere = shell.delegation.pendingFor(owner) !== null
+  const sendingHere = shell.delegation.sendingFor(owner)
   // Only while nothing has been said: a first message on its way, or another device's chat, has no opening.
   const mentions = shell.agentMentions.source === owner ? shell.agentMentions : undefined
   const hasMentions = !!(mentions?.rows.length || mentions?.readError)
@@ -167,13 +168,7 @@ export function AgentChat({ shell, owner, onBack }: { shell: ShellState; owner: 
           <div className="agent-chat-body">
             {mentions && <AgentMentionHistory mentions={mentions} snapshot={snapshot} open={shell.openMentionTarget} />}
             {opening && (
-              <Opening
-                shell={shell}
-                owner={owner}
-                name={name}
-                disabled={!shell.access.scopes.has('run') || shell.delegation.sending}
-                onFill={fill}
-              />
+              <Opening shell={shell} owner={owner} name={name} disabled={!shell.access.scopes.has('run') || sendingHere} onFill={fill} />
             )}
             {locked ? (
               <LockedAgents />
@@ -193,7 +188,7 @@ export function AgentChat({ shell, owner, onBack }: { shell: ShellState; owner: 
                 projects={queryProjects}
                 picked={shell.projectWorkSelection.projectId}
                 recipientName={name}
-                disabled={connection !== 'connected' || shell.delegation.sending || !!shell.delegation.pending}
+                disabled={connection !== 'connected' || sendingHere || pendingHere}
                 onAsk={projectId => shell.askAgentAboutProject(owner, projectId)}
               />
             )}

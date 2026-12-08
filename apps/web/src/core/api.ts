@@ -535,156 +535,242 @@ function modelRef(value: unknown): ModelRef | undefined {
     : undefined
 }
 
-export function readPending(key: string): PendingSubmission | null {
+/** Logical composer/session slot that owns a submission's draft, retry state, and flight lock. */
+export type SubmissionTargetKey = 'new' | 'creator' | `session:${string}`
+
+export function submissionTargetKey(submission: Pick<PendingSubmission, 'sessionId' | 'pluginCreation'>): SubmissionTargetKey {
+  if (submission.sessionId !== undefined) return `session:${submission.sessionId}`
+  return submission.pluginCreation ? 'creator' : 'new'
+}
+
+export function targetKeyFor(selectedId: string | null, creating: boolean): SubmissionTargetKey {
+  if (selectedId !== null) return `session:${selectedId}`
+  return creating ? 'creator' : 'new'
+}
+
+const MAX_PENDING_SUBMISSIONS = 64
+
+function parsePendingSubmission(value: unknown): PendingSubmission | null {
+  if (typeof value !== 'object' || value === null) return null
+  const item = value as Record<string, unknown>
+  if (typeof item.requestId !== 'string' || typeof item.prompt !== 'string') return null
+  // An assistant's message cannot be sent again: sent without it, it would start an ordinary session.
+  if (item.assistantId !== undefined) return null
+  for (const field of ['sessionId', 'harnessId', 'workspaceId', 'customAgentId'] as const)
+    if (item[field] !== undefined && typeof item[field] !== 'string') return null
+  // A start of a 待办 sent anywhere else would open a session outside it: dropped rather than retried as `POST /tasks`.
+  if (
+    item.itemId !== undefined
+    && (typeof item.itemId !== 'string'
+      || !/^itm_[A-Za-z0-9_-]{22}$/u.test(item.itemId)
+      || typeof item.itemRevision !== 'number'
+      || !Number.isInteger(item.itemRevision)
+      || item.itemRevision < 1
+      || item.sessionId !== undefined
+      || item.forkOf !== undefined
+      || item.editOf !== undefined
+      || item.customAgentId !== undefined)
+  )
+    return null
+  if (item.mode !== undefined && item.mode !== 'chat' && item.mode !== 'agent') return null
+  if (
+    item.pluginCreation !== undefined
+    && (item.pluginCreation !== true
+      || item.mode !== 'agent'
+      || item.sessionId !== undefined
+      || item.workspaceId !== undefined
+      || item.forkOf !== undefined
+      || item.editOf !== undefined
+      || item.worktree !== undefined
+      || item.fileRefs !== undefined
+      || item.customAgentId !== undefined
+      || item.itemId !== undefined)
+  )
+    return null
+  if (item.model !== undefined && modelRef(item.model) === undefined) return null
+  if (item.queue !== undefined && item.queue !== true) return null
+  if (item.teamRequest !== undefined && (item.teamRequest !== true || typeof item.sessionId !== 'string' || item.steer)) return null
+  if (item.teamSplit !== undefined && (item.teamSplit !== true || typeof item.sessionId !== 'string' || item.steer)) return null
+  if (
+    item.autoTeam !== undefined
+    && (item.autoTeam !== true
+      || item.teamSplit
+      || item.teamRequest
+      || item.steer
+      || item.queue
+      || item.attachmentIds
+      || item.fileRefs
+      || item.pluginCreation
+      || item.forkOf
+      || item.editOf
+      || item.itemId)
+  )
+    return null
+  if (
+    item.autoTeamAgents !== undefined
+    && (item.autoTeam !== true
+      || !Array.isArray(item.autoTeamAgents)
+      || item.autoTeamAgents.length === 0
+      || item.autoTeamAgents.length > TEAM_LIMITS.autoMembers
+      || !item.autoTeamAgents.every(id => typeof id === 'string' && id.length > 0)
+      || new Set(item.autoTeamAgents).size !== item.autoTeamAgents.length)
+  )
+    return null
+  if (item.autoTeamEdits !== undefined && (item.autoTeam !== true || item.autoTeamEdits !== true)) return null
+  if (item.acceptance !== undefined && (typeof item.acceptance !== 'string' || (item.teamSplit !== true && item.autoTeam !== true)))
+    return null
+  if (item.stay !== undefined && (item.stay !== true || item.sessionId !== undefined)) return null
+  if (item.steer !== undefined && item.steer !== true) return null
+  if (item.resent !== undefined && (item.resent !== true || typeof item.sessionId !== 'string')) return null
+  if (item.freshContext !== undefined && (item.freshContext !== true || typeof item.sessionId !== 'string')) return null
+  if (item.worktree !== undefined && (worktreeStartOf(item.worktree) === undefined || item.sessionId !== undefined)) return null
+  const fork = item.forkOf as { taskId?: unknown; upToMessageId?: unknown; moved?: unknown; brief?: unknown } | undefined
+  if (fork !== undefined && (!fork || typeof fork.taskId !== 'string' || typeof fork.upToMessageId !== 'string')) return null
+  if (fork?.moved !== undefined && fork.moved !== true) return null
+  if (fork?.brief !== undefined && (fork.brief !== true || fork.moved !== true)) return null
+  const edit = item.editOf as { taskId?: unknown } | undefined
+  if (edit !== undefined && (!edit || typeof edit.taskId !== 'string' || fork !== undefined)) return null
+  if (
+    item.attachmentIds !== undefined
+    && (!Array.isArray(item.attachmentIds)
+      || item.attachmentIds.length > 8
+      || !item.attachmentIds.every(id => typeof id === 'string' && /^[A-Za-z0-9_-]{22}$/u.test(id)))
+  )
+    return null
+  if (item.fileRefs !== undefined && (!Array.isArray(item.fileRefs) || item.fileRefs.length > 32 || !item.fileRefs.every(isFileMention)))
+    return null
+  if (
+    item.config !== undefined
+    && (!Array.isArray(item.config)
+      || item.config.length > 16
+      || !item.config.every(
+        (pick: unknown) =>
+          typeof pick === 'object'
+          && pick !== null
+          && typeof (pick as Record<string, unknown>).configId === 'string'
+          && typeof (pick as Record<string, unknown>).value === 'string',
+      ))
+  )
+    return null
+  const model = modelRef(item.model)
+  const autoTeamAgents = item.autoTeamAgents as string[] | undefined
+  return {
+    requestId: item.requestId,
+    prompt: item.prompt,
+    ...(item.pluginCreation === true ? { pluginCreation: true } : {}),
+    ...(typeof item.sessionId === 'string' ? { sessionId: item.sessionId } : {}),
+    ...(item.mode === 'chat' || item.mode === 'agent' ? { mode: item.mode } : {}),
+    ...(typeof item.harnessId === 'string' ? { harnessId: item.harnessId } : {}),
+    ...(typeof item.workspaceId === 'string' ? { workspaceId: item.workspaceId } : {}),
+    ...(typeof item.customAgentId === 'string' && item.sessionId === undefined ? { customAgentId: item.customAgentId } : {}),
+    ...(typeof item.itemId === 'string' ? { itemId: item.itemId, itemRevision: item.itemRevision as number } : {}),
+    ...(model ? { model } : {}),
+    ...(item.queue === true ? { queue: true as const } : {}),
+    ...(item.teamRequest === true ? { teamRequest: true } : {}),
+    ...(item.teamSplit === true ? { teamSplit: true as const } : {}),
+    ...(item.autoTeam === true ? { autoTeam: true as const, ...(autoTeamAgents ? { autoTeamAgents } : {}) } : {}),
+    ...(item.autoTeamEdits === true ? { autoTeamEdits: true as const } : {}),
+    ...(typeof item.acceptance === 'string' ? { acceptance: item.acceptance } : {}),
+    ...(item.stay === true ? { stay: true as const } : {}),
+    ...(item.steer === true ? { steer: true as const } : {}),
+    ...(item.resent === true ? { resent: true as const } : {}),
+    ...(item.freshContext === true ? { freshContext: true as const } : {}),
+    ...(item.ownModel === true && item.sessionId === undefined ? { ownModel: true as const } : {}),
+    ...(worktreeStartOf(item.worktree) ? { worktree: worktreeStartOf(item.worktree)! } : {}),
+    ...(fork
+      ? {
+          forkOf: {
+            taskId: fork.taskId as string,
+            upToMessageId: fork.upToMessageId as string,
+            ...(fork.moved ? { moved: true as const } : {}),
+            ...(fork.brief ? { brief: true as const } : {}),
+          },
+        }
+      : {}),
+    ...(edit ? { editOf: { taskId: edit.taskId as string } } : {}),
+    ...(Array.isArray(item.fileRefs) ? { fileRefs: item.fileRefs as FileMention[] } : {}),
+    ...(Array.isArray(item.attachmentIds) ? { attachmentIds: item.attachmentIds as string[] } : {}),
+    ...(Array.isArray(item.config)
+      ? { config: (item.config as Array<{ configId: string; value: string }>).map(({ configId, value }) => ({ configId, value })) }
+      : {}),
+    ...(typeof item.startMode === 'string' && item.startMode ? { startMode: item.startMode } : {}),
+  }
+}
+
+/** Reads every stored pending submission for this device, keyed by its target (or customAgentId for delegations). */
+export function readPendingMap(
+  key: string,
+  slotOf: (submission: PendingSubmission) => string = submissionTargetKey,
+): Map<string, PendingSubmission> {
+  const result = new Map<string, PendingSubmission>()
   try {
     const value: unknown = JSON.parse(readStorage('localStorage', key) ?? 'null')
-    if (typeof value !== 'object' || value === null) return null
-    const item = value as Record<string, unknown>
-    if (typeof item.requestId !== 'string' || typeof item.prompt !== 'string') return null
-    // An assistant's message cannot be sent again: sent without it, it would start an ordinary session.
-    if (item.assistantId !== undefined) return null
-    for (const field of ['sessionId', 'harnessId', 'workspaceId', 'customAgentId'] as const)
-      if (item[field] !== undefined && typeof item[field] !== 'string') return null
-    // A start of a 待办 sent anywhere else would open a session outside it: dropped rather than retried as `POST /tasks`.
-    if (
-      item.itemId !== undefined
-      && (typeof item.itemId !== 'string'
-        || !/^itm_[A-Za-z0-9_-]{22}$/u.test(item.itemId)
-        || typeof item.itemRevision !== 'number'
-        || !Number.isInteger(item.itemRevision)
-        || item.itemRevision < 1
-        || item.sessionId !== undefined
-        || item.forkOf !== undefined
-        || item.editOf !== undefined
-        || item.customAgentId !== undefined)
-    )
-      return null
-    if (item.mode !== undefined && item.mode !== 'chat' && item.mode !== 'agent') return null
-    if (
-      item.pluginCreation !== undefined
-      && (item.pluginCreation !== true
-        || item.mode !== 'agent'
-        || item.sessionId !== undefined
-        || item.workspaceId !== undefined
-        || item.forkOf !== undefined
-        || item.editOf !== undefined
-        || item.worktree !== undefined
-        || item.fileRefs !== undefined
-        || item.customAgentId !== undefined
-        || item.itemId !== undefined)
-    )
-      return null
-    if (item.model !== undefined && modelRef(item.model) === undefined) return null
-    if (item.queue !== undefined && item.queue !== true) return null
-    if (item.teamRequest !== undefined && (item.teamRequest !== true || typeof item.sessionId !== 'string' || item.steer)) return null
-    if (item.teamSplit !== undefined && (item.teamSplit !== true || typeof item.sessionId !== 'string' || item.steer)) return null
-    if (
-      item.autoTeam !== undefined
-      && (item.autoTeam !== true
-        || item.teamSplit
-        || item.teamRequest
-        || item.steer
-        || item.queue
-        || item.attachmentIds
-        || item.fileRefs
-        || item.pluginCreation
-        || item.forkOf
-        || item.editOf
-        || item.itemId)
-    )
-      return null
-    if (
-      item.autoTeamAgents !== undefined
-      && (item.autoTeam !== true
-        || !Array.isArray(item.autoTeamAgents)
-        || item.autoTeamAgents.length === 0
-        || item.autoTeamAgents.length > TEAM_LIMITS.autoMembers
-        || !item.autoTeamAgents.every(id => typeof id === 'string' && id.length > 0)
-        || new Set(item.autoTeamAgents).size !== item.autoTeamAgents.length)
-    )
-      return null
-    if (item.autoTeamEdits !== undefined && (item.autoTeam !== true || item.autoTeamEdits !== true)) return null
-    if (item.acceptance !== undefined && (typeof item.acceptance !== 'string' || (item.teamSplit !== true && item.autoTeam !== true)))
-      return null
-    if (item.stay !== undefined && (item.stay !== true || item.sessionId !== undefined)) return null
-    if (item.steer !== undefined && item.steer !== true) return null
-    if (item.resent !== undefined && (item.resent !== true || typeof item.sessionId !== 'string')) return null
-    if (item.freshContext !== undefined && (item.freshContext !== true || typeof item.sessionId !== 'string')) return null
-    if (item.worktree !== undefined && (worktreeStartOf(item.worktree) === undefined || item.sessionId !== undefined)) return null
-    const fork = item.forkOf as { taskId?: unknown; upToMessageId?: unknown; moved?: unknown; brief?: unknown } | undefined
-    if (fork !== undefined && (!fork || typeof fork.taskId !== 'string' || typeof fork.upToMessageId !== 'string')) return null
-    if (fork?.moved !== undefined && fork.moved !== true) return null
-    if (fork?.brief !== undefined && (fork.brief !== true || fork.moved !== true)) return null
-    const edit = item.editOf as { taskId?: unknown } | undefined
-    if (edit !== undefined && (!edit || typeof edit.taskId !== 'string' || fork !== undefined)) return null
-    if (
-      item.attachmentIds !== undefined
-      && (!Array.isArray(item.attachmentIds)
-        || item.attachmentIds.length > 8
-        || !item.attachmentIds.every(id => typeof id === 'string' && /^[A-Za-z0-9_-]{22}$/u.test(id)))
-    )
-      return null
-    if (item.fileRefs !== undefined && (!Array.isArray(item.fileRefs) || item.fileRefs.length > 32 || !item.fileRefs.every(isFileMention)))
-      return null
-    if (
-      item.config !== undefined
-      && (!Array.isArray(item.config)
-        || item.config.length > 16
-        || !item.config.every(
-          (pick: unknown) =>
-            typeof pick === 'object'
-            && pick !== null
-            && typeof (pick as Record<string, unknown>).configId === 'string'
-            && typeof (pick as Record<string, unknown>).value === 'string',
-        ))
-    )
-      return null
-    const model = modelRef(item.model)
-    const autoTeamAgents = item.autoTeamAgents as string[] | undefined
-    return {
-      requestId: item.requestId,
-      prompt: item.prompt,
-      ...(item.pluginCreation === true ? { pluginCreation: true } : {}),
-      ...(typeof item.sessionId === 'string' ? { sessionId: item.sessionId } : {}),
-      ...(item.mode === 'chat' || item.mode === 'agent' ? { mode: item.mode } : {}),
-      ...(typeof item.harnessId === 'string' ? { harnessId: item.harnessId } : {}),
-      ...(typeof item.workspaceId === 'string' ? { workspaceId: item.workspaceId } : {}),
-      ...(typeof item.customAgentId === 'string' && item.sessionId === undefined ? { customAgentId: item.customAgentId } : {}),
-      ...(typeof item.itemId === 'string' ? { itemId: item.itemId, itemRevision: item.itemRevision as number } : {}),
-      ...(model ? { model } : {}),
-      ...(item.queue === true ? { queue: true as const } : {}),
-      ...(item.teamRequest === true ? { teamRequest: true } : {}),
-      ...(item.teamSplit === true ? { teamSplit: true as const } : {}),
-      ...(item.autoTeam === true ? { autoTeam: true as const, ...(autoTeamAgents ? { autoTeamAgents } : {}) } : {}),
-      ...(item.autoTeamEdits === true ? { autoTeamEdits: true as const } : {}),
-      ...(typeof item.acceptance === 'string' ? { acceptance: item.acceptance } : {}),
-      ...(item.stay === true ? { stay: true as const } : {}),
-      ...(item.steer === true ? { steer: true as const } : {}),
-      ...(item.resent === true ? { resent: true as const } : {}),
-      ...(item.freshContext === true ? { freshContext: true as const } : {}),
-      ...(item.ownModel === true && item.sessionId === undefined ? { ownModel: true as const } : {}),
-      ...(worktreeStartOf(item.worktree) ? { worktree: worktreeStartOf(item.worktree)! } : {}),
-      ...(fork
-        ? {
-            forkOf: {
-              taskId: fork.taskId as string,
-              upToMessageId: fork.upToMessageId as string,
-              ...(fork.moved ? { moved: true as const } : {}),
-              ...(fork.brief ? { brief: true as const } : {}),
-            },
-          }
-        : {}),
-      ...(edit ? { editOf: { taskId: edit.taskId as string } } : {}),
-      ...(Array.isArray(item.fileRefs) ? { fileRefs: item.fileRefs as FileMention[] } : {}),
-      ...(Array.isArray(item.attachmentIds) ? { attachmentIds: item.attachmentIds as string[] } : {}),
-      ...(Array.isArray(item.config)
-        ? { config: (item.config as Array<{ configId: string; value: string }>).map(({ configId, value }) => ({ configId, value })) }
-        : {}),
-      ...(typeof item.startMode === 'string' && item.startMode ? { startMode: item.startMode } : {}),
+    if (typeof value !== 'object' || value === null) return result
+    const record = value as Record<string, unknown>
+    if (record.version === 2 && typeof record.items === 'object' && record.items !== null && !Array.isArray(record.items)) {
+      for (const entry of Object.values(record.items as Record<string, unknown>)) {
+        const parsed = parsePendingSubmission(entry)
+        if (!parsed) continue
+        result.set(slotOf(parsed), parsed)
+        if (result.size >= MAX_PENDING_SUBMISSIONS) break
+      }
+      return result
     }
+    const single = parsePendingSubmission(value)
+    if (single) result.set(slotOf(single), single)
   } catch {
-    return null
+    /* Corrupted storage reads as empty. */
   }
+  return result
+}
+
+export function writePendingMap(key: string, entries: ReadonlyMap<string, PendingSubmission>): void {
+  if (entries.size === 0) {
+    localStorage.removeItem(key)
+    return
+  }
+  if (entries.size === 1) {
+    const only = entries.values().next().value!
+    localStorage.setItem(key, JSON.stringify(only))
+    return
+  }
+  const items: Record<string, PendingSubmission> = {}
+  let count = 0
+  for (const [slot, submission] of entries) {
+    items[slot] = submission
+    if (++count >= MAX_PENDING_SUBMISSIONS) break
+  }
+  localStorage.setItem(key, JSON.stringify({ version: 2, items }))
+}
+
+export function writePendingEntry(
+  key: string,
+  submission: PendingSubmission,
+  slotOf: (submission: PendingSubmission) => string = submissionTargetKey,
+): void {
+  const entries = readPendingMap(key, slotOf)
+  entries.set(slotOf(submission), submission)
+  writePendingMap(key, entries)
+}
+
+export function removePendingEntry(
+  key: string,
+  requestId: string,
+  slotOf: (submission: PendingSubmission) => string = submissionTargetKey,
+): void {
+  const entries = readPendingMap(key, slotOf)
+  let changed = false
+  for (const [slot, submission] of entries) {
+    if (submission.requestId === requestId) {
+      entries.delete(slot)
+      changed = true
+    }
+  }
+  if (changed) writePendingMap(key, entries)
+}
+
+export function readPending(key: string): PendingSubmission | null {
+  return readPendingMap(key).values().next().value ?? null
 }
 
 export function writePending(key: string, value: PendingSubmission | null): void {

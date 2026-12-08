@@ -90,7 +90,7 @@ test('shows immediate text, delays delivery wording and retries an uncertain inp
   }
 }, 60_000)
 
-test('an unconfirmed message says so in another session, opens from there and is retried at home', async () => {
+test('a slow or unconfirmed message stays isolated to its own session, lets another session send concurrently, and syncs across windows', async () => {
   const host = await startTestHost({ uiDir: resolve('dist/web') }),
     browser = await chromium.launch(browserLaunchOptions())
   try {
@@ -108,31 +108,55 @@ test('an unconfirmed message says so in another session, opens from there and is
     const context = await browser.newContext({ viewport: { width: 1280, height: 860 }, reducedMotion: 'reduce' }),
       page = await context.newPage()
     await enrollBrowser(page, host, { name: '未确认' })
+    let releaseFirst!: () => void
+    const holdFirst = new Promise<void>(resolve => {
+      releaseFirst = resolve
+    })
     let aborted = false
     await page.route(`**/link/api/tasks/${home}/prompt`, async route => {
       if (aborted) return route.continue()
       aborted = true
+      await holdFirst
       return route.abort('failed')
     })
     await page.locator(`[data-task-id="${home}"]`).first().click()
     const input = page.getByRole('textbox', { name: '继续对话', exact: true })
     await input.fill('断线的消息')
     await input.press('Enter')
-    const row = page.locator('.pending-submission').filter({ visible: true })
-    await row.getByRole('button', { name: '重试这次提交', exact: true }).waitFor()
+    const sendingBubble = page.locator('.sending-message').filter({ visible: true })
+    await expect.poll(() => sendingBubble.isVisible()).toBe(true)
 
-    // Another window of this device reads the same record, and lets go of it when this one settles it.
+    // Switch to another session while home is still in flight: no lock, no pending placeholder, and sending works immediately.
+    await page.locator(`[data-task-id="${elsewhere}"]`).first().click()
+    await page.locator('.user-bubble').getByText('另一个会话', { exact: true }).waitFor()
+    const row = page.locator('.pending-submission').filter({ visible: true })
+    expect(await row.count()).toBe(0)
+    expect(await input.getAttribute('placeholder')).not.toBe('等待确认上一条提交…')
+    await input.fill('并发发送的消息')
+    await input.press('Enter')
+    await expect
+      .poll(
+        async () =>
+          (await owner.json<TaskDetail>(`tasks/${elsewhere}`)).messages.filter(message => message.text === '并发发送的消息').length,
+      )
+      .toBe(1)
+    await expect.poll(async () => (await owner.json<TaskDetail>(`tasks/${elsewhere}`)).summary.status).toBe('idle')
+
+    // Now the in-flight request for home fails uncertainly: elsewhere stays completely unaffected.
+    releaseFirst()
+    await page.waitForTimeout(200)
+    expect(await row.count()).toBe(0)
+    expect(await input.getAttribute('placeholder')).not.toBe('等待确认上一条提交…')
+
+    // Returning to home shows its own unconfirmed card, and another window opened to home mirrors and clears it together.
+    await page.locator(`[data-task-id="${home}"]`).first().click()
+    await row.getByRole('button', { name: '重试这次提交', exact: true }).waitFor()
     const other = await context.newPage()
     await other.goto(page.url())
+    await other.locator(`[data-task-id="${home}"]`).first().click()
     const otherRow = other.locator('.pending-submission').filter({ visible: true })
     await otherRow.waitFor()
 
-    await page.locator(`[data-task-id="${elsewhere}"]`).first().click()
-    await row.getByText('另一个会话有消息未确认送达', { exact: true }).waitFor()
-    expect(await row.getByRole('button', { name: '重试这次提交', exact: true }).count()).toBe(0)
-
-    await row.getByRole('button', { name: '打开', exact: true }).click()
-    await page.locator('.user-bubble').getByText('发出去的会话', { exact: true }).waitFor()
     await row.getByRole('button', { name: '重试这次提交', exact: true }).click()
     await expect
       .poll(async () => (await owner.json<TaskDetail>(`tasks/${home}`)).messages.filter(message => message.text === '断线的消息').length)
@@ -151,7 +175,7 @@ test('an unconfirmed message says so in another session, opens from there and is
 // Acceptance screenshots go where the person running it says, else beside the other test results.
 const SHOTS = resolve(process.env.LATCH_PENDING_SHOTS ?? 'test-results/pending-escape')
 
-test('a retry that stays unconfirmed says why, and 放弃这次提交 lets go of it here or from another session', async () => {
+test('a retry that stays unconfirmed says why, leaves another session unlocked, and 放弃这次提交 restores its draft at home', async () => {
   const host = await startTestHost({ uiDir: resolve('dist/web') }),
     browser = await chromium.launch(browserLaunchOptions())
   try {
@@ -225,18 +249,20 @@ test('a retry that stays unconfirmed says why, and 放弃这次提交 lets go of
         await expect.poll(() => card.count()).toBe(0)
         expect(await promptValue(input)).toBe(text)
       } else {
-        // From another session: the card offers it there too, and the text waits as the home session's draft.
+        // Another session stays completely unlocked while home is unconfirmed; returning home still lets the person abandon and resend.
         await open(`旁边的会话 ${width}`)
-        await card.getByText('另一个会话有消息未确认送达', { exact: true }).waitFor()
+        expect(await card.count()).toBe(0)
+        expect(await input.getAttribute('placeholder')).not.toBe('等待确认上一条提交…')
         for (const scheme of ['light', 'dark'] as const) {
           await page.emulateMedia({ colorScheme: scheme })
           await page.screenshot({ path: `${SHOTS}/elsewhere--${scheme}--${width}.png` })
         }
         await page.emulateMedia({ colorScheme: 'light' })
-        await card.getByRole('button', { name: '放弃这次提交', exact: true }).click()
-        await expect.poll(() => card.count()).toBe(0)
         expect(await promptValue(input)).toBe('')
         await open(`卡住的会话 ${width}`)
+        await card.getByRole('button', { name: '放弃这次提交', exact: true }).waitFor()
+        await card.getByRole('button', { name: '放弃这次提交', exact: true }).click()
+        await expect.poll(() => card.count()).toBe(0)
         await expect.poll(() => promptValue(input)).toBe(text)
       }
       failing = false
@@ -374,7 +400,7 @@ test('only a message the Host lists by this requestId counts as delivered, from 
     expect(await page.getByText('已送达', { exact: true }).count()).toBe(0)
     expect(await texts('同样的文字')).toBe(1)
 
-    // The Host has it, the answer is lost, and 放弃 is pressed from another session: its fresh read finds it.
+    // The Host has it, the answer is lost while viewing another session: other stays clean, and returning home settles it automatically.
     mode = 'lose'
     await input.fill('丢了答复的消息')
     await input.press('Enter')
@@ -382,12 +408,12 @@ test('only a message the Host lists by this requestId counts as delivered, from 
     await page.locator(`[data-task-id="${other}"]`).first().click()
     await page.locator('.user-bubble').getByText('别处', { exact: true }).waitFor()
     release()
-    await card.getByText('另一个会话有消息未确认送达', { exact: true }).waitFor()
-    await card.getByRole('button', { name: '放弃这次提交', exact: true }).click()
-    await page.getByText('已送达', { exact: true }).waitFor()
-    await expect.poll(() => card.count()).toBe(0)
+    await page.waitForTimeout(200)
+    expect(await card.count()).toBe(0)
     await page.locator(`[data-task-id="${home}"]`).first().click()
     await page.locator('.user-bubble').getByText('丢了答复的消息', { exact: true }).waitFor()
+    await page.getByText('已送达', { exact: true }).waitFor()
+    await expect.poll(() => card.count()).toBe(0)
     // The draft that still held the delivered text went with it.
     expect(await promptValue(input)).toBe('')
     expect(await texts('丢了答复的消息')).toBe(1)

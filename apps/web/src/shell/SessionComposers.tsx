@@ -392,7 +392,24 @@ export function SessionComposer({
   const shell = home
     ? { ...base, ...base.homeComposerState, composerRef: pendingInTranscript ? base.composerRef : base.homeComposerRef }
     : base.inputTarget === 'new'
-      ? { ...base, submission: { ...base.submission, draft: base.sessionInput.draft }, attachmentDraft: base.sessionInput.attachments }
+      ? {
+          ...base,
+          submission: {
+            ...base.submission,
+            draft: base.sessionInput.draft,
+            pending: base.sessionInput.pending,
+            sending: base.sessionInput.sending,
+            pendingReason: base.sessionInput.pendingReason,
+            sendingElsewhere: base.sessionInput.sendingElsewhere,
+            error: base.sessionInput.error,
+            errorCode: base.sessionInput.errorCode,
+            sendingMessage: base.sessionInput.sendingMessage,
+          },
+          preparingSend: base.sessionInput.preparingSend,
+          abandoning: base.sessionInput.abandoning,
+          sendingView: base.sessionInput.sendingView,
+          attachmentDraft: base.sessionInput.attachments,
+        }
       : base
   const {
     chosenHarness,
@@ -832,17 +849,7 @@ export function SessionComposer({
       />
     ),
   ]
-  const words = submission.pending === null ? (noteComposer?.placeholder ?? placeholder) : placeholder
-  // A session no longer listed cannot be opened, so its retry stays here and gets the Host's definitive answer.
-  const held = submission.pending
-  const pendingHome =
-    held === null
-      ? undefined
-      : held.sessionId === undefined
-        ? null
-        : shell.snapshot.tasks.some(task => task.id === held.sessionId)
-          ? held.sessionId
-          : undefined
+  const words = submission.pending === null || submission.sending ? (noteComposer?.placeholder ?? placeholder) : placeholder
   // /btw: a side question beside this session, offered where its Harness can fork into a chat; it never joins the turn.
   const sideOffered =
     selectedId !== null && !!current && current.summary.id === selectedId && !!summary && !summary.personal && access.scopes.has('run')
@@ -1251,15 +1258,6 @@ export function SessionComposer({
         pending={submission.pending}
         pendingInTranscript={pendingInTranscript}
         outgoingInTranscript={shell.sendingView !== null}
-        {...(pendingHome === undefined || pendingHome === selectedId
-          ? {}
-          : {
-              onOpenPending: () => {
-                choose(pendingHome, () => {
-                  if (pendingHome === null) base.showHome()
-                })
-              },
-            })}
         sending={submission.sending || shell.preparingSend}
         error={
           noteComposer?.error

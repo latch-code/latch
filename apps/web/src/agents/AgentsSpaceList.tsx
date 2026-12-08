@@ -222,7 +222,7 @@ function Roster({
               data-state={page && !frozen ? row.state : undefined}
               aria-current={row.id === current ? 'page' : undefined}
               onClick={() => {
-                if (continuing && shell.delegation.pending?.customAgentId !== row.id) shell.choose(continuing.id)
+                if (continuing && shell.delegation.pendingFor(row.id) === null) shell.choose(continuing.id)
                 else openRow(shell, row)
               }}>
               <AgentAvatar avatar={row.avatar} size={page ? 36 : 22} state={faceState(row, frozen)} />

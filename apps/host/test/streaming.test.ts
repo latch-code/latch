@@ -501,4 +501,115 @@ describe('streamed task state', () => {
     expect(cancelled.summary.status).toBe('cancelled')
     expect(cancelled.messages.filter(message => message.role === 'tool').map(message => message.state)).toEqual(['cancelled', 'cancelled'])
   })
+
+  it('uses the O(1) summary fast path for unwatched background sessions without invoking detail() or spamming other sessions', async () => {
+    const dataDir = await directory()
+    let notify: (sessionId?: string) => void = () => {}
+    const baseMs = Math.floor(Date.now() / 60_000) * 60_000
+    const ts = (offsetMs: number) => new Date(baseMs + offsetMs).toISOString()
+    const bg: TaskDetail = {
+      summary: {
+        harnessId: 'fast-bg',
+        id: 'bg-session',
+        title: 'Background',
+        status: 'running',
+        updatedAt: ts(1_000),
+        usage: { inputTokens: 100, outputTokens: 10 },
+        live: { runId: 'r1', activity: 'tool', since: ts(0), lastEventAt: ts(1_000) },
+      },
+      messages: [{ id: 'm1', role: 'user', text: 'bg' }],
+      approvals: [],
+      liveText: '',
+      cursor: 1,
+    }
+    const fg: TaskDetail = {
+      summary: { harnessId: 'fast-bg', id: 'fg-session', title: 'Foreground', status: 'idle', updatedAt: ts(0) },
+      messages: [{ id: 'm2', role: 'user', text: 'fg' }],
+      approvals: [],
+      liveText: '',
+      cursor: 1,
+    }
+    const detailCalls: string[] = []
+    const bridge: Bridge = {
+      async start() {},
+      async close() {},
+      async listTasks() {
+        return [bg.summary, fg.summary]
+      },
+      async taskSummary(sessionId) {
+        if (sessionId === bg.summary.id) return structuredClone(bg.summary)
+        if (sessionId === fg.summary.id) return structuredClone(fg.summary)
+        return undefined
+      },
+      async detail(sessionId) {
+        detailCalls.push(sessionId)
+        if (sessionId === bg.summary.id) return structuredClone(bg)
+        if (sessionId === fg.summary.id) return structuredClone(fg)
+        throw new Error('Not found')
+      },
+      async createTask() {
+        throw new Error('Unused fixture operation')
+      },
+      async prompt() {},
+      async cancel() {},
+      approvals() {
+        return []
+      },
+      async decide() {
+        return false
+      },
+      subscribe(listener) {
+        notify = listener
+        return () => {
+          notify = () => {}
+        }
+      },
+    }
+    const { device } = await testHost({
+      dataDir,
+      demo: false,
+      harnessId: 'fast-bg',
+      plugins: [
+        {
+          id: 'fast-bg-driver',
+          name: 'Fast background fixture',
+          version: '1',
+          description: 'Driver implementing taskSummary',
+          activate(ctx) {
+            ctx.registerHarness({ id: 'fast-bg', name: 'Fast BG', version: '1', create: () => bridge })
+          },
+        },
+      ],
+    })
+    await delay(100)
+    const fgEvents = await events(device, `?sessionId=${fg.summary.id}`)
+    await vi.waitFor(() => expect(fgEvents.length).toBeGreaterThanOrEqual(1))
+    detailCalls.length = 0
+
+    // First background update establishes its summary signature and invalidates once.
+    notify(bg.summary.id)
+    await vi.waitFor(() => expect(fgEvents.some(e => e.type === 'tasks-invalidated' && e.sessionId === bg.summary.id)).toBe(true))
+    expect(detailCalls).toEqual([])
+
+    // Repeated sub-minute running ticks (updatedAt + usage + lastEventAt) must call neither detail() nor tasks-invalidated.
+    const countBefore = fgEvents.filter(e => e.type === 'tasks-invalidated').length
+    for (let step = 2; step <= 10; step++) {
+      bg.summary = {
+        ...bg.summary,
+        updatedAt: ts(step * 1_000),
+        usage: { inputTokens: step * 1000, outputTokens: step * 100 },
+        live: { ...bg.summary.live!, lastEventAt: ts(step * 1_000) },
+      }
+      notify(bg.summary.id)
+      await delay(50)
+    }
+    expect(detailCalls).toEqual([])
+    expect(fgEvents.filter(e => e.type === 'tasks-invalidated')).toHaveLength(countBefore)
+
+    // Completing the background run immediately notifies the foreground stream without ever reading bg's detail().
+    bg.summary = { ...bg.summary, status: 'idle', updatedAt: ts(11_000), live: undefined }
+    notify(bg.summary.id)
+    await vi.waitFor(() => expect(fgEvents.filter(e => e.type === 'tasks-invalidated')).toHaveLength(countBefore + 1))
+    expect(detailCalls).toEqual([])
+  })
 })

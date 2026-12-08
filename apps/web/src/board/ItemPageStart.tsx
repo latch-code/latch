@@ -25,7 +25,7 @@ export function ItemPageStart({
   const { submission } = shell
   const ready = shell.inputTarget === 'new'
   const before = useRef<ShellState['route'] | null>(null)
-  const since = useRef(submission.sendingMessage)
+  const since = useRef(submission.acceptedStartMessage)
   const kept = useRef<string | null>(null)
   const [filled, setFilled] = useState(false)
   const sent = useRef(false)
@@ -75,7 +75,7 @@ export function ItemPageStart({
   useEffect(() => {
     if (refused === 'item-changed') void latest.current.shell.refresh()
   }, [refused])
-  const sending = submission.sendingMessage
+  const sending = submission.acceptedStartMessage
   useEffect(() => {
     if (!sending || sending === since.current) return
     if (sending.state !== 'accepted' || sending.submission.itemId !== item.id || !sending.sessionId) return

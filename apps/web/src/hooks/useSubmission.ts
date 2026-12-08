@@ -14,10 +14,13 @@ import {
   ApiError,
   inlineError,
   newRequestId,
-  readPending,
+  readPendingMap,
   submissionRequest,
-  writePending,
+  submissionTargetKey,
+  targetKeyFor,
+  writePendingEntry,
   type PendingSubmission,
+  type SubmissionTargetKey,
 } from '../core/api.ts'
 import {
   cliStartMode,
@@ -45,6 +48,7 @@ import {
   isFlightKey,
   markFlight,
   readFlight,
+  readFlights,
   readPendingReason,
   releaseStored,
   unconfirmedReason,
@@ -95,7 +99,7 @@ const restoredChoice = (pending: PendingSubmission): Partial<ComposerChoice> => 
   ...(pending.config?.length ? { config: Object.fromEntries(pending.config.map(pick => [pick.configId, pick.value])) } : {}),
 })
 
-const without = (set: ReadonlySet<string>, id: string): ReadonlySet<string> => {
+const without = <T>(set: ReadonlySet<T>, id: T): ReadonlySet<T> => {
   if (!set.has(id)) return set
   const next = new Set(set)
   next.delete(id)
@@ -117,18 +121,26 @@ function isTaskDetail(value: unknown): value is TaskDetail {
 }
 
 /**
- * Draft, composer choice and the at-most-one unconfirmed submission of this
- * device. A submission is stored before it is sent and cleared only once the
- * Host answers definitively, so a retry repeats the identical request.
+ * Draft, composer choice and per-target unconfirmed submissions of this device.
+ * Each session (and new-session / creator draft) holds its own submission state independently:
+ * a slow or unconfirmed send in one session never locks or spins another session's composer.
+ * A submission is stored before it is sent and cleared only once the Host answers definitively,
+ * so a retry repeats the identical request.
  */
-/** This page's unconfirmed submission, also when browser storage cannot hold it (for 设置 › 设备). */
-let heldHere: PendingSubmission | null = null
-export const heldSubmission = (): PendingSubmission | null => heldHere
+/** This page's unconfirmed submissions, also when browser storage cannot hold them (for 设置 › 设备). */
+let heldHereMap: ReadonlyMap<string, PendingSubmission> = new Map()
+export const heldSubmissions = (): PendingSubmission[] => [...heldHereMap.values()]
+export const heldSubmission = (): PendingSubmission | null => heldHereMap.values().next().value ?? null
 
 export interface StartDisplay {
   owner: string
   choice: ComposerChoice
   catalog: HostCatalog
+}
+
+export interface SubmitOriginTarget {
+  selectedId: string | null
+  prompt: string
 }
 
 export function useSubmission({
@@ -181,6 +193,7 @@ export function useSubmission({
   const deviceId = snapshot.device.id
   const catalog = snapshot.catalog
   const pendingKey = `latch.pending.${location.origin}.${deviceId}`
+  const currentTarget = targetKeyFor(selectedId, creating)
   const [draft, setDraft] = useState('')
   const [fork, setFork] = useState<ForkDraft | null>(null)
   const seedFork = useCallback(
@@ -190,9 +203,9 @@ export function useSubmission({
     },
     [catalog],
   )
-  const [held, setPending] = useState<PendingSubmission | null>(null)
-  const heldRef = useRef<PendingSubmission | null>(null)
-  heldRef.current = held
+  const [heldByTarget, setHeldByTarget] = useState<ReadonlyMap<SubmissionTargetKey, PendingSubmission>>(() => new Map())
+  const heldByTargetRef = useRef(heldByTarget)
+  heldByTargetRef.current = heldByTarget
   const settledElsewhereRef = useRef(onSettledElsewhere)
   settledElsewhereRef.current = onSettledElsewhere
   const [loadedPendingKey, setLoadedPendingKey] = useState(pendingKey)
@@ -201,26 +214,52 @@ export function useSubmission({
     creatorAccess.current = { pendingKey, creatorAllowed }
   const creatorAccessAtRender = creatorAccess.current
   const canShowCreator = creatorAllowed && loadedPendingKey === pendingKey
-  const pending = held?.pluginCreation && !canShowCreator ? null : held
+  const visibleHeld = useCallback(
+    (target: SubmissionTargetKey): PendingSubmission | null => {
+      const entry = heldByTarget.get(target) ?? null
+      return entry?.pluginCreation && !canShowCreator ? null : entry
+    },
+    [heldByTarget, canShowCreator],
+  )
+  const pending = visibleHeld(currentTarget)
+  const allPending = useMemo(
+    () => [...heldByTarget.values()].filter(item => !item.pluginCreation || canShowCreator),
+    [heldByTarget, canShowCreator],
+  )
   useEffect(() => {
-    heldHere = held
+    heldHereMap = heldByTarget
     return () => {
-      heldHere = null
+      heldHereMap = new Map()
     }
-  }, [held])
-  const [sending, setSending] = useState(false)
-  const [outgoing, setSendingMessage] = useState<SendingMessage | null>(null)
-  const sendingMessage = outgoing?.submission.pluginCreation && !canShowCreator ? null : outgoing
-  /** Why the pending submission is still unconfirmed after this page's last try; '' before one. */
-  const [pendingReason, setPendingReason] = useState('')
-  /** Another window of this device is sending or retrying the pending submission now. */
-  const [sendingElsewhere, setSendingElsewhere] = useState(false)
-  const sendingRef = useRef(false)
+  }, [heldByTarget])
+  const [sendingTargets, setSendingTargets] = useState<ReadonlySet<SubmissionTargetKey>>(() => new Set())
+  const sending = sendingTargets.has(currentTarget)
+  const [outgoingByTarget, setOutgoingByTarget] = useState<ReadonlyMap<SubmissionTargetKey, SendingMessage>>(() => new Map())
+  const [acceptedBySession, setAcceptedBySession] = useState<ReadonlyMap<string, SendingMessage>>(() => new Map())
+  const [lastAcceptedStart, setLastAcceptedStart] = useState<SendingMessage | null>(null)
+  const visibleOutgoing = useCallback(
+    (target: SubmissionTargetKey, sessionId: string | null): SendingMessage | null => {
+      const raw = outgoingByTarget.get(target) ?? (sessionId !== null ? acceptedBySession.get(sessionId) : undefined) ?? null
+      return raw?.submission.pluginCreation && !canShowCreator ? null : raw
+    },
+    [outgoingByTarget, acceptedBySession, canShowCreator],
+  )
+  const sendingMessage = visibleOutgoing(currentTarget, selectedId)
+  /** Why each unconfirmed submission is still unconfirmed after this page's last try, keyed by requestId. */
+  const [reasonsByRequest, setReasonsByRequest] = useState<ReadonlyMap<string, string>>(() => new Map())
+  const pendingReason = pending ? (reasonsByRequest.get(pending.requestId) ?? '') : ''
+  /** Requests another window of this device is actively sending or retrying right now. */
+  const [elsewhereRequests, setElsewhereRequests] = useState<ReadonlySet<string>>(() => new Set())
+  const sendingElsewhere = pending !== null && elsewhereRequests.has(pending.requestId)
+  const sendingTargetsRef = useRef(new Set<SubmissionTargetKey>())
+  const inFlightRequestsRef = useRef(new Set<string>())
   const mounted = useRef(true)
   const destination = useRef({ selectedId, creating, epoch: 0 })
   if (destination.current.selectedId !== selectedId || destination.current.creating !== creating)
     destination.current = { selectedId, creating, epoch: destination.current.epoch + 1 }
-  const requestOrigins = useRef(new Map<string, { epoch: number; consumedDraft: boolean; stay: boolean; startDisplay?: StartDisplay }>())
+  const requestOrigins = useRef(
+    new Map<string, { target: SubmissionTargetKey; epoch: number; consumedDraft: boolean; stay: boolean; startDisplay?: StartDisplay }>(),
+  )
   /** A new session started now stays in the background: the person started it from the board's 新建. */
   const stayRef = useRef(false)
   const setStay = useCallback((on: boolean) => {
@@ -238,13 +277,38 @@ export function useSubmission({
       destination.current.epoch++
     }
   }, [])
-  const [error, setError] = useState('')
-  // The code of the refusal the error says, while it still says that one: the composer offers the next step that fits.
-  const failed = useRef<{ text: string; code: string } | undefined>(undefined)
-  const refuse = (cause: unknown, text = inlineError(cause)) => {
-    failed.current = cause instanceof ApiError && text ? { text, code: cause.code } : undefined
-    setError(text)
-  }
+  const [errorsByTarget, setErrorsByTarget] = useState<ReadonlyMap<SubmissionTargetKey, { text: string; code?: string }>>(() => new Map())
+  const currentError = errorsByTarget.get(currentTarget)
+  const error = currentError?.text ?? ''
+  const errorCode = currentError?.code
+  const setError = useCallback(
+    (text: string, target: SubmissionTargetKey = currentTarget) => {
+      setErrorsByTarget(previous => {
+        const existing = previous.get(target)
+        if (!text) {
+          if (!existing) return previous
+          const next = new Map(previous)
+          next.delete(target)
+          return next
+        }
+        if (existing?.text === text && existing.code === undefined) return previous
+        return new Map(previous).set(target, { text })
+      })
+    },
+    [currentTarget],
+  )
+  const refuse = useCallback((target: SubmissionTargetKey, cause: unknown, text = inlineError(cause)) => {
+    setErrorsByTarget(previous => {
+      if (!text) {
+        if (!previous.has(target)) return previous
+        const next = new Map(previous)
+        next.delete(target)
+        return next
+      }
+      const code = cause instanceof ApiError ? cause.code : undefined
+      return new Map(previous).set(target, { text, ...(code ? { code } : {}) })
+    })
+  }, [])
   const [stored, setStored] = useState<Partial<ComposerChoice> | null>(() => readChoice(deviceId))
   const [draftPick, setDraftPick] = useState<DraftPick | null>(null)
   const { legacy, local } = access
@@ -257,10 +321,11 @@ export function useSubmission({
     [catalog, start, borrowed, forkSource],
   )
   const picked = forked?.choice ?? remembered
+  const creatorPending = visibleHeld('creator')
   let choice: ComposerChoice = creating ? { ...picked, mode: 'agent', workspaceId: 'default' } : picked
   // While locked, show the original launch options even if this computer's pin has changed.
-  if (creating && pending?.pluginCreation) {
-    const { harnessId, model, config } = restoredChoice(pending)
+  if (creating && creatorPending?.pluginCreation) {
+    const { harnessId, model, config } = restoredChoice(creatorPending)
     const harness = findHarness(catalog, harnessId)
     choice = { mode: 'agent', harnessId, model, config, workspaceId: 'default' }
     if (harness?.capabilities.models.owner === 'harness' && model) choice.config = withServicePick(config, model)
@@ -340,51 +405,68 @@ export function useSubmission({
   }
 
   useEffect(() => {
-    const stored = readPending(pendingKey)
+    const map = readPendingMap(pendingKey) as Map<SubmissionTargetKey, PendingSubmission>
     setLoadedPendingKey(pendingKey)
+    setHeldByTarget(map)
+    const reasons = new Map<string, string>()
+    const outgoing = new Map<SubmissionTargetKey, SendingMessage>()
+    const restoredOverrides: Record<string, ModelRef> = {}
+    const now = Date.now()
+    for (const [slot, item] of map) {
+      const reason = readPendingReason(pendingKey, item.requestId)
+      if (reason) reasons.set(item.requestId, reason)
+      if (!item.queue && !item.steer) {
+        outgoing.set(slot, { submission: item, sessionId: item.sessionId ?? null, state: 'unknown', startedAt: now })
+      }
+      if (item.sessionId !== undefined && item.model) restoredOverrides[item.sessionId] = item.model
+    }
+    setReasonsByRequest(reasons)
+    setOutgoingByTarget(outgoing)
+    setAcceptedBySession(new Map())
+    setLastAcceptedStart(null)
+    if (Object.keys(restoredOverrides).length) setOverrides(previous => ({ ...previous, ...restoredOverrides }))
+    const active = map.get(targetKeyFor(selectedId, creating))
     // A prompt sent again was never the input's text, so it does not take the input over on a reload.
-    const owner = stored && (!stored.pluginCreation || creatorAllowed) && fromInput(stored) && storedOwnsInput(stored, selectedId, creating)
-    setPending(stored)
-    setPendingReason(stored ? readPendingReason(pendingKey, stored.requestId) : '')
-    setSendingMessage(
-      stored && !stored.queue && !stored.steer
-        ? { submission: stored, sessionId: stored.sessionId ?? null, state: 'unknown', startedAt: Date.now() }
-        : null,
-    )
-    if (stored === null) return
-    if (owner) {
-      setDraft(stored.prompt)
-      const from = stored.forkOf ?? stored.editOf
-      setFork(from ? { ...from, choice: restoredChoice(stored) } : null)
+    if (active && (!active.pluginCreation || creatorAllowed) && fromInput(active) && storedOwnsInput(active, selectedId, creating)) {
+      setDraft(active.prompt)
+      const from = active.forkOf ?? active.editOf
+      setFork(from ? { ...from, choice: restoredChoice(active) } : null)
       setWorktreePicked(
-        stored.worktree ? { projectId: stored.workspaceId, start: stored.worktree === true ? { from: 'head' } : stored.worktree } : null,
+        active.worktree ? { projectId: active.workspaceId, start: active.worktree === true ? { from: 'head' } : active.worktree } : null,
       )
     }
-    if (stored.sessionId === undefined) {
-      if (!stored.forkOf && !stored.editOf && !stored.pluginCreation) {
-        const restored = restoredChoice(stored)
-        setStored(previous => ({ ...previous, ...restored }))
-        // Under a pin too, what shows is what this unconfirmed request carries.
-        setDraftPick({
-          ...(stored.harnessId ? { harnessId: stored.harnessId } : {}),
-          ...(stored.model ? { model: stored.model } : {}),
-          ...(restored.config ? { config: restored.config } : {}),
-        })
-      }
-    } else if (stored.model) {
-      const { sessionId, model } = stored
-      setOverrides(previous => ({ ...previous, [sessionId]: model }))
+    const newPending = map.get('new')
+    if (newPending && !newPending.forkOf && !newPending.editOf && !newPending.pluginCreation) {
+      const restored = restoredChoice(newPending)
+      setStored(previous => ({ ...previous, ...restored }))
+      // Under a pin too, what shows is what this unconfirmed request carries.
+      setDraftPick({
+        ...(newPending.harnessId ? { harnessId: newPending.harnessId } : {}),
+        ...(newPending.model ? { model: newPending.model } : {}),
+        ...(restored.config ? { config: restored.config } : {}),
+      })
     }
   }, [pendingKey])
 
-  // Another window's send or retry: no 放弃 here until it ends or its mark runs out.
+  // Another window's send or retry: no 放弃 here for that specific request until it ends or its mark runs out.
   useEffect(() => {
     let timer: ReturnType<typeof setTimeout> | undefined
     const check = () => {
       clearTimeout(timer)
-      const flight = sendingRef.current ? null : readFlight(pendingKey)
-      setSendingElsewhere(flight !== null)
-      if (flight) timer = setTimeout(check, flight.until - Date.now() + 50)
+      const now = Date.now()
+      const flights = readFlights(pendingKey, now)
+      const external = new Set<string>()
+      let soonest = Infinity
+      for (const [requestId, until] of flights) {
+        if (inFlightRequestsRef.current.has(requestId)) continue
+        external.add(requestId)
+        if (until < soonest) soonest = until
+      }
+      setElsewhereRequests(previous => {
+        if (previous.size === external.size && [...external].every(id => previous.has(id))) return previous
+        return external
+      })
+      if (soonest < Infinity) timer = setTimeout(check, Math.max(50, soonest - now + 50))
     }
     check()
     const onStorage = (event: StorageEvent) => {
@@ -397,18 +479,63 @@ export function useSubmission({
     }
   }, [pendingKey])
 
-  // Another window of this device settled what it sent: this one was showing that row from storage.
+  // Another window of this device stored or settled a target's submission: reconcile only targets not in flight here.
   useEffect(() => {
     const onStorage = (event: StorageEvent) => {
-      if (event.key !== pendingKey || sendingRef.current || readPending(pendingKey) !== null) return
-      const previous = heldRef.current
-      setPending(null)
-      setSendingMessage(null)
-      setPendingReason('')
-      if (previous && fromInput(previous)) {
-        if (mounted.current && storedOwnsInput(previous, destination.current.selectedId, destination.current.creating))
-          setDraft(current => (current.trim() === previous.prompt.trim() ? '' : current))
-        settledElsewhereRef.current?.(previous)
+      if (event.key !== pendingKey) return
+      const storedMap = readPendingMap(pendingKey) as Map<SubmissionTargetKey, PendingSubmission>
+      const settledElsewhere: PendingSubmission[] = []
+      for (const [slot, previousItem] of heldByTargetRef.current) {
+        if (sendingTargetsRef.current.has(slot)) continue
+        if (storedMap.get(slot)?.requestId !== previousItem.requestId) settledElsewhere.push(previousItem)
+      }
+      setHeldByTarget(previous => {
+        const next = new Map<SubmissionTargetKey, PendingSubmission>()
+        for (const [slot, item] of previous) {
+          if (sendingTargetsRef.current.has(slot)) next.set(slot, item)
+        }
+        for (const [slot, item] of storedMap) {
+          if (!sendingTargetsRef.current.has(slot)) next.set(slot, item)
+        }
+        if (next.size === previous.size && [...next].every(([slot, item]) => previous.get(slot)?.requestId === item.requestId))
+          return previous
+        return next
+      })
+      setOutgoingByTarget(previous => {
+        const next = new Map<SubmissionTargetKey, SendingMessage>()
+        for (const [slot, message] of previous) {
+          if (sendingTargetsRef.current.has(slot)) next.set(slot, message)
+        }
+        const now = Date.now()
+        for (const [slot, item] of storedMap) {
+          if (sendingTargetsRef.current.has(slot) || item.queue || item.steer) continue
+          const existing = previous.get(slot)
+          next.set(
+            slot,
+            existing && existing.submission.requestId === item.requestId
+              ? existing
+              : { submission: item, sessionId: item.sessionId ?? null, state: 'unknown', startedAt: now },
+          )
+        }
+        return next
+      })
+      setReasonsByRequest(previous => {
+        const next = new Map(previous)
+        for (const [slot, item] of storedMap) {
+          if (sendingTargetsRef.current.has(slot)) continue
+          const reason = readPendingReason(pendingKey, item.requestId)
+          if (reason) next.set(item.requestId, reason)
+        }
+        for (const id of [...next.keys()]) {
+          if (!inFlightRequestsRef.current.has(id) && ![...storedMap.values()].some(item => item.requestId === id)) next.delete(id)
+        }
+        return next
+      })
+      for (const previousItem of settledElsewhere) {
+        if (!fromInput(previousItem)) continue
+        if (mounted.current && storedOwnsInput(previousItem, destination.current.selectedId, destination.current.creating))
+          setDraft(current => (current.trim() === previousItem.prompt.trim() ? '' : current))
+        settledElsewhereRef.current?.(previousItem)
       }
     }
     window.addEventListener('storage', onStorage)
@@ -417,25 +544,37 @@ export function useSubmission({
     }
   }, [pendingKey])
 
+  const setSendingTarget = (target: SubmissionTargetKey, active: boolean) => {
+    if (active) sendingTargetsRef.current.add(target)
+    else sendingTargetsRef.current.delete(target)
+    setSendingTargets(previous => {
+      if (active) {
+        if (previous.has(target)) return previous
+        const next = new Set(previous)
+        next.add(target)
+        return next
+      }
+      return without(previous, target)
+    })
+  }
+
   /**
    * A preset chosen before it has a definition gets one now. It runs nothing, and comes before the submission is stored,
    * so a retry repeats a request the Host can accept. Saved by another window meanwhile is saved.
    */
-  const saveOfferedHarness = async (): Promise<boolean> => {
+  const saveOfferedHarness = async (target: SubmissionTargetKey): Promise<boolean> => {
     const presetId = catalog?.harnesses.find(item => item.id === choice.harnessId)?.offer?.presetId
     if (presetId === undefined) return true
-    sendingRef.current = true
-    setSending(true)
-    setError('')
+    setSendingTarget(target, true)
+    setError('', target)
     try {
       await saveOfferedPreset(presetId)
       return true
     } catch (cause) {
-      refuse(cause)
+      refuse(target, cause)
       return false
     } finally {
-      sendingRef.current = false
-      setSending(false)
+      setSendingTarget(target, false)
     }
   }
 
@@ -452,33 +591,38 @@ export function useSubmission({
     fileRefs?: FileMention[],
     pluginCreation = false,
     teamSplit?: Pick<PendingSubmission, 'acceptance' | 'autoTeam' | 'autoTeamAgents' | 'autoTeamEdits'>,
+    originTarget?: SubmitOriginTarget,
   ): Promise<boolean> => {
-    if (sendingRef.current || (!retry && resend === undefined && !draft.trim() && !attachmentIds?.length)) return false
-    if (resend !== undefined && (selectedId === null || !resend.prompt.trim())) return false
-    if (pluginCreation && (selectedId !== null || fork || itemRef.current || fileRefs?.length || choice.mode !== 'agent')) return false
+    const targetSessionId = retry ? (retry.sessionId ?? null) : (originTarget?.selectedId ?? selectedId)
+    const targetPrompt = originTarget ? originTarget.prompt : draft
+    const target: SubmissionTargetKey = retry ? submissionTargetKey(retry) : targetKeyFor(targetSessionId, pluginCreation)
+    if (sendingTargetsRef.current.has(target) || (!retry && resend === undefined && !targetPrompt.trim() && !attachmentIds?.length))
+      return false
+    if (resend !== undefined && (targetSessionId === null || !resend.prompt.trim())) return false
+    if (pluginCreation && (targetSessionId !== null || fork || itemRef.current || fileRefs?.length || choice.mode !== 'agent')) return false
     const creatorRequest = pluginCreation || retry?.pluginCreation === true
     const creatorRequestAllowed = () =>
       !creatorRequest || (creatorAllowed && mounted.current && creatorAccess.current === creatorAccessAtRender)
     if (!creatorRequestAllowed()) return false
-    if (!retry && selectedId === null && !(await saveOfferedHarness())) return false
+    if (!retry && targetSessionId === null && !(await saveOfferedHarness(target))) return false
     if (!creatorRequestAllowed()) return false
-    const override = selectedId === null ? undefined : overrides[selectedId]
+    const override = targetSessionId === null ? undefined : overrides[targetSessionId]
     const submission: PendingSubmission =
       retry
-      ?? (resend !== undefined && selectedId !== null
+      ?? (resend !== undefined && targetSessionId !== null
         ? {
             requestId: newRequestId(),
             ...resend,
-            sessionId: selectedId,
+            sessionId: targetSessionId,
             resent: true,
             ...(override ? { model: override } : {}),
-            ...(followUp === 'queue' ? { queue: true } : clearing.has(selectedId) ? { freshContext: true } : {}),
+            ...(followUp === 'queue' ? { queue: true } : clearing.has(targetSessionId) ? { freshContext: true } : {}),
           }
         : undefined)
-      ?? (selectedId === null
+      ?? (targetSessionId === null
         ? {
             requestId: newRequestId(),
-            prompt: draft.trim(),
+            prompt: targetPrompt.trim(),
             mode: choice.mode,
             ...(pluginCreation ? { pluginCreation: true as const } : {}),
             ...(fork
@@ -508,8 +652,8 @@ export function useSubmission({
           }
         : {
             requestId: newRequestId(),
-            prompt: draft.trim(),
-            sessionId: selectedId,
+            prompt: targetPrompt.trim(),
+            sessionId: targetSessionId,
             ...(override ? { model: override } : {}),
             ...(teamSplit
               ? {
@@ -523,7 +667,7 @@ export function useSubmission({
               ? { queue: true }
               : followUp === 'steer'
                 ? { steer: true }
-                : clearing.has(selectedId)
+                : clearing.has(targetSessionId)
                   ? { freshContext: true }
                   : {}),
           })
@@ -536,6 +680,7 @@ export function useSubmission({
         ? { choice, catalog, owner: snapshotAuthority(snapshot) }
         : earlier?.startDisplay
     const origin = {
+      target,
       ...(startDisplay ? { startDisplay } : {}),
       epoch: destination.current.epoch,
       // After a reload only the stored submission says where it came from.
@@ -543,42 +688,50 @@ export function useSubmission({
       stay: earlier?.stay ?? submission.stay === true,
     }
     if (earlier && !storedOwnsInput(submission, destination.current.selectedId, destination.current.creating)) origin.epoch = earlier.epoch
-    if (!retry) requestOrigins.current.clear()
     requestOrigins.current.set(submission.requestId, origin)
-    // Another window of this device may have stored its own unconfirmed message meanwhile: that one is shown, and this
-    // one is not sent, so the device never holds two.
-    const elsewhere = readPending(pendingKey)
+    // Another window of this device may have stored an unconfirmed message for this same target meanwhile;
+    // for new-session starts, a hidden creator submission while restricted also holds the new-session slot.
+    const storedMap = readPendingMap(pendingKey) as Map<SubmissionTargetKey, PendingSubmission>
+    const hiddenCreator = target === 'new' && !creatorAccess.current.creatorAllowed ? storedMap.get('creator') : undefined
+    const elsewhere = hiddenCreator ?? storedMap.get(target)
     if (elsewhere && elsewhere.requestId !== submission.requestId) {
       requestOrigins.current.delete(submission.requestId)
-      if (elsewhere.pluginCreation && !creatorAccess.current.creatorAllowed) setError(COPY.pendingRestricted)
-      setPending(elsewhere)
-      setSendingMessage(
-        elsewhere.queue || elsewhere.steer
-          ? null
-          : { submission: elsewhere, sessionId: elsewhere.sessionId ?? null, state: 'unknown', startedAt: Date.now() },
-      )
+      if (elsewhere.pluginCreation && !creatorAccess.current.creatorAllowed) setError(COPY.pendingRestricted, target)
+      const elsewhereSlot = submissionTargetKey(elsewhere)
+      setHeldByTarget(previous => new Map(previous).set(elsewhereSlot, elsewhere))
+      if (!elsewhere.queue && !elsewhere.steer) {
+        setOutgoingByTarget(previous =>
+          new Map(previous).set(elsewhereSlot, {
+            submission: elsewhere,
+            sessionId: elsewhere.sessionId ?? null,
+            state: 'unknown',
+            startedAt: Date.now(),
+          }),
+        )
+      }
       return false
     }
     try {
-      writePending(pendingKey, submission)
+      writePendingEntry(pendingKey, submission)
     } catch {
       requestOrigins.current.delete(submission.requestId)
-      setError(COPY.cannotStore)
+      setError(COPY.cannotStore, target)
       return false
     }
-    sendingRef.current = true
+    setSendingTarget(target, true)
+    inFlightRequestsRef.current.add(submission.requestId)
     markFlight(pendingKey, submission.requestId)
     const flightTimer = setInterval(() => {
-      if (sendingRef.current) markFlight(pendingKey, submission.requestId)
+      if (inFlightRequestsRef.current.has(submission.requestId)) markFlight(pendingKey, submission.requestId)
     }, FLIGHT_RENEW_MS)
-    setSending(true)
-    setPending(submission)
-    setSendingMessage(
-      submission.queue || submission.steer
-        ? null
-        : { submission, sessionId: submission.sessionId ?? null, state: 'sending', startedAt: Date.now() },
-    )
-    setError('')
+    setHeldByTarget(previous => new Map(previous).set(target, submission))
+    setOutgoingByTarget(previous => {
+      const next = new Map(previous)
+      if (submission.queue || submission.steer) next.delete(target)
+      else next.set(target, { submission, sessionId: submission.sessionId ?? null, state: 'sending', startedAt: Date.now() })
+      return next
+    })
+    setError('', target)
     try {
       const { path, body } = submissionRequest(submission)
       const wantsDetail = !submission.queue && !submission.itemId
@@ -609,7 +762,7 @@ export function useSubmission({
         return false
       }
       const acceptedDetail = isTaskDetail(result.detail) && result.detail.summary.id === sessionId ? result.detail : undefined
-      setSendingMessage(
+      const accepted: SendingMessage | null =
         submission.queue || submission.steer
           ? null
           : {
@@ -618,11 +771,27 @@ export function useSubmission({
               state: 'accepted',
               startedAt: Date.now(),
               ...(submission.itemId && result.outside ? { itemOutside: result.outside } : {}),
-            },
-      )
-      const foreground =
-        mounted.current && destination.current.epoch === origin.epoch && destination.current.selectedId === (submission.sessionId ?? null)
-      const ownsTarget = mounted.current && storedOwnsInput(submission, destination.current.selectedId, destination.current.creating)
+            }
+      setOutgoingByTarget(previous => {
+        if (previous.get(target)?.submission.requestId !== submission.requestId) return previous
+        const next = new Map(previous)
+        next.delete(target)
+        return next
+      })
+      if (accepted) {
+        setAcceptedBySession(previous => {
+          const next = new Map(previous)
+          next.set(sessionId, accepted)
+          while (next.size > 16) next.delete(next.keys().next().value!)
+          return next
+        })
+        if (submission.sessionId === undefined) setLastAcceptedStart(accepted)
+      }
+      const stillOnTarget =
+        mounted.current
+        && destination.current.selectedId === (submission.sessionId ?? null)
+        && (submission.sessionId !== undefined || destination.current.creating === (submission.pluginCreation === true))
+      const foreground = stillOnTarget && destination.current.epoch === origin.epoch
       // Started from the board: the draft is used up as from the home's input, but the session is not opened.
       const shown = foreground && !origin.stay && (submission.sessionId !== undefined || atStart())
       if (shown) {
@@ -638,13 +807,23 @@ export function useSubmission({
         })
       requestOrigins.current.delete(submission.requestId)
       releaseStored(pendingKey, submission.requestId)
-      setPending(null)
-      setPendingReason('')
+      setHeldByTarget(previous => {
+        if (previous.get(target)?.requestId !== submission.requestId) return previous
+        const next = new Map(previous)
+        next.delete(target)
+        return next
+      })
+      setReasonsByRequest(previous => {
+        if (!previous.has(submission.requestId)) return previous
+        const next = new Map(previous)
+        next.delete(submission.requestId)
+        return next
+      })
       // A resent prompt never came from the composer, so whatever is being drafted stays. Even if the person navigated
       // away and returned while the POST was in flight, the accepted prompt must not remain in the composer.
       if (origin.consumedDraft) {
         if (foreground) setDraft('')
-        else if (ownsTarget) setDraft(previous => (previous.trim() === submission.prompt.trim() ? '' : previous))
+        else if (stillOnTarget) setDraft(previous => (previous.trim() === submission.prompt.trim() ? '' : previous))
       }
       if (submission.sessionId === undefined && foreground) setFork(null)
       if (submission.sessionId === undefined && !submission.pluginCreation) setWorktreePicked(null)
@@ -658,32 +837,52 @@ export function useSubmission({
         })
       if (submission.freshContext) setClearing(previous => without(previous, sessionId))
       clearInterval(flightTimer)
+      inFlightRequestsRef.current.delete(submission.requestId)
       endFlight(pendingKey, submission.requestId)
-      sendingRef.current = false
-      setSending(false)
+      setSendingTarget(target, false)
       if (shown && waitSync) await waitSync()
       else await refresh()
       return true
     } catch (cause) {
       if (!creatorRequestAllowed()) {
         // Losing access while a write was in flight does not answer whether the Host took the original request.
-        setSendingMessage(previous =>
-          previous?.submission.requestId === submission.requestId ? { ...previous, state: 'unknown' } : previous,
-        )
+        setOutgoingByTarget(previous => {
+          const current = previous.get(target)
+          if (current?.submission.requestId !== submission.requestId) return previous
+          return new Map(previous).set(target, { ...current, state: 'unknown' })
+        })
         return false
       }
       const online = typeof navigator === 'undefined' || navigator.onLine !== false
       const reason = unconfirmedReason(cause, online)
       const uncertain = reason !== null
-      setSendingMessage(previous =>
-        previous?.submission.requestId !== submission.requestId ? previous : uncertain ? { ...previous, state: 'unknown' } : null,
-      )
+      setOutgoingByTarget(previous => {
+        const current = previous.get(target)
+        if (current?.submission.requestId !== submission.requestId) return previous
+        const next = new Map(previous)
+        if (uncertain) next.set(target, { ...current, state: 'unknown' })
+        else next.delete(target)
+        return next
+      })
       if (!uncertain) {
         requestOrigins.current.delete(submission.requestId)
         releaseStored(pendingKey, submission.requestId)
-        setPending(null)
+        setHeldByTarget(previous => {
+          if (previous.get(target)?.requestId !== submission.requestId) return previous
+          const next = new Map(previous)
+          next.delete(target)
+          return next
+        })
       }
-      setPendingReason(reason ?? '')
+      setReasonsByRequest(previous => {
+        if (!reason) {
+          if (!previous.has(submission.requestId)) return previous
+          const next = new Map(previous)
+          next.delete(submission.requestId)
+          return next
+        }
+        return new Map(previous).set(submission.requestId, reason)
+      })
       // This device's own network says nothing that should outlive it: the row says so only while it lasts.
       if (uncertain && online) writePendingReason(pendingKey, submission.requestId, reason)
       const ownsTarget = mounted.current && storedOwnsInput(submission, destination.current.selectedId, destination.current.creating)
@@ -701,40 +900,66 @@ export function useSubmission({
         && submission.sessionId !== undefined
         && onRefused?.(submission.sessionId, cause, origin.consumedDraft ? undefined : submission) === true
       // The pending card owns unknown delivery and says why; it is not a confirmed failure.
-      refuse(cause, uncertain || handled ? '' : inlineError(cause))
+      refuse(target, cause, uncertain || handled ? '' : inlineError(cause))
       return false
     } finally {
       clearInterval(flightTimer)
+      inFlightRequestsRef.current.delete(submission.requestId)
       endFlight(pendingKey, submission.requestId)
-      sendingRef.current = false
-      setSending(false)
+      setSendingTarget(target, false)
     }
   }
 
-  /** Lets go of the unconfirmed submission on this device, outside a send; a retry never changes its requestId. */
+  /** Lets go of one unconfirmed submission on this device, outside a send; a retry never changes its requestId. */
   const release = (submission: PendingSubmission) => {
+    const target = submissionTargetKey(submission)
     requestOrigins.current.delete(submission.requestId)
-    setPending(current => (current?.requestId === submission.requestId ? null : current))
-    setSendingMessage(previous => (previous?.submission.requestId === submission.requestId ? null : previous))
-    setPendingReason('')
+    setHeldByTarget(previous => {
+      if (previous.get(target)?.requestId !== submission.requestId) return previous
+      const next = new Map(previous)
+      next.delete(target)
+      return next
+    })
+    setOutgoingByTarget(previous => {
+      if (previous.get(target)?.submission.requestId !== submission.requestId) return previous
+      const next = new Map(previous)
+      next.delete(target)
+      return next
+    })
+    setReasonsByRequest(previous => {
+      if (!previous.has(submission.requestId)) return previous
+      const next = new Map(previous)
+      next.delete(submission.requestId)
+      return next
+    })
   }
 
   /**
-   * 放弃这次提交: this device stops waiting for the Host's answer. The text goes back into the input when that input is on
-   * screen (`restored`); otherwise the caller keeps it as that session's draft. Sending it again is a new message.
+   * 放弃这次提交: this device stops waiting for the Host's answer for this target. The text goes back into the input
+   * when that input is on screen (`restored`); otherwise the caller keeps it as that session's draft.
    */
-  const abandon = (): { sessionId: string | null; text: string; restored: boolean } | null => {
-    if (sendingRef.current || pending === null || readFlight(pendingKey)?.requestId === pending.requestId) return null
-    const home = abandonSubmission(pendingKey, pending)
-    release(pending)
-    const restored = storedOwnsInput(pending, destination.current.selectedId, destination.current.creating)
+  const abandon = (
+    targetSubmission: PendingSubmission | null = pending,
+  ): { sessionId: string | null; text: string; restored: boolean } | null => {
+    if (targetSubmission === null) return null
+    const target = submissionTargetKey(targetSubmission)
+    if (sendingTargetsRef.current.has(target) || readFlight(pendingKey, Date.now(), targetSubmission.requestId) !== null) return null
+    const home = abandonSubmission(pendingKey, targetSubmission)
+    release(targetSubmission)
+    const restored = storedOwnsInput(targetSubmission, destination.current.selectedId, destination.current.creating)
     if (restored) setDraft(previous => (previous.trim() ? previous : home.text))
     return { ...home, restored }
   }
 
   /** The Host lists this submission in its session: settled as sent, as if the retry had been answered. */
   const delivered = (submission: PendingSubmission): boolean => {
-    if (sendingRef.current || pending?.requestId !== submission.requestId || submission.sessionId === undefined) return false
+    const target = submissionTargetKey(submission)
+    if (
+      sendingTargetsRef.current.has(target)
+      || heldByTarget.get(target)?.requestId !== submission.requestId
+      || submission.sessionId === undefined
+    )
+      return false
     abandonSubmission(pendingKey, submission)
     release(submission)
     const sessionId = submission.sessionId
@@ -750,27 +975,56 @@ export function useSubmission({
     return true
   }
 
+  const sendingFor = useCallback((target: SubmissionTargetKey) => sendingTargets.has(target), [sendingTargets])
+  const pendingFor = useCallback((target: SubmissionTargetKey) => visibleHeld(target), [visibleHeld])
+  const isTargetBusy = useCallback(
+    (target: SubmissionTargetKey) => sendingTargets.has(target) || visibleHeld(target) !== null,
+    [sendingTargets, visibleHeld],
+  )
+  const reasonFor = useCallback(
+    (requestId: string | undefined) => (requestId ? (reasonsByRequest.get(requestId) ?? '') : ''),
+    [reasonsByRequest],
+  )
+  const isSendingElsewhere = useCallback(
+    (requestId: string | undefined) => requestId !== undefined && elsewhereRequests.has(requestId),
+    [elsewhereRequests],
+  )
+  const errorFor = useCallback((target: SubmissionTargetKey) => errorsByTarget.get(target)?.text ?? '', [errorsByTarget])
+  const errorCodeFor = useCallback((target: SubmissionTargetKey) => errorsByTarget.get(target)?.code, [errorsByTarget])
+  const homeTarget: SubmissionTargetKey = creating ? 'creator' : 'new'
+  const homeOutgoing = visibleOutgoing(homeTarget, null)
+
   return {
     draft,
     setDraft,
     fork,
     setFork: seedFork,
     pending,
-    pendingReason: pending ? pendingReason : '',
+    allPending,
+    pendingFor,
+    pendingReason,
+    reasonFor,
     sendingElsewhere,
+    isSendingElsewhere,
     abandon,
     delivered,
     sending,
+    sendingFor,
+    isTargetBusy,
     sendingMessage,
+    sendingMessageForTarget: visibleOutgoing,
+    acceptedStartMessage: lastAcceptedStart,
     startingMessage:
-      sendingMessage?.sessionId === null
-      && sendingMessage.submission.stay !== true
-      && !requestOrigins.current.get(sendingMessage.submission.requestId)?.stay
-        ? sendingMessage
+      homeOutgoing?.sessionId === null
+      && homeOutgoing.submission.stay !== true
+      && !requestOrigins.current.get(homeOutgoing.submission.requestId)?.stay
+        ? homeOutgoing
         : null,
     error,
-    /** The Host's code for the refusal `error` says, while it says it. */
-    errorCode: failed.current?.text === error ? failed.current.code : undefined,
+    /** The Host's code for the refusal `error` says, while it still says that one. */
+    errorCode,
+    errorFor,
+    errorCodeFor,
     setError,
     choice,
     /** The draft starts in a worktree of its project, from this start point. */

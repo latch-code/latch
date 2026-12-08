@@ -262,15 +262,21 @@ function listed(task: TaskSummary): TaskSummary {
 }
 
 /**
- * What makes other devices read the list again. Every word of a stream moves `lastEventAt`, and a list read per word
- * would cost far more than it tells: a row needs to know when the activity or the silence changes, and when an engine
- * goes on from a request Latch did not recognise.
+ * What makes other devices read the list again. Every word of a stream moves `lastEventAt`, and every tool or token
+ * tick during an active turn moves `updatedAt` and `usage` without changing what the session list renders: a row needs
+ * to know when status, activity, silence, or non-running timestamps change, and when an engine goes on from a request
+ * Latch did not recognise.
  */
-export function listSignature({ live, ...summary }: TaskSummary): unknown {
-  if (!live) return summary
+export function listSignature({ live, usage: _usage, updatedAt, board, ...summary }: TaskSummary): unknown {
+  const parsedAt = Date.parse(updatedAt)
+  const running = summary.status === 'running'
+  const listedAt = running && Number.isFinite(parsedAt) ? Math.floor(parsedAt / 60_000) : updatedAt
+  const listedBoard = running && board && board.settle === updatedAt ? { ...board, settle: String(listedAt) } : board
+  const base = { ...summary, updatedAt: listedAt, ...(listedBoard !== undefined ? { board: listedBoard } : {}) }
+  if (!live) return base
   const { activity, runId, silenceThresholdMs, silent, unrecognized, lastEventAt, queued, queuedFor, harnessQueue } = live
   return {
-    ...summary,
+    ...base,
     live: {
       activity,
       queued,
@@ -797,6 +803,12 @@ export class HarnessHub implements Bridge {
     const summary = this.present(harnessId, found)
     const creating = this.creatingTask.getStore()?.workspaceId
     return creating !== undefined && summary.workspaceId === undefined ? { ...summary, workspaceId: creating } : summary
+  }
+
+  /** Whether this session's driver provides O(1) summaries without reading full message transcripts. */
+  hasFastSummary(sessionId: string): boolean {
+    const id = this.routes.get(sessionId)
+    return id !== undefined && this.member(id)?.bridge.taskSummary !== undefined
   }
 
   /** One session's summary, without reading its messages. */

@@ -103,15 +103,16 @@ it('says the device is offline on an unconfirmed send, and checks it with the Ho
     await input.fill('先没送到的')
     await input.press('Enter')
     await page.getByRole('button', { name: '重试这次提交', exact: true }).waitFor()
-    // Another input can be written meanwhile; nothing else is sent until this one ends.
+    // Another input stays completely unlocked and sendable while this session has an unconfirmed submission.
     await page.locator('#session-navigation [data-space-primary]').click()
     const home = homeInput(page)
     expect(await home.isEditable()).toBe(true)
-    await home.fill('等上一条确认时写的')
-    expect(await page.locator('.workbench-home').getByRole('button', { name: '发送', exact: true }).getAttribute('aria-disabled')).toBe(
-      'true',
-    )
-    await page.getByRole('button', { name: '打开', exact: true }).first().click()
+    await home.fill('另一个入口照常写')
+    expect(
+      await page.locator('.workbench-home').getByRole('button', { name: '发送', exact: true }).getAttribute('aria-disabled'),
+    ).toBeNull()
+    expect(await page.locator('.pending-submission').filter({ visible: true }).count()).toBe(0)
+    await page.locator(`[data-task-id="${sessionId}"]`).first().click()
     await page.getByRole('button', { name: '重试这次提交', exact: true }).waitFor()
     await page.context().setOffline(true)
     await page.getByText('这台设备没有联网', { exact: true }).filter({ visible: true }).first().waitFor()

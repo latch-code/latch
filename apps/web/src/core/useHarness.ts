@@ -695,6 +695,32 @@ export function useHarness(startAtHome = false) {
     let repairing = false
     let openGeneration = 0
     let synchronizedOpen = -1
+    let lastListSyncAt = 0
+    let listSyncTimer: ReturnType<typeof setTimeout> | undefined
+    const clearListSync = () => {
+      if (listSyncTimer !== undefined) {
+        clearTimeout(listSyncTimer)
+        listSyncTimer = undefined
+      }
+    }
+    const scheduleListSync = () => {
+      const elapsed = Date.now() - lastListSyncAt
+      if (elapsed >= 200 && listSyncTimer === undefined) {
+        lastListSyncAt = Date.now()
+        void synchronize('list')
+        return
+      }
+      if (listSyncTimer !== undefined) return
+      listSyncTimer = setTimeout(
+        () => {
+          listSyncTimer = undefined
+          if (disposed || !guard.current.current(ticket)) return
+          lastListSyncAt = Date.now()
+          void synchronize('list')
+        },
+        Math.max(16, 200 - elapsed),
+      )
+    }
     const ticket = guard.current.capture()
     const shadow = ticket.sessionId === null ? null : new TaskStreamProjection(guard.current.instanceId!, ticket.sessionId)
     const query = ticket.sessionId === null ? '' : `?sessionId=${encodeURIComponent(ticket.sessionId)}`
@@ -744,13 +770,18 @@ export function useHarness(startAtHome = false) {
         if (!Number.isSafeInteger(event.revision)) return
         if (event.type === 'refresh') setRefreshHints(value => value + 1)
         if (event.revision <= (latestSnapshot.current?.revision ?? -1)) return
+        if (event.type === 'tasks-invalidated') {
+          scheduleListSync()
+          return
+        }
+        clearListSync()
         // A global refresh can withdraw private content. A stalled detail cannot delay its newer listing.
         if (event.type === 'refresh') {
           seededDetail.current = null
           globalInvalidations.current++
           detailRequest.current?.abort()
         }
-        void synchronize(event.type === 'tasks-invalidated' ? 'list' : 'all')
+        void synchronize('all')
       } catch {
         /* Malformed events cannot replace browser state. */
       }
@@ -822,6 +853,7 @@ export function useHarness(startAtHome = false) {
     }
     // Offline emulation and some networks keep an open response streaming; the authority is fetched again on reconnect.
     const offline = () => {
+      clearListSync()
       clearSyncRetry()
       syncRetryAttempt.current = 0
       openingRead = undefined
@@ -832,6 +864,7 @@ export function useHarness(startAtHome = false) {
       stream.suspend()
     }
     const reconnect = () => {
+      clearListSync()
       clearSyncRetry()
       syncRetryAttempt.current = 0
       const done = wakeRead ?? synchronize('all', true)
@@ -870,6 +903,7 @@ export function useHarness(startAtHome = false) {
     document.addEventListener('visibilitychange', visible)
     return () => {
       disposed = true
+      clearListSync()
       clearSyncRetry()
       shadow?.reset()
       clearInterval(metadataTimer)

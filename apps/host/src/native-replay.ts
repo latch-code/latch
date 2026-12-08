@@ -11,10 +11,17 @@ export class NativeReplay {
   private readonly log: ResumeLog<{ event: Event; frame: string; bytes: number }>
   private readonly bodyRefreshes = new WeakMap<Event, string>()
   private readonly entries = new WeakMap<Event, { sequence: number; frame: string; bytes: number }>()
-  constructor(readonly epoch: string) {
+  private readonly active: () => boolean
+  constructor(
+    readonly epoch: string,
+    options?: { active?: () => boolean },
+  ) {
+    this.active = options?.active ?? (() => true)
     this.log = new ResumeLog(epoch, 256, { maxBytes: 2_097_152, measure: value => value.bytes })
   }
   publish(event: Event): Event {
+    // When no native transport or native subscriber is active, skip serializing and retaining bulky task-state payloads.
+    if (event.type === 'task-state' && !this.active()) return event
     let payload = event.type === 'task-state' && taskTextExceeds(event.detail, MAX_EVENT_BYTES) ? undefined : JSON.stringify(event)
     // A state the phone's decoder cannot hold is read again as a shaped detail instead.
     if (payload === undefined || Buffer.byteLength(payload) > MAX_EVENT_BYTES || (event.type === 'task-state' && !nativeJsonFits(event)))

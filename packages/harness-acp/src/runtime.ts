@@ -1213,9 +1213,12 @@ export class AgentRuntime implements Bridge {
   private loaded = false
   private storageFailure?: unknown
   private writing?: Promise<void>
+  private writeTimer?: ReturnType<typeof setTimeout>
   private version = 0
   private durable = 0
   private waiters: Array<{ version: number; resolve(): void; reject(error: unknown): void }> = []
+  private readonly serializedTasks = new Map<string, string>()
+  private readonly detailMessagesCache = new Map<string, { revision: number; stopsKey: string; messages: Message[] }>()
 
   constructor(
     private readonly agent: AgentRecord,
@@ -1407,6 +1410,10 @@ export class AgentRuntime implements Bridge {
       await this.fileTracking.close()
       // Turns whose tokens the Host is still reading are recorded before the driver is gone.
       await Promise.allSettled([...this.usageReads])
+      if (this.writeTimer !== undefined) {
+        clearTimeout(this.writeTimer)
+        this.writeTimer = undefined
+      }
       if (this.loaded) await this.flush().catch(() => {})
       await Promise.all([this.commandCache.close(), this.extensionReports.close()])
       try {
@@ -1464,34 +1471,43 @@ export class AgentRuntime implements Bridge {
     const wire = this.lives.get(sessionId)?.wire
     const codexTeam = this.selection.profile?.wire === 'codex' && !wire?.stopping ? wire?.codexTeam : undefined
     const fileChanges = this.fileTracking.projection(sessionId, task.summary.runId)
-    const detail: DriverTaskDetail = structuredClone({
-      summary: this.projected(task),
-      messages: task.messages,
-      approvals: this.openApprovals(sessionId),
-      liveText: segment?.text ?? '',
-      cursor: task.revision,
-      ...(fileChanges ? { fileChanges } : {}),
-      ...(segment ? { liveMessageId: segment.id } : {}),
-      ...(segment?.reasoning ? { liveReasoning: segment.reasoning, ...segment.reasoningTimer.live() } : {}),
-      ...(active && run ? { activity: run.activity, ...run.clock.live() } : {}),
-      ...(active && run?.lastOutputAt !== undefined ? { lastOutputAt: isoTime(run.lastOutputAt) } : {}),
-      ...(task.usageReport ? { usageReport: task.usageReport } : {}),
-      ...(task.contextEvents?.length ? { contextEvents: task.contextEvents } : {}),
-      ...(task.commands ? { commands: task.commands } : {}),
-      ...(task.skills ? { skills: task.skills } : {}),
-      ...(task.skills && task.skillsTruncated ? { skillsTruncated: true as const } : {}),
-      ...(task.plan ? { plan: task.plan } : {}),
-      ...(task.config?.length ? { config: task.config } : {}),
-      ...(task.acp.startConfig?.length ? { startChoices: task.acp.startConfig } : {}),
-      permission: this.permissionView(task),
-      ...(active && run && this.steerable(run)
-        ? { steer: true as const, ...(run.live?.capabilities.steerAttachments ? { steerAttachments: true as const } : {}) }
-        : {}),
-      clearContext: true,
-      ...(task.acp.contextCleared ? { contextCleared: true as const } : {}),
-      ...(codexTeam ? { codexTeam } : {}),
-    })
-    this.markStops(sessionId, detail.messages)
+    const stopsKey = this.stopsKey(sessionId)
+    let cached = this.detailMessagesCache.get(sessionId)
+    if (!cached || cached.revision !== task.revision || cached.stopsKey !== stopsKey) {
+      const cloned = structuredClone(task.messages)
+      this.markStops(sessionId, cloned)
+      cached = { revision: task.revision, stopsKey, messages: cloned }
+      this.detailMessagesCache.set(sessionId, cached)
+    }
+    const detail: DriverTaskDetail = {
+      ...structuredClone({
+        summary: this.projected(task),
+        approvals: this.openApprovals(sessionId),
+        liveText: segment?.text ?? '',
+        cursor: task.revision,
+        ...(fileChanges ? { fileChanges } : {}),
+        ...(segment ? { liveMessageId: segment.id } : {}),
+        ...(segment?.reasoning ? { liveReasoning: segment.reasoning, ...segment.reasoningTimer.live() } : {}),
+        ...(active && run ? { activity: run.activity, ...run.clock.live() } : {}),
+        ...(active && run?.lastOutputAt !== undefined ? { lastOutputAt: isoTime(run.lastOutputAt) } : {}),
+        ...(task.usageReport ? { usageReport: task.usageReport } : {}),
+        ...(task.contextEvents?.length ? { contextEvents: task.contextEvents } : {}),
+        ...(task.commands ? { commands: task.commands } : {}),
+        ...(task.skills ? { skills: task.skills } : {}),
+        ...(task.skills && task.skillsTruncated ? { skillsTruncated: true as const } : {}),
+        ...(task.plan ? { plan: task.plan } : {}),
+        ...(task.config?.length ? { config: task.config } : {}),
+        ...(task.acp.startConfig?.length ? { startChoices: task.acp.startConfig } : {}),
+        permission: this.permissionView(task),
+        ...(active && run && this.steerable(run)
+          ? { steer: true as const, ...(run.live?.capabilities.steerAttachments ? { steerAttachments: true as const } : {}) }
+          : {}),
+        clearContext: true,
+        ...(task.acp.contextCleared ? { contextCleared: true as const } : {}),
+        ...(codexTeam ? { codexTeam } : {}),
+      }),
+      messages: cached.messages.slice(),
+    }
     return detail
   }
 
@@ -1550,7 +1566,7 @@ export class AgentRuntime implements Bridge {
       }
     }
     this.touch(task)
-    this.mark()
+    this.mark(task.summary.id)
   }
 
   async launchPreview(input: {
@@ -2044,7 +2060,7 @@ export class AgentRuntime implements Bridge {
     // Kept with the sessions, so the last word and its time are there after a restart.
     if (after) this.state.quota = { definitionHash, value: after }
     else delete this.state.quota
-    this.mark()
+    this.markMeta()
     if (shown(after) !== before) this.notify()
   }
 
@@ -3815,7 +3831,7 @@ export class AgentRuntime implements Bridge {
       task.acp.outsideRead = true
       if (markMessage) message.origin = origin
       this.touch(task)
-      this.mark()
+      this.mark(task.summary.id)
       this.notify(sessionId)
     }
     // An earlier call can have changed the in-memory mark while its first write is still pending.
@@ -3866,9 +3882,21 @@ export class AgentRuntime implements Bridge {
     for (const permission of [...this.permissions.values()])
       if (permission.child === child) this.closePermission(permission, CANCELLED_OUTCOME, { ...this.unanswered(), subagentStopped: true })
     this.touch(task)
-    this.mark()
+    this.mark(task.summary.id)
     this.notify(sessionId)
     return true
+  }
+
+  /** Compact key describing live subagent stoppability for `sessionId`, so unchanged messages reuse their cloned snapshot. */
+  private stopsKey(sessionId: string): string {
+    const live = this.lives.get(sessionId)
+    if (!live || live.wire.stopping || !live.children.size) return ''
+    let key = ''
+    for (const child of live.children.values()) {
+      if (child.taskId !== sessionId || !child.messageId || (!child.cancellable && !child.stopping)) continue
+      key += `${child.messageId}:${child.stopping ? 's' : 'c'}|`
+    }
+    return key
   }
 
   /** Which subagent rows of this process can be stopped alone now, or are being stopped: live facts, never stored. */
@@ -4046,7 +4074,7 @@ export class AgentRuntime implements Bridge {
       })
       this.state.receipts[key] = { taskId: run.taskId, payloadHash, kind: 'steer', steer: 'injected' }
       this.touch(task)
-      this.mark()
+      this.mark(task.summary.id)
     }
     // A refusal known only after the answer timed out: nothing reached the turn, so the same request may send it again.
     const refused = (): void => {
@@ -4150,7 +4178,7 @@ export class AgentRuntime implements Bridge {
     if (this.expectedMode(task) === mode) return
     task.acp.expectedMode = mode
     this.touch(task)
-    this.mark()
+    this.mark(task.summary.id)
   }
 
   subscribe(listener: (sessionId?: string) => void): () => void {
@@ -4195,7 +4223,7 @@ export class AgentRuntime implements Bridge {
     this.unconfirmed.delete(sessionId)
     this.configReports.delete(sessionId)
     this.settingsNotes.delete(sessionId)
-    this.mark()
+    this.mark(sessionId)
     await this.flush()
     this.notify(sessionId)
     // A session brought in from the agent's own record stays the agent's unless the person chose otherwise: only those
@@ -4355,7 +4383,7 @@ export class AgentRuntime implements Bridge {
       if ((mode && task.acp.expectedMode !== value) || replaced || thinkingReplaced) {
         if (mode) task.acp.expectedMode = value
         this.touch(task)
-        this.mark()
+        this.mark(task.summary.id)
         this.notify(sessionId)
         await this.flush()
       }
@@ -4390,7 +4418,7 @@ export class AgentRuntime implements Bridge {
         reach.sent = true
         this.applyModel(task)
         this.touch(task)
-        this.mark()
+        this.mark(task.summary.id)
         this.notify(sessionId)
         await this.flush()
         return
@@ -4439,7 +4467,7 @@ export class AgentRuntime implements Bridge {
           current.acp.routeThinking = value
         this.applyModel(current)
         this.touch(current)
-        this.mark()
+        this.mark(current.summary.id)
         this.notify(sessionId)
         await this.flush()
         if (current.acp.drift) throw permissionDrift()
@@ -4527,7 +4555,7 @@ export class AgentRuntime implements Bridge {
         if (modeRead) current.acp.expectedMode = value
         if (thinkingRead) current.acp.routeThinking = value
         this.touch(current)
-        this.mark()
+        this.mark(current.summary.id)
         await this.flush()
       }
       return { kind: 'read', currentValue: option.currentValue, asked }
@@ -4614,7 +4642,7 @@ export class AgentRuntime implements Bridge {
       if (replacement && replacement !== live) await replacement.wire.stop('stop', this.limits.stopGraceMs)
       if (this.restoreLaunchFlag(task)) {
         this.touch(task)
-        this.mark()
+        this.mark(task.summary.id)
         this.notify(id)
         await this.flush()
       }
@@ -4711,7 +4739,7 @@ export class AgentRuntime implements Bridge {
         throw new AppError(503, 'config-outcome-unknown', '启动设置没有完成，请核对。')
       task.acp.launchThinking = selected
       this.touch(task)
-      this.mark()
+      this.mark(task.summary.id)
       await this.flush()
       this.notify(id)
     } finally {
@@ -4876,7 +4904,7 @@ export class AgentRuntime implements Bridge {
       })
       delete current.acp.routeMove
       this.touch(current)
-      this.mark()
+      this.mark(current.summary.id)
       await this.flush()
       this.notify(id)
     } catch (error) {
@@ -4969,7 +4997,7 @@ export class AgentRuntime implements Bridge {
       : others
     if (!acp.startConfig.length) delete acp.startConfig
     this.touch(task)
-    this.mark()
+    this.mark(task.summary.id)
     await this.flush()
     this.notify(id)
   }
@@ -5182,7 +5210,7 @@ export class AgentRuntime implements Bridge {
         })
         reach.sent = true
         this.touch(task)
-        this.mark()
+        this.mark(task.summary.id)
         await this.flush()
         this.notify(id)
         return
@@ -5330,7 +5358,7 @@ export class AgentRuntime implements Bridge {
       delete current.acp.accountMove
       delete current.acp.routeMove
       this.touch(current)
-      this.mark()
+      this.mark(current.summary.id)
       await this.flush()
       this.notify(id)
     } catch (error) {
@@ -5581,7 +5609,7 @@ export class AgentRuntime implements Bridge {
       : others
     if (!acp.startConfig.length) delete acp.startConfig
     this.touch(task)
-    this.mark()
+    this.mark(task.summary.id)
     await this.flush()
     this.notify(id)
   }
@@ -5692,7 +5720,7 @@ export class AgentRuntime implements Bridge {
     task.acp.launchHash = launch.hash
     if (base) task.acp.accountBase = base.hash
     this.touch(task)
-    this.mark()
+    this.mark(task.summary.id)
     await this.flush()
   }
 
@@ -5721,6 +5749,8 @@ export class AgentRuntime implements Bridge {
   private touch(task: AcpTask): void {
     task.revision++
     task.summary.updatedAt = this.now()
+    this.serializedTasks.delete(task.summary.id)
+    this.detailMessagesCache.delete(task.summary.id)
   }
 
   private openApprovals(taskId: string): Approval[] {
@@ -5793,7 +5823,7 @@ export class AgentRuntime implements Bridge {
       if (!current) return
       current.acp.proposalsRead = next.line
       current.acp.proposalsOffset = next.offset
-      this.mark()
+      this.mark(taskId)
     })
     const settled = next.catch(() => {})
     this.proposalReads.set(taskId, settled)
@@ -5861,7 +5891,7 @@ export class AgentRuntime implements Bridge {
       if (!current) return
       current.acp.roundsRead = after.line
       current.acp.roundsOffset = after.offset
-      this.mark()
+      this.mark(taskId)
     })
     const settled = next.catch(() => {})
     this.roundReads.set(taskId, settled)
@@ -5878,7 +5908,7 @@ export class AgentRuntime implements Bridge {
     if (!task || offset === 0 || !(await clearTakenRounds(skillsDirectory(this.options.dataDir, taskId), offset))) return
     task.acp.roundsCleared = task.acp.roundsRead ?? 0
     task.acp.roundsOffset = 0
-    this.mark()
+    this.mark(taskId)
   }
 
   /** Reads the proposals file every 200 ms for up to 20 s while a board proposal of the session is in flight. */
@@ -5912,7 +5942,7 @@ export class AgentRuntime implements Bridge {
     if (!task || offset === 0 || !(await clearTakenProposals(skillsDirectory(this.options.dataDir, taskId), offset))) return
     task.acp.proposalsCleared = task.acp.proposalsRead ?? 0
     task.acp.proposalsOffset = 0
-    this.mark()
+    this.mark(taskId)
   }
 
   private notify(sessionId?: string): void {
@@ -6359,7 +6389,7 @@ export class AgentRuntime implements Bridge {
     task.acp.startConfig =
       option.currentValue === value ? others : [...others, { configId: option.id, value, category: 'model', label: route.model }]
     if (!task.acp.startConfig.length) delete task.acp.startConfig
-    this.mark()
+    this.mark(task.summary.id)
     return undefined
   }
 
@@ -6375,7 +6405,7 @@ export class AgentRuntime implements Bridge {
     if (!task.messages.slice(from + 1).some(message => message.role === 'assistant' && message.text.trim())) return
     notes.push(`这一轮没有经过 Latch：${this.agent.name} 可能用了它自己的登录或配置，这一轮的内容可能发给了别的服务。`)
     task.summary.modelRoute = { ...task.summary.modelRoute, bypassed: true }
-    this.mark()
+    this.mark(run.taskId)
     void Promise.resolve(this.options.securityEvent?.({ type: 'model-route-bypassed', sessionId: run.taskId })).catch(() => {})
   }
 
@@ -6789,7 +6819,7 @@ export class AgentRuntime implements Bridge {
       const parsed = configUpdate.safeParse(result)
       if (!legacy && parsed.success) this.reportConfig(task, parsed.data.configOptions)
       this.touch(task)
-      this.mark()
+      this.mark(task.summary.id)
       this.notify(taskId)
     })
   }
@@ -6879,7 +6909,7 @@ export class AgentRuntime implements Bridge {
       this.requestCancel(run, true)
     } else task.messages.push({ id: randomUUID(), role: 'system', text: note, state: 'failed' })
     this.touch(task)
-    this.mark()
+    this.mark(task.summary.id)
     this.notify(taskId)
     this.securityEvent({ type: 'permission-drift', sessionId: taskId, observedHash: sha256Hex(observed) })
     // The session takes no more input, so its process has nothing left to do once the turn settles.
@@ -6937,15 +6967,73 @@ export class AgentRuntime implements Bridge {
       embeddedContext: capabilities.embeddedContext,
       at: this.now(),
     }
-    this.mark()
+    this.markMeta()
     this.notify()
   }
 
   // ---- persistence: memory is authoritative, snapshots are written in order and coalesced -------------------
 
-  private mark(): void {
+  private invalidateCaches(taskId?: string): void {
+    if (taskId !== undefined) {
+      this.serializedTasks.delete(taskId)
+      this.detailMessagesCache.delete(taskId)
+    } else {
+      this.serializedTasks.clear()
+      this.detailMessagesCache.clear()
+    }
+  }
+
+  private schedulePump(): void {
+    if (this.writing || this.storageFailure || !this.loaded || this.durable >= this.version) return
+    if (this.waiters.length > 0) {
+      if (this.writeTimer !== undefined) {
+        clearTimeout(this.writeTimer)
+        this.writeTimer = undefined
+      }
+      this.pump()
+      return
+    }
+    if (this.writeTimer !== undefined) return
+    this.writeTimer = setTimeout(() => {
+      this.writeTimer = undefined
+      this.pump()
+    }, 150)
+    this.writeTimer.unref()
+  }
+
+  private mark(taskId?: string): void {
+    this.invalidateCaches(taskId)
     this.version++
-    this.pump()
+    this.schedulePump()
+  }
+
+  /** Marks top-level metadata (receipts, catalogue, quota, custom models) dirty without invalidating cached task JSON. */
+  private markMeta(): void {
+    this.version++
+    this.schedulePump()
+  }
+
+  private serializeState(): string {
+    const { tasks, ...rest } = this.state
+    const parts: string[] = []
+    for (const [id, task] of Object.entries(tasks)) {
+      let json = this.serializedTasks.get(id)
+      if (json === undefined) {
+        json = JSON.stringify(task)
+        this.serializedTasks.set(id, json)
+      }
+      parts.push(`${JSON.stringify(id)}:${json}`)
+    }
+    if (this.serializedTasks.size > parts.length) {
+      for (const id of this.serializedTasks.keys()) {
+        if (!Object.hasOwn(tasks, id)) {
+          this.serializedTasks.delete(id)
+          this.detailMessagesCache.delete(id)
+        }
+      }
+    }
+    const header = JSON.stringify(rest)
+    return `${header.slice(0, -1)},"tasks":{${parts.join(',')}}}\n`
   }
 
   /** Resolves once every change made so far is durable. */
@@ -6953,6 +7041,10 @@ export class AgentRuntime implements Bridge {
     if (this.storageFailure)
       return Promise.reject(new AppError(503, 'storage-unavailable', '持久化失败，运行节点已停止接收新操作。请检查数据存储。'))
     if (this.durable >= this.version) return Promise.resolve()
+    if (this.writeTimer !== undefined) {
+      clearTimeout(this.writeTimer)
+      this.writeTimer = undefined
+    }
     return new Promise((resolve, reject) => {
       this.waiters.push({ version: this.version, resolve, reject })
       this.pump()
@@ -6961,14 +7053,20 @@ export class AgentRuntime implements Bridge {
 
   private pump(): void {
     if (this.writing || this.storageFailure || !this.loaded || this.durable >= this.version) return
+    if (this.writeTimer !== undefined) {
+      clearTimeout(this.writeTimer)
+      this.writeTimer = undefined
+    }
     this.writing = (async () => {
       while (this.durable < this.version) {
         const version = this.version
-        await this.store.write(`${JSON.stringify(this.state)}\n`)
+        await this.store.write(this.serializeState())
         this.durable = version
         const ready = this.waiters.filter(waiter => waiter.version <= version)
         this.waiters = this.waiters.filter(waiter => waiter.version > version)
         for (const waiter of ready) waiter.resolve()
+        // If no durability waiter is pending and another fire-and-forget mark arrived mid-write, let it coalesce.
+        if (this.durable < this.version && this.waiters.length === 0) break
       }
     })()
       .catch(error => {
@@ -6980,7 +7078,7 @@ export class AgentRuntime implements Bridge {
       .finally(() => {
         this.writing = undefined
         // A change marked after the last write but before this ran found a write still under way and left it to that one.
-        this.pump()
+        if (this.durable < this.version) this.schedulePump()
       })
   }
 
@@ -7425,7 +7523,7 @@ export class AgentRuntime implements Bridge {
         this.recordOutput(run)
       }
       this.touch(task)
-      this.mark()
+      this.mark(task.summary.id)
       this.notify(task.summary.id)
     }
     return changed
@@ -7504,7 +7602,7 @@ export class AgentRuntime implements Bridge {
             }
             if (changed) {
               this.touch(currentTask)
-              this.mark()
+              this.mark(currentTask.summary.id)
             }
             const remaining = this.activeAsyncChildren(currentTask, live)
             if (remaining.length === 0) {
@@ -7571,7 +7669,7 @@ export class AgentRuntime implements Bridge {
     delete task.acp.brief
     const message = task.messages.find(item => item.id === run.userMessageId)
     if (message?.role === 'user') message.agentBrief = brief
-    this.mark()
+    this.mark(run.taskId)
     this.notify(run.taskId)
   }
 
@@ -7581,7 +7679,7 @@ export class AgentRuntime implements Bridge {
     if (!task) return
     task.acp.noteSent = note.key
     if (task.acp.note?.key === note.key) delete task.acp.note
-    this.mark()
+    this.mark(run.taskId)
   }
 
   private recordReportedTokens(run: Run, fromWire: TurnTokens | undefined): void {
@@ -8079,7 +8177,7 @@ export class AgentRuntime implements Bridge {
         }
       }
       this.touch(task)
-      this.mark()
+      this.mark(task.summary.id)
     }
     if (this.runs.get(run.taskId) === run) this.runs.delete(run.taskId)
     this.notify(run.taskId)
@@ -8090,7 +8188,7 @@ export class AgentRuntime implements Bridge {
       if (!current || !message) return
       recordFileOutputs(message, result)
       current.revision++
-      this.mark()
+      this.mark(run.taskId)
       await this.flush()
       this.notify(run.taskId)
     })
@@ -8581,13 +8679,13 @@ export class AgentRuntime implements Bridge {
         for (const message of task.messages) if (message.subagent) changed = settleSubagent(message, at, true) || changed
         if (changed) {
           this.touch(task)
-          this.mark()
+          this.mark(task.summary.id)
           this.notify(live.key)
         }
       }
     }
     live.tools?.close()
-    this.auth.forget(live)
+    const authChanged = this.auth.forget(live)
     this.quotaFacts.gone(live)
     clearTimeout(live.idleTimer)
     live.sessions.clear()
@@ -8600,7 +8698,8 @@ export class AgentRuntime implements Bridge {
       this.health.crashed()
       if (live.initialized) this.health.lastError = `进程意外退出（${describeExit(info)}）`
     }
-    this.notify()
+    // Normal idle exits do not change global catalog/health state; avoid aborting other sessions' detail requests.
+    if (unexpected || authChanged) this.notify()
     if (info.stderr && (unexpected || !live.initialized)) {
       try {
         const sensitive =
@@ -8748,7 +8847,7 @@ export class AgentRuntime implements Bridge {
       createdAt: this.now(),
     })
     this.touch(task)
-    this.mark()
+    this.mark(task.summary.id)
     this.notify(taskId)
   }
 
@@ -9007,7 +9106,7 @@ export class AgentRuntime implements Bridge {
       this.unconfirmed.delete(taskId)
     else if (current) this.unconfirmed.add(taskId)
     this.touch(target)
-    this.mark()
+    this.mark(target.summary.id)
     this.notify(taskId)
     if (!current || carried) {
       // A prompt follows at once. Were the Host to crash before this is durable, the task could not find the agent
@@ -9135,7 +9234,7 @@ export class AgentRuntime implements Bridge {
         createdAt: this.now(),
       })
       this.touch(target)
-      this.mark()
+      this.mark(target.summary.id)
       this.notify(taskId)
     }
     return undefined
@@ -9301,7 +9400,7 @@ export class AgentRuntime implements Bridge {
     const task = this.task(taskId)
     if (!forgetStartChoice(task, configId, mode)) return
     this.touch(task)
-    this.mark()
+    this.mark(task.summary.id)
     this.notify(taskId)
     await this.flush()
   }
@@ -9831,7 +9930,7 @@ export class AgentRuntime implements Bridge {
         if (run?.segment && run.live === live) this.settleSegment(run, task, 'completed')
         task.messages.push({ id: randomUUID(), role: 'system', text: clip(this.redact(declined.note), 4000), createdAt: this.now() })
         this.touch(task)
-        this.mark()
+        this.mark(task.summary.id)
         this.notify(live.key)
       }
       return Promise.resolve(declined.reply)
@@ -9851,7 +9950,7 @@ export class AgentRuntime implements Bridge {
           mergeTool(state, { toolCallId: ask.toolCall.toolCallId, status: kind === 'allow_once' ? 'completed' : 'failed' }, this.now())
           this.upsert(current, toolMessage(state))
           this.touch(current)
-          this.mark()
+          this.mark(current.summary.id)
           this.notify(live.key)
         }
         return extension.answer(chosen)
@@ -9867,7 +9966,7 @@ export class AgentRuntime implements Bridge {
       if (run?.segment && run.live === live) this.settleSegment(run, task, 'completed')
       task.messages.push({ id: randomUUID(), role: 'system', text: clip(this.redact(note), 4000), createdAt: this.now() })
       this.touch(task)
-      this.mark()
+      this.mark(task.summary.id)
       this.notify(live.key)
     }
     return CURSOR_DECLINE_REPLY
@@ -9914,7 +10013,7 @@ export class AgentRuntime implements Bridge {
     run.clock.openWait(state.id)
     this.phase(run, 'approval', 'ask_user', run.clock.live().runWaitingSince)
     this.touch(task)
-    this.mark()
+    this.mark(task.summary.id)
     this.notify(taskId)
     const sessionId = taskId
     const questionId = state.id.slice('tool:'.length)
@@ -9957,7 +10056,7 @@ export class AgentRuntime implements Bridge {
         this.working(run)
       }
       this.touch(current)
-      this.mark()
+      this.mark(current.summary.id)
       durable = await this.flush().then(
         () => true,
         () => false,
@@ -10026,7 +10125,7 @@ export class AgentRuntime implements Bridge {
       }
     }
     this.touch(task)
-    this.mark()
+    this.mark(task.summary.id)
     this.notify(taskId)
   }
 
@@ -10052,7 +10151,7 @@ export class AgentRuntime implements Bridge {
         this.unconfirmed.delete(task.summary.id)
         this.observeMode(task, before, processMode.mode)
         this.touch(task)
-        this.mark()
+        this.mark(task.summary.id)
         this.notify(task.summary.id)
       }
       return
@@ -10160,7 +10259,7 @@ export class AgentRuntime implements Bridge {
       if (olderTotal && !rebased) return
       if (!olderTotal) this.noteTokens(task, owner, reported, scope, stream)
       this.touch(task)
-      this.mark()
+      this.mark(task.summary.id)
       this.notify(taskId)
       return
     }
@@ -10416,7 +10515,7 @@ export class AgentRuntime implements Bridge {
         return
     }
     this.touch(task)
-    this.mark()
+    this.mark(task.summary.id)
     this.notify(taskId)
   }
 
@@ -10629,7 +10728,7 @@ export class AgentRuntime implements Bridge {
       task.messages.push({ id: run.retry.id, role: 'system', text: this.retryText(run.retry), createdAt: this.now() })
     }
     this.touch(task)
-    this.mark()
+    this.mark(task.summary.id)
   }
 
   /** Text outside a turn is settled at once, extending the previous stray message while it stays last. */
@@ -10647,7 +10746,7 @@ export class AgentRuntime implements Bridge {
     if (kind === 'text') target.text = append(target.text, piece)
     else target.reasoning = append(target.reasoning ?? '', piece)
     this.touch(task)
-    this.mark()
+    this.mark(task.summary.id)
     this.notify(taskId)
   }
 
@@ -10789,7 +10888,7 @@ export class AgentRuntime implements Bridge {
       } else if (state.status === 'completed' || state.status === 'failed') this.working(run)
     }
     this.touch(task)
-    this.mark()
+    this.mark(task.summary.id)
     this.notify(task.summary.id)
   }
 
@@ -10999,7 +11098,7 @@ export class AgentRuntime implements Bridge {
     } else if (!run) {
       task.messages.push({ id: randomUUID(), role: 'system', text: note, state: 'failed', createdAt: this.now() })
       this.touch(task)
-      this.mark()
+      this.mark(task.summary.id)
     }
     this.notify(taskId)
   }
@@ -11349,7 +11448,7 @@ export class AgentRuntime implements Bridge {
     }
     if (run) this.recordOutput(run)
     this.touch(task)
-    this.mark()
+    this.mark(task.summary.id)
     this.notify(task.summary.id)
   }
 
@@ -11425,7 +11524,7 @@ export class AgentRuntime implements Bridge {
           createdAt: this.now(),
         })
         this.touch(task)
-        this.mark()
+        this.mark(task.summary.id)
         this.notify(taskId)
         this.securityEvent({ type: 'approval-auto-rejected', sessionId: taskId, reason: 'subagent-wider' })
         const reject = offered.find(option => option.kind === 'reject_once')
@@ -11443,7 +11542,7 @@ export class AgentRuntime implements Bridge {
         createdAt: this.now(),
       })
       this.touch(task)
-      this.mark()
+      this.mark(task.summary.id)
       this.notify(taskId)
       this.securityEvent({ type: 'approval-auto-rejected', sessionId: taskId, reason: filtered.autoReject.reason })
       return Promise.resolve(filtered.autoReject.optionId ? selected(filtered.autoReject.optionId) : CANCELLED_OUTCOME)
@@ -11494,7 +11593,7 @@ export class AgentRuntime implements Bridge {
         this.phase(run, 'approval', approval.toolName, run.clock.live().runWaitingSince)
       } else this.holdIdle(live)
       this.touch(task)
-      this.mark()
+      this.mark(task.summary.id)
       this.notify(taskId)
     })
   }
@@ -11528,7 +11627,7 @@ export class AgentRuntime implements Bridge {
         if (!run) this.scheduleIdle(permission.taskId)
       }
       this.touch(task)
-      this.mark()
+      this.mark(task.summary.id)
     }
     this.notify(permission.taskId)
   }
@@ -11689,7 +11788,7 @@ export class AgentRuntime implements Bridge {
           return
         // Publish after the asynchronous cache check: a draft must read the new entry, or the verified miss.
         task.summary.commandsVersion = randomUUID()
-        this.mark()
+        this.mark(task.summary.id)
         this.notify(task.summary.id)
       })
   }

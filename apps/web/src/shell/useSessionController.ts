@@ -26,7 +26,19 @@ import { projectScopeCaption } from '../projects.tsx'
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { writeClipboard } from '@latch-code/ui'
 import type { Approval, SessionConfigOption, TaskDetail, TaskSummary } from '@latch-code/protocol'
-import { api, ApiError, errorMessage, fromInput, inlineError, isUncertain, readPending, type PendingSubmission } from '../core/api.ts'
+import {
+  api,
+  ApiError,
+  errorMessage,
+  fromInput,
+  inlineError,
+  isUncertain,
+  readPendingMap,
+  submissionTargetKey,
+  targetKeyFor,
+  type PendingSubmission,
+  type SubmissionTargetKey,
+} from '../core/api.ts'
 import { choiceKind, DecisionRequests, retryApprovalOption, settledOutcome, type UncertainChoice } from '../core/approvalDecision.ts'
 import { cancelAnswer, CancelRequests } from '../core/cancelRequest.ts'
 import { checkReasonText, configBody, ConfigRequests, configUncertain, type ConfigRequest } from '../core/configRequest.ts'
@@ -224,6 +236,8 @@ function useReadMarkers(deviceId: string, tasks: TaskSummary[], selected: Pick<T
 
 /** Session IDs are never empty. */
 const NEW_SESSION_DRAFT = ''
+const draftKeyToTarget = (key: string | null): SubmissionTargetKey =>
+  key === null || key === NEW_SESSION_DRAFT ? 'new' : key === PLUGIN_CREATION_DRAFT ? 'creator' : `session:${key}`
 
 type Harness = ReturnType<typeof useHarness>
 type ToastMessage = { text: string; tone: 'ok' | 'error' }
@@ -311,7 +325,7 @@ export function useSessionController({
   const creatorAllowed = privateVisible && access.local && access.admin && access.scopes.has('run')
   const creatorAvailable = creatorAllowed && catalog?.features?.pluginCreation === true
   const pendingCreator = () => {
-    const pending = readPending(`latch.pending.${location.origin}.${snapshot.device.id}`)
+    const pending = readPendingMap(`latch.pending.${location.origin}.${snapshot.device.id}`).get('creator')
     return pending?.pluginCreation ? pending : null
   }
   const [initialDrafts] = useState(() => {
@@ -438,6 +452,35 @@ export function useSessionController({
     })
   }
   const creating = inputId === null && creator
+  const currentTarget = targetKeyFor(inputId, creating)
+  const homeTarget: SubmissionTargetKey = creator ? 'creator' : 'new'
+  const sessionTarget: SubmissionTargetKey | null = selectedId !== null ? `session:${selectedId}` : null
+  const [preparingTargets, setPreparingTargets] = useState<ReadonlySet<SubmissionTargetKey>>(() => new Set())
+  const preparingTargetsRef = useRef(new Set<SubmissionTargetKey>())
+  const setPreparingTarget = useCallback((target: SubmissionTargetKey, on: boolean) => {
+    if (on) preparingTargetsRef.current.add(target)
+    else preparingTargetsRef.current.delete(target)
+    setPreparingTargets(previous => {
+      if (on ? previous.has(target) : !previous.has(target)) return previous
+      const next = new Set(previous)
+      if (on) next.add(target)
+      else next.delete(target)
+      return next
+    })
+  }, [])
+  const [abandoningIds, setAbandoningIds] = useState<ReadonlySet<string>>(() => new Set())
+  const abandoningIdsRef = useRef(new Set<string>())
+  const setAbandoningId = useCallback((requestId: string, on: boolean) => {
+    if (on) abandoningIdsRef.current.add(requestId)
+    else abandoningIdsRef.current.delete(requestId)
+    setAbandoningIds(previous => {
+      if (on ? previous.has(requestId) : !previous.has(requestId)) return previous
+      const next = new Set(previous)
+      if (on) next.add(requestId)
+      else next.delete(requestId)
+      return next
+    })
+  }, [])
   const [acceptedStart, setAcceptedStart] = useState<(StartDisplay & { sessionId: string; requestId: string }) | null>(null)
   const live = summary?.live
   // The receipt can precede the first list or detail. Once those arrive, only show the choices for their original turn.
@@ -576,10 +619,9 @@ export function useSessionController({
   }, [])
   // A submission already held in `latch.pending.*` must never be duplicated into `sessionDrafts` as unsent text.
   const isInFlightDraftForKey = (draftKey: string | null, text: string): boolean => {
-    const held = submission.pending
+    const held = submission.pendingFor(draftKeyToTarget(draftKey))
     if (!held || !fromInput(held) || !text.trim()) return false
-    const heldKey = held.sessionId ?? (held.pluginCreation ? PLUGIN_CREATION_DRAFT : NEW_SESSION_DRAFT)
-    return heldKey === draftKey && text.trim() === held.prompt.trim()
+    return text.trim() === held.prompt.trim()
   }
   // The open composer's text is kept for the next load, as it changes; a private session's only where it may be seen.
   useEffect(() => {
@@ -628,7 +670,7 @@ export function useSessionController({
       (inputKey === PLUGIN_CREATION_DRAFT ? pendingCreator()?.prompt : undefined) ?? sessionDrafts.current.read(inputKey, privateVisible)
     restoringDraft.current = restored
     submission.setDraft(restored)
-    submission.setError('')
+    submission.setError('', draftKeyToTarget(previous))
   }, [inputKey])
   useLayoutEffect(() => {
     if (!privateVisible || !access.scopes.has('run')) forgetPrivateAgentCreation(location.origin, snapshot.device.id)
@@ -701,7 +743,7 @@ export function useSessionController({
       ...(attachmentModel ? { model: attachmentModel } : {}),
     },
     ...(selectedId ? { sessionId: selectedId, trayKey: `session:${selectedId}` } : { trayKey: 'session:none' }),
-    locked: submission.sending || submission.pending !== null,
+    locked: sessionTarget !== null && (submission.isTargetBusy(sessionTarget) || preparingTargets.has(sessionTarget)),
     ...(active && (!attachmentFollowUp || heldFileRefs)
       ? {
           heldBack: heldFileRefs ? COPY.fileRefsAfterTurn : COPY.attachmentsAfterTurn,
@@ -720,25 +762,29 @@ export function useSessionController({
       workspaceId: choice.workspaceId ?? catalog?.defaults.workspaceId,
       ...(choice.model ? { model: choice.model } : {}),
     },
-    locked: submission.sending || submission.pending !== null,
+    locked: submission.isTargetBusy(homeTarget) || preparingTargets.has(homeTarget),
   })
   const attachmentDraft = inputId === null ? newAttachments : sessionAttachments
+  const homePending = submission.pendingFor(homeTarget)
+  const homeSending = submission.sendingFor(homeTarget)
+  const homePreparing = preparingTargets.has(homeTarget)
   const newDraftText =
     inputId === null || !newMentions.length ? submission.draft : sessionDrafts.current.read(NEW_SESSION_DRAFT, privateVisible)
   const creatorInputsHeld = !creator && (newAttachments.items.length > 0 || newMentions.some(ref => hasFileMention(newDraftText, ref)))
-  const creatorBlockedReason = submission.sending
-    ? COPY.creatorSending
-    : submission.pending
-      ? COPY.creatorPending
-      : submission.fork
-        ? COPY.creatorFork
-        : creatorInputsHeld
-          ? COPY.creatorFiles
-          : undefined
+  const creatorBlockedReason =
+    homeSending || homePreparing
+      ? COPY.creatorSending
+      : homePending
+        ? COPY.creatorPending
+        : submission.fork
+          ? COPY.creatorFork
+          : creatorInputsHeld
+            ? COPY.creatorFiles
+            : undefined
   const creatorBlocked = !creatorAvailable || !draftHarness?.modes.includes('agent') || draftHarness.pluginCreation !== true
   const [teamMode, setTeamMode] = useState(false)
   const chooseCreator = (next: boolean, seed?: string): boolean => {
-    if (submission.sending || submission.pending || (next && (!creatorAvailable || creatorBlockedReason))) return false
+    if (homeSending || homePreparing || homePending || (next && (!creatorAvailable || creatorBlockedReason))) return false
     if (inputId === null && !sessionDrafts.current.save(inputKey, submission.draft, creator)) {
       setToast({ text: COPY.draftLimit, tone: 'error' })
       return false
@@ -753,7 +799,7 @@ export function useSessionController({
     return true
   }
   const chooseTeamMode = (next: boolean): boolean => {
-    if (submission.sending || submission.pending) return false
+    if (homeSending || homePreparing || homePending) return false
     if (next && creator) setCreator(false)
     setTeamMode(next)
     return true
@@ -769,7 +815,7 @@ export function useSessionController({
   const editSeed = useRef<{ refs: FileMention[]; attachments: AttachmentRef[] } | null>(null)
   const [editTurn, setEditTurn] = useState(0)
   useLayoutEffect(() => {
-    if (submission.pending === null) setNewMentions(editSeed.current?.refs ?? [])
+    if (submission.pendingFor('new') === null) setNewMentions(editSeed.current?.refs ?? [])
   }, [mentionScope])
   useEffect(() => {
     const seed = editSeed.current
@@ -784,7 +830,7 @@ export function useSessionController({
   }
   // Preserve per-session @ file mentions across session switches; clear only when device identity or dataScope narrows.
   useLayoutEffect(() => {
-    if (submission.pending === null) setSessionMentionsById({})
+    if (submission.allPending.every(item => item.sessionId === undefined)) setSessionMentionsById({})
   }, [snapshot.device.id, snapshot.device.dataScope])
   useEffect(() => {
     if (!access.scopes.has('run')) clearAllAttachmentTrays(false)
@@ -831,10 +877,9 @@ export function useSessionController({
     setProjectNotice(notice)
     setProjectRequest(request => request + 1)
   }
-  const [preparingSend, setPreparingSend] = useState(false)
-  const preparingSendRef = useRef(false)
-  const sendTargetRef = useRef({ inputId, creating })
-  sendTargetRef.current = { inputId, creating }
+  const preparingSend = preparingTargets.has(currentTarget)
+  const submissionRef = useRef(submission)
+  submissionRef.current = submission
   // A setting picked a moment before sending goes first, or the session would refuse it and run the turn on the old one.
   const settingsLanded = async (id: string | null | undefined) => {
     if (!id) return true
@@ -843,80 +888,107 @@ export function useSessionController({
     return !configRequests.current.get(id)?.permission
   }
   const sendDraft = async (queueForLater = false) => {
-    if (preparingSendRef.current || submission.sending) return
-    if (creating && creatorBlocked) {
-      submission.setError(COPY.creatorUnavailable)
+    const sendInputId = inputId
+    const sendCreating = creating
+    const sendTarget = targetKeyFor(sendInputId, sendCreating)
+    const sendDraftText = submission.draft
+    const sendActive = sendInputId !== null && active
+    const sendRefs = sendCreating ? [] : mentionChoice.refs
+    const sendAttachmentDraft = attachmentDraft
+    const sendCanSteer = (hasAttachments: boolean) => canSteerDraft(sendDraftText, hasAttachments)
+    if (preparingTargetsRef.current.has(sendTarget) || submission.sendingFor(sendTarget)) return
+    if (sendCreating && creatorBlocked) {
+      submission.setError(COPY.creatorUnavailable, sendTarget)
       return
     }
-    if (inputId !== null && active && ((!attachmentFollowUp && attachmentDraft.items.length > 0) || heldFileRefs)) {
-      submission.setError(heldFileRefs ? COPY.fileRefsAfterTurn : COPY.attachmentsAfterTurn)
+    if (sendInputId !== null && sendActive && ((!attachmentFollowUp && sendAttachmentDraft.items.length > 0) || heldFileRefs)) {
+      submission.setError(heldFileRefs ? COPY.fileRefsAfterTurn : COPY.attachmentsAfterTurn, sendTarget)
       return
     }
-    const targetId = inputId
-    const targetCreating = creating
-    const configSettledSync = !targetId || (!configFlights.current.has(targetId) && !configRequests.current.get(targetId)?.permission)
-    const syncIds = configSettledSync ? attachmentDraft.readyIds() : 'wait'
+    const configSettledSync =
+      !sendInputId || (!configFlights.current.has(sendInputId) && !configRequests.current.get(sendInputId)?.permission)
+    const syncIds = configSettledSync ? sendAttachmentDraft.readyIds() : 'wait'
     let ids: string[] | undefined
     if (syncIds !== 'wait') {
       if (!syncIds) return
       ids = syncIds
     } else {
-      preparingSendRef.current = true
-      setPreparingSend(true)
+      setPreparingTarget(sendTarget, true)
       try {
-        if (!(await settingsLanded(targetId))) return
-        const draft = { sessionId: targetId, permissionFailed: false }
+        if (!(await settingsLanded(sendInputId))) return
+        const draft = { sessionId: sendInputId, permissionFailed: false }
         draftsWaitingForFiles.current.add(draft)
         try {
-          ids = await attachmentDraft.wait()
+          ids = await sendAttachmentDraft.wait()
           // A permission change may have started or already failed while the uploads were finishing.
-          if (!ids || !(await settingsLanded(targetId)) || draft.permissionFailed) return
+          if (!ids || !(await settingsLanded(sendInputId)) || draft.permissionFailed) return
         } finally {
           draftsWaitingForFiles.current.delete(draft)
         }
       } finally {
-        preparingSendRef.current = false
-        setPreparingSend(false)
+        setPreparingTarget(sendTarget, false)
       }
-      if (sendTargetRef.current.inputId !== targetId || sendTargetRef.current.creating !== targetCreating) return
     }
-    if (targetId !== null) clearUnverified(targetId)
+    if (sendInputId !== null) clearUnverified(sendInputId)
     const followUp =
-      targetId === null || !active
+      sendInputId === null || !sendActive
         ? undefined
-        : !queueForLater && canSteerDraft(submission.draft, ids.length > 0)
+        : !queueForLater && sendCanSteer(ids.length > 0)
           ? 'steer'
           : canQueue
             ? 'queue'
             : undefined
-    await submission.submit(undefined, undefined, followUp, ids, targetCreating ? [] : mentionChoice.refs, targetCreating)
+    await submission.submit(undefined, undefined, followUp, ids, sendRefs, sendCreating, undefined, {
+      selectedId: sendInputId,
+      prompt: sendDraftText,
+    })
   }
   const sendSplitDraft = async (
     acceptance?: string,
     autoTeam?: { autoTeam: true; autoTeamAgents?: string[]; autoTeamEdits?: true },
   ): Promise<boolean> => {
-    if (inputId === null || (autoTeam && (active || attachmentDraft.items.length || mentionChoice.refs.length))) return false
-    if (active && ((!attachmentFollowUp && attachmentDraft.items.length > 0) || heldFileRefs)) {
-      submission.setError(heldFileRefs ? COPY.fileRefsAfterTurn : COPY.attachmentsAfterTurn)
+    const sendInputId = inputId
+    const sendTarget = targetKeyFor(sendInputId, false)
+    const sendDraftText = submission.draft
+    const sendRefs = mentionChoice.refs
+    const sendActive = active
+    const sendAttachmentDraft = attachmentDraft
+    if (sendInputId === null || (autoTeam && (sendActive || sendAttachmentDraft.items.length || sendRefs.length))) return false
+    if (preparingTargetsRef.current.has(sendTarget) || submission.sendingFor(sendTarget)) return false
+    if (sendActive && ((!attachmentFollowUp && sendAttachmentDraft.items.length > 0) || heldFileRefs)) {
+      submission.setError(heldFileRefs ? COPY.fileRefsAfterTurn : COPY.attachmentsAfterTurn, sendTarget)
       return false
     }
-    if (!(await settingsLanded(inputId))) return false
-    const ids = await attachmentDraft.wait()
-    if (!ids || !(await settingsLanded(inputId))) return false
-    clearUnverified(inputId)
-    const followUp = active ? (canQueue ? 'queue' : undefined) : undefined
-    return submission.submit(undefined, undefined, followUp, ids, mentionChoice.refs, false, {
-      ...autoTeam,
-      ...(acceptance ? { acceptance } : {}),
-    })
+    setPreparingTarget(sendTarget, true)
+    let ids: string[] | undefined
+    try {
+      if (!(await settingsLanded(sendInputId))) return false
+      ids = await sendAttachmentDraft.wait()
+      if (!ids || !(await settingsLanded(sendInputId))) return false
+    } finally {
+      setPreparingTarget(sendTarget, false)
+    }
+    clearUnverified(sendInputId)
+    const followUp = sendActive ? (canQueue ? 'queue' : undefined) : undefined
+    return submission.submit(
+      undefined,
+      undefined,
+      followUp,
+      ids,
+      sendRefs,
+      false,
+      {
+        ...autoTeam,
+        ...(acceptance ? { acceptance } : {}),
+      },
+      { selectedId: sendInputId, prompt: sendDraftText },
+    )
   }
-  const [abandoning, setAbandoning] = useState(false)
-  const retryDraft = async () => {
-    const held = submission.pending
-    if (!held || abandoning) return
-    if (!(await settingsLanded(held.sessionId))) return
+  const retryDraft = async (targetPending: PendingSubmission | null = submission.pending) => {
+    if (!targetPending || abandoningIdsRef.current.has(targetPending.requestId)) return
+    if (!(await settingsLanded(targetPending.sessionId))) return
     // A prompt sent again never took the input's attachments or file references, so its delivery leaves them.
-    await submission.submit(held)
+    await submission.submit(targetPending)
   }
   /** Requests with attachments this page has already sent once more because their session listed them. */
   const listedRetries = useRef(new Set<string>())
@@ -957,26 +1029,40 @@ export function useSessionController({
     })
   })
   const held = submission.pending
+  const abandoning = held !== null && abandoningIds.has(held.requestId)
+  const currentPending = current ? submission.pendingFor(`session:${current.summary.id}`) : null
+  const currentPendingSending = current ? submission.sendingFor(`session:${current.summary.id}`) : false
   useEffect(() => {
-    if (held && !submission.sending && deliveredSubmission(held, current)) void settleListed(held, false)
-  }, [held, submission.sending, current, settleListed])
-  // Back online after an unconfirmed send: the same request (same requestId) goes once by itself, so the Host's answer
-  // settles it, or the card stays with the reason. Another window already retrying it is left to do so.
+    if (currentPending && !currentPendingSending && deliveredSubmission(currentPending, current)) void settleListed(currentPending, false)
+  }, [currentPending, currentPendingSending, current, settleListed])
+  // Back online after an unconfirmed send: each pending request (with its own requestId) goes once by itself, so the
+  // Host's answer settles it, or its own card stays with the reason. Another window already retrying it is left to do so.
   const lastConnection = useRef(harness.connection)
   const retryHeld = useStableCallback(async () => {
-    const pending = submission.pending
-    if (!pending || submission.sending || submission.sendingElsewhere || abandoning) return
-    // Evidence first: the session read afresh lists it, so it was delivered. Only otherwise the same request goes again,
-    // which the Host answers from its receipt if it took the first.
-    if (pending.sessionId !== undefined) {
-      const fresh = await api<TaskDetail>(`tasks/${encodeURIComponent(pending.sessionId)}`, { timeoutMs: 5_000 }).catch(() => null)
-      if (submission.pending?.requestId !== pending.requestId) return
-      if (deliveredSubmission(pending, fresh)) {
-        await settleListed(pending, false)
-        return
-      }
-    }
-    await retryDraft()
+    const items = submission.allPending
+    if (!items.length) return
+    await Promise.all(
+      items.map(async pending => {
+        const target = submissionTargetKey(pending)
+        if (
+          submission.sendingFor(target)
+          || submission.isSendingElsewhere(pending.requestId)
+          || abandoningIdsRef.current.has(pending.requestId)
+        )
+          return
+        // Evidence first: the session read afresh lists it, so it was delivered. Only otherwise the same request goes again,
+        // which the Host answers from its receipt if it took the first.
+        if (pending.sessionId !== undefined) {
+          const fresh = await api<TaskDetail>(`tasks/${encodeURIComponent(pending.sessionId)}`, { timeoutMs: 5_000 }).catch(() => null)
+          if (submissionRef.current.pendingFor(target)?.requestId !== pending.requestId) return
+          if (deliveredSubmission(pending, fresh)) {
+            await settleListed(pending, false)
+            return
+          }
+        }
+        await retryDraft(pending)
+      }),
+    )
   })
   useEffect(() => {
     const before = lastConnection.current
@@ -991,28 +1077,34 @@ export function useSessionController({
    * was delivered. Otherwise this device lets go of it and keeps its text as a draft of where it was written;
    * attachments and file references are added again. A queue item with the same text stays, and the person is told.
    */
-  const abandonPending = async () => {
-    const pending = submission.pending
-    if (!pending || submission.sending || submission.sendingElsewhere || abandoning) return
-    setAbandoning(true)
+  const abandonPending = async (targetPending: PendingSubmission | null = submission.pending) => {
+    if (!targetPending) return
+    const target = submissionTargetKey(targetPending)
+    if (
+      submission.sendingFor(target)
+      || submission.isSendingElsewhere(targetPending.requestId)
+      || abandoningIdsRef.current.has(targetPending.requestId)
+    )
+      return
+    setAbandoningId(targetPending.requestId, true)
     let twin: ReturnType<typeof queuedTwin> = null
     try {
-      if (pending.sessionId !== undefined) {
-        const id = pending.sessionId
+      if (targetPending.sessionId !== undefined) {
+        const id = targetPending.sessionId
         const fresh = await api<TaskDetail>(`tasks/${encodeURIComponent(id)}`, { timeoutMs: 5_000 }).catch(() => null)
         const detail = fresh ?? (current?.summary.id === id ? current : null)
-        if (deliveredSubmission(pending, detail)) {
-          await settleListed(pending, true)
+        if (deliveredSubmission(targetPending, detail)) {
+          await settleListed(targetPending, true)
           return
         }
-        twin = queuedTwin(pending, detail)
+        twin = queuedTwin(targetPending, detail)
       }
-      const dropped = submission.abandon()
+      const dropped = submission.abandon(targetPending)
       if (!dropped) return
-      const attached = (pending.attachmentIds?.length ?? 0) > 0
-      if (fromInput(pending) && (attached || pending.fileRefs?.length)) {
+      const attached = (targetPending.attachmentIds?.length ?? 0) > 0
+      if (fromInput(targetPending) && (attached || targetPending.fileRefs?.length)) {
         // They were reserved for the request just given up; the Host refuses them for a new one (`attachment-claimed`).
-        clearSubmissionInputs(pending)
+        clearSubmissionInputs(targetPending)
       }
       if (twin)
         setToast({
@@ -1021,7 +1113,7 @@ export function useSessionController({
           },
           tone: 'ok',
         })
-      else if (attached || pending.fileRefs?.length)
+      else if (attached || targetPending.fileRefs?.length)
         setToast({
           get text() {
             return COPY.reattach
@@ -1029,7 +1121,7 @@ export function useSessionController({
           tone: 'ok',
         })
       if (dropped.restored || !dropped.text) return
-      const home = dropped.sessionId ?? (pending.pluginCreation ? PLUGIN_CREATION_DRAFT : NEW_SESSION_DRAFT)
+      const home = dropped.sessionId ?? (targetPending.pluginCreation ? PLUGIN_CREATION_DRAFT : NEW_SESSION_DRAFT)
       if (!sessionDrafts.current.read(home, privateVisible))
         sessionDrafts.current.save(
           home,
@@ -1037,7 +1129,7 @@ export function useSessionController({
           dropped.sessionId !== null && privateSession(snapshot.tasks.find(task => task.id === dropped.sessionId)),
         )
     } finally {
-      setAbandoning(false)
+      setAbandoningId(targetPending.requestId, false)
     }
   }
   // A Host that records no run times: the time since this page saw the run start, or nothing.
@@ -1115,7 +1207,15 @@ export function useSessionController({
   } | null>(null)
   const consumedRetry = useRef<typeof queuedRetry>(null)
   const choose = useStableCallback((id: string | null, afterSelect?: () => void, intent?: SessionSelectionIntent): void => {
-    if (intent && (submission.pending !== null || submission.sending)) return
+    const destinationTarget = targetKeyFor(id, false)
+    const sourceTarget = intent?.consumeDraft ? targetKeyFor(intent.consumeDraft.inputId, false) : null
+    if (
+      intent
+      && (submission.isTargetBusy(destinationTarget)
+        || preparingTargetsRef.current.has(destinationTarget)
+        || (sourceTarget !== null && (submission.isTargetBusy(sourceTarget) || preparingTargetsRef.current.has(sourceTarget))))
+    )
+      return
     if (intent?.consumeDraft && (intent.consumeDraft.inputId !== inputId || intent.consumeDraft.text !== submission.draft)) {
       setToast({
         get text() {
@@ -1181,7 +1281,7 @@ export function useSessionController({
     onBeforeSelect(id)
     select(id)
     afterSelect?.()
-    submission.setError('')
+    if (id !== inputId) submission.setError('', currentTarget)
     setActionError(previous => (previous?.sessionId === id ? previous : null))
   })
   const failAction = (sessionId: string, text: string) => {
@@ -2097,7 +2197,7 @@ export function useSessionController({
   // A topic of a conversation in 我的 Agent says whom the message goes to.
   const topicName = selectedId !== null && summary ? sessionAgent(snapshot, summary)?.name : undefined
   const placeholder =
-    submission.pending !== null
+    submission.pending !== null && !submission.sending
       ? COPY.pending
       : gate.kind === 'stopped'
         ? COPY.noInput
@@ -2128,6 +2228,11 @@ export function useSessionController({
     harness.prefetch(mayReadAhead(task, reader) ? task.id : null)
   })
 
+  const sessionPending = sessionTarget ? submission.pendingFor(sessionTarget) : null
+  const sessionSending = sessionTarget ? submission.sendingFor(sessionTarget) : false
+  const sessionPreparing = sessionTarget ? preparingTargets.has(sessionTarget) : false
+  const sessionOutgoing = sessionTarget ? submission.sendingMessageForTarget(sessionTarget, selectedId) : null
+
   return {
     parkInputDraft: () => {
       const hidden = inputId !== null && (summary === undefined || privateSession(summary) || privateDraftId.current === inputId)
@@ -2157,12 +2262,22 @@ export function useSessionController({
     sessionInput: {
       draft: inputTarget === 'new' ? sessionDrafts.current.read(selectedId ?? NEW_SESSION_DRAFT, privateVisible) : submission.draft,
       attachments: sessionAttachments,
+      pending: sessionPending,
+      sending: sessionSending,
+      preparingSend: sessionPreparing,
+      abandoning: sessionPending !== null && abandoningIds.has(sessionPending.requestId),
+      pendingReason: submission.reasonFor(sessionPending?.requestId),
+      sendingElsewhere: submission.isSendingElsewhere(sessionPending?.requestId),
+      error: sessionTarget ? submission.errorFor(sessionTarget) : '',
+      errorCode: sessionTarget ? submission.errorCodeFor(sessionTarget) : undefined,
+      sendingMessage: sessionOutgoing,
+      sendingView: sendingMessageFor(snapshot, sessionOutgoing, selectedId, current),
     },
     startingChoice,
     homeComposerState: {
       startingChoice: undefined,
       selectedId: null,
-      sendingView: sendingMessageFor(snapshot, submission.sendingMessage, null, null),
+      sendingView: sendingMessageFor(snapshot, submission.sendingMessageForTarget(homeTarget, null), null, null),
       current: null,
       summary: undefined,
       active: false,
@@ -2192,9 +2307,10 @@ export function useSessionController({
           : { kind: 'read-only' as const, text: COPY.runDenied, reason: undefined },
       sessionBlock: undefined,
       pendingQueued: null,
-      placeholder: COPY.prompt,
+      placeholder:
+        homePending !== null && !homeSending ? COPY.pending : creating ? COPY.prompt : choice.mode === 'chat' ? COPY.ask : COPY.prompt,
       newChoicesLocked:
-        submission.pending !== null || submission.sending || newAttachments.preparing || !(access.legacy || access.scopes.has('run')),
+        homePending !== null || homeSending || homePreparing || newAttachments.preparing || !(access.legacy || access.scopes.has('run')),
     },
     privateVisible,
     sessionDrafts,

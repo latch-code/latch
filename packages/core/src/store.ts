@@ -82,7 +82,7 @@ export interface RuntimeState {
 /** A commit atomically publishes tasks and their idempotency receipts together. */
 export interface RuntimeStore {
   load(): Promise<RuntimeState>
-  commit(state: RuntimeState): Promise<void>
+  commit(state: RuntimeState, options?: { immutableTasks?: boolean }): Promise<void>
   close(): Promise<void>
 }
 
@@ -373,6 +373,23 @@ export function createSnapshotStore(dataDir: string): RuntimeStore {
   let owned = false
   let loaded = false
   let closed = false
+  const taskJsonCache = new WeakMap<StoredTask, string>()
+
+  function serializeState(state: RuntimeState, immutableTasks: boolean): string {
+    if (!immutableTasks) return `${JSON.stringify(state)}\n`
+    const { tasks, ...rest } = state
+    const parts: string[] = []
+    for (const [id, task] of Object.entries(tasks)) {
+      let json = taskJsonCache.get(task)
+      if (json === undefined) {
+        json = JSON.stringify(task)
+        taskJsonCache.set(task, json)
+      }
+      parts.push(`${JSON.stringify(id)}:${json}`)
+    }
+    const header = JSON.stringify(rest)
+    return `${header.slice(0, -1)},"tasks":{${parts.join(',')}}}\n`
+  }
 
   async function acquire(): Promise<void> {
     await mkdir(dataDir, { recursive: true, mode: 0o700 })
@@ -454,9 +471,9 @@ export function createSnapshotStore(dataDir: string): RuntimeStore {
         )
       }
     },
-    async commit(state) {
+    async commit(state, options) {
       if (!owned || !loaded || closed) throw new Error('Runtime store is not open')
-      await writeFileAtomic(file, `${JSON.stringify(state)}\n`, { prefix: '.runtime-' })
+      await writeFileAtomic(file, serializeState(state, options?.immutableTasks === true), { prefix: '.runtime-' })
     },
     async close() {
       if (closed) return
