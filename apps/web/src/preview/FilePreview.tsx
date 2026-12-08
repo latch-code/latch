@@ -567,16 +567,19 @@ export function FilePreview({
           browsable={browsable && file?.folder === undefined}
           onOpen={path => openFile?.(targetIn(context, path, file?.root))}
         />
-        {updated && !saved && (
+        {updatingText && text !== undefined ? (
+          <span className="file-preview-updated" role="status">
+            {COPY.updating}
+          </span>
+        ) : updated && !saved ? (
           <span className="file-preview-updated" role="status">
             {COPY.updated}
           </span>
-        )}
-        {saved && (
+        ) : saved ? (
           <span className="file-preview-updated" role="status">
             {COPY.saved}
           </span>
-        )}
+        ) : null}
         <span className="file-preview-actions">
           {editRefusal && (
             <IconButton size="xs" label={describeFailure(403, editRefusal, { fallback: COPY.editRestricted })} icon={EditGlyph} disabled />
@@ -739,11 +742,6 @@ export function FilePreview({
           }>
           {error}
         </InlineNotice>
-      )}
-      {updatingText && text !== undefined && (
-        <p className="file-preview-caption" role="status">
-          {COPY.updating}
-        </p>
       )}
       {folder && (
         <InlineNotice

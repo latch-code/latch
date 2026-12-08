@@ -754,3 +754,166 @@ it('can explicitly stop checking a lost installation receipt while offline witho
   await settle()
   expect(writes).toBe(1)
 })
+
+it('checks installed external plugin updates in place without loading banners, disabled tabs, or jumping away from the list', async () => {
+  const extId = 'feishu-lark'
+  const extRev = '5'.repeat(64)
+  const nextRev = '6'.repeat(64)
+  const extToken = 't'.repeat(32)
+  const extBundle = createPluginPackageTemplate('skill', extId, '飞书 / Lark')
+  extBundle.manifest.version = '0.3.2'
+  const extRecord: PluginPackageSummary = {
+    id: extId,
+    name: '飞书 / Lark',
+    version: '0.3.2',
+    appliedVersion: '0.3.2',
+    description: '在会话中访问飞书文档与消息。',
+    revision: extRev,
+    appliedRevision: extRev,
+    enabled: true,
+    trusted: true,
+    capabilities: ['skill:guide'],
+    state: 'applied',
+    external: {
+      source: {
+        kind: 'git',
+        repository: 'https://git.example.test/fe/plugins.git',
+        ref: 'main',
+        commit: 'c'.repeat(40),
+      },
+      pluginId: extId,
+      path: 'plugins/feishu-lark',
+      version: '0.3.2',
+      revision: extRev,
+    },
+  }
+  let releasePreview!: () => void
+  let available = false
+  let staged = false
+  const extSource = {
+    kind: 'git' as const,
+    repository: 'https://git.example.test/fe/plugins.git',
+    ref: 'main',
+    commit: 'c'.repeat(40),
+  }
+  const extDetail = (version: string, rev: string): PluginPackageDetail => ({
+    ...extRecord,
+    version,
+    revision: rev,
+    state: rev === extRev ? 'applied' : 'update-available',
+    bundle: { ...extBundle, manifest: { ...extBundle.manifest, version } },
+    review: {
+      ...review,
+      revision: rev,
+      version,
+      baseAppliedRevision: extRev,
+      ...(rev !== extRev
+        ? {
+            comparison: {
+              revision: extRev,
+              version: '0.3.2',
+              expandedPageCapabilities: false,
+              changedExecution: false,
+              manifestChanged: true,
+              changedSource: false,
+              changedFiles: [{ path: 'SKILL.md', change: 'modified' as const }],
+            },
+          }
+        : {}),
+      source: {
+        kind: 'external',
+        source: extSource,
+        pluginId: extId,
+        path: 'plugins/feishu-lark',
+        version,
+      },
+    },
+  })
+  vi.stubGlobal('fetch', async (url: string) => {
+    const path = new URL(url, 'http://host.test').pathname.replace(/^.*\/(plugin-packages|plugins)/u, '$1')
+    if (path === 'plugins') return Response.json({ plugins: [{ id: extId, enabled: true, activeRuns: 0 }] })
+    if (path === 'plugin-packages')
+      return Response.json({
+        packages: [staged ? { ...extRecord, version: '0.4.0', revision: nextRev, state: 'update-available' } : extRecord],
+      })
+    if (path === 'plugin-packages/catalog/check') return Response.json(checkedCatalog('1.0.0'))
+    if (path === 'plugin-packages/external/find') {
+      const version = available ? '0.4.0' : '0.3.2'
+      return Response.json({
+        token: extToken,
+        source: extSource,
+        packages: [{ id: extId, name: '飞书 / Lark', path: 'plugins/feishu-lark', version, description: extRecord.description }],
+      })
+    }
+    if (path === 'plugin-packages/external/preview') {
+      await new Promise<void>(resolve => {
+        releasePreview = resolve
+      })
+      const version = available ? '0.4.0' : '0.3.2'
+      const rev = available ? nextRev : extRev
+      return Response.json({
+        token: extToken,
+        source: extSource,
+        revision: rev,
+        entry: { id: extId, name: '飞书 / Lark', path: 'plugins/feishu-lark', version, description: extRecord.description },
+        bundle: { ...extBundle, manifest: { ...extBundle.manifest, version } },
+        review: extDetail(version, rev).review,
+        installed: { id: extId, installId, revision: extRev, version: '0.3.2', modified: false },
+        updateAvailable: available,
+        updateStatus: available ? 'available' : 'current',
+      })
+    }
+    if (path === 'plugin-packages/external/stage') {
+      staged = true
+      return Response.json({ package: extDetail('0.4.0', nextRev) })
+    }
+    if (path === `plugin-packages/${extId}`) return Response.json({ package: extDetail('0.4.0', nextRev) })
+    if (path === `plugin-packages/${extId}/review`) return Response.json({ review: { ...extDetail('0.4.0', nextRev).review, installId } })
+    return new Response(null, { status: 404 })
+  })
+
+  const device = { id: 'owner', dataScope: 'all' } as AppSnapshot['device']
+  const owner = {
+    snapshot: {
+      revision: 0,
+      device,
+      host: { hostId: 'external-inline' },
+      catalog: { features: { pluginPackages: true, pluginExternalSources: true } },
+    } as AppSnapshot,
+    access: { legacy: false, local: true, admin: true, scopes: new Set(['view', 'admin'] as const), device },
+  }
+  await render({ ...owner, source: 'installed' })
+  await settle()
+
+  const panel = () => element.querySelector('[role="tabpanel"]:not([hidden])')!
+  const checkBtn = () => buttons(panel(), '检查更新')[0]!
+  await act(async () => checkBtn().click())
+  await settle()
+
+  // While checking: button spins in place, no top loading banner shifts the grid, and top tabs stay enabled.
+  expect(checkBtn().getAttribute('aria-busy')).toBe('true')
+  expect(panel().querySelector('.ui-loading')).toBeNull()
+  expect([...element.querySelectorAll('[role="tab"]')].every(tab => tab.getAttribute('aria-disabled') !== 'true')).toBe(true)
+
+  // Up-to-date result stays right on the installed list and shows status inside the card's version line.
+  await act(async () => releasePreview())
+  await settle()
+  expect(panel().querySelector('.plugin-installed-list')).not.toBeNull()
+  expect(panel().querySelector('.plugin-installed-version .plugin-installed-status')?.textContent).toBe('已是最新')
+  expect(buttons(panel(), '返回已安装')).toHaveLength(0)
+
+  // Available update also stays on the installed list and offers an in-place 审阅更新 button opening the review dialog.
+  available = true
+  await act(async () => checkBtn().click())
+  await settle()
+  await act(async () => releasePreview())
+  await settle()
+  expect(panel().querySelector('.plugin-installed-list')).not.toBeNull()
+  expect(panel().querySelector('.plugin-installed-version .plugin-installed-status')?.textContent).toBe('可更新到 v0.4.0')
+  const reviewUpdate = buttons(panel(), '审阅更新')[0]!
+  await act(async () => reviewUpdate.click())
+  await settle()
+  expect(dialog().open).toBe(true)
+  expect(dialog().getAttribute('data-secure')).toBe('')
+  expect(buttons(dialog(), '确认更新')).toHaveLength(1)
+})

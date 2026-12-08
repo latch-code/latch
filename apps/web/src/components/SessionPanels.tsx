@@ -571,11 +571,17 @@ function BlockContent({ block }: { block: UiPanelBlock }) {
   }
 }
 
-/** A response belongs to its panel and session revision. Late reads never replace the next session's content. */
+/** A response belongs to its panel and session. Refreshing keeps the shown content in place without jumping to a spinner. */
 function PluginPanel({ panel, summary }: { panel: UiPanelInfo; summary: TaskSummary }) {
   const [retry, setRetry] = useState(0)
-  const key = JSON.stringify([panel.id, summary.id, summary.runId, summary.status, summary.title, retry])
-  const [result, setResult] = useState<{ key: string; document?: UiPanelDocument; error?: 'unsupported' | { cause: unknown } } | null>(null)
+  const identityKey = JSON.stringify([panel.id, summary.id])
+  const fetchKey = JSON.stringify([panel.id, summary.id, summary.runId, summary.status, summary.title, retry])
+  const [result, setResult] = useState<{
+    identityKey: string
+    fetchKey: string
+    document?: UiPanelDocument
+    error?: 'unsupported' | { cause: unknown }
+  } | null>(null)
   useEffect(() => {
     const controller = new AbortController()
     void api<{ panel: unknown }>(`tasks/${encodeURIComponent(summary.id)}/ui-panels/${encodeURIComponent(panel.id)}`, {
@@ -583,16 +589,21 @@ function PluginPanel({ panel, summary }: { panel: UiPanelInfo; summary: TaskSumm
     })
       .then(data => {
         if (controller.signal.aborted) return
-        setResult(isUiPanelDocument(data.panel) ? { key, document: data.panel } : { key, error: 'unsupported' })
+        setResult(
+          isUiPanelDocument(data.panel) ? { identityKey, fetchKey, document: data.panel } : { identityKey, fetchKey, error: 'unsupported' },
+        )
       })
       .catch(cause => {
-        if (!controller.signal.aborted) setResult({ key, error: { cause } })
+        if (!controller.signal.aborted) setResult({ identityKey, fetchKey, error: { cause } })
       })
     return () => {
       controller.abort()
     }
-  }, [key, panel.id, summary.id])
-  const current = result?.key === key ? result : null
+  }, [identityKey, fetchKey, panel.id, summary.id])
+  const current = result?.identityKey === identityKey ? result : null
+  const hasContent = Boolean(current?.document && current.document.blocks.length > 0)
+  const refreshing = hasContent && current !== null && current.fetchKey !== fetchKey
+  const showing = hasContent || current?.fetchKey === fetchKey ? current : null
   return (
     <section className="plugin-panel" aria-label={panel.title}>
       <header className="plugin-panel-head">
@@ -604,7 +615,7 @@ function PluginPanel({ panel, summary }: { panel: UiPanelInfo; summary: TaskSumm
             <VisibleText text={COPY.providedBy(panel.pluginName)} />
           </p>
         </div>
-        <Button size="xs" variant="ghost" onClick={() => setRetry(value => value + 1)}>
+        <Button size="xs" variant="ghost" loading={refreshing} onClick={() => setRetry(value => value + 1)}>
           {COPY.refresh}
         </Button>
       </header>
@@ -613,14 +624,14 @@ function PluginPanel({ panel, summary }: { panel: UiPanelInfo; summary: TaskSumm
           <VisibleText text={panel.description} />
         </p>
       )}
-      {current?.document ? (
+      {showing?.document ? (
         <div className="plugin-panel-content">
-          {current.document.blocks.map((block, index) => (
+          {showing.document.blocks.map((block, index) => (
             <BlockContent key={index} block={block} />
           ))}
-          {current.document.blocks.length === 0 && <p className="plugin-panel-caption">{COPY.empty}</p>}
+          {showing.document.blocks.length === 0 && <p className="plugin-panel-caption">{COPY.empty}</p>}
         </div>
-      ) : current?.error ? (
+      ) : showing?.error ? (
         <InlineNotice
           tone="error"
           action={
@@ -628,7 +639,7 @@ function PluginPanel({ panel, summary }: { panel: UiPanelInfo; summary: TaskSumm
               {COPY.retry}
             </Button>
           }>
-          {current.error === 'unsupported' ? COPY.unsupported : errorMessage(current.error.cause)}
+          {showing.error === 'unsupported' ? COPY.unsupported : errorMessage(showing.error.cause)}
         </InlineNotice>
       ) : (
         <Loading label={COPY.loading} />

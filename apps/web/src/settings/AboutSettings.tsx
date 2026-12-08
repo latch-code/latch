@@ -267,7 +267,7 @@ export function UpdateArea({
       row = (
         <SettingsRow
           title={view.state === 'up-to-date' ? copy.upToDate : view.state === 'checking' ? copy.checking : copy.notChecked}
-          description={view.checkedAt && view.state === 'up-to-date' ? copy.checkedAt(relativeTime(view.checkedAt)) : undefined}
+          description={view.checkedAt && view.state !== 'idle' ? copy.checkedAt(relativeTime(view.checkedAt)) : undefined}
           trailing={
             <Button variant="secondary" loading={view.state === 'checking'} onClick={actions.check}>
               {copy.check}

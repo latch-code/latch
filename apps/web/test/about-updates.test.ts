@@ -42,7 +42,10 @@ describe('the update area', () => {
   it('checks, then says it is up to date', () => {
     expect(render(view({ state: 'idle' }))).toContain('检查更新')
     expect(render(view({ state: 'checking' }))).toContain('正在检查…')
-    const html = render(view({ state: 'up-to-date', checkedAt: new Date().toISOString() }))
+    const checkedAt = new Date().toISOString()
+    // Rechecking keeps the last checked timestamp description so the row height does not collapse and jump.
+    expect(render(view({ state: 'checking', checkedAt }))).toContain('检查于')
+    const html = render(view({ state: 'up-to-date', checkedAt }))
     expect(html).toContain('已是最新版本')
     expect(primaries(html)).toEqual([])
   })

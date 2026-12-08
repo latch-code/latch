@@ -90,9 +90,27 @@ function measuredWidth(element: HTMLElement, entry?: ResizeObserverEntry): numbe
   return entry ? entry.contentRect.width + extra : element.offsetWidth - extra
 }
 
+/** One ResizeObserver shared across every ButtonWidth instance to avoid per-button observer overhead. */
+const buttonWidthCallbacks = new WeakMap<Element, (entry: ResizeObserverEntry) => void>()
+let buttonWidthObserver: ResizeObserver | undefined
+
+function observeButtonWidth(element: Element, onResize: (entry: ResizeObserverEntry) => void): () => void {
+  if (!buttonWidthObserver) {
+    buttonWidthObserver = new ResizeObserver(entries => {
+      for (const entry of entries) buttonWidthCallbacks.get(entry.target)?.(entry)
+    })
+  }
+  buttonWidthCallbacks.set(element, onResize)
+  buttonWidthObserver.observe(element, { box: 'border-box' })
+  return () => {
+    buttonWidthCallbacks.delete(element)
+    buttonWidthObserver?.unobserve(element)
+  }
+}
+
 /** Snapshot the idle button before React replaces its words, even when no resize has been delivered yet. */
 class ButtonWidth extends Component<ButtonWidthProps> {
-  private observer?: ResizeObserver
+  private unobserve?: () => void
   private idleSize: ResizeObserverEntry | undefined
   private widest = 0
 
@@ -114,7 +132,7 @@ class ButtonWidth extends Component<ButtonWidthProps> {
       this.widest = measuredWidth(element)
       this.hold(element)
     }
-    this.observer = new ResizeObserver(([entry]) => {
+    this.unobserve = observeButtonWidth(element, entry => {
       // A hidden button has no box. Keep its last visible size until it is shown again.
       const border = entry.borderBoxSize?.[0]
       if (entry.contentRect.width === 0 && ((!border?.inlineSize && !border?.blockSize) || measuredWidth(element, entry) <= 0)) return
@@ -128,7 +146,6 @@ class ButtonWidth extends Component<ButtonWidthProps> {
         this.hold(element)
       }
     })
-    this.observer.observe(element, { box: 'border-box' })
   }
 
   getSnapshotBeforeUpdate(previous: ButtonWidthProps): number | null {
@@ -145,7 +162,7 @@ class ButtonWidth extends Component<ButtonWidthProps> {
   }
 
   componentWillUnmount(): void {
-    this.observer?.disconnect()
+    this.unobserve?.()
   }
 
   render(): ReactNode {
@@ -187,9 +204,10 @@ export function Button({
   const own = useRef<HTMLButtonElement>(null)
   const held = loading || pending || done
   const minimum = typeof style?.minWidth === 'number' ? `${style.minWidth}px` : (style?.minWidth ?? '')
-  // Words alone keep their place under the spinner, so a button without a glyph does not grow when it waits.
-  const over = pending && !loading && !icon
-  const glyph = loading || (pending && icon) ? <Spinner size={GLYPH[size]} /> : icon ? <Icon icon={icon} size={GLYPH[size]} /> : null
+  // Words alone keep their place under the spinner, so a button without a glyph does not grow when it waits or loads in place.
+  const over = (pending || (loading && loadingLabel === undefined)) && !icon
+  const glyph =
+    (loading && !over) || (pending && icon) ? <Spinner size={GLYPH[size]} /> : icon ? <Icon icon={icon} size={GLYPH[size]} /> : null
   const lead = done ? (
     <Swap value="done" className="ui-button-tick">
       <Icon icon={CheckGlyph} size={GLYPH[size]} />

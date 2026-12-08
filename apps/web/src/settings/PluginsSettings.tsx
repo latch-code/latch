@@ -1,4 +1,4 @@
-import { useCallback, useContext, useEffect, useId, useState, type ReactNode } from 'react'
+import { useCallback, useContext, useEffect, useId, useMemo, useState, type ReactNode } from 'react'
 import { Upload } from 'lucide-react'
 import {
   PLUGIN_MARKETPLACE_PAGE,
@@ -246,9 +246,10 @@ function pluginState(plugin: PluginInfo): string {
 
 export function pluginItems(plugins: readonly PluginInfo[], records: readonly PluginPackageSummary[]): Item[] {
   const owned = new Map(records.map(record => [record.id, record]))
+  const pluginById = new Map(plugins.map(item => [item.id, item]))
   return [
     ...records.map((record): Item => {
-      const plugin = plugins.find(item => item.id === record.id)
+      const plugin = pluginById.get(record.id)
       return {
         key: `package:${record.id}`,
         kind: 'package',
@@ -578,10 +579,15 @@ export function PluginsSettings({
     }
   }
 
-  const visiblePlugins = isAppleMobile(navigator)
-    ? (plugins ?? []).filter(plugin => !plugin.builtIn || plugin.id !== PLUGIN_MARKETPLACE_PAGE.pluginId)
-    : (plugins ?? [])
-  const items = pluginItems(visiblePlugins, canEdit ? (assets.records ?? []) : [])
+  const visiblePlugins = useMemo(
+    () =>
+      isAppleMobile(navigator)
+        ? (plugins ?? []).filter(plugin => !plugin.builtIn || plugin.id !== PLUGIN_MARKETPLACE_PAGE.pluginId)
+        : (plugins ?? []),
+    [plugins],
+  )
+  const packageRecords = canEdit ? assets.records : null
+  const items = useMemo(() => pluginItems(visiblePlugins, packageRecords ?? []), [visiblePlugins, packageRecords])
   const selected = items.find(item => item.key === chosen)
   const selectedRecord = selected?.kind === 'package' ? selected.record : undefined
   useEffect(() => {

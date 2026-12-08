@@ -601,8 +601,12 @@ export function AuditView() {
   const [next, setNext] = useState<number | undefined>()
   const [loading, setLoading] = useState(false)
   const [error, setError] = useState('')
+  const requestRef = useRef<AbortController | null>(null)
   const load = useCallback(
     async (before?: number) => {
+      requestRef.current?.abort()
+      const controller = new AbortController()
+      requestRef.current = controller
       setLoading(true)
       const params = new URLSearchParams()
       if (before !== undefined) params.set('before', String(before))
@@ -611,21 +615,25 @@ export function AuditView() {
       if (actor) params.set('actor', actor)
       if (kind) params.set('kind', kind)
       try {
-        const page = await api<AuditPage>(`audit/records?${params.toString()}`)
+        const page = await api<AuditPage>(`audit/records?${params.toString()}`, { signal: controller.signal })
+        if (controller.signal.aborted) return
         setEntries(previous => (before === undefined ? page.entries : [...(previous ?? []), ...page.entries]))
         setActors(page.actors)
         setNext(page.next)
         setError('')
       } catch (cause) {
-        setError(errorMessage(cause))
+        if (!controller.signal.aborted) setError(errorMessage(cause))
       } finally {
-        setLoading(false)
+        if (!controller.signal.aborted) setLoading(false)
       }
     },
     [span, actor, kind],
   )
   useEffect(() => {
     void load()
+    return () => {
+      requestRef.current?.abort()
+    }
   }, [load])
   const actorLabel =
     actor === ''
@@ -692,7 +700,7 @@ export function AuditView() {
       ) : entries.length === 0 ? (
         <p className="audit-empty">{COPY.noMatches}</p>
       ) : (
-        <ol className="audit-list" aria-label={COPY.audit}>
+        <ol className="audit-list" aria-label={COPY.audit} aria-busy={loading || undefined}>
           {entries.map(entry => (
             <AuditRow key={entry.seq} entry={entry} />
           ))}

@@ -88,16 +88,24 @@ export function PluginServicesGroup({
   const [busy, setBusy] = useState<string | null>(null)
   const pending = useRef<{ key: string; requestId: string } | null>(null)
 
-  const load = useCallback(async () => {
-    try {
-      setServices((await api<{ services: PluginServiceView[] }>(servicesPath(pluginId))).services)
-    } catch (cause) {
-      if (cause instanceof ApiError && cause.status === 404) setServices([])
-      else setError(errorMessage(cause))
-    }
-  }, [pluginId])
+  const load = useCallback(
+    async (signal?: AbortSignal) => {
+      try {
+        const next = await api<{ services: PluginServiceView[] }>(servicesPath(pluginId), signal ? { signal } : undefined)
+        if (signal?.aborted) return
+        setServices(next.services)
+      } catch (cause) {
+        if (signal?.aborted) return
+        if (cause instanceof ApiError && cause.status === 404) setServices([])
+        else setError(errorMessage(cause))
+      }
+    },
+    [pluginId],
+  )
   useEffect(() => {
-    void load()
+    const controller = new AbortController()
+    void load(controller.signal)
+    return () => controller.abort()
   }, [load, revision])
 
   if (!services?.length) return error ? <InlineNotice tone="error">{error}</InlineNotice> : null

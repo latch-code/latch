@@ -81,6 +81,19 @@ describe('检查更新', () => {
     expect(status({ harnessChecking: true }).kind).toBe('checking')
     expect(status({ app: { state: 'checking' } }).kind).toBe('checking')
     expect(buildStatusWords({ kind: 'checking' }).dot).toBe(false)
+    // Existing Harness rows stay visible while rechecking so the popover does not collapse and jump back.
+    const checkingWithHarnesses = body(
+      { kind: 'checking' },
+      {
+        harnesses: harnessUpdateItems([
+          harnessInfo('codex', 'Codex', { update: { current: '0.167.0', latest: '0.170.0', command: 'npm i -g @openai/codex@latest' } }),
+        ]),
+      },
+      DETACHED,
+    )
+    expect(checkingWithHarnesses).toContain('正在检查')
+    expect(checkingWithHarnesses).toContain('Codex')
+    expect(checkingWithHarnesses).toContain('0.167.0 → 0.170.0')
   })
 
   it('offers a reload when the Host serves a newer page than this one, or started beside one', () => {

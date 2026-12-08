@@ -94,6 +94,7 @@ export function revealScrollbarsWhileScrolling(): () => void {
 function trackScrollbars(): () => void {
   const canFade = registerAlphaProperty()
   const timers = new Map<Element, number>()
+  const lastActivity = new Map<Element, number>()
   const held = new Set<Element>()
   const animations = new Map<Element, { animation: Animation; target: 0 | 1 }>()
   let pointer: { x: number; y: number } | null = null
@@ -137,9 +138,11 @@ function trackScrollbars(): () => void {
 
   const clearTimer = (el: Element) => {
     const pending = timers.get(el)
-    if (pending === undefined) return
-    clearTimeout(pending)
-    timers.delete(el)
+    if (pending !== undefined) {
+      clearTimeout(pending)
+      timers.delete(el)
+    }
+    lastActivity.delete(el)
   }
 
   const reset = (el: Element) => {
@@ -172,6 +175,18 @@ function trackScrollbars(): () => void {
       reset(el)
       return
     }
+    const last = lastActivity.get(el)
+    if (last !== undefined) {
+      const remaining = IDLE_MS - (performance.now() - last)
+      if (remaining > 16) {
+        timers.set(
+          el,
+          window.setTimeout(() => hide(el), remaining),
+        )
+        return
+      }
+    }
+    lastActivity.delete(el)
     if (el === dragging || (pointer !== null && pointerOnScrollbar(el, pointer.x, pointer.y))) {
       hold(el)
       return
@@ -180,7 +195,8 @@ function trackScrollbars(): () => void {
   }
 
   const scheduleHide = (el: Element) => {
-    clearTimer(el)
+    lastActivity.set(el, performance.now())
+    if (timers.has(el)) return
     timers.set(
       el,
       window.setTimeout(() => hide(el), IDLE_MS),

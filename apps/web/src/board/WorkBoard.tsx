@@ -12,7 +12,7 @@ import {
   type IconComponent,
 } from '@latch-code/ui'
 import { Ban, CircleCheck, ListTodo } from 'lucide-react'
-import type { PointerEvent, ReactNode } from 'react'
+import { useMemo, type PointerEvent, type ReactNode } from 'react'
 import { currentLocale, defineCopy, formatNumber, plural } from '../core/i18n.ts'
 import { GROUP_LABELS, type BoardCard, type BoardColumn, type BoardColumnGroup } from './model.ts'
 import type { BoardDragView } from './useBoardDrag.ts'
@@ -110,10 +110,14 @@ export function WorkBoard({
   /** A press on a card's own button that may become a drag (useBoardDrag). */
   onPointerDown?: (event: PointerEvent<HTMLElement>) => void
 }) {
-  const next = schedules
-    .filter(item => item.enabled && (item.nextRunAt || item.lastRun?.state === 'missed'))
-    .toSorted((a, b) => (Date.parse(a.nextRunAt ?? '') || Infinity) - (Date.parse(b.nextRunAt ?? '') || Infinity))
-    .slice(0, 3)
+  const next = useMemo(
+    () =>
+      schedules
+        .filter(item => item.enabled && (item.nextRunAt || item.lastRun?.state === 'missed'))
+        .toSorted((a, b) => (Date.parse(a.nextRunAt ?? '') || Infinity) - (Date.parse(b.nextRunAt ?? '') || Infinity))
+        .slice(0, 3),
+    [schedules],
+  )
   return (
     <div className="work-board-columns" data-columns={columns.length} data-drag={drag ? '' : undefined} onPointerDown={onPointerDown}>
       {columns.map(column => {

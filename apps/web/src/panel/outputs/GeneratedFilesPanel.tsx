@@ -323,7 +323,7 @@ export function GeneratedFilesPanel({
   onToast: (text: string, tone?: 'ok' | 'error') => void
 }) {
   const [reloadNonce, setReloadNonce] = useState(0)
-  const [state, setState] = useState<{ key: string; list?: SessionOutputsList; error?: unknown } | null>(null)
+  const [state, setState] = useState<{ sessionId: string; key: string; list?: SessionOutputsList; error?: unknown } | null>(null)
   const [selected, setSelected] = useState<Set<string>>(() => new Set())
   const [collapsedFolders, setCollapsedFolders] = useState<Set<string>>(() => new Set())
   const [turnScope, setTurnScope] = useState<'all' | 'focused'>('all')
@@ -345,17 +345,19 @@ export function GeneratedFilesPanel({
     const controller = new AbortController()
     void api<SessionOutputsList>(`tasks/${encodeURIComponent(sessionId)}/outputs`, { signal: controller.signal })
       .then(list => {
-        if (!controller.signal.aborted) setState({ key: fetchKey, list })
+        if (!controller.signal.aborted) setState({ sessionId, key: fetchKey, list })
       })
       .catch(error => {
-        if (!controller.signal.aborted) setState({ key: fetchKey, error })
+        if (!controller.signal.aborted) setState({ sessionId, key: fetchKey, error })
       })
     return () => {
       controller.abort()
     }
   }, [shown, sessionId, fetchKey])
 
-  const allFiles = state?.list?.files ?? []
+  const currentState = state?.sessionId === sessionId ? state : null
+  const refreshing = shown && currentState !== null && currentState.key !== fetchKey
+  const allFiles = currentState?.list?.files ?? []
   const existingFiles = useMemo(() => allFiles.filter(file => file.exists), [allFiles])
 
   const appliedTargetNonce = useRef<number | undefined>(undefined)
@@ -675,6 +677,7 @@ export function GeneratedFilesPanel({
           size="xs"
           icon={RotateCw}
           label={COPY.refresh}
+          busy={refreshing}
           onClick={() => {
             setReloadNonce(value => value + 1)
           }}
@@ -712,12 +715,12 @@ export function GeneratedFilesPanel({
       )}
 
       <div className="outputs-body">
-        {!state ? (
+        {!currentState ? (
           <Loading label={COPY.loading} />
-        ) : state.error ? (
+        ) : currentState.error ? (
           <ErrorState
             title={COPY.readFailed}
-            description={errorMessage(state.error)}
+            description={errorMessage(currentState.error)}
             actions={
               <Button size="xs" onClick={() => setReloadNonce(value => value + 1)}>
                 {COPY.retry}

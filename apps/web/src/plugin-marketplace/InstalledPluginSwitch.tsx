@@ -75,28 +75,32 @@ export function useInstalledPluginSwitch({
   const [busy, setBusy] = useState(false)
   const running = useRef(false)
   const [error, setError] = useState('')
-  const [runtime, setRuntime] = useState<PluginInfo[] | null>(null)
+  const [runtimeState, setRuntimeState] = useState<{ key: string; plugins: PluginInfo[] } | null>(null)
+  const runtime = editable && runtimeState?.key === key ? runtimeState.plugins : null
   const [readError, setReadError] = useState('')
   const [retry, setRetry] = useState(0)
 
+  // Keep the last runtime list across tab switches on the same Host/device so switches do not flash disabled.
   useLayoutEffect(() => {
     setTarget(null)
-    setRuntime(null)
     setReadError('')
     setError('')
   }, [available, key])
+  useEffect(() => {
+    if (!editable) setRuntimeState(null)
+  }, [editable, key])
   useEffect(() => {
     if (!available) return
     const abort = new AbortController()
     void api<{ plugins: PluginInfo[] }>('plugins', { signal: abort.signal }).then(
       result => {
         if (abort.signal.aborted) return
-        setRuntime(result.plugins)
+        setRuntimeState({ key, plugins: result.plugins })
         setReadError('')
       },
       cause => {
         if (abort.signal.aborted) return
-        setRuntime(null)
+        setRuntimeState(null)
         setReadError(inlineError(cause))
       },
     )

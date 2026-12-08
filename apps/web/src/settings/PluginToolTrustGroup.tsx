@@ -85,19 +85,26 @@ export function PluginToolTrustGroup({
   const [error, setError] = useState('')
   const [auditMissing, setAuditMissing] = useState(false)
 
-  const load = useCallback(async () => {
-    try {
-      const result = await api<{ tools: PluginToolTrustItem[] }>(toolTrustPath(pluginId))
-      setTools(result.tools)
-      setError('')
-    } catch (cause) {
-      if (cause instanceof ApiError && (cause.status === 404 || cause.status === 400)) setTools([])
-      else setError(errorMessage(cause))
-    }
-  }, [pluginId])
+  const load = useCallback(
+    async (signal?: AbortSignal) => {
+      try {
+        const result = await api<{ tools: PluginToolTrustItem[] }>(toolTrustPath(pluginId), signal ? { signal } : undefined)
+        if (signal?.aborted) return
+        setTools(result.tools)
+        setError('')
+      } catch (cause) {
+        if (signal?.aborted) return
+        if (cause instanceof ApiError && (cause.status === 404 || cause.status === 400)) setTools([])
+        else setError(errorMessage(cause))
+      }
+    },
+    [pluginId],
+  )
 
   useEffect(() => {
-    void load()
+    const controller = new AbortController()
+    void load(controller.signal)
+    return () => controller.abort()
   }, [load, revision])
 
   if (!tools) return error ? <InlineNotice tone="error">{error}</InlineNotice> : null

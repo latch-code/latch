@@ -1,4 +1,4 @@
-import { useEffect, useId, useLayoutEffect, useRef, useState, type ReactNode } from 'react'
+import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { OFFICIAL_PLUGIN_CATALOG_REPOSITORY } from '@latch-code/protocol'
 import type {
   AppSnapshot,
@@ -431,7 +431,7 @@ export function PluginMarketplace({
   const dialogFor = useRef<string | undefined>(undefined)
   useLayoutEffect(() => {
     dialogFor.current = selected?.id
-  })
+  }, [selected?.id])
   useLayoutEffect(() => {
     if (open && showFeatured && bundledResults.current) bundledResults.current.scrollTop = bundledPosition.current
   }, [open, showFeatured])
@@ -561,11 +561,15 @@ export function PluginMarketplace({
 
   const search = query.trim().toLowerCase()
   const filtered = facet !== 'all' || search !== ''
-  const matches = catalog.filter(item => {
-    if (facet !== 'all' && !item.facets.includes(facet)) return false
-    const contributionNames = pluginFacets(item).flatMap(value => [FACET_NAMES[value], FILTER_NAMES[value]])
-    return [item.id, ...Object.values(item[lang]), ...contributionNames].join(' ').toLowerCase().includes(search)
-  })
+  const matches = useMemo(
+    () =>
+      catalog.filter(item => {
+        if (facet !== 'all' && !item.facets.includes(facet)) return false
+        const contributionNames = pluginFacets(item).flatMap(value => [FACET_NAMES[value], FILTER_NAMES[value]])
+        return [item.id, ...Object.values(item[lang]), ...contributionNames].join(' ').toLowerCase().includes(search)
+      }),
+    [facet, lang, search],
+  )
   const preparingReview =
     connected
     && canEdit
@@ -595,23 +599,28 @@ export function PluginMarketplace({
     selected !== null ? bundledView.preview : shownStep === 'overview' && closingView?.kind === 'overview' ? closingView.preview : null
   // After a stage, apply or removal, the package list has fresher installation status than the catalog check.
   const reread = records !== null && installationList?.catalog === checkedCatalog
-  const releases = catalog.map(entry => {
-    const { id } = entry
-    const record = records?.find(item => item.id === id)
-    const known = checkedCatalog?.plugins.find(item => item.id === id)
-    const latest = reread ? record?.catalogUpdate : undefined
-    return {
-      entry,
-      id,
-      record,
-      version: known?.version ?? record?.catalogUpdate?.version ?? LATCH_CATALOG_MANIFESTS[id]!.version,
-      status: catalogStatus(
+  const releases = useMemo(() => {
+    const recordById = new Map((records ?? []).map(item => [item.id, item]))
+    const knownById = new Map((checkedCatalog?.plugins ?? []).map(item => [item.id, item]))
+    return catalog.map(entry => {
+      const { id } = entry
+      const record = recordById.get(id)
+      const known = knownById.get(id)
+      const latest = reread ? record?.catalogUpdate : undefined
+      return {
+        entry,
+        id,
         record,
-        reread && (!known || !record || latest?.version === known.version) ? latest?.status : known?.updateStatus,
-      ),
-    }
-  })
-  const selectedRelease = releases.find(entry => entry.id === shownSelected?.id)
+        version: known?.version ?? record?.catalogUpdate?.version ?? LATCH_CATALOG_MANIFESTS[id]!.version,
+        status: catalogStatus(
+          record,
+          reread && (!known || !record || latest?.version === known.version) ? latest?.status : known?.updateStatus,
+        ),
+      }
+    })
+  }, [checkedCatalog, records, reread])
+  const releaseById = useMemo(() => new Map(releases.map(entry => [entry.id, entry])), [releases])
+  const selectedRelease = shownSelected ? releaseById.get(shownSelected.id) : undefined
   const selectedInstallId = catalogPreview?.installed?.id ?? shownLocal?.id
   const status = catalogStatus(shownLocal, catalogPreview?.updateStatus ?? selectedRelease?.status)
   const checking = connected && official.check?.status === 'checking'
@@ -923,7 +932,7 @@ export function PluginMarketplace({
               {matches.length > 0 ? (
                 <ul className="plugin-market-gallery">
                   {matches.map(item => {
-                    const release = releases.find(entry => entry.id === item.id)!
+                    const release = releaseById.get(item.id)!
                     return (
                       <li key={item.id} className="plugin-market-card">
                         <BundledPluginPreview id={item.id} />
@@ -1008,7 +1017,7 @@ export function PluginMarketplace({
                     failure={checkFailure ?? COPY.checkPluginFailed}
                     onCheck={official.refresh}
                     switchControl={installedSwitch.control}
-                    updateAction={addView.updateAction}
+                    updateControl={addView.updateControl}
                     onReviewUpdate={setSelected}
                     onReviewDraft={id => setReview({ id })}
                     onManage={manage}

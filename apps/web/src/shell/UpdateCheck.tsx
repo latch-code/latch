@@ -254,7 +254,7 @@ function UpdateCheck({
       label={COPY.check}
       side="auto"
       align="end"
-      size={harnesses.length > 0 && status.kind !== 'checking' ? 'md' : 'sm'}
+      size={harnesses.length > 0 ? 'md' : 'sm'}
       onOpenChange={open => {
         // While an update is running, keep its rows and 「查看输出」 reachable instead of probing binaries mid-upgrade.
         if (open && !commandRuns.anyRunning())
@@ -534,12 +534,12 @@ export function UpdateCheckBody({
       )}
     </div>
   )
-  const stacked = status.kind !== 'checking' && harnesses.length > 0
+  const stacked = harnesses.length > 0
   const latch = (() => {
     switch (status.kind) {
       case 'checking':
         return (
-          <div ref={bodyRef} className="update-check-body" role="status">
+          <div ref={stacked ? undefined : bodyRef} className="update-check-body" role="status">
             <Spinner size={14} />
             <span className="update-check-title">{COPY.checking}</span>
           </div>

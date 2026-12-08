@@ -920,6 +920,7 @@
 .update-check-body {
   display: flex;
   align-items: center;
+  min-height: calc(var(--lh-ui) + var(--lh-meta) + var(--sp-2) + var(--sp-16));
   gap: var(--sp-8);
   padding: var(--sp-8) var(--sp-12);
 }
