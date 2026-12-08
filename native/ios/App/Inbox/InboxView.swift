@@ -20,6 +20,8 @@ struct InboxView: View {
     @State private var visibility = NavigationSplitViewVisibility.automatic
     @State private var visibilityBeforeReview: NavigationSplitViewVisibility?
     @State private var visibleTracker = InboxVisibleTracker()
+    /** Prevents List(selection: nil) from collapsing detail during the frame a new-session draft opens from a session. */
+    @State private var newSessionTransitionGuard = Date.distantPast
     private var showsConnectionStatus: Bool { !model.connected && (model.selectedHost != nil || model.offline || model.hostNotice != nil) }
     private var connecting: Bool { showsConnectionStatus && !model.offline && model.hostNotice == nil }
     private var connectionRowShown: Bool { showsConnectionStatus && (!connecting || connectingShown || model.retryInitiated) }
@@ -106,15 +108,19 @@ struct InboxView: View {
         }
         .onChange(of: model.agentProjectReturn, initial: true) { previous, route in
             if route != nil { column = .detail }
-            else if previous != nil, model.sessionId == nil { column = .sidebar }
+            else if previous != nil, model.sessionId == nil, model.newSessionDraft == nil { column = .sidebar }
         }
         .onChange(of: model.reviewTarget, initial: true) { old, next in
             if next != nil { column = .detail }
             else if old != nil, model.sessionId == nil, model.newSessionDraft == nil { column = .sidebar }
         }
         .onChange(of: model.newSessionDraft, initial: true) { old, next in
-            if next != nil { column = .detail }
-            else if old != nil, model.sessionId == nil, model.reviewTarget == nil { column = .sidebar }
+            if next != nil {
+                newSessionTransitionGuard = Date().addingTimeInterval(0.45)
+                column = .detail
+            } else if old != nil, model.sessionId == nil, model.reviewTarget == nil {
+                column = .sidebar
+            }
         }
         .onChange(of: reviewing, initial: true) { _, active in
             if active {
@@ -133,15 +139,16 @@ struct InboxView: View {
         }
         .onChange(of: model.offersWorkItems) { _, supported in if !supported { model.resetWorkItems() } }
         .onChange(of: width) { _, now in
-            if now == .compact, retainsCompactDetail { column = .detail }
+            if now == .compact, retainsCompactDetail || model.newSessionDraft != nil { column = .detail }
         }
         .onChange(of: column) { _, now in
             if width == .compact, now == .sidebar {
                 if retainsCompactDetail {
                     // The split view can report its sidebar during an inner pop or a resize.
                     column = .detail
-                } else if model.newSessionDraft != nil {
-                    model.newSessionDraft = nil
+                } else if model.newSessionDraft != nil, Date() < newSessionTransitionGuard {
+                    // Clearing List(selection:) when opening /new from a session can transiently report `.sidebar`.
+                    column = .detail
                 }
             }
         }
@@ -253,6 +260,16 @@ struct InboxView: View {
         }
         .safeAreaInset(edge: .bottom, spacing: 0) { VStack(spacing: 6) { PendingWritesBar(); ControlPendingBar() } }
         .syncTabBar(hidden: width != .compact && reviewing)
+        .background(
+            CompactSidebarAppearanceBridge { returnedAfterHide in
+                guard width == .compact, model.newSessionDraft != nil else { return }
+                guard returnedAfterHide || Date() >= newSessionTransitionGuard else { return }
+                model.newSessionDraft = nil
+                if column != .sidebar { column = .sidebar }
+            }
+            .frame(width: 0, height: 0)
+            .allowsHitTesting(false)
+        )
     }
 
     private var sessionDetail: some View {
@@ -270,10 +287,10 @@ struct InboxView: View {
                     NewSessionConversationView(draft: draft, onClose: width == .compact ? { model.newSessionDraft = nil } : nil)
                         .id(draft.id)
                 } else if width == .regular, model.connected, !model.snapshot["catalog"]["harnesses"].array.isEmpty {
-                    NewSessionConversationView(draft: PhoneNewSessionDraft())
+                    NewSessionConversationView(draft: PhoneNewSessionDraft(id: PhoneNewSessionDraft.homeID))
                         .id("ipad-home-\(computer)")
-                } else if PhoneSpaces.tasks(model.snapshot, in: .code).isEmpty {
-                    // Nothing to choose: the list draws its own state, the detail stays empty.
+                } else if width == .compact || PhoneSpaces.tasks(model.snapshot, in: .code).isEmpty {
+                    // On compact screens, never strand the user on an empty "选择会话" placeholder.
                     PhoneTheme.canvas.ignoresSafeArea()
                 } else {
                     PhoneStateView(title: "选择会话", symbol: "bubble.left.and.bubble.right").background(PhoneTheme.canvas)
@@ -499,6 +516,64 @@ struct InboxView: View {
         if visible.isEmpty { return Array(orderedIds.prefix(4)) }
         let onScreen = orderedIds.filter { visible.contains($0) }
         return onScreen.isEmpty ? Array(orderedIds.prefix(4)) : onScreen
+    }
+}
+
+/**
+ * Observes genuine UIKit return-to-sidebar transitions in a collapsed NavigationSplitView, avoiding false positives from
+ * inner pops, modal dismissals, or split-view state churn that can transiently report `column == .sidebar`.
+ */
+private struct CompactSidebarAppearanceBridge: UIViewControllerRepresentable {
+    let onReturnedToSidebar: @MainActor (Bool) -> Void
+
+    func makeUIViewController(context: Context) -> Controller {
+        Controller(onReturnedToSidebar: onReturnedToSidebar)
+    }
+
+    func updateUIViewController(_ controller: Controller, context: Context) {
+        controller.onReturnedToSidebar = onReturnedToSidebar
+    }
+
+    final class Controller: UIViewController {
+        var onReturnedToSidebar: @MainActor (Bool) -> Void
+        private var wasHiddenInCollapsedSplit = false
+
+        init(onReturnedToSidebar: @escaping @MainActor (Bool) -> Void) {
+            self.onReturnedToSidebar = onReturnedToSidebar
+            super.init(nibName: nil, bundle: nil)
+        }
+        required init?(coder: NSCoder) { fatalError("unused") }
+
+        override func loadView() {
+            let empty = UIView()
+            empty.isUserInteractionEnabled = false
+            empty.backgroundColor = .clear
+            view = empty
+        }
+
+        override func viewDidDisappear(_ animated: Bool) {
+            super.viewDidDisappear(animated)
+            if splitViewController?.isCollapsed == true {
+                wasHiddenInCollapsedSplit = true
+            }
+        }
+
+        override func viewDidAppear(_ animated: Bool) {
+            super.viewDidAppear(animated)
+            let returnedAfterHide = wasHiddenInCollapsedSplit
+            wasHiddenInCollapsedSplit = false
+            guard let split = splitViewController, split.isCollapsed else { return }
+            if let nav = navigationController, let top = nav.topViewController {
+                var current: UIViewController? = self
+                var insideTop = false
+                while let node = current {
+                    if node === top { insideTop = true; break }
+                    current = node.parent
+                }
+                guard insideTop else { return }
+            }
+            onReturnedToSidebar(returnedAfterHide)
+        }
     }
 }
 

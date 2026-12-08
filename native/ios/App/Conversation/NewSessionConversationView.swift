@@ -10,7 +10,6 @@ struct NewSessionConversationView: View {
     @EnvironmentObject private var model: PhoneModel
     @Environment(\.colorScheme) private var scheme
     @Environment(\.horizontalSizeClass) private var width
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @ScaledMetric(relativeTo: .subheadline) private var roundScaled: CGFloat = 36
     @ScaledMetric(relativeTo: .subheadline) private var chipMark: CGFloat = 14
     private var round: CGFloat { min(roundScaled, 52) }
@@ -19,8 +18,17 @@ struct NewSessionConversationView: View {
     /** Dismiss action on compact screens (or explicit close). Nil when shown as the iPad home detail pane. */
     var onClose: (() -> Void)? = nil
 
+    private enum DraftSlashPicker: String, Identifiable {
+        case think, permissions
+        var id: String { rawValue }
+    }
+
     @State private var choice = PhoneStartChoice()
+    /** Remembers per-Harness picks within this draft so toggling Harnesses does not lose model/thinking/permission choices. */
+    @State private var harnessHistory: [String: PhoneStartChoice] = [:]
     @State private var prompt = ""
+    @State private var initialized = false
+    @State private var isVisible = false
     @State private var starting = false
     @State private var sendingPrompt = ""
     @State private var sendingAttachments = 0
@@ -28,6 +36,7 @@ struct NewSessionConversationView: View {
     @State private var attachSource: AttachSource?
     @State private var focused = false
     @State private var sendTaps = 0
+    @State private var chipTaps = 0
     @State private var pasteID: UUID?
     @StateObject private var slash = SlashComposerState()
     @StateObject private var mentionState = MentionState()
@@ -36,6 +45,7 @@ struct NewSessionConversationView: View {
     @State private var modelPicker = false
     @State private var modelQuery = ""
     @State private var foldedModels: Set<String> = []
+    @State private var slashPicker: DraftSlashPicker?
     @State private var openedHost: UUID?
     @State private var openedContent: UUID?
     @State private var delivered = false
@@ -51,6 +61,7 @@ struct NewSessionConversationView: View {
     private var bodyOpen: Bool { model.connected && model.hasContentWindow && model.verifiedUntil.map { $0 > Date() } == true }
     private var catalog: NativeJSON { model.snapshot["catalog"] }
     private var harness: NativeJSON { catalog["harnesses"].array.first { $0["id"].string == choice.harnessId } ?? .null }
+    private var usesServiceModels: Bool { PhoneStart.usesServices(harness) }
     private var engineName: String { choice.harnessId == nil ? "未选 Harness" : PhoneStart.engineName(harness) }
     private var projectName: String {
         guard let id = choice.workspaceId else { return "不用项目" }
@@ -67,6 +78,24 @@ struct NewSessionConversationView: View {
         guard let draftCatalogue, case let .array(items) = draftCatalogue["commands"] else { return nil }
         return items
     }
+    private var serviceThinkingOptions: [String] {
+        usesServiceModels ? PhoneStart.serviceThinking(catalog, model: choice.model) : []
+    }
+    private var ownThinkingOptions: [PhoneConfigPick] {
+        let native = !usesServiceModels && choice.model == nil
+        return native ? PhoneStart.ownThinking(harness, model: choice.ownModel) : []
+    }
+    private var ownThinkingDefaultName: String? {
+        let native = !usesServiceModels && choice.model == nil
+        return native ? PhoneStart.ownThinkingDefaultName(harness, model: choice.ownModel) : nil
+    }
+    private var unreadThinkingValue: String? {
+        let native = !usesServiceModels && choice.model == nil
+        guard native, model.canRun else { return nil }
+        return PhoneStart.unreadThinkingModel(harness, model: choice.ownModel)
+    }
+    private var canPickThinking: Bool { !serviceThinkingOptions.isEmpty || !ownThinkingOptions.isEmpty }
+    private var showsThinkingChip: Bool { canPickThinking || unreadThinkingValue != nil }
     private var slashContext: PhoneSlashContext {
         var value = PhoneSlashContext(bodyOpen: bodyOpen, canRun: model.canRun, harness: harness)
         value.pending = starting || model.busy || !model.pending.isEmpty
@@ -78,6 +107,8 @@ struct NewSessionConversationView: View {
         value.harnessId = choice.harnessId
         value.projectId = choice.workspaceId
         if canPickModel { value.actions.insert(.model) }
+        if canPickThinking { value.actions.insert(.think) } else { value.actionReasons[.think] = "这个模型没有思考档位" }
+        if permission.control != nil { value.actions.insert(.permissions) }
         value.actionReasons[.new] = "已经在新会话里"
         return value
     }
@@ -125,7 +156,7 @@ struct NewSessionConversationView: View {
     }
     private var draftCatalogueReadKey: String? { draftCatalogueRead.map { "\($0.observation)|\($0.kind == .automatic)" } }
     private var unreadThinkingPrefetchKey: String {
-        let native = !PhoneStart.usesServices(harness) && choice.model == nil
+        let native = !usesServiceModels && choice.model == nil
         guard native, model.canRun, model.hasContentWindow, let id = choice.harnessId,
               harness["status"].string == "ready", harness["offer"] == .null,
               harness["catalogueRead"]["when"].string == "select", !harness["catalogueRead"]["running"].bool,
@@ -141,7 +172,7 @@ struct NewSessionConversationView: View {
             standard: model.canApproveStandard, elevated: model.canApproveElevated)
     }
     private var canPickModel: Bool {
-        if PhoneStart.usesServices(harness) { return !PhoneStart.models(catalog).isEmpty }
+        if usesServiceModels { return !PhoneStart.models(catalog).isEmpty }
         return otherAccounts || choice.ownModel != nil || harness["catalogueRead"] != .null || !PhoneStart.ownModels(harness).isEmpty
     }
     private var otherAccounts: Bool {
@@ -163,7 +194,7 @@ struct NewSessionConversationView: View {
         return blocker == nil && (!phonePromptTrim(prompt).isEmpty || attached) && model.canRun && !starting && model.pending.isEmpty
     }
     private var canDictate: Bool {
-        bodyOpen && model.canRun && !starting && !slash.composing && importing == nil && !modelPicker && attachSource == nil
+        bodyOpen && model.canRun && !starting && !slash.composing && importing == nil && !modelPicker && slashPicker == nil && attachSource == nil
     }
     private var supportsAutoTeam: Bool {
         PhoneAutoTeam.supports(model.snapshot, harnessId: choice.harnessId, mode: choice.workspaceId == nil ? "chat" : "agent")
@@ -183,20 +214,10 @@ struct NewSessionConversationView: View {
         return nativeDefault
     }
     private var modelDisplayName: String {
-        PhoneStart.usesServices(harness) ? choice.model?.model ?? "还没有模型" : choice.ownModel?.name ?? defaultExternalModelLabel
+        usesServiceModels ? choice.model?.model ?? "还没有模型" : choice.ownModel?.name ?? defaultExternalModelLabel
     }
-    private var thinkingOptions: [PhoneConfigPick] {
-        let native = !PhoneStart.usesServices(harness) && choice.model == nil
-        return native ? PhoneStart.ownThinking(harness, model: choice.ownModel) : []
-    }
-    private var unreadThinkingValue: String? {
-        let native = !PhoneStart.usesServices(harness) && choice.model == nil
-        guard native, model.canRun else { return nil }
-        return PhoneStart.unreadThinkingModel(harness, model: choice.ownModel)
-    }
-    private var showsThinkingChip: Bool { !thinkingOptions.isEmpty || unreadThinkingValue != nil }
     private var placeholderText: String {
-        choice.harnessId == nil ? "要做什么？" : "向 \(engineName) 提问…"
+        choice.harnessId == nil ? "要做什么？" : "输入消息…"
     }
 
     var body: some View {
@@ -215,24 +236,23 @@ struct NewSessionConversationView: View {
         }
         .syncTabBar(hidden: width == .compact)
         .sensoryFeedback(.impact(weight: .light), trigger: sendTaps)
-        .navigationDestination(isPresented: $modelPicker) {
-            Group {
-                if PhoneStart.usesServices(harness) {
-                    ModelList(models: PhoneStart.models(catalog), chosen: $choice.model,
-                        initialQuery: modelQuery, folded: $foldedModels)
-                } else if let id = choice.harnessId {
-                    HarnessModelList(harnessId: id, initialQuery: modelQuery, selected: choice.ownModel, folded: $foldedModels,
-                        defaultLabel: defaultExternalModelLabel, chooseAccount: { changeHarness($0) }) { pick in
-                        choice.ownModel = pick
-                        choice.model = pick == nil
-                            ? PhoneStart.newSessionModel(catalog, harnessId: id, workspaceId: choice.workspaceId) : nil
-                    }.id(id)
-                }
+        .sensoryFeedback(.selection, trigger: chipTaps)
+        .sheet(isPresented: Binding(get: { modelPicker && width == .compact }, set: { if !$0 { modelPicker = false } })) {
+            modelPickerSheet
+        }
+        .navigationDestination(isPresented: Binding(get: { modelPicker && width != .compact }, set: { if !$0 { modelPicker = false } })) {
+            modelPickerContent
+        }
+        .sheet(item: $slashPicker) { picker in
+            slashPickerSheet(picker)
+        }
+        .onChange(of: PhoneStart.engines(catalog)) { _, engines in
+            if initialized, choice.harnessId == nil, !engines.isEmpty {
+                choice = draft.initialChoice ?? PhoneStart.defaults(catalog)
             }
-            .syncTabBar(hidden: width == .compact)
         }
         .onChange(of: choice.workspaceId) { _, new in
-            if choice.ownModel == nil, !PhoneStart.usesServices(harness) {
+            if choice.ownModel == nil, !usesServiceModels {
                 choice.model = PhoneStart.newSessionModel(catalog, harnessId: choice.harnessId, workspaceId: new)
             }
         }
@@ -243,7 +263,10 @@ struct NewSessionConversationView: View {
             pasteID = nil
             slash.clear(); draftCommandResult = nil; readingDraftCatalogue = nil
             askedDraftCatalogue = []; declinedDraftCatalogue = []; askedThinkingModels = []
-            if !model.hasContentWindow || model.generation != openedHost { modelPicker = false }
+            if !model.hasContentWindow || model.generation != openedHost {
+                modelPicker = false
+                slashPicker = nil
+            }
         }
         .onChange(of: mentions.context) { _, _ in mentionState.clearSearch() }
         .task(id: slashRead) { await slash.load(model, key: slashRead) }
@@ -285,42 +308,212 @@ struct NewSessionConversationView: View {
             if let value { prompt = PhonePending.joined(prompt, value); model.returnedText[attachKey] = nil }
         }
         .onDisappear {
+            isVisible = false
             dictation.cancel()
             pasteID = nil
             slash.clear(); mentionState.clearSearch(); draftCommandResult = nil; readingDraftCatalogue = nil
             let sameWindow = model.generation == openedHost && model.privateSnapshot.epoch == openedContent
                 && model.verifiedUntil.map({ $0 > Date() }) == true
-            if !delivered, sameWindow { model.holdDraft(prompt, for: draftKey) }
+            // Never stash a prompt that is already in-flight or settled into the new-session tray.
+            if !delivered, !starting, sameWindow { model.holdDraft(prompt, for: draftKey) }
             if !sameWindow, PhoneAttachments.dropsOnClose(key: attachKey, pending: model.pending, starting: starting, verifying: model.verifying, covered: importing != nil) {
                 model.dropAttachments(attachKey)
             }
         }
         .onAppear {
-            openedHost = model.generation
-            openedContent = model.privateSnapshot.epoch
-            choice = draft.initialChoice ?? PhoneStart.defaults(catalog)
-            if let initialPrompt = draft.initialPrompt { prompt = initialPrompt }
-            else if let held = model.takeDraft(for: draftKey) { prompt = held }
-            #if LATCH_SCREENS
-            if model.staged, ScreensStage.importing { importing = HistoryScope(model.snapshot, workspaceId: choice.workspaceId) }
-            if model.staged, ScreensStage.scene == "account-models" {
-                modelQuery = "work-fast"
-                modelPicker = true
+            isVisible = true
+            if !initialized {
+                initialized = true
+                openedHost = model.generation
+                openedContent = model.privateSnapshot.epoch
+                choice = draft.initialChoice ?? PhoneStart.defaults(catalog)
+                if let initialPrompt = draft.initialPrompt {
+                    _ = model.takeDraft(for: draftKey)
+                    prompt = initialPrompt
+                } else if let held = model.takeDraft(for: draftKey) {
+                    prompt = held
+                }
+                #if LATCH_SCREENS
+                applyStagedScene()
+                #endif
+            } else if openedHost != model.generation {
+                // Computer switched underneath a persistent canvas (e.g. iPad home): reset to the new computer's defaults.
+                openedHost = model.generation
+                openedContent = model.privateSnapshot.epoch
+                harnessHistory = [:]
+                choice = draft.initialChoice ?? PhoneStart.defaults(catalog)
+                prompt = draft.initialPrompt ?? ""
+            } else if openedContent != model.privateSnapshot.epoch {
+                // Content window reopened on the same computer: keep the user's selections and draft text intact.
+                openedContent = model.privateSnapshot.epoch
             }
-            if model.staged, ScreensStage.scene.hasPrefix("start-") {
-                switch ScreensStage.scene {
-                case "start-ready": prompt = "整理这周的发布说明"
-                case "start-permission":
-                    choice.harnessId = "codex"; choice.permission = "read-only"; prompt = "整理这周的发布说明"
-                case "start-models": foldedModels = [ModelGroupHeading.key(provider: "openrouter")]; modelPicker = true
-                default: break
+        }
+    }
+
+    #if LATCH_SCREENS
+    private func applyStagedScene() {
+        guard model.staged else { return }
+        if ScreensStage.importing { importing = HistoryScope(model.snapshot, workspaceId: choice.workspaceId) }
+        if ScreensStage.scene == "account-models" {
+            modelQuery = "work-fast"
+            modelPicker = true
+        }
+        if ScreensStage.scene.hasPrefix("start-") {
+            switch ScreensStage.scene {
+            case "start-ready": prompt = "整理这周的发布说明"
+            case "start-permission":
+                choice.harnessId = "codex"; choice.permission = "read-only"; prompt = "整理这周的发布说明"
+            case "start-models": foldedModels = [ModelGroupHeading.key(provider: "openrouter")]; modelPicker = true
+            default: break
+            }
+        }
+        if ScreensStage.scene == "account-thinking" {
+            choice.ownModel = PhoneStart.ownModels(harness).first { $0.value == "work-fast" }
+            choice.ownThinking = PhoneStart.ownThinking(harness, model: choice.ownModel).first { $0.value == "high" }
+        }
+    }
+    #endif
+
+    // MARK: - Pickers (Sheet on compact so NavigationSplitView compact state is never disturbed; push in detail on iPad)
+
+    @ViewBuilder private var modelPickerContent: some View {
+        if usesServiceModels {
+            ModelList(
+                models: PhoneStart.models(catalog),
+                chosen: Binding(
+                    get: { choice.model },
+                    set: { next in
+                        guard let next else { choice.model = nil; return }
+                        choice.model = PhoneStart.switchServiceModel(catalog, from: choice.model, to: next)
+                        chipTaps += 1
+                    }
+                ),
+                initialQuery: modelQuery,
+                folded: $foldedModels
+            )
+        } else if let id = choice.harnessId {
+            HarnessModelList(
+                harnessId: id,
+                initialQuery: modelQuery,
+                selected: choice.ownModel,
+                folded: $foldedModels,
+                defaultLabel: defaultExternalModelLabel,
+                chooseAccount: { changeHarness($0) }
+            ) { pick in
+                choice.ownModel = pick
+                choice.model = pick == nil
+                    ? PhoneStart.newSessionModel(catalog, harnessId: id, workspaceId: choice.workspaceId) : nil
+                if let currentThinking = choice.ownThinking,
+                   !PhoneStart.ownThinking(harness, model: pick).contains(where: { $0.configId == currentThinking.configId && $0.value == currentThinking.value }) {
+                    choice.ownThinking = nil
+                }
+                chipTaps += 1
+            }.id(id)
+        }
+    }
+
+    private var modelPickerSheet: some View {
+        NavigationStack {
+            modelPickerContent
+                .toolbar {
+                    ToolbarItem(placement: .cancellationAction) {
+                        Button("关闭") { modelPicker = false }
+                    }
+                }
+        }
+        .presentationDetents([.large])
+        .presentationDragIndicator(.visible)
+        .presentationCornerRadius(28)
+    }
+
+    private func slashPickerSheet(_ picker: DraftSlashPicker) -> some View {
+        NavigationStack {
+            List {
+                switch picker {
+                case .think:
+                    if usesServiceModels, let activeModel = choice.model, !serviceThinkingOptions.isEmpty {
+                        let current = activeModel.effort.flatMap { serviceThinkingOptions.contains($0) ? $0 : nil }
+                        Button {
+                            choice.model = activeModel.withEffort(nil)
+                            chipTaps += 1
+                            slashPicker = nil
+                        } label: {
+                            sheetRow("模型默认", selected: current == nil)
+                        }
+                        ForEach(serviceThinkingOptions, id: \.self) { effort in
+                            Button {
+                                choice.model = activeModel.withEffort(effort)
+                                chipTaps += 1
+                                slashPicker = nil
+                            } label: {
+                                sheetRow(PhoneStart.serviceThinkingLabel(effort), selected: current == effort)
+                            }
+                        }
+                    } else {
+                        let options = ownThinkingOptions
+                        let selected = options.first { $0.configId == choice.ownThinking?.configId && $0.value == choice.ownThinking?.value }
+                        let defaultTitle = ownThinkingDefaultName.map { "模型默认 · \($0)" } ?? "模型默认"
+                        Button {
+                            choice.ownThinking = nil
+                            chipTaps += 1
+                            slashPicker = nil
+                        } label: {
+                            sheetRow(defaultTitle, selected: selected == nil)
+                        }
+                        ForEach(options, id: \.value) { pick in
+                            Button {
+                                choice.ownThinking = pick
+                                chipTaps += 1
+                                slashPicker = nil
+                            } label: {
+                                sheetRow(pick.name, selected: selected == pick)
+                            }
+                        }
+                    }
+                case .permissions:
+                    let view = permission
+                    if let control = view.control {
+                        Section(view.ownSetting ?? "") {
+                            ForEach(control.rows) { item in
+                                let reason = item.current ? nil : view.unavailable[item.value]
+                                Button {
+                                    choice.permission = item.value
+                                    chipTaps += 1
+                                    slashPicker = nil
+                                } label: {
+                                    HStack {
+                                        VStack(alignment: .leading, spacing: 2) {
+                                            Text(item.name).foregroundStyle(reason == nil ? PhoneTheme.ink : PhoneTheme.muted)
+                                            if let reason { Text(reason).font(PhoneTheme.caption).foregroundStyle(PhoneTheme.muted) }
+                                        }
+                                        Spacer()
+                                        if item.current { Image(systemName: "checkmark").foregroundStyle(PhoneTheme.accent) }
+                                    }
+                                }
+                                .disabled(reason != nil)
+                            }
+                        }
+                    }
                 }
             }
-            if model.staged, ScreensStage.scene == "account-thinking" {
-                choice.ownModel = PhoneStart.ownModels(harness).first { $0.value == "work-fast" }
-                choice.ownThinking = PhoneStart.ownThinking(harness, model: choice.ownModel).first { $0.value == "high" }
+            .navigationTitle(picker == .think ? "思考深度" : "权限")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("关闭") { slashPicker = nil }
+                }
             }
-            #endif
+        }
+        .presentationDetents([.medium, .large])
+        .presentationDragIndicator(.visible)
+        .presentationCornerRadius(28)
+    }
+
+    private func sheetRow(_ title: String, selected: Bool) -> some View {
+        HStack {
+            Text(title).foregroundStyle(PhoneTheme.ink)
+            Spacer()
+            if selected { Image(systemName: "checkmark").foregroundStyle(PhoneTheme.accent) }
         }
     }
 
@@ -337,20 +530,22 @@ struct NewSessionConversationView: View {
 
     private var headerTitle: some View {
         Menu {
-            projectMenuItems
+            Section("项目") { projectMenuItems }
+            Section("Harness") { engineMenuItems }
         } label: {
             VStack(alignment: width == .compact ? .center : .leading, spacing: 1) {
                 Text("新会话").font(.subheadline.weight(.semibold)).foregroundStyle(PhoneTheme.ink).lineLimit(1)
                 HStack(spacing: 4) {
-                    Text(projectName + " · " + engineName)
+                    Text(projectName)
                     Image(systemName: "chevron.down").scaledFont(9, weight: .semibold, relativeTo: .caption2)
                 }
                 .font(.caption).foregroundStyle(PhoneTheme.muted).lineLimit(1)
             }
             .frame(maxWidth: width == .compact ? 220 : 420, alignment: width == .compact ? .center : .leading)
         }
-        .accessibilityLabel("新会话，\(projectName)，\(engineName)")
-        .accessibilityHint("切换项目")
+        .disabled(starting)
+        .accessibilityLabel("新会话，\(projectName)")
+        .accessibilityHint("切换项目或 Harness")
     }
 
     // MARK: - Canvas
@@ -481,6 +676,7 @@ struct NewSessionConversationView: View {
                     Button("放弃这次提交") {
                         Task {
                             if case let .text(back, _) = await model.abandonPrompt(pending) {
+                                delivered = false
                                 prompt = PhonePending.joined(prompt, back)
                             }
                         }
@@ -497,7 +693,7 @@ struct NewSessionConversationView: View {
     // MARK: - Dock (Composer + Selector Chips)
 
     private var dock: some View {
-        VStack(spacing: 8) {
+        VStack(spacing: 6) {
             if !model.tray(attachKey).isEmpty || model.tray(attachKey).note != nil {
                 AttachmentRows(key: attachKey, selection: attachSelection)
             }
@@ -543,6 +739,7 @@ struct NewSessionConversationView: View {
                         mentionMarkers: mentions.markers, commandKeys: slashKeys, onCommand: slashKey,
                         suffixHint: slash.hint(prompt, commands: draftCommands ?? [], enabled: slashContext.bodyOpen && slashContext.canRun && !slashContext.pending),
                         onPasteImages: imagePasteHandler)
+                        .disabled(starting)
                 }
             } microphone: {
                 if bodyOpen, model.canRun {
@@ -599,7 +796,7 @@ struct NewSessionConversationView: View {
 
     private var selectorChips: some View {
         ScrollView(.horizontal, showsIndicators: false) {
-            HStack(spacing: 8) {
+            HStack(spacing: 6) {
                 engineChip
                 modelChip
                 if showsThinkingChip { thinkingChip }
@@ -611,19 +808,23 @@ struct NewSessionConversationView: View {
         .disabled(starting)
     }
 
+    private var engineMenuItems: some View {
+        Picker("Harness", selection: Binding(get: { choice.harnessId }, set: changeHarness)) {
+            ForEach(PhoneStart.engineMenu(catalog, current: choice.harnessId)) { engine in
+                let info = catalog["harnesses"].array.first { $0["id"].string == engine.id } ?? .null
+                Label { Text(engine.name) } icon: { EngineTile.menuImage(PhoneStart.mark(info), scheme: scheme) }
+                    .tag(Optional(engine.id))
+            }
+        }
+        .pickerStyle(.inline)
+    }
+
     private var engineChip: some View {
         Menu {
-            Picker("Harness", selection: Binding(get: { choice.harnessId }, set: changeHarness)) {
-                ForEach(PhoneStart.engineMenu(catalog, current: choice.harnessId)) { engine in
-                    let info = catalog["harnesses"].array.first { $0["id"].string == engine.id } ?? .null
-                    Label { Text(engine.name) } icon: { EngineTile.menuImage(PhoneStart.mark(info), scheme: scheme) }
-                        .tag(Optional(engine.id))
-                }
-            }
-            .pickerStyle(.inline)
+            engineMenuItems
         } label: {
             chip {
-                HStack(spacing: 6) {
+                HStack(spacing: 5) {
                     if choice.harnessId != nil {
                         EngineTile(mark: PhoneStart.mark(harness), size: chipMark)
                         Text(PhoneStart.engineName(harness))
@@ -640,9 +841,13 @@ struct NewSessionConversationView: View {
 
     @ViewBuilder private var modelChip: some View {
         if canPickModel {
-            Button { modelQuery = ""; modelPicker = true } label: {
+            Button {
+                focused = false
+                modelQuery = ""
+                modelPicker = true
+            } label: {
                 chip {
-                    HStack(spacing: 6) {
+                    HStack(spacing: 5) {
                         Text(modelDisplayName)
                         Image(systemName: "chevron.right").scaledFont(9, weight: .semibold, relativeTo: .caption2)
                             .foregroundStyle(PhoneTheme.faint)
@@ -661,18 +866,23 @@ struct NewSessionConversationView: View {
     }
 
     @ViewBuilder private var thinkingChip: some View {
-        let options = thinkingOptions
-        let selected = options.first { $0.configId == choice.ownThinking?.configId && $0.value == choice.ownThinking?.value }
-        let name = selected?.name ?? "模型默认"
-        if !options.isEmpty {
+        if usesServiceModels, let activeModel = choice.model, !serviceThinkingOptions.isEmpty {
+            let current = activeModel.effort.flatMap { serviceThinkingOptions.contains($0) ? $0 : nil }
+            let name = current.map(PhoneStart.serviceThinkingLabel) ?? "模型默认"
             Menu {
-                Button { choice.ownThinking = nil } label: { menuLabel("模型默认", line: nil, on: selected == nil) }
-                ForEach(options, id: \.value) { pick in
-                    Button { choice.ownThinking = pick } label: { menuLabel(pick.name, line: nil, on: selected == pick) }
+                Button {
+                    choice.model = activeModel.withEffort(nil)
+                    chipTaps += 1
+                } label: { menuLabel("模型默认", line: nil, on: current == nil) }
+                ForEach(serviceThinkingOptions, id: \.self) { effort in
+                    Button {
+                        choice.model = activeModel.withEffort(effort)
+                        chipTaps += 1
+                    } label: { menuLabel(PhoneStart.serviceThinkingLabel(effort), line: nil, on: current == effort) }
                 }
             } label: {
-                chip {
-                    HStack(spacing: 6) {
+                chip(active: current != nil) {
+                    HStack(spacing: 5) {
                         Image(systemName: "brain").scaledFont(12, relativeTo: .caption)
                         Text(name)
                         chevronDown
@@ -680,6 +890,33 @@ struct NewSessionConversationView: View {
                 }
             }
             .accessibilityLabel("思考 · " + name)
+            .accessibilityIdentifier("new-session.chip.thinking")
+        } else if !ownThinkingOptions.isEmpty {
+            let options = ownThinkingOptions
+            let selected = options.first { $0.configId == choice.ownThinking?.configId && $0.value == choice.ownThinking?.value }
+            let chipLabel = selected?.name ?? ownThinkingDefaultName.map { "默认 · \($0)" } ?? "模型默认"
+            let defaultMenuTitle = ownThinkingDefaultName.map { "模型默认 · \($0)" } ?? "模型默认"
+            Menu {
+                Button {
+                    choice.ownThinking = nil
+                    chipTaps += 1
+                } label: { menuLabel(defaultMenuTitle, line: nil, on: selected == nil) }
+                ForEach(options, id: \.value) { pick in
+                    Button {
+                        choice.ownThinking = pick
+                        chipTaps += 1
+                    } label: { menuLabel(pick.name, line: nil, on: selected == pick) }
+                }
+            } label: {
+                chip(active: selected != nil) {
+                    HStack(spacing: 5) {
+                        Image(systemName: "brain").scaledFont(12, relativeTo: .caption)
+                        Text(chipLabel)
+                        chevronDown
+                    }
+                }
+            }
+            .accessibilityLabel("思考 · " + chipLabel)
             .accessibilityIdentifier("new-session.chip.thinking")
         } else if let id = choice.harnessId, let value = unreadThinkingValue {
             Button {
@@ -693,7 +930,7 @@ struct NewSessionConversationView: View {
                 }
             } label: {
                 chip {
-                    HStack(spacing: 6) {
+                    HStack(spacing: 5) {
                         if harness["catalogueRead"]["running"].bool {
                             ProgressView().controlSize(.mini).accessibilityLabel("正在读取思考档位")
                         } else {
@@ -705,6 +942,7 @@ struct NewSessionConversationView: View {
             }
             .buttonStyle(.plain)
             .disabled(harness["catalogueRead"]["running"].bool)
+            .accessibilityIdentifier("new-session.chip.thinking")
         }
     }
 
@@ -749,26 +987,34 @@ struct NewSessionConversationView: View {
 
     @ViewBuilder private var projectMenuItems: some View {
         ForEach(PhoneStart.projects(catalog)) { project in
-            Button { choice.workspaceId = project.id } label: {
+            Button {
+                choice.workspaceId = project.id
+                chipTaps += 1
+            } label: {
                 menuLabel(project.name, line: nil, on: project.id == choice.workspaceId)
             }
         }
         if PhoneStart.acceptsChat(catalog, harnessId: choice.harnessId) {
-            Button { choice.workspaceId = nil } label: {
+            Button {
+                choice.workspaceId = nil
+                chipTaps += 1
+            } label: {
                 menuLabel("不用项目", line: "只对话", on: choice.workspaceId == nil)
             }
         }
     }
 
-    private func chip<Content: View>(amber: Bool = false, muted: Bool = false, @ViewBuilder _ content: () -> Content) -> some View {
-        content()
-            .font(.subheadline)
-            .foregroundStyle(amber ? PhoneTheme.amber : muted ? PhoneTheme.muted : PhoneTheme.ink2)
+    private func chip<Content: View>(amber: Bool = false, active: Bool = false, muted: Bool = false, @ViewBuilder _ content: () -> Content) -> some View {
+        let fg: Color = amber ? PhoneTheme.amber : muted ? PhoneTheme.muted : active ? PhoneTheme.ink : PhoneTheme.ink2
+        let border: Color = amber ? PhoneTheme.amber.opacity(0.4) : active ? PhoneTheme.lineStrong : PhoneTheme.line
+        return content()
+            .font(.subheadline.weight(active ? .medium : .regular))
+            .foregroundStyle(fg)
             .lineLimit(1)
-            .padding(.horizontal, 12)
+            .padding(.horizontal, 10)
             .frame(minHeight: 32)
             .background(PhoneTheme.raised, in: Capsule())
-            .overlay(Capsule().strokeBorder(amber ? PhoneTheme.amber.opacity(0.4) : PhoneTheme.line))
+            .overlay(Capsule().strokeBorder(border))
             .frame(minHeight: 44)
             .contentShape(Rectangle())
     }
@@ -780,7 +1026,10 @@ struct NewSessionConversationView: View {
 
     private func permissionItem(_ item: PhoneConfigRow, view: PhoneStartPermission) -> some View {
         let reason = item.current ? nil : view.unavailable[item.value]
-        return Button { choice.permission = item.value } label: {
+        return Button {
+            choice.permission = item.value
+            chipTaps += 1
+        } label: {
             menuLabel(item.name, line: reason, on: item.current)
         }.disabled(reason != nil)
     }
@@ -794,8 +1043,9 @@ struct NewSessionConversationView: View {
 
     private func changeHarness(_ id: String?) {
         guard choice.harnessId != id else { return }
-        choice.harnessId = id
-        choice.model = PhoneStart.newSessionModel(catalog, harnessId: id, workspaceId: choice.workspaceId)
+        if let old = choice.harnessId { harnessHistory[old] = choice }
+        choice = PhoneStart.reconciledChoice(catalog, current: choice, remembered: id.flatMap { harnessHistory[$0] }, to: id)
+        chipTaps += 1
     }
 
     private func start(autoTeam: Bool = false, autoTeamEdits: Bool = false) {
@@ -806,28 +1056,61 @@ struct NewSessionConversationView: View {
         case .text: break
         case .unavailable: return
         case let .open(action, argument):
-            guard action == .model else { return }
-            modelQuery = argument; modelPicker = true; prompt = ""; slash.clear()
+            focused = false
+            switch action {
+            case .model:
+                modelQuery = argument
+                modelPicker = true
+            case .think:
+                slashPicker = .think
+            case .permissions:
+                slashPicker = .permissions
+            default:
+                return
+            }
+            prompt = ""
+            slash.clear()
             return
         }
         sendTaps += 1
         starting = true
+        focused = false
         let refs = mentions.references
         var sending = choice
         sending.permission = permission.chosen
-        let text = phonePromptTrim(prompt), chosen = sending
+        let rawPrompt = prompt
+        let text = phonePromptTrim(rawPrompt)
+        let chosen = sending
         let attachmentCount = model.tray(attachKey).items.count
         sendingPrompt = text
         sendingAttachments = attachmentCount
-        model.startingSessionPreview = PhoneStartingSessionPreview(prompt: text, attachmentCount: attachmentCount)
+        // Clear the composer and any previously held new-session draft immediately so `onDisappear`
+        // (triggered synchronously when `model.sessionId` switches in-place) can never re-stash sent text.
+        prompt = ""
+        model.clearHeldDraft(for: draftKey)
+        model.returnedText[attachKey] = nil
+        model.startingSessionPreview = PhoneStartingSessionPreview(
+            prompt: text,
+            attachmentCount: attachmentCount,
+            engineName: engineName,
+            projectName: projectName
+        )
         let host = model.generation, content = model.privateSnapshot.epoch, reading = model.contentGeneration
         Task {
             let submission = UUID()
+            @MainActor func restoreUnsentDraft() {
+                let sameWindow = model.generation == host && model.privateSnapshot.epoch == content
+                    && model.verifiedUntil.map({ $0 > Date() }) == true
+                guard sameWindow, !rawPrompt.isEmpty else { return }
+                if isVisible { prompt = PhonePending.joined(rawPrompt, prompt) }
+                else { model.holdDraft(rawPrompt, for: draftKey) }
+            }
             var ids: [String] = []
             if !model.tray(attachKey).isEmpty {
                 guard case let .success(value) = await model.attachmentsToSend(attachKey, target: nil, owner: submission) else {
                     model.endAttachmentSend(attachKey, owner: submission)
                     model.startingSessionPreview = nil
+                    restoreUnsentDraft()
                     starting = false
                     return
                 }
@@ -836,19 +1119,23 @@ struct NewSessionConversationView: View {
             guard model.generation == host, model.privateSnapshot.epoch == content, model.contentGeneration == reading else {
                 model.endAttachmentSend(attachKey, owner: submission)
                 model.startingSessionPreview = nil
+                restoreUnsentDraft()
                 starting = false
                 return
             }
             let started = await model.start(chosen, prompt: text, attachments: ids, fileRefs: refs, autoTeam: autoTeam, autoTeamEdits: autoTeamEdits)
             let settled = started && model.pending.isEmpty && model.sessionId != nil
-            if settled {
+            let pendingStart = started && !model.pending.isEmpty
+            if settled || pendingStart {
+                delivered = true
                 mentionState.clear()
                 model.clearHeldMentions(for: draftKey)
-                prompt = ""
+                model.clearHeldDraft(for: draftKey)
+                if !settled { model.startingSessionPreview = nil }
             } else {
                 model.startingSessionPreview = nil
+                restoreUnsentDraft()
             }
-            delivered = settled
             model.endAttachmentSend(attachKey, owner: submission)
             starting = false
         }

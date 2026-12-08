@@ -76,6 +76,61 @@ func phoneProjectionFixture(_ input: [String: Any]) throws -> [String: Any] {
             "limits": PhoneUsage.quotaPage(catalog, now: Date()).blocks.map { [$0.id, $0.name] },
             "widget": PhoneQuotaWidget.shelf(catalog, now: Date())["harnesses"].array.map { [$0["id"].string ?? "", PhoneStart.engineName($0)] }]
     }
+    if value["newSessionDraftCases"] != .null {
+        let catalog = value["catalog"]
+        let models = PhoneStart.models(catalog)
+        let reasoner = models.first { $0.model == "deepseek-reasoner" }!
+        let reasonerHigh = reasoner.withEffort("high")
+        let chat = models.first { $0.model == "deepseek-chat" }!
+        let claude = models.first { $0.model == "claude-sonnet" }!
+        let switchedCompat = PhoneStart.switchServiceModel(catalog, from: reasonerHigh, to: claude)
+        let switchedIncompat = PhoneStart.switchServiceModel(catalog, from: reasonerHigh, to: chat)
+
+        // Start in chat-only mode on built-in Harness, then switch to project-only Codex, then back to built-in.
+        var standardChoice = PhoneStartChoice(harnessId: "standard", workspaceId: nil, model: reasonerHigh)
+        standardChoice.permission = "standard"
+        let toCodex = PhoneStart.reconciledChoice(catalog, current: standardChoice, remembered: nil, to: "codex")
+        var customizedCodex = toCodex
+        let codexHarness = PhoneStart.harness(catalog, "codex")
+        customizedCodex.ownModel = PhoneStart.ownModels(codexHarness).first { $0.value == "gpt-5" }
+        customizedCodex.ownThinking = PhoneStart.ownThinking(codexHarness, model: customizedCodex.ownModel).first { $0.value == "high" }
+        customizedCodex.permission = "read-only"
+
+        let backToStandard = PhoneStart.reconciledChoice(catalog, current: customizedCodex, remembered: standardChoice, to: "standard")
+        let backToCodex = PhoneStart.reconciledChoice(catalog, current: backToStandard, remembered: customizedCodex, to: "codex")
+
+        // Stale effort on a model that does not declare it must be stripped by newSessionFields.
+        var staleEffortChoice = PhoneStartChoice(harnessId: "standard", workspaceId: "proj-a", model: chat.withEffort("high"))
+        let sanitizedFields = PhoneStart.newSessionFields(catalog, choice: staleEffortChoice, prompt: "hello")
+        staleEffortChoice.model = reasonerHigh
+        let validEffortFields = PhoneStart.newSessionFields(catalog, choice: staleEffortChoice, prompt: "hello")
+
+        // Default thinking label on external Harness.
+        let codexDefaultThinking = PhoneStart.ownThinkingDefaultName(codexHarness, model: nil) ?? ""
+
+        // Stale remembered choice against reduced catalog must drop removed model/thinking cleanly.
+        let reducedCatalog = value["reducedCatalog"]
+        let reconciledReduced = PhoneStart.reconciledChoice(reducedCatalog, current: backToStandard, remembered: customizedCodex, to: "codex")
+
+        return [
+            "sameModelIgnoresEffort": reasoner.sameModel(as: reasonerHigh),
+            "serviceThinking": PhoneStart.serviceThinking(catalog, model: reasoner),
+            "serviceThinkingLabels": PhoneStart.serviceThinking(catalog, model: reasoner).map(PhoneStart.serviceThinkingLabel),
+            "switchedCompatEffort": switchedCompat.effort ?? "",
+            "switchedIncompatEffort": switchedIncompat.effort ?? "",
+            "toCodexWorkspace": toCodex.workspaceId ?? "",
+            "backToStandardModel": backToStandard.model?.model ?? "",
+            "backToStandardEffort": backToStandard.model?.effort ?? "",
+            "backToCodexModel": backToCodex.ownModel?.value ?? "",
+            "backToCodexThinking": backToCodex.ownThinking?.value ?? "",
+            "backToCodexPermission": backToCodex.permission ?? "",
+            "codexDefaultThinking": codexDefaultThinking,
+            "sanitizedFields": try JSONSerialization.jsonObject(with: NativeJSON.object(sanitizedFields).encoded()),
+            "validEffortFields": try JSONSerialization.jsonObject(with: NativeJSON.object(validEffortFields).encoded()),
+            "reconciledReducedModel": reconciledReduced.ownModel?.value ?? "",
+            "reconciledReducedThinking": reconciledReduced.ownThinking?.value ?? "",
+        ]
+    }
     if case let .array(cases) = value["inboxAttentionCases"] {
         return ["answers": cases.map { item -> [String: Any] in
             let snapshot = item["snapshot"], approvals = PhoneSessions.listedApprovals(snapshot)

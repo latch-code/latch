@@ -158,6 +158,10 @@ extension PhoneModel {
         guard verifiedUntil != nil, let id else { return nil }
         return heldDrafts.take(for: id)
     }
+    func clearHeldDraft(for id: String?) {
+        guard let id else { return }
+        _ = heldDrafts.take(for: id)
+    }
     /** Back to the list; the window stays open for the next conversation. */
     func closeSession() { sessionId = nil; detail = .null; startingSessionPreview = nil; contentGeneration = UUID(); PreviewFiles.clear(); startEvents() }
     func findMentionFiles(_ query: String, in scope: PhoneMentionScope) async throws -> PhoneFileMatches {
@@ -344,7 +348,17 @@ extension PhoneModel {
                 heldDrafts.set(PhoneInputReferences.insertingGrant(id, title: name, in: currentDraft),
                     for: target, opening: opening, permitted: true)
             }
-            if sessionId == selected, contentGeneration == reading, let id = value["sessionId"].string { sessionId = id }
+            if request.method == "POST", request.path == "/link/api/tasks", PhonePending.topicOwner(request) == nil {
+                // Clear any held new-session draft and mentions as soon as the Host accepts the start,
+                // before `sessionId` unmounts the new-session view or after a retry from the list bar.
+                clearHeldDraft(for: Self.newSessionTray)
+                clearHeldMentions(for: Self.newSessionTray)
+                returnedText[Self.newSessionTray] = nil
+            }
+            if sessionId == selected, contentGeneration == reading, let id = value["sessionId"].string {
+                if startingSessionPreview != nil { startingSessionPreview?.sessionId = id }
+                sessionId = id
+            }
             if request.method == "DELETE", value["removed"].bool, value["deliveryUnknown"].bool {
                 error = "排队项已移除。先前的发送结果仍待确认，请核对会话记录。"
             }

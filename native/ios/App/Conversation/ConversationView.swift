@@ -30,7 +30,12 @@ struct ConversationView: View {
     @AppStorage(PhoneFaceID.key) private var faceID = false
     private var summary: NativeJSON { model.currentSummary }
     /** The account the session runs as names it; capabilities stay the owner's. */
-    private var engine: String { model.engineName(model.runningEngine(summary)) }
+    private var engine: String {
+        if let harnessId = model.runningEngine(summary) { return model.engineName(harnessId) }
+        if !hasContent, let preview = model.startingSessionPreview, preview.sessionId == nil || preview.sessionId == id,
+           let name = preview.engineName { return name }
+        return model.engineName(nil)
+    }
     private var hasContent: Bool {
         model.sessionId == id && model.detail["summary"]["id"].string == id
             && (work.map { model.workStamp($0.itemId) == $0.stamp && model.workDestinationAllowed(.source($0.source), itemId: $0.itemId) } ?? true)
@@ -50,7 +55,9 @@ struct ConversationView: View {
                 if let work { workTranscript(work) }
                 else { transcript }
             }
-            else if let preview = model.startingSessionPreview, !model.offline {
+            else if let preview = model.startingSessionPreview,
+                    preview.sessionId == nil || preview.sessionId == id,
+                    model.verifiedUntil != nil, model.detailFailed != id, !model.offline {
                 startingPreviewTranscript(preview)
             }
             else if model.waitingForTappedSession && !model.offline {

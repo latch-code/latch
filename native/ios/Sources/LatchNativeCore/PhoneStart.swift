@@ -15,6 +15,14 @@ public struct PhoneModelChoice: Equatable, Hashable, Sendable, Identifiable {
     public init(providerId: String, providerName: String, model: String, effort: String? = nil) {
         self.providerId = providerId; self.providerName = providerName; self.model = model; self.effort = effort
     }
+    /** Matches provider and model ID regardless of thinking effort, for picker selection and group state. */
+    public func sameModel(as other: PhoneModelChoice?) -> Bool {
+        guard let other else { return false }
+        return providerId == other.providerId && model == other.model
+    }
+    public func withEffort(_ effort: String?) -> PhoneModelChoice {
+        PhoneModelChoice(providerId: providerId, providerName: providerName, model: model, effort: effort)
+    }
 }
 
 public struct PhoneStartChoice: Equatable, Sendable {
@@ -148,6 +156,77 @@ public enum PhoneStart {
             guard let value = row["value"].string, seen.insert(value).inserted, row["unavailable"] == .null else { return nil }
             return PhoneConfigPick(kind: .thinking, configId: id, value: value, name: row["name"].string ?? value)
         }
+    }
+    /** The display name of the Harness's reported default thinking level for `model`, when available. */
+    public static func ownThinkingDefaultName(_ harness: NativeJSON, model: PhoneConfigPick?) -> String? {
+        guard !usesServices(harness),
+              let option = options(harness["catalogue"], forModel: model?.value).first(where: { $0["category"].string == "thought_level" }),
+              let current = option["currentValue"].string else { return nil }
+        return ownThinking(harness, model: model).first { $0.value == current }?.name
+    }
+    /** Declared thinking levels for a Latch service model (`provider.modelCapabilities[model].thinking`). */
+    public static func serviceThinking(_ catalog: NativeJSON, model: PhoneModelChoice?) -> [String] {
+        guard let model,
+              let provider = catalog["providers"].array.first(where: { $0["id"].string == model.providerId }) else { return [] }
+        var seen = Set<String>()
+        return provider["modelCapabilities"][model.model]["thinking"].array.compactMap { item in
+            guard let value = item.string, !value.isEmpty, seen.insert(value).inserted else { return nil }
+            return value
+        }
+    }
+    public static func serviceThinkingLabel(_ effort: String) -> String {
+        PhoneConversation.thinkingWords[effort] ?? effort.capitalized
+    }
+    /** Preserves the previous thinking effort when the newly picked service model declares the same level. */
+    public static func switchServiceModel(_ catalog: NativeJSON, from: PhoneModelChoice?, to: PhoneModelChoice) -> PhoneModelChoice {
+        guard let effort = from?.effort, serviceThinking(catalog, model: to).contains(effort) else {
+            return to.withEffort(nil)
+        }
+        return to.withEffort(effort)
+    }
+    /** Keeps `current` when non-nil or chat is supported; otherwise falls back to the default available project. */
+    public static func resolvedWorkspace(_ catalog: NativeJSON, current: String?, harnessId: String?) -> String? {
+        if let current { return current }
+        if acceptsChat(catalog, harnessId: harnessId) { return nil }
+        let available = projects(catalog)
+        return available.first { $0.id == catalog["defaults"]["workspaceId"].string }?.id ?? available.first?.id
+    }
+    /**
+     * Switches the draft to `harnessId`: keeps the workspace (upgrading chat-only to the default project when required)
+     * and restores any remembered per-Harness picks that are still offered by `catalog`.
+     */
+    public static func reconciledChoice(_ catalog: NativeJSON, current: PhoneStartChoice, remembered: PhoneStartChoice?, to harnessId: String?) -> PhoneStartChoice {
+        let workspaceId = resolvedWorkspace(catalog, current: current.workspaceId, harnessId: harnessId)
+        var next = PhoneStartChoice(harnessId: harnessId, workspaceId: workspaceId)
+        let engine = harness(catalog, harnessId)
+        if usesServices(engine) {
+            let available = models(catalog)
+            if let prevModel = remembered?.model,
+               let matched = available.first(where: { $0.sameModel(as: prevModel) }) {
+                let effort = prevModel.effort.flatMap { serviceThinking(catalog, model: matched).contains($0) ? $0 : nil }
+                next.model = matched.withEffort(effort)
+            } else {
+                next.model = newSessionModel(catalog, harnessId: harnessId, workspaceId: workspaceId)
+            }
+        } else {
+            if let prevOwn = remembered?.ownModel,
+               let matched = ownModels(engine).first(where: { $0.configId == prevOwn.configId && $0.value == prevOwn.value }) {
+                next.ownModel = matched
+                next.model = nil
+            } else {
+                next.model = newSessionModel(catalog, harnessId: harnessId, workspaceId: workspaceId)
+            }
+            if next.model == nil, let prevThinking = remembered?.ownThinking,
+               let matched = ownThinking(engine, model: next.ownModel).first(where: { $0.configId == prevThinking.configId && $0.value == prevThinking.value }) {
+                next.ownThinking = matched
+            }
+        }
+        if let prevPermission = remembered?.permission {
+            var candidate = next
+            candidate.permission = prevPermission
+            next.permission = permission(catalog, choice: candidate).chosen
+        }
+        return next
     }
     public static func unreadThinkingModel(_ harness: NativeJSON, model: PhoneConfigPick?) -> String? {
         let catalogue = harness["catalogue"]
@@ -300,18 +379,23 @@ public enum PhoneStart {
     }
     /** Send what the person sees in the ordinary new session sheet, even if the Host's default has changed. */
     public static func newSessionFields(_ catalog: NativeJSON, choice: PhoneStartChoice, prompt: String) -> [String: NativeJSON] {
-        var result = fields(choice, prompt: prompt)
+        var sanitized = choice
+        let engine = harness(catalog, choice.harnessId)
+        if let model = sanitized.model, let effort = model.effort {
+            let allowed = usesServices(engine) ? serviceThinking(catalog, model: model) : []
+            if !allowed.contains(effort) { sanitized.model = model.withEffort(nil) }
+        }
+        var result = fields(sanitized, prompt: prompt)
         var picks: [PhoneConfigPick] = []
-        if let harnessId = choice.harnessId, !usesServices(harness(catalog, harnessId)), choice.model == nil {
+        if sanitized.harnessId != nil, !usesServices(engine), sanitized.model == nil {
             result["ownModel"] = .bool(true)
-            let native = harness(catalog, harnessId)
-            let thinking = choice.ownThinking.flatMap { pick in
-                ownThinking(native, model: choice.ownModel).first { $0.configId == pick.configId && $0.value == pick.value }
+            let thinking = sanitized.ownThinking.flatMap { pick in
+                ownThinking(engine, model: sanitized.ownModel).first { $0.configId == pick.configId && $0.value == pick.value }
             }
-            picks = [choice.ownModel, thinking].compactMap { $0 }
+            picks = [sanitized.ownModel, thinking].compactMap { $0 }
         }
         // A mode goes with a gateway model too, and is Latch 内置's one pick before it starts.
-        let permission = permission(catalog, choice: choice)
+        let permission = permission(catalog, choice: sanitized)
         if let value = permission.chosen, let id = permission.configId {
             picks.append(PhoneConfigPick(kind: .permission, configId: id, value: value, name: permission.label))
         } else if let mode = permission.startMode { result["startMode"] = .string(mode) }

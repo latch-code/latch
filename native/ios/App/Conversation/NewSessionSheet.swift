@@ -32,6 +32,7 @@ struct NewSessionSheet: View {
     @State private var foldedModels: Set<String> = []
     @State private var openedHost: UUID?
     @State private var openedContent: UUID?
+    @State private var initialized = false
     @State private var delivered = false
     @State private var draftCommandResult: (key: String, catalogue: NativeJSON?)?
     @State private var readingDraftCatalogue: String?
@@ -256,14 +257,21 @@ struct NewSessionSheet: View {
             .navigationTitle(fork == nil ? "新会话" : "从这里分叉").navigationBarTitleDisplayMode(.inline)
             .navigationDestination(isPresented: $modelPicker) {
                 if PhoneStart.usesServices(harness) {
-                    ModelList(models: PhoneStart.models(catalog), chosen: Binding(get: { shownModel }, set: { choice.model = $0; picked = fork == nil ? nil : $0 }),
-                        initialQuery: modelQuery, folded: $foldedModels)
+                    ModelList(models: PhoneStart.models(catalog), chosen: Binding(get: { shownModel }, set: { next in
+                        let resolved = next.map { PhoneStart.switchServiceModel(catalog, from: shownModel, to: $0) }
+                        choice.model = resolved
+                        picked = fork == nil ? nil : resolved
+                    }), initialQuery: modelQuery, folded: $foldedModels)
                 } else if let id = choice.harnessId {
                     HarnessModelList(harnessId: id, initialQuery: modelQuery, selected: choice.ownModel, folded: $foldedModels,
                         defaultLabel: defaultExternalModelLabel, chooseAccount: { changeHarness($0) }) { pick in
                         choice.ownModel = pick
                         choice.model = pick == nil && fork == nil
                             ? PhoneStart.newSessionModel(catalog, harnessId: id, workspaceId: choice.workspaceId) : nil
+                        if let currentThinking = choice.ownThinking,
+                           !PhoneStart.ownThinking(harness, model: pick).contains(where: { $0.configId == currentThinking.configId && $0.value == currentThinking.value }) {
+                            choice.ownThinking = nil
+                        }
                     }.id(id)
                 }
             }
@@ -332,7 +340,7 @@ struct NewSessionSheet: View {
             slash.clear(); mentionState.clearSearch(); draftCommandResult = nil; readingDraftCatalogue = nil
             let sameWindow = model.generation == openedHost && model.privateSnapshot.epoch == openedContent
                 && model.verifiedUntil.map({ $0 > Date() }) == true
-            if !delivered, sameWindow { model.holdDraft(prompt, for: draftKey) }
+            if !delivered, !starting, sameWindow { model.holdDraft(prompt, for: draftKey) }
             if !sameWindow, PhoneAttachments.dropsOnClose(key: attachKey, pending: model.pending, starting: starting, verifying: model.verifying, covered: importing != nil) {
                 model.dropAttachments(attachKey)
             }
@@ -340,12 +348,14 @@ struct NewSessionSheet: View {
         .presentationDetents([.height(height), .large])
         .presentationDragIndicator(.visible)
         .onAppear {
+            guard !initialized else { return }
+            initialized = true
             openedHost = model.generation; openedContent = model.privateSnapshot.epoch
             if let fork {
                 let source = model.detail["summary"]["id"].string == fork.taskId ? model.detail["summary"] : model.summary(of: fork.taskId)
                 choice = fork.choice(catalog, source: source); if prompt.isEmpty { prompt = PhoneForkDraft.prompt }
             } else { choice = initialChoice ?? PhoneStart.defaults(catalog) }
-            if let initialPrompt { prompt = initialPrompt }
+            if let initialPrompt { _ = model.takeDraft(for: draftKey); prompt = initialPrompt }
             else if let held = model.takeDraft(for: draftKey) { prompt = held }
             #if LATCH_SCREENS
             if model.staged, ScreensStage.importing, fork == nil { importing = HistoryScope(model.snapshot, workspaceId: choice.workspaceId) }
@@ -402,7 +412,12 @@ struct NewSessionSheet: View {
             let started: Bool
             if let source { started = if let forkPlan { await model.startFork(source, plan: forkPlan, prompt: text, fileRefs: refs) } else { false } }
             else { started = await model.start(chosen, prompt: text, attachments: ids, fileRefs: refs, autoTeam: autoTeam, autoTeamEdits: autoTeamEdits) }
-            if started { mentionState.clear(); model.clearHeldMentions(for: draftKey) }
+            if started {
+                mentionState.clear()
+                model.clearHeldMentions(for: draftKey)
+                model.clearHeldDraft(for: draftKey)
+                prompt = ""
+            }
             delivered = started
             model.endAttachmentSend(attachKey, owner: submission)
             starting = false
@@ -511,11 +526,32 @@ struct NewSessionSheet: View {
         }
     }
     @ViewBuilder private var thinkingRow: some View {
-        let native = !PhoneStart.usesServices(harness) && choice.model == nil && plan?.forwarded == nil
+        let usesService = PhoneStart.usesServices(harness)
+        let serviceEfforts = usesService ? PhoneStart.serviceThinking(catalog, model: shownModel) : []
+        let native = !usesService && choice.model == nil && plan?.forwarded == nil
         let options = native ? PhoneStart.ownThinking(harness, model: nativeModel) : []
         let selected = options.first { $0.configId == choice.ownThinking?.configId && $0.value == choice.ownThinking?.value }
         let name = selected?.name ?? plan?.thinkingWords ?? "模型默认"
-        if !options.isEmpty {
+        if usesService, let activeModel = shownModel, !serviceEfforts.isEmpty {
+            let currentEffort = activeModel.effort.flatMap { serviceEfforts.contains($0) ? $0 : nil }
+            let effortLabel = currentEffort.map(PhoneStart.serviceThinkingLabel) ?? "模型默认"
+            Menu {
+                Button {
+                    let next = activeModel.withEffort(nil)
+                    choice.model = next
+                    if fork != nil { picked = next }
+                } label: { menuLabel("模型默认", line: nil, on: currentEffort == nil) }
+                ForEach(serviceEfforts, id: \.self) { effort in
+                    Button {
+                        let next = activeModel.withEffort(effort)
+                        choice.model = next
+                        if fork != nil { picked = next }
+                    } label: { menuLabel(PhoneStart.serviceThinkingLabel(effort), line: nil, on: currentEffort == effort) }
+                }
+            } label: {
+                row("思考") { HStack(spacing: 6) { Text(effortLabel).foregroundStyle(PhoneTheme.ink2); updown } }
+            }
+        } else if !options.isEmpty {
             Menu {
                 Button { choice.ownThinking = nil } label: {
                     menuLabel(fork == nil ? "模型默认" : "沿用分叉设置", line: nil, on: selected == nil)
@@ -692,14 +728,14 @@ struct ModelList: View {
                                 HStack {
                                     Text(item.model).font(.system(size: 15)).foregroundStyle(PhoneTheme.ink)
                                     Spacer()
-                                    if item == chosen { Image(systemName: "checkmark").foregroundStyle(PhoneTheme.accent) }
+                                    if item.sameModel(as: chosen) { Image(systemName: "checkmark").foregroundStyle(PhoneTheme.accent) }
                                 }
                             }
                         }
                     }
                 } header: {
                     ModelGroupHeading(title: group.first?.providerName ?? "", count: group.count, folded: !open,
-                        holdsChoice: group.contains { $0 == chosen }, filtering: !query.isEmpty) { folded.wrappedValue.formSymmetricDifference([key]) }
+                        holdsChoice: group.contains { $0.sameModel(as: chosen) }, filtering: !query.isEmpty) { folded.wrappedValue.formSymmetricDifference([key]) }
                 }
             }
         }.navigationTitle("模型").navigationBarTitleDisplayMode(.inline)

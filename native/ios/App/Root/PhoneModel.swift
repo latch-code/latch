@@ -41,15 +41,27 @@ enum PhoneStoreState: Equatable { case opening, ready, unavailable(NativeStoreFa
 
 /** Opening state for the full-page new-session conversation view. */
 struct PhoneNewSessionDraft: Identifiable, Equatable {
-    let id = UUID()
+    let id: UUID
     var initialChoice: PhoneStartChoice? = nil
     var initialPrompt: String? = nil
+
+    init(id: UUID = UUID(), initialChoice: PhoneStartChoice? = nil, initialPrompt: String? = nil) {
+        self.id = id
+        self.initialChoice = initialChoice
+        self.initialPrompt = initialPrompt
+    }
+
+    /** Stable identity for the iPad split-view home canvas so redraws do not recreate draft values. */
+    static let homeID = UUID(uuidString: "00000000-0000-4000-8000-000000000001")!
 }
 
 /** Keeps the first sent message visible in place while the newly started session's detail loads. */
 struct PhoneStartingSessionPreview: Equatable {
     let prompt: String
     let attachmentCount: Int
+    var engineName: String? = nil
+    var projectName: String? = nil
+    var sessionId: String? = nil
 }
 
 /** How a person's own action ended, to be felt: never for streaming or anything the Host did by itself. */
@@ -359,7 +371,11 @@ struct PhoneActionFeedback: Equatable {
     /** The conversation on screen is what this window read before the Mac went away. */
     @Published var detailCached = false
     /** The session whose content could not be read, with the Mac still in reach. */
-    @Published var detailFailed: String?
+    @Published var detailFailed: String? {
+        didSet {
+            if detailFailed != nil && startingSessionPreview != nil { startingSessionPreview = nil }
+        }
+    }
     /** Messages loaded above a windowed detail as the person scrolls up. Memory only; they always join `detail`. */
     @Published private(set) var earlier: PhoneEarlierMessages? {
         didSet {
@@ -386,6 +402,9 @@ struct PhoneActionFeedback: Equatable {
             if resumeAfterListing?.requiresRetainedLease == false { resumeAfterListing = nil }
             if sessionId != nil && newSessionDraft != nil { newSessionDraft = nil }
             if oldValue != sessionId {
+                if let preview = startingSessionPreview, sessionId == nil || (preview.sessionId != nil && preview.sessionId != sessionId) {
+                    startingSessionPreview = nil
+                }
                 if agentProjectReturn?.target.session != sessionId { agentProjectReturn = nil }
                 clearBodyReading()
                 if let focus = decisionFocus, focus.target.session != sessionId { decisionFocus = nil }
@@ -637,7 +656,10 @@ struct PhoneActionFeedback: Equatable {
     @Published var verifying = false
     @Published var verifiedUntil: Date? {
         didSet {
-            if verifiedUntil == nil { bodyLease = nil }
+            if verifiedUntil == nil {
+                bodyLease = nil
+                if startingSessionPreview != nil { startingSessionPreview = nil }
+            }
             else if oldValue == nil { flushHistoryCloses() }
         }
     }
@@ -859,6 +881,7 @@ struct PhoneActionFeedback: Equatable {
         reviewTarget = nil
         tab = .code
         if sessionId != nil { closeSession() }
+        startingSessionPreview = nil
         newSessionDraft = PhoneNewSessionDraft(initialChoice: choice, initialPrompt: prompt)
     }
     func selectInboxSession(_ id: String) {
@@ -923,7 +946,7 @@ struct PhoneActionFeedback: Equatable {
         } else { storageOpening.close() }
         store = nil; workspace = nil; installedTransport = nil; pairingConnection = nil
         cancelPreview()
-        sessionId = nil; detail = .null; snapshot = .null; verifiedUntil = nil; pairing = nil; pending = []; controlPending = .null; hosts = []; draft = nil; selectedHost = nil
+        sessionId = nil; newSessionDraft = nil; startingSessionPreview = nil; detail = .null; snapshot = .null; verifiedUntil = nil; pairing = nil; pending = []; controlPending = .null; hosts = []; draft = nil; selectedHost = nil
         agentPath = []; appPath = []; resetWorkItems(); proposals.clear(); agentResults.clear(); resetSessionActions(); resetReview()
         connected = false; offline = false; controlsInFlight = []; controlTail = nil; heldDrafts.clear(); draftInserts = [:]; storeState = .opening; busy = false; verifying = false; status = "正在连接…"
         PreviewFiles.clear(); clearAttachments(); clearSessionBodyCaches(); MarkdownCache.clear(); MarkdownStyle.clearCache()

@@ -499,6 +499,156 @@ describe.skipIf(process.platform !== 'darwin')('Swift native core interoperabili
     })
   })
 
+  it('supports built-in service thinking levels, preserves compatible effort, and reconciles per-Harness new-session picks', async () => {
+    const standard = {
+      id: 'standard',
+      status: 'ready',
+      modes: ['chat', 'agent'],
+      capabilities: {
+        display: { label: 'Latch 内置', mark: 'latch' },
+        models: { owner: 'latch' },
+        permission: { enforcement: 'latch' },
+      },
+      permission: {
+        startMode: 'ask',
+        modes: ['ask', 'standard'],
+        modeTiers: { ask: { tier: 'ask', name: '先问你' }, standard: { tier: 'auto', name: '常规自动' } },
+      },
+    }
+    const codex = {
+      id: 'codex',
+      status: 'ready',
+      level: 'L3',
+      modes: ['agent'],
+      capabilities: {
+        display: { label: 'Codex', mark: 'codex' },
+        models: { owner: 'harness' },
+        permission: { enforcement: 'agent' },
+      },
+      permission: {
+        startMode: 'auto',
+        modes: ['read-only', 'auto'],
+        modeTiers: { 'read-only': { tier: 'plan' }, auto: { tier: 'ask' } },
+      },
+      catalogue: {
+        options: [
+          {
+            id: 'model',
+            category: 'model',
+            currentValue: 'gpt-5-mini',
+            options: [
+              { value: 'gpt-5-mini', name: 'GPT-5 Mini' },
+              { value: 'gpt-5', name: 'GPT-5' },
+            ],
+          },
+          {
+            id: 'effort',
+            category: 'thought_level',
+            currentValue: 'medium',
+            options: [
+              { value: 'low', name: '低' },
+              { value: 'medium', name: '中' },
+              { value: 'high', name: '高' },
+            ],
+          },
+          {
+            id: 'approval',
+            category: 'mode',
+            currentValue: 'auto',
+            options: [
+              { value: 'read-only', name: 'Read Only' },
+              { value: 'auto', name: 'Auto' },
+            ],
+          },
+        ],
+        perModel: [
+          {
+            model: 'gpt-5',
+            options: [
+              {
+                id: 'effort',
+                category: 'thought_level',
+                currentValue: 'medium',
+                options: [
+                  { value: 'medium', name: '中' },
+                  { value: 'high', name: '高' },
+                ],
+              },
+            ],
+          },
+        ],
+      },
+    }
+    const providers = [
+      {
+        id: 'deepseek',
+        name: 'DeepSeek',
+        kind: 'openai-compatible',
+        models: ['deepseek-reasoner', 'deepseek-chat'],
+        modelCapabilities: { 'deepseek-reasoner': { thinking: ['low', 'medium', 'high'] } },
+      },
+      {
+        id: 'anthropic',
+        name: 'Anthropic',
+        kind: 'anthropic',
+        models: ['claude-sonnet'],
+        modelCapabilities: { 'claude-sonnet': { thinking: ['medium', 'high', 'xhigh'] } },
+      },
+    ]
+    const workspaces = [
+      { id: 'proj-a', name: 'Project A' },
+      { id: 'proj-b', name: 'Project B' },
+    ]
+    const catalog = { harnesses: [standard, codex], providers, workspaces, defaults: { harnessId: 'standard', workspaceId: 'proj-a' } }
+    const reducedCatalog = {
+      ...catalog,
+      harnesses: [
+        standard,
+        {
+          ...codex,
+          catalogue: {
+            options: [
+              { id: 'model', category: 'model', currentValue: 'gpt-5-mini', options: [{ value: 'gpt-5-mini', name: 'GPT-5 Mini' }] },
+              { id: 'effort', category: 'thought_level', currentValue: 'low', options: [{ value: 'low', name: '低' }] },
+            ],
+            perModel: [],
+          },
+        },
+      ],
+    }
+
+    expect(await invoke({ operation: 'phoneProjection', newSessionDraftCases: true, catalog, reducedCatalog })).toEqual({
+      sameModelIgnoresEffort: true,
+      serviceThinking: ['low', 'medium', 'high'],
+      serviceThinkingLabels: ['低', '中', '高'],
+      switchedCompatEffort: 'high',
+      switchedIncompatEffort: '',
+      toCodexWorkspace: 'proj-a',
+      backToStandardModel: 'deepseek-reasoner',
+      backToStandardEffort: 'high',
+      backToCodexModel: 'gpt-5',
+      backToCodexThinking: 'high',
+      backToCodexPermission: 'read-only',
+      codexDefaultThinking: '中',
+      sanitizedFields: {
+        harnessId: 'standard',
+        workspaceId: 'proj-a',
+        mode: 'agent',
+        prompt: 'hello',
+        model: { providerId: 'deepseek', model: 'deepseek-chat' },
+      },
+      validEffortFields: {
+        harnessId: 'standard',
+        workspaceId: 'proj-a',
+        mode: 'agent',
+        prompt: 'hello',
+        model: { providerId: 'deepseek', model: 'deepseek-reasoner', effort: 'high' },
+      },
+      reconciledReducedModel: '',
+      reconciledReducedThinking: '',
+    })
+  })
+
   it('offers the start permission a web draft offers and sends only a mode this device may pick', async () => {
     const codexTiers = { 'read-only': { tier: 'plan' }, auto: { tier: 'ask' }, 'full-access': { tier: 'never' } }
     const modeOption = {
