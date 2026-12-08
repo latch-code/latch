@@ -340,7 +340,7 @@ interface PluginContext {
 - **唯一性。** Provider ID、工具名、Harness ID 与连接载体 ID 在所有插件间唯一（409 `provider-exists`、`tool-exists`、`harness-exists`、`transport-exists`）；技能、两种面板与模型服务提供的 ID 在包内唯一（409 `model-service-exists`）。工具名与 Harness ID 须匹配 `^[a-zA-Z0-9_-]{1,64}$`。
 - **租约。** 内置 Harness 的一次运行固定一个 Provider 与当时的工具、技能（对话模式不租工具）；挂载中的 Harness 持有租约直到卸载或 Host 关闭。两种租约分开计数，都阻止停用与删除。
 - **`activeRuns`。** `registry.list()` 只数运行租约，挂载不算；`GET /link/api/plugins` 再加上该插件的 Harness 中运行或等待批准的会话数。只加载了 Harness、没有会话在跑时为 0。
-- **`disable` / `unregister`**（启动参数与设置页管理的插件）：有租约时 409 `plugin-in-use`，更新进行中 409 `plugin-busy`。
+- **`disable` / `unregister`**（启动参数与设置页管理的插件）：默认有租约时 409 `plugin-in-use`，更新进行中 409 `plugin-busy`；`POST /link/api/plugins/:id` 停用非 Harness 插件时使用 `disable(id, { retire: true })` 优雅退役旧代（进行中的运行沿用原代直至自然结算，新运行立即不可见），Harness 插件有活跃会话时仍拒绝（409 `harness-busy`）。插件包 API 将读/预览请求与写/构建请求分池限流，且不同插件的页面构建可并发进行。
 - **`retire(id)`**（应用内自定义插件的收紧）：立即撤下贡献、禁止新租约；旧代等最后一个租约真实释放后清理。
 - **`replace(plugin, beforeCommit?, options?)`**：先激活候选，再执行持久化回调，成功后不再等待地发布。旧代仍被运行使用时不阻止替换，保留到最后一个租约释放再清理，清理失败只记日志。`preserveEnabled: true` 让已停用的插件保持停用。
 - **Cordis 自己接住的错误。** 注册表在 Cordis 的日志器上挂一个导出器：Cordis 自己捕获的错误与警告（副作用、监听器、卸载时抛出）逐条经 `redactKnownSecrets` 写进 Host 日志，带上所属插件的 ID；激活失败照常抛给调用方，日志里另有一行。

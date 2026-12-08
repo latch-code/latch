@@ -343,16 +343,26 @@ describe("a preset's own command", () => {
     await expect
       .poll(() => t.host.bridge.approvals().filter(item => item.sessionId === started.sessionId).length, { timeout: 10_000 })
       .toBe(1)
-    expect(await body(await desktop.request('agents', { body: GOOSE }))).toMatchObject({
-      error: 'presence-blocked',
-      blockingTasks: [{ id: started.sessionId }],
-    })
+    // During active L3, a preset command steps up to Touch ID (with active-L3 warning) rather than silently binding or failing 409.
+    const stepped = await desktop.request('agents', { body: GOOSE })
+    expect(stepped.status).toBe(403)
+    const steppedBody = await body<{ error: string; confirmation: { id: string; action: string } }>(stepped)
+    expect(steppedBody).toMatchObject({ error: 'stepup-required', confirmation: { action: 'harness.command.apply' } })
+    expect(t.presence.requests.at(-1)?.preview.warnings).toContain(
+      '当前有 1 个完全访问会话正在运行或等待审批，请确认这项操作由你本人发起。',
+    )
     expect((await audit(t)).filter(item => item.action === 'agent.defined')).toHaveLength(1)
+    // Even if L3 settles before the retry carrying x-latch-confirmation lands, the retry still consumes the Touch ID ticket.
     await desktop.json(`tasks/${started.sessionId}/cancel`, { method: 'POST', body: {} })
     await expect
       .poll(async () => (await t.host.bridge.detail(started.sessionId)).summary.status, { timeout: 10_000 })
       .not.toMatch(/running|waiting/u)
-    expect((await desktop.request('agents', { body: GOOSE })).status).toBe(201)
+    const confirmed = await desktop.request('agents', {
+      body: GOOSE,
+      headers: { 'x-latch-confirmation': steppedBody.confirmation.id },
+    })
+    expect(confirmed.status).toBe(201)
+    expect((await audit(t)).filter(item => item.action === 'agent.defined').at(-1)).toMatchObject({ stepup: 'lpc-local' })
   })
 
   it('binds a preset saved before definitions were bound at its first start on this Mac, without asking', async () => {
@@ -544,7 +554,13 @@ describe("a preset model service's key", () => {
     await expect
       .poll(() => t.host.bridge.approvals().filter(item => item.sessionId === started.sessionId).length, { timeout: 10_000 })
       .toBe(1)
-    expect(await body(await desktop.request('providers', { body: preset }))).toMatchObject({ error: 'presence-blocked' })
+    // During active L3, a preset key steps up to Touch ID (with active-L3 warning) instead of returning 409 presence-blocked.
+    const stepped = await desktop.request('providers', { body: preset })
+    expect(stepped.status).toBe(403)
+    expect(await body(stepped)).toMatchObject({ error: 'stepup-required', confirmation: { action: 'provider.confirm-origin' } })
+    expect(t.presence.requests.at(-1)?.preview.warnings).toContain(
+      '当前有 1 个完全访问会话正在运行或等待审批，请确认这项操作由你本人发起。',
+    )
     expect((await audit(t)).some(item => item.action === 'provider.secret.set')).toBe(false)
     await desktop.json(`tasks/${started.sessionId}/cancel`, { method: 'POST', body: {} })
     await expect

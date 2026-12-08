@@ -57,6 +57,8 @@ export const PRESENCE_ACTIONS: Readonly<Record<PresenceAction, { title: string; 
 
 /** The refusal's text; clients show their own words for the code. */
 const BLOCKED_MESSAGE = '有完全访问会话正在运行或等你处理。为防止 Agent 冒用你的确认，这项确认要等它结束。'
+/** Appended to Touch ID confirmation previews initiated by an authenticated local device while L3 sessions are active. */
+const activeL3Warning = (count: number) => `当前有 ${count} 个完全访问会话正在运行或等待审批，请确认这项操作由你本人发起。`
 /** At most this many blocking sessions are listed in a refusal. */
 const BLOCKING_LIMIT = 10
 
@@ -511,17 +513,22 @@ export class PresenceService {
     return this.backend.availability()
   }
 
-  /**
-   * Refuses the way `request` would before anything else happens: no confirmation component, or a full-access session
-   * holding this action back. A caller checks first when a refusal must not spend something single-use (an invitation).
-   */
-  async assertCanRequest(action: PresenceAction, revealBlocking = false): Promise<void> {
-    const availability = await this.backend.availability()
-    if (availability.status !== 'available') throw new AppError(503, 'presence-unavailable', `本机确认不可用：${availability.message}`)
-    await this.assertNotHeldBack(action, revealBlocking)
+  /** Active full-access (L3) sessions running or waiting for approval right now. */
+  activeBlockingTasks(): Promise<BlockingTask[]> {
+    return this.blockingTasks()
   }
 
-  /** A full-access session holds back every confirmation; also what takes none (the desktop's first connection) waits for it to end. */
+  /**
+   * Refuses the way `request` would before anything else happens: no confirmation component, or a full-access session
+   * holding an anonymous/silent action back. A caller checks first when a refusal must not spend something single-use.
+   */
+  async assertCanRequest(action: PresenceAction, revealBlocking = false, options?: { allowDuringActiveL3?: boolean }): Promise<void> {
+    const availability = await this.backend.availability()
+    if (availability.status !== 'available') throw new AppError(503, 'presence-unavailable', `本机确认不可用：${availability.message}`)
+    if (options?.allowDuringActiveL3 !== true) await this.assertNotHeldBack(action, revealBlocking)
+  }
+
+  /** A full-access session holds back anonymous and silent paths (first-use connect, uninvited local enrollments). */
   async assertNotHeldBack(action: PresenceAction, revealBlocking = false): Promise<void> {
     const blocking = await this.blockingTasks()
     if (blocking.length === 0) return
@@ -546,8 +553,13 @@ export class PresenceService {
     target?: string
     /** A refusal names the sessions holding it back only for a requester that may view sessions. */
     revealBlocking?: boolean
+    /** Set when backed by an authenticated local admin device (e.g., Desktop-issued pairing invitation): allows Touch ID with an L3 warning. */
+    allowDuringActiveL3?: boolean
   }): Promise<ConfirmationRecord> {
-    await this.assertCanRequest(input.action, input.revealBlocking === true)
+    const localAuthenticated = input.requester.deviceId !== undefined && isLocalListener(input.requester.listener)
+    const allowDuringActiveL3 = localAuthenticated || input.allowDuringActiveL3 === true
+    await this.assertCanRequest(input.action, input.revealBlocking === true, { allowDuringActiveL3 })
+    const blocking = allowDuringActiveL3 ? await this.blockingTasks() : []
     const now = this.now()
     const kind = requesterKind(input.requester)
     // Device cooldowns stop everyone; an anonymous cooldown only stops further anonymous requests.
@@ -565,13 +577,14 @@ export class PresenceService {
       throw new AppError(409, 'presence-busy', '本机正在等待另一项确认，请先完成或取消')
     }
 
+    const warnings = blocking.length > 0 ? [activeL3Warning(blocking.length), ...input.warnings] : input.warnings
     const { preview, previewHash, hashDisplay } = buildPreview({
       hostId: this.hostId,
       action: input.action,
       requester: input.requester,
       subject: input.subject,
       lines: input.lines,
-      warnings: input.warnings,
+      warnings,
       now,
       ...(input.target === undefined ? {} : { target: input.target }),
     })

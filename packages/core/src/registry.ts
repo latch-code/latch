@@ -540,10 +540,24 @@ export class PluginRegistry implements RuntimeRegistry {
     await loading
   }
 
-  async disable(id: string): Promise<void> {
+  /** Updates a plugin's displayed name in place without replacing its active generation. */
+  rename(id: string, name: string): void {
+    const entry = this.entries.get(id)
+    if (!entry || entry.plugin.name === name) return
+    entry.plugin = { ...entry.plugin, name }
+    this.changed(id)
+  }
+
+  async disable(id: string, options?: { retire?: boolean }): Promise<void> {
     const entry = this.entry(id)
     const transports = this.transportLeases(id)
-    if (this.leases(id) > transports.length) throw new AppError(409, 'plugin-in-use', `${IN_USE}停用`)
+    if (this.leases(id) > transports.length) {
+      if (options?.retire) {
+        this.retire(id)
+        return
+      }
+      throw new AppError(409, 'plugin-in-use', `${IN_USE}停用`)
+    }
     if (this.mutating.has(id)) throw new AppError(409, 'plugin-busy', '插件正在更新，请稍后重试')
     this.mutating.add(id)
     try {

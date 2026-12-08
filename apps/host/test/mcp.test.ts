@@ -315,7 +315,7 @@ describe('设置 › MCP: Latch’s own MCP servers', () => {
     expect(await testServer(launch('ask'), { tmpRoot: root, timeoutMs: 5_000 })).toMatchObject({ status: 'ok' })
   })
 
-  it('refuses to add a server while a full-access session waits', async () => {
+  it('allows Desktop to add an MCP server via Touch ID with an active-L3 warning while a full-access session waits', async () => {
     const { t, desktop } = await host()
     await desktop.confirmedJson('agents', {
       body: {
@@ -329,12 +329,16 @@ describe('设置 › MCP: Latch’s own MCP servers', () => {
     const created = await desktop.confirmedJson<{ sessionId: string }>('tasks', {
       body: { prompt: 'delegate stop', requestId: randomUUID(), harnessId: 'fake' },
     })
-    const blocked = await waitFor(
-      () => desktop.request('mcp/servers', { body: definition('files') }).then(body),
-      reply => reply?.error === 'presence-blocked',
+    await expect.poll(() => t.host.bridge.approvals().some(item => item.sessionId === created.sessionId), { timeout: 10_000 }).toBe(true)
+    const stepped = await body(await desktop.request('mcp/servers', { body: definition('files') }))
+    expect(stepped).toMatchObject({ error: 'stepup-required', confirmation: { action: 'mcp.server.apply' } })
+    expect(t.presence.requests.at(-1)?.preview.warnings).toContain(
+      '当前有 1 个完全访问会话正在运行或等待审批，请确认这项操作由你本人发起。',
     )
-    expect(blocked).toMatchObject({ error: 'presence-blocked', blockingTasks: [{ id: created.sessionId }] })
     expect((await desktop.json<McpServersResponse>('mcp/servers')).servers).toEqual([])
+    const added = await desktop.confirmed('mcp/servers', { body: definition('files') })
+    expect(added.status).toBe(201)
+    expect((await desktop.json<McpServersResponse>('mcp/servers')).servers).toHaveLength(1)
   })
 })
 

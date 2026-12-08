@@ -1998,19 +1998,30 @@ describe('full-access (L3) sessions', () => {
     // This Host looks up no command by name, so no agent installed on this computer can be found or started.
     const { presets } = await desktop.json<{ presets: Array<{ detected?: { found: boolean } }> }>('agents')
     expect(presets.every(preset => preset.detected?.found === false)).toBe(true)
-    const blockedWhile = async (sessionId: string) => {
-      const blocked = await desktop.request('policy', { method: 'PATCH', body: { hostEgressAllow: { add: ['127.0.0.1:11434'] } } })
-      expect(blocked.status).toBe(409)
-      expect(await body(blocked)).toMatchObject({ error: 'presence-blocked', blockingTasks: [{ id: sessionId }] })
+    const { testDeviceKey } = await import('@latch-code/testkit')
+    const guardedWhile = async () => {
+      // Uninvited anonymous enrollment is still hard-blocked while an L3 subagent waits.
+      const anonymous = await t.raw('unix', 'api/enrollments', {
+        method: 'POST',
+        body: { publicKey: testDeviceKey().spki, name: '未邀请设备' },
+      })
+      expect(anonymous.status).toBe(409)
+      expect(await body(anonymous)).toMatchObject({ error: 'presence-blocked', action: 'device.enroll' })
+      // Authenticated Desktop confirmations proceed through Touch ID with an active-L3 warning.
+      const stepped = await desktop.request('policy', { method: 'PATCH', body: { hostEgressAllow: { add: ['127.0.0.1:11434'] } } })
+      expect(stepped.status).toBe(403)
+      expect(await body(stepped)).toMatchObject({ error: 'stepup-required', confirmation: { action: 'policy.change' } })
+      expect(t.presence.requests.at(-1)?.preview.warnings).toContain(
+        '当前有 1 个完全访问会话正在运行或等待审批，请确认这项操作由你本人发起。',
+      )
     }
     // Enrolled first: a new device is a local confirmation too.
     const viewer = await t.enroll({ scopes: ['view'] })
     const sessionId = await startTask(browser, 'delegate stop', { harnessId: 'fake' })
     const approval = await pendingApproval(t, sessionId)
     expect(approval).toMatchObject({ subagent: 'Test runner', advisory: true })
-    // A subagent asking is the session's agent asking: every local confirmation waits until it is answered.
-    const confirmations = t.presence.requests.length
-    await blockedWhile(sessionId)
+    // A subagent asking is the session's agent asking: anonymous enrollment is refused and Desktop confirmations carry the L3 warning.
+    await guardedWhile()
 
     const row = (await viewer.json<TaskDetail>(`tasks/${sessionId}`)).messages.find(message => message.subagent)!
     expect(row.subagent).toMatchObject({ status: 'waiting', stoppable: true })
@@ -2062,8 +2073,7 @@ describe('full-access (L3) sessions', () => {
     const late = await startTask(browser, 'delegate late', { harnessId: 'fake' })
     expect(await pendingApproval(t, late)).toMatchObject({ subagent: 'Test runner' })
     await expect.poll(async () => (await t.host.bridge.detail(late)).summary.runOutcome, { timeout: 10_000 }).toBe('completed')
-    await blockedWhile(late)
-    expect(t.presence.requests).toHaveLength(confirmations)
+    await guardedWhile()
   })
 
   it('starts and continues a Harness session the same from a browser as from the desktop, every start on record', async () => {
@@ -2085,16 +2095,14 @@ describe('full-access (L3) sessions', () => {
     expect(snapshot.approvals.find(item => item.id === approval.id)).toMatchObject({ advisory: true, risk: 'R2' })
     expect(snapshot.tasks.find(task => task.id === sessionId)).toMatchObject({ level: 'L3', firstStart: true })
     expect((await browser.json<TaskDetail>(`tasks/${sessionId}`)).permission).toMatchObject({ level: 'L3', enforcer: 'NONE' })
-    // While the unsandboxed turn waits, what would outlive it is refused, naming the session to the desktop; an
-    // anonymous enrollment learns nothing about it. Another agent session still starts.
-    const blocked = await desktop.request('policy', { method: 'PATCH', body: { hostEgressAllow: { add: ['127.0.0.1:11434'] } } })
-    expect(blocked.status).toBe(409)
-    expect(await body(blocked)).toEqual({
-      error: 'presence-blocked',
-      message: '有完全访问会话正在运行或等你处理。为防止 Agent 冒用你的确认，这项确认要等它结束。',
-      action: 'policy.change',
-      blockingTasks: [{ id: sessionId, title: expect.any(String), harnessId: 'fake' }],
-    })
+    // While the unsandboxed turn waits, authenticated Desktop policy changes still step up to Touch ID with an L3
+    // active warning; an anonymous enrollment is hard-blocked and learns nothing about the session.
+    const stepped = await desktop.request('policy', { method: 'PATCH', body: { hostEgressAllow: { add: ['127.0.0.1:11434'] } } })
+    expect(stepped.status).toBe(403)
+    expect(await body(stepped)).toMatchObject({ error: 'stepup-required', confirmation: { action: 'policy.change' } })
+    expect(t.presence.requests.at(-1)?.preview.warnings).toContain(
+      '当前有 1 个完全访问会话正在运行或等待审批，请确认这项操作由你本人发起。',
+    )
     const { testDeviceKey } = await import('@latch-code/testkit')
     const enrolling = await t.raw('unix', 'api/enrollments', { method: 'POST', body: { publicKey: testDeviceKey().spki, name: '新设备' } })
     expect(enrolling.status).toBe(409)
@@ -2123,7 +2131,8 @@ describe('full-access (L3) sessions', () => {
     )
     expect((await browser.request(`tasks/${sessionId}`, { method: 'PATCH', body: { title: 'renamed' } })).status).toBe(200)
     await settled(t, sessionId)
-    expect(t.presence.requests).toHaveLength(enrolled)
+    // Only the Desktop PATCH /policy above requested presence; starting, approving, prompting, and patching tasks needed none.
+    expect(t.presence.requests).toHaveLength(enrolled + 1)
     expect((await browser.request(`tasks/${sessionId}`, { method: 'DELETE' })).status).toBe(200)
   })
 
@@ -2442,14 +2451,16 @@ describe('full-access (L3) sessions', () => {
     })
   })
 
-  it('refuses a Harness command change while a full-access session waits, and goes through once it ends', async () => {
+  it('warns on Touch ID for a Harness command change while a full-access session waits, and still refuses detaching the busy harness until it ends', async () => {
     const { t, desktop } = await acpHost()
     const sessionId = await startTask(desktop, 'delegate stop', { harnessId: 'fake' })
     await pendingApproval(t, sessionId)
-    expect(await body(await desktop.request('agents/fake', { method: 'PUT', body: { args: [FAKE_ACP_AGENT, '--y'] } }))).toMatchObject({
-      error: 'presence-blocked',
-      blockingTasks: [{ id: sessionId }],
-    })
+    const stepped = await desktop.request('agents/fake', { method: 'PUT', body: { args: [FAKE_ACP_AGENT, '--y'] } })
+    expect(stepped.status).toBe(403)
+    expect(await body(stepped)).toMatchObject({ error: 'stepup-required', confirmation: { action: 'harness.command.apply' } })
+    expect(t.presence.requests.at(-1)?.preview.warnings).toContain(
+      '当前有 1 个完全访问会话正在运行或等待审批，请确认这项操作由你本人发起。',
+    )
     await desktop.json(`tasks/${sessionId}/cancel`, { method: 'POST', body: {} })
     await expect
       .poll(async () => (await t.host.bridge.detail(sessionId)).summary.status, { timeout: 10_000 })

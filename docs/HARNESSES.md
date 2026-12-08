@@ -49,7 +49,7 @@ ACP Agent 是本机可信代码，Latch 不给它加操作系统沙箱，也不�
 
 - 每次启动写 `task.l3.start-requested` 与 `task.l3.started`（`stepup: 'none'`，带启动指纹与第一条输入的哈希）；放宽模式写 `task.mode.widened`。
 - 启动目录在数据目录内，或启动目录与程序目录重叠且包含 Host 数据目录时，不能用于 ACP 会话（409）。显式选择的 Latch 程序目录可以用于 ACP 会话，按 Agent 所选权限工作；目录提示不表示隔离，构建或重启可能影响当前使用。
-- 任何 L3 会话运行中或等待审批时，本机确认的动作（`PRESENCE_ACTIONS`）返回 409 `presence-blocked`，带挡住它的会话（`blockingTasks`）。
+- L3 会话运行中或等待审批时，匿名/未受邀的本机登记、CLI 邀请与首次自动登记仍返回 409 `presence-blocked`（具权限调用方可获知 `blockingTasks`）；已认证本机桌面端发起的确认动作（`PRESENCE_ACTIONS`）及桌面端邀请登记经系统确认继续并在确认单附带活跃 L3 警告，预设命令与预设密钥快路径此时亦升级为系统确认。
 
 ## 使用
 
@@ -60,7 +60,7 @@ ACP Agent 是本机可信代码，Latch 不给它加操作系统沙箱，也不�
 
 **预设命令不确认，其他命令要在这台 Mac 上确认。**
 
-- 定义只能经 `host.sock` 由有 `admin` 的设备新增或改命令；L3 会话运行或等待时被挡（409 `presence-blocked`）。
+- 定义只能经 `host.sock` 由有 `admin` 的设备新增或改命令；L3 会话运行或等待时，预设命令快路径亦升级为本机系统确认并附带活跃 L3 警告。
 - 预设的原样命令（Host 自己的预设表里该预设或它的适配器的命令与参数，没有环境变量，在登录 shell 或进程的 PATH 上找到，且不是这个预设上次绑定的路径以外的程序）不确认，记 stepup `preset`；`presetId` 只选比较的条目，不决定结果。只在额外安装目录里找到的照常确认。
 - **不再使用的适配器。** pi 曾经经 `pi-acp` 适配器运行，现在直接说它自己程序的 RPC。那时预设存下的定义（`presetId: pi`，命令是 `pi-acp`，没有参数与变量）在 Host 启动时移除并写审计（`agent.deleted`，`via: startup`），不替它绑定别的程序；pi 随后作为这台电脑上已安装的预设重新出现，第一次使用时照常绑定。带参数或变量的同名定义是人自己的，保留（`isRetiredAdapterDefinition`）。
 - 每个预设上次绑定的路径记在 `settings.json` 的 `presetBindings`，保存与删除定义时都写入；预设与它、与同一预设其他定义的路径都一致才不确认。客户端只收到这个路径以 Host 自己的密钥（`boundKey`）算出的摘要。绑定比较的是路径，不是文件内容：同一路径上的程序被替换时它不会发现。

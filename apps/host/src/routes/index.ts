@@ -16,7 +16,7 @@ import { createMcpRoutes, type McpRouteDeps } from './mcp.ts'
 import { createNativeRoutes, type NativeRouteDeps, type NativeRoutes } from './native.ts'
 import { createPluginServiceRoutes, type PluginServiceRouteDeps } from './plugin-services.ts'
 import { createPluginSettingsRoutes, type PluginSettingsRouteDeps } from './plugin-settings.ts'
-import { RouteRegistry, type RouteContext } from './registry.ts'
+import { RouteRegistry, type RouteContext, type SerialDomain } from './registry.ts'
 import { createReviewNoteRoutes, type ReviewNoteRouteDeps } from './review-notes.ts'
 import { createShortcutRoutes, type ShortcutRouteDeps } from './shortcuts.ts'
 import { createSimulatorRoutes } from './simulators.ts'
@@ -85,6 +85,10 @@ export function createRoutes(
   teams: TeamRoutes
   routes: RouteRegistry
 } {
+  const scoped = (domain: SerialDomain): RouteContext => ({
+    ...context,
+    serial: (caller, scope, operation) => context.serialIn(domain, caller, scope, operation),
+  })
   const native = createNativeRoutes(context, deps.native)
   const terminal = createTerminalRoutes(context, deps.terminals, deps.terminalWorkspaceOperation)
   const agentLogin = createAgentLoginRoutes(context, { ...deps.agentLogin, terminals: deps.terminals })
@@ -93,8 +97,8 @@ export function createRoutes(
     terminals: deps.terminals,
     inWorkspace: deps.terminalWorkspaceOperation,
   })
-  const pluginSettings = createPluginSettingsRoutes(context, deps.pluginSettings)
-  const pluginServices = createPluginServiceRoutes(context, deps.pluginServices)
+  const pluginSettings = createPluginSettingsRoutes(scoped('plugins'), deps.pluginSettings)
+  const pluginServices = createPluginServiceRoutes(scoped('plugins'), deps.pluginServices)
   const apps = createAppRoutes(context, {
     ...deps.apps,
     plugin: {
@@ -106,7 +110,7 @@ export function createRoutes(
     },
   })
   const changes = createChangeRoutes(context)
-  const customization = createCustomizationRoutes(context, deps.customization)
+  const customization = createCustomizationRoutes(scoped('customization'), deps.customization)
   const workProposals = createWorkProposalRoutes(context, deps.workProposals)
   const workThreads = createWorkThreadRoutes(context, deps.workThreads)
   const workItems = createWorkItemRoutes(context, { ...deps.workItems, postAttention: workThreads.attention })
@@ -130,7 +134,7 @@ export function createRoutes(
     teams,
     routes: new RouteRegistry([
       native,
-      createDeviceRoutes(context, {
+      createDeviceRoutes(scoped('devices'), {
         ...deps.devices,
         deviceView: device => native.deviceView(device),
         endDisallowedStreams() {
@@ -145,7 +149,7 @@ export function createRoutes(
       terminal,
       createBrowserRoutes(context, deps.browser),
       simulators,
-      createMcpRoutes(context, deps.mcp),
+      createMcpRoutes(scoped('mcp'), deps.mcp),
       createAgentRoutes(context, deps.agents),
       agentLogin,
       agentUpdate,

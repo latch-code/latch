@@ -333,9 +333,9 @@ export function createPluginPackageRoutes<Caller>(options: Options<Caller>) {
       ...(record.appliedRevision ? [record.appliedRevision] : []),
       ...(record.history ?? []).map(item => item.revision),
     ])
-  let buildTail: Promise<unknown> = Promise.resolve()
+  const buildTails = new Map<string, Promise<unknown>>()
   const buildRequests = new Map<string, Promise<PluginBuild>>()
-  /** Builds the draft's revision once at a time on this Host; a revision already built successfully is not built again. */
+  /** Builds a draft revision serialized per plugin ID; independent plugins build concurrently and already-built revisions return immediately. */
   async function buildRevision(actor: PluginAssetActor, id: string, revision: string, audit?: { failed: boolean }): Promise<PluginBuild> {
     const builds = options.builds
     if (!builds) throw new AppError(404, 'not-found', '接口不存在。')
@@ -344,7 +344,8 @@ export function createPluginPackageRoutes<Caller>(options: Options<Caller>) {
     if (!pagesNeedBuild(record.bundle)) throw new AppError(409, 'plugin-package-no-build', '这个插件没有要构建的页面。')
     const existing = await builds.latest(id, revision)
     if (existing?.status === 'ok') return existing
-    const run = buildTail
+    const prev = buildTails.get(id) ?? Promise.resolve()
+    const run = prev
       .catch(() => {})
       .then(async () => {
         actor.authorize()
@@ -378,7 +379,15 @@ export function createPluginPackageRoutes<Caller>(options: Options<Caller>) {
         options.changed()
         return saved
       })
-    buildTail = run
+    buildTails.set(id, run)
+    void run.then(
+      () => {
+        if (buildTails.get(id) === run) buildTails.delete(id)
+      },
+      () => {
+        if (buildTails.get(id) === run) buildTails.delete(id)
+      },
+    )
     return run
   }
   /** Apply and rollback need a successful build of the revision whose pages the Host builds. */
@@ -489,8 +498,14 @@ export function createPluginPackageRoutes<Caller>(options: Options<Caller>) {
       }
       await options.mount(id)
     }
-  let active = 0
-  const activeDevices = new Map<string, number>()
+  const readPostPaths = new Set([
+    '/link/api/plugin-packages/review',
+    '/link/api/plugin-packages/catalog/check',
+    '/link/api/plugin-packages/catalog/preview',
+    '/link/api/plugin-packages/npm/preview',
+  ])
+  const readPool = { active: 0, devices: new Map<string, number>(), maxTotal: 16, maxPerDevice: 8 }
+  const writePool = { active: 0, devices: new Map<string, number>(), maxTotal: 4, maxPerDevice: 2 }
   return {
     /**
      * 开发中: after a turn of a draft's source session, the draft is imported and built again when `latch-app/` changed,
@@ -545,11 +560,13 @@ export function createPluginPackageRoutes<Caller>(options: Options<Caller>) {
     async handle(req: IncomingMessage, res: ServerResponse, caller: Caller, path: string, method: string): Promise<boolean> {
       if (path !== '/link/api/plugin-packages' && !path.startsWith('/link/api/plugin-packages/')) return false
       const actor = options.authorize(caller)
-      const deviceId = actor.actor.deviceId,
-        count = activeDevices.get(deviceId) ?? 0
-      if (active >= 4 || count >= 2) throw new AppError(429, 'plugin-package-busy', '同时处理的插件请求过多，请稍后再试。')
-      active++
-      activeDevices.set(deviceId, count + 1)
+      const deviceId = actor.actor.deviceId
+      const pool = method === 'GET' || method === 'HEAD' || (method === 'POST' && readPostPaths.has(path)) ? readPool : writePool
+      const count = pool.devices.get(deviceId) ?? 0
+      if (pool.active >= pool.maxTotal || count >= pool.maxPerDevice)
+        throw new AppError(429, 'plugin-package-busy', '同时处理的插件请求过多，请稍后再试。')
+      pool.active++
+      pool.devices.set(deviceId, count + 1)
       try {
         /** `pages`: the plugin whose applied pages this changed (SSE `app.updated`). */
         const reply = async (result: PluginAssetMutation, status = 200, pages?: string) => {
@@ -1087,10 +1104,10 @@ export function createPluginPackageRoutes<Caller>(options: Options<Caller>) {
         }
         throw new AppError(404, 'not-found', '接口不存在。')
       } finally {
-        active--
-        const remaining = activeDevices.get(deviceId)! - 1
-        if (remaining === 0) activeDevices.delete(deviceId)
-        else activeDevices.set(deviceId, remaining)
+        pool.active--
+        const remaining = pool.devices.get(deviceId)! - 1
+        if (remaining === 0) pool.devices.delete(deviceId)
+        else pool.devices.set(deviceId, remaining)
       }
     },
   }

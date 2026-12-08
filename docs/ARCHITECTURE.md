@@ -169,8 +169,8 @@ Latch 的安全边界是「谁能让 Host 做什么」，不是对执行代码�
   - 选择或更换 npm 插件仓库（`policy.change`）；
   - 应用含执行内容的自定义插件（`plugin.package.apply`）；
   - 新增或放宽 MCP 服务器（`mcp.server.apply`，见 [MCP.md](./MCP.md)）；
-  - 与预设不同的 Harness 命令、参数与变量，或预设命令解析到另一个程序（`harness.command.apply`，见 [HARNESSES.md](./HARNESSES.md)）。预设的原样命令与预设模型服务的 HTTPS 地址不确认，审计照写（stepup `preset` 或 `none`），L3 运行或等待时同样拒绝。
-- **确认只在这台电脑上发起。** 只有经 `host.sock` 认证的已登记设备能发起；设备登记是唯一例外，而 `host.sock` 以外的登记还要先有一次性邀请。原生手机跨私网子网登记时，手机和 Mac 的系统确认窗口核对绑定本次登记及设备公钥的六位数字。只有通过系统确认和设备签名才完成登记。见 [手机直连](RELAY.md#同一网络怎样判断)。从未有过设备时，桌面端在 `host.sock` 上的第一次连接不需要确认。有完全访问会话在运行或等待时确认被拒绝。
+  - 与预设不同的 Harness 命令、参数与变量，或预设命令解析到另一个程序（`harness.command.apply`，见 [HARNESSES.md](./HARNESSES.md)）。预设的原样命令与预设模型服务的 HTTPS 地址空闲时不确认，审计照写（stepup `preset` 或 `none`）；L3 运行或等待时升级为系统确认（Touch ID / 密码）并附带活跃 L3 警告。
+- **确认只在这台电脑上发起。** 只有经 `host.sock` 认证的已登记设备能发起；设备登记是唯一例外，而 `host.sock` 以外的登记还要先有一次性邀请。原生手机跨私网子网登记时，手机和 Mac 的系统确认窗口核对绑定本次登记及设备公钥的六位数字。只有通过系统确认和设备签名才完成登记。见 [手机直连](RELAY.md#同一网络怎样判断)。从未有过设备时，桌面端在 `host.sock` 上的第一次连接不需要确认。有完全访问会话在运行或等待时，匿名/未受邀的本机登记、CLI 签发邀请与首次自动登记被拒绝（409 `presence-blocked`）；已认证本机桌面端操作及桌面端邀请登记经系统确认继续，并在确认单上显示当前活跃完全访问会话警告。
 - **不弹确认的操作只留审计。** 开始 Agent、放宽模式、批准操作、改 Harness 的名称与开关：Agent 是没有沙箱的可信代码，审批是人选择的看管程度。
 - **先审计再执行。** 授予或执行权限的操作先写入审计记录，写入失败则拒绝执行；降低权限的操作从不因审计失败而受阻。
 
@@ -652,7 +652,7 @@ Host 启动时挂载所有已启用的 Harness：`standard` 总是挂载，每�
 - **npm 插件仓库。** `policy.json` 存经本机确认的仓库 URL，现有管理设备的策略读取也能看到该字段。插件包 API 仅限本机管理端与完整数据范围，经相同出站策略下载并校验精确版本，结果只进私有插件草稿。仓库 URL、包内容与下载回执不进 SSE。见 [插件开发](PLUGIN-DEVELOPMENT.md#从-npm-仓库下载)。
 - **会话元数据。** 重命名、置顶、归档、标签、优先级与看板记号保存在 `sessions-meta.json`，对所有 Harness 生效；Driver 自报的 `tags`、`priority`、`board` 被丢弃。删除调用 Driver 的可选 `remove`，不支持时返回 409 `delete-unsupported`；删除成功后一并删除该会话的元数据与回执。接入的会话只有人在这一次删除里选了（`DELETE /tasks/:id?original=1`，Driver 声明 `historyDelete`）才连 Harness 里的原会话一起删，Host 先写审计 `history.original.deleted`（[HARNESSES](HARNESSES.md#持久化与恢复)）。
 - **运行。** Driver 在每次运行开始时给会话写入新的 `TaskSummary.runId` 并持久化。`cancel(sessionId, { runId })` 只在它仍是当前运行时取消，并回答是否取消了什么。
-- **挂载与卸载。** 启停 Harness 插件或修改 Agent 定义时先卸载旧 Driver；仍有运行中或待审批的会话时返回 409 `harness-busy`。
+- **挂载与卸载。** 启停 Harness 插件或修改 Agent 运行配置时先卸载旧 Driver；仍有运行中或待审批的会话时返回 409 `harness-busy`。仅修改 Agent 名称（`PUT /agents/:id` 不改命令、开关与参数）就地更新设置与运行中目录标签，不卸载也不中断活跃会话。
 
 ### 看板的组
 
@@ -1113,7 +1113,7 @@ Host 约每 40ms 合并一次变化，把选中会话的状态推送给订阅它
 | `PATCH /devices/:id` | `admin`；授予权限或扩大数据范围需本机与本机确认 | 调整权限与数据范围 |
 | `PATCH /devices/:id/name`、`GET /enrollments` | 本机 `admin` | 重命名任一设备；仍在等待的登记 |
 | `POST /pairings` | 本机 `admin` 或匿名 | 配对邀请 `{ scopes?, target? }`；未配置 HTTPS 入口时 409 `tls-not-configured`。桌面端只由主进程调用 |
-| `GET /native/info`、`/native/pairings…`、`/native/relays…`（含 `PATCH /native/relays/:id` 停用与启用、`POST /native/relays/:id/test` 测试）、`/native/relay-requests/:id`、`PUT /native/official-relay`、`DELETE /native/directory` | 本机 `admin`（`GET /native/info`：任何 `admin` 设备，或本机匿名；测试：本机 `admin` 或本机匿名）；添加中继需本机确认 | 手机配对二维码、设置 › 连接转发（[RELAY.md](RELAY.md)）。签发二维码要先打开局域网入口：没有网络时 409 `native-no-lan`；入口在 iPhone 的数据线热点上时回执带 `cable: true`（[RELAY.md](RELAY.md#同一网络怎样判断)）；完全访问的会话运行或等待时 409 `presence-blocked` |
+| `GET /native/info`、`/native/pairings…`、`/native/relays…`（含 `PATCH /native/relays/:id` 停用与启用、`POST /native/relays/:id/test` 测试）、`/native/relay-requests/:id`、`PUT /native/official-relay`、`DELETE /native/directory` | 本机 `admin`（`GET /native/info`：任何 `admin` 设备，或本机匿名；测试：本机 `admin` 或本机匿名）；添加中继需本机确认 | 手机配对二维码、设置 › 连接转发（[RELAY.md](RELAY.md)）。签发二维码要先打开局域网入口：没有网络时 409 `native-no-lan`；入口在 iPhone 的数据线热点上时回执带 `cable: true`（[RELAY.md](RELAY.md#同一网络怎样判断)）；桌面端配对在完全访问会话运行期间可继续并在系统确认单附带 L3 警告，匿名/未受邀登记仍返回 409 `presence-blocked` |
 | `/native/pairing`、`/native/verification…`、`/native/revocation…`、`/native/address-book`、`/native/proximity`、`/native/bulk`、`/native/bulk-upload` | 原生连接上的设备 | 手机 App 的验证窗口、撤销通知、地址簿、文件传输与附件上传 |
 | `GET`/`DELETE /confirmations/:id` | 发起确认的设备 | 查询或取消本机确认 |
 | `GET /audit/head`、`GET /audit/hash?seq=` | `view` | 审计检查点 |

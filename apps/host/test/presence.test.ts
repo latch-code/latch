@@ -637,7 +637,7 @@ describe('PresenceService', () => {
     expect(() => backend.approveNext()).toThrow()
   })
 
-  it('while a full-access session runs or waits, refuses what outlives it and names it only when asked to', async () => {
+  it('while a full-access session runs or waits, refuses anonymous requests and warns authenticated local confirmations', async () => {
     let blocking: BlockingTask[] = [
       { id: 'task-1', title: '修复设置页密钥丢失', harnessId: 'codex' },
       { id: 'task-2', title: '整理发布说明', harnessId: 'opencode' },
@@ -645,7 +645,7 @@ describe('PresenceService', () => {
     const backend = createTestPresence()
     const { presence } = await service(backend, { blocking: async () => blocking })
     const anonymous = { listener: 'unix', remoteAddress: '本机 host.sock' } as never
-    const refused = [
+    const actions = [
       'device.enroll',
       'device.enroll-native',
       'device.grant',
@@ -655,33 +655,49 @@ describe('PresenceService', () => {
       'mcp.server.apply',
       'harness.command.apply',
     ] as const
-    for (const action of refused) {
-      const enrolling = action === 'device.enroll' || action === 'device.enroll-native'
-      const error = await presence.request(request(action, { action }, enrolling ? anonymous : requester)).catch(e => e)
+    // Anonymous / uninvited requests are still held back with 409 presence-blocked and learn nothing about the sessions.
+    for (const action of actions) {
+      const error = await presence.request(request(action, { action }, anonymous)).catch(e => e)
       expect(error, action).toMatchObject({ status: 409, code: 'presence-blocked', details: { action } })
       expect(error.details.blockingTasks, action).toBeUndefined()
     }
-    const named = await presence.request({ ...request('policy.change', { a: 1 }), revealBlocking: true }).catch(e => e)
+    const named = await presence.request({ ...request('policy.change', { a: 1 }, anonymous), revealBlocking: true }).catch(e => e)
     expect(named.details).toEqual({ action: 'policy.change', blockingTasks: blocking })
+
+    // Authenticated local Desktop requests (and explicitly local-admin-backed enrollments) proceed through Touch ID with an L3 warning.
+    const warned = await presence.request(request('policy.change', { a: 1 }, requester))
+    await expect(warned.settled).resolves.toMatchObject({ result: 'approved' })
+    expect(backend.requests.at(-1)?.preview.warnings).toContain('当前有 2 个完全访问会话正在运行或等待审批，请确认这项操作由你本人发起。')
+    const invitedNative = await presence.request({
+      ...request('device.enroll-native', {}, anonymous),
+      allowDuringActiveL3: true,
+    })
+    await expect(invitedNative.settled).resolves.toMatchObject({ result: 'approved' })
+    expect(backend.requests.at(-1)?.preview).toMatchObject({
+      action: 'device.enroll-native',
+      reason: '允许「x」连接这台 Mac',
+      warnings: expect.arrayContaining(['当前有 2 个完全访问会话正在运行或等待审批，请确认这项操作由你本人发起。']),
+    })
+
     blocking = []
-    await expect(presence.request(request('policy.change', { a: 1 }))).resolves.toBeTruthy()
-    // Pairing a phone waits like any other device; then it asks for nothing but the system sheet, which names the phone.
-    const native = await presence.request(request('device.enroll-native', {}))
-    await expect(native.settled).resolves.toMatchObject({ result: 'approved' })
-    expect(backend.requests.at(-1)?.preview).toMatchObject({ action: 'device.enroll-native', reason: '允许「x」连接这台 Mac' })
+    const idle = await presence.request(request('policy.change', { a: 2 }, requester))
+    await expect(idle.settled).resolves.toMatchObject({ result: 'approved' })
+    expect(backend.requests.at(-1)?.preview.warnings).toEqual([])
   })
 
   it('lists at most ten blocking sessions, with only their id, title and harness', async () => {
     const many = Array.from({ length: 12 }, (_, index) => ({ id: `t-${index}`, title: `会话 ${index}`, harnessId: 'codex', extra: 1 }))
     const { presence } = await service(createTestPresence(), { blocking: async () => many })
-    const error = await presence.request({ ...request('device.grant', { a: 1 }), revealBlocking: true }).catch(e => e)
+    const anonymous = { listener: 'unix', remoteAddress: '本机 host.sock' } as never
+    const error = await presence.request({ ...request('device.grant', { a: 1 }, anonymous), revealBlocking: true }).catch(e => e)
     expect(error.details.blockingTasks).toEqual(many.slice(0, 10).map(({ id, title, harnessId }) => ({ id, title, harnessId })))
   })
 
-  it('refuses every confirmation while a full-access session runs or waits, naming it to those who may see it', async () => {
+  it('refuses unauthenticated confirmations while a full-access session runs, while local admin confirmations carry an L3 warning', async () => {
     let running: BlockingTask[] = [{ id: 'acp-1', title: '修复设置页密钥丢失', harnessId: 'codex' }]
     const backend = createTestPresence()
     const { presence } = await service(backend, { blocking: async () => running })
+    const anonymous = { listener: 'unix', remoteAddress: '本机 host.sock' } as never
     for (const action of [
       'device.enroll',
       'device.enroll-native',
@@ -690,22 +706,27 @@ describe('PresenceService', () => {
       'provider.confirm-origin',
       'plugin.package.apply',
     ] as const) {
-      await expect(presence.request({ ...request(action), revealBlocking: true }), action).rejects.toMatchObject({
+      await expect(presence.request({ ...request(action, { action }, anonymous), revealBlocking: true }), action).rejects.toMatchObject({
         status: 409,
         code: 'presence-blocked',
         message: '有完全访问会话正在运行或等你处理。为防止 Agent 冒用你的确认，这项确认要等它结束。',
-        details: { action: action, blockingTasks: running },
+        details: { action, blockingTasks: running },
       })
     }
     // A requester that may not see sessions (a device asking to enroll) learns nothing about them.
-    const anonymous = await presence
+    const remoteAnonymous = await presence
       .request({ ...request('device.enroll'), requester: { listener: 'loopback-tcp', remoteAddress: '127.0.0.1' } })
       .catch((error: unknown) => error)
-    expect(anonymous).toMatchObject({ code: 'presence-blocked', details: { action: 'device.enroll' } })
-    expect((anonymous as AppError).details).not.toHaveProperty('blockingTasks')
+    expect(remoteAnonymous).toMatchObject({ code: 'presence-blocked', details: { action: 'device.enroll' } })
+    expect((remoteAnonymous as AppError).details).not.toHaveProperty('blockingTasks')
+    // Authenticated local Desktop requests proceed with the active L3 warning on the native confirmation sheet.
+    const localChange = await presence.request(request('plugin.package.apply', { id: 'demo' }, requester))
+    await expect(localChange.settled).resolves.toMatchObject({ result: 'approved' })
+    expect(backend.requests.map(item => item.preview.action)).toEqual(['plugin.package.apply'])
+    expect(backend.requests[0]?.preview.warnings).toContain('当前有 1 个完全访问会话正在运行或等待审批，请确认这项操作由你本人发起。')
     running = []
-    await expect(presence.request(request('policy.change'))).resolves.toBeTruthy()
-    expect(backend.requests.map(item => item.preview.action)).toEqual(['policy.change'])
+    await expect(presence.request(request('policy.change', {}, anonymous))).resolves.toBeTruthy()
+    expect(backend.requests.map(item => item.preview.action)).toEqual(['plugin.package.apply', 'policy.change'])
   })
 
   it('binds anonymous host.sock requests to the anonymous requester', async () => {

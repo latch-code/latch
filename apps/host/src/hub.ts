@@ -477,6 +477,18 @@ export class HarnessHub implements Bridge {
     }
   }
 
+  /** Updates a mounted harness's display label in place without detaching running sessions. */
+  rename(id: string, name: string): void {
+    const entry = this.entries.get(id)
+    if (!entry) return
+    entry.driver = { ...entry.driver, name }
+    entry.capabilities = {
+      ...entry.capabilities,
+      display: { ...entry.capabilities.display, label: name },
+    }
+    this.emit()
+  }
+
   has(id: string): boolean {
     return Boolean(this.entries.get(id)?.bridge)
   }

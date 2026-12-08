@@ -569,17 +569,14 @@ it('holds a confirmation back while a full-access session runs without moving or
     await act(async () => releaseApply())
     await settle()
     expect(dialog().open).toBe(true)
-    // Once the page knows the session, the action is off before anyone asks, and comes back when it ends.
+    // A running L3 session in the snapshot does not preemptively lock out Desktop apply; the Host's presence-blocked fallback still offers stop & dismiss.
     await links([task])
-    expect(enabled(apply())).toBe(false)
+    expect(enabled(apply())).toBe(true)
     expect(footer.textContent).toContain('正在运行「修复设置页」，结束后才能应用插件。')
-    await act(async () => apply().click())
-    expect(applies()).toBe(2)
     await act(async () => buttons(footer, '停止')[0]!.click())
     expect(stop).toHaveBeenCalledWith('session-1')
     await links([{ ...task, status: 'cancelled' }])
     expect(enabled(apply())).toBe(true)
-    // The line stays to say so, where the action is, until the person answers it.
     expect(footer.textContent).toContain('「修复设置页」已经结束，可以再试一次了。')
     await act(async () => buttons(footer, '好')[0]!.click())
     expect(footer.textContent).not.toContain('修复设置页')

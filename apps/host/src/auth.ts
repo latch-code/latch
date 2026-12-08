@@ -1836,10 +1836,11 @@ export class EnrollmentService {
         if (scopes.some(scope => !invitation!.scopes.includes(scope)))
           throw new AppError(400, 'scope-not-grantable', '该权限在此连接方式下不可授予')
       }
-      // A confirmation that cannot start (a full-access session holds it back, or the component is unavailable) must not
-      // spend the invitation: the phone is told to try again once the session ends, with the same code. Checked only for
-      // a valid invitation, so nobody without one learns that a session runs.
-      await this.presence.assertCanRequest(action)
+      // A confirmation that cannot start (a full-access session holds an anonymous invitation back, or the component is
+      // unavailable) must not spend the invitation: the client can try again with the same code. Checked only for a
+      // valid invitation, so nobody without one learns that a session runs.
+      const invitedByLocalAdmin = this.isLocalAdminInviter(invitation.inviterDeviceId)
+      await this.presence.assertCanRequest(action, false, { allowDuringActiveL3: invitedByLocalAdmin })
       if (session) {
         const held = await this.checkClaim(session, keysHash, connection, pairing!)
         if (held) return held
@@ -1965,6 +1966,7 @@ export class EnrollmentService {
     })
     let confirmation
     try {
+      const invitedByLocalAdmin = this.isLocalAdminInviter(invitation?.inviterDeviceId)
       confirmation = await this.presence.request({
         action,
         requester: { deviceName: name, listener: connection.listener, remoteAddress: local ? LOCAL_SOURCE : connection.remoteAddress },
@@ -1978,6 +1980,7 @@ export class EnrollmentService {
         lines,
         warnings,
         paramsHash: binding,
+        ...(invitedByLocalAdmin ? { allowDuringActiveL3: true } : {}),
       })
     } catch (error) {
       // These refusals come before any window is shown, so the invitation is still unspent; anything else spends it.
@@ -2200,9 +2203,16 @@ export class EnrollmentService {
     return this.nativeInvitations().length > 0
   }
 
-  /** Whether a phone could finish pairing now: a full-access session holds the confirmation back. */
+  /** Whether an invitation was created by an active local admin device (so Touch ID may proceed during L3 with a warning). */
+  private isLocalAdminInviter(deviceId: string | undefined): boolean {
+    if (!deviceId) return false
+    const inviter = this.devices.get(deviceId)
+    return Boolean(inviter && this.devices.isActive(deviceId) && isLocalListener(inviter.listener) && inviter.scopes.includes('admin'))
+  }
+
+  /** Whether a Desktop-initiated phone pairing can start: checks that Touch ID is available (Touch ID warns if L3 runs). */
   assertCanPair(): Promise<void> {
-    return this.presence.assertCanRequest('device.enroll-native')
+    return this.presence.assertCanRequest('device.enroll-native', false, { allowDuringActiveL3: true })
   }
 
   /**

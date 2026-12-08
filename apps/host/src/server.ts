@@ -625,6 +625,7 @@ import {
   type PreviewLine,
   type RouteContext,
   type RouteRequest,
+  type SerialDomain,
 } from './routes/registry.ts'
 
 export type { TlsListenerOptions } from './listeners.ts'
@@ -4141,7 +4142,8 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
     let pendingPrivate = false
     let eventTimer: ReturnType<typeof setTimeout> | undefined
     let flushing = false
-    let changes: Promise<void> = Promise.resolve()
+    /** Independent per-domain serialization queues so unrelated settings and plugin writes never block each other. */
+    const domainQueues = new Map<SerialDomain, Promise<void>>()
     const agentProbes = new AgentProbes({ root: runtime.tmpRoot, dataDir, now })
     startupCleanup.push(() => agentProbes.close())
     /** The audit records of a queue item sent at once, until it is sent or refused (then marked `action.failed`). */
@@ -4457,7 +4459,8 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
       requireLocal,
       recheck,
       confirm,
-      serial,
+      serial: (caller, scope, operation) => serialIn('policy', caller, scope, operation),
+      serialIn,
       audited,
     }
     const { binary: terminalBinary, ...terminalSeams } = options.terminal ?? {}
@@ -4592,7 +4595,7 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
         },
       },
       terminals,
-      terminalWorkspaceOperation: (workspaceId, caller, operation) => projectOperation(workspaceId, caller, 'run', operation),
+      terminalWorkspaceOperation: (workspaceId, caller, operation) => projectShared(workspaceId, caller, 'run', operation),
       agents: {
         agents: customAgents,
         mentions: () => agentMentions,
@@ -4887,7 +4890,7 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
           const record = requireProject(id)
           return record.folders[0]?.path ?? record.path
         },
-        projectOperation: (id, caller, operation) => projectOperation(id, caller, 'run', operation),
+        projectOperation: (id, caller, operation) => projectExclusive(id, caller, 'run', operation),
         latchWorktree: async folder => (await worktrees.sessionOf(folder).catch(() => undefined)) !== undefined,
         assertIdle: async folder => {
           const root = await canonicalPath(folder)
@@ -5067,12 +5070,14 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
           return others.some(url => hostPortOf(url) === target) ? undefined : target
         },
         removeAllowance: async (caller, target, res) => {
-          const current = policy.get()
-          if (!current.hostEgressAllow.includes(target)) return
-          const lowered = structuredClone(current)
-          lowered.hostEgressAllow = current.hostEgressAllow.filter(item => item !== target)
-          const { audited } = await policy.update(lowered, actorOf(caller), 'none')
-          if (!audited && !res.headersSent) res.setHeader('x-latch-audit', 'failed')
+          await domainLock('policy', async () => {
+            const current = policy.get()
+            if (!current.hostEgressAllow.includes(target)) return
+            const lowered = structuredClone(current)
+            lowered.hostEgressAllow = current.hostEgressAllow.filter(item => item !== target)
+            const { audited } = await policy.update(lowered, actorOf(caller), 'none')
+            if (!audited && !res.headersSent) res.setHeader('x-latch-audit', 'failed')
+          })
         },
         testRemote: async record => {
           const session = new McpRemoteSession({ ...remoteOptions(record), timeoutMs: TEST_TIMEOUT_MS })
@@ -6280,7 +6285,7 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
       generalChat?: true
       outsideStart?: true
     }) {
-      return projectQueue(projectId ?? 'default', async () => {
+      return withProjectLock(projectId ?? 'default', 'shared', async () => {
         authorize()
         refuseWhileUpdating('session')
         const chosen = projectId ? savedProject(projectId) : undefined
@@ -7142,42 +7147,102 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
       void automations.sessionDeleted(sessionId).catch(error => log(`会话 ${sessionId} 删除后定时结果没有更新：${errorText(error)}`))
     })
     /**
-     * One queue per project ID (`'default'` for the start directory): a start cannot enter a project between a removal's
-     * in-use check and its committed settings write, and a start in a new worktree holds its project until the session
-     * exists there. Another project's starts and changes never wait. A change takes its project's queue, then `serial`;
-     * a start never takes `serial`, so the two never wait on each other in a cycle.
+     * One fair reader-writer lock per project ID (`'default'` for the start directory): concurrent normal session
+     * starts and terminal opens share the lock, while destructive project mutations (folder add/remove, workspace
+     * removal, branch switch, worktree create/remove) take an exclusive lock so starts cannot slip between an in-use
+     * check and a committed write. Another project never waits. Lock order: `projectLock` → `workspaces` domain lock
+     * (shared readers never take a domain lock), so no cycle can form.
      */
-    const projectChanges = new Map<string, Promise<void>>()
-    function projectQueue<T>(projectId: string, operation: () => Promise<T>): Promise<T> {
-      const result = (projectChanges.get(projectId) ?? Promise.resolve()).then(operation)
-      const tail = result.then(
-        () => {},
-        () => {},
-      )
-      projectChanges.set(projectId, tail)
-      void tail.then(() => {
-        if (projectChanges.get(projectId) === tail) projectChanges.delete(projectId)
-      })
-      return result
+    interface ProjectLockState {
+      readers: number
+      writing: boolean
+      waiters: Array<{ mode: 'shared' | 'exclusive'; grant: () => void }>
     }
-    function projectOperation<T>(projectId: string, caller: Caller, scope: DeviceScope, operation: () => Promise<T>): Promise<T> {
-      return projectQueue(projectId, () => {
+    const projectLocks = new Map<string, ProjectLockState>()
+    function releaseProjectLock(projectId: string, state: ProjectLockState, mode: 'shared' | 'exclusive'): void {
+      if (mode === 'shared') state.readers--
+      else state.writing = false
+      while (state.waiters.length > 0) {
+        const next = state.waiters[0]!
+        if (next.mode === 'exclusive') {
+          if (state.readers === 0 && !state.writing) {
+            state.waiters.shift()
+            state.writing = true
+            next.grant()
+          }
+          break
+        }
+        if (state.writing) break
+        state.waiters.shift()
+        state.readers++
+        next.grant()
+      }
+      if (state.readers === 0 && !state.writing && state.waiters.length === 0) projectLocks.delete(projectId)
+    }
+    async function withProjectLock<T>(projectId: string, mode: 'shared' | 'exclusive', operation: () => Promise<T>): Promise<T> {
+      let state = projectLocks.get(projectId)
+      if (!state) {
+        state = { readers: 0, writing: false, waiters: [] }
+        projectLocks.set(projectId, state)
+      }
+      const canEnterNow =
+        mode === 'shared'
+          ? !state.writing && state.waiters.length === 0
+          : !state.writing && state.readers === 0 && state.waiters.length === 0
+      if (canEnterNow) {
+        if (mode === 'shared') state.readers++
+        else state.writing = true
+      } else {
+        await new Promise<void>(resolve => {
+          state.waiters.push({ mode, grant: resolve })
+        })
+      }
+      try {
+        return await operation()
+      } finally {
+        releaseProjectLock(projectId, state, mode)
+      }
+    }
+    function projectShared<T>(projectId: string, caller: Caller, scope: DeviceScope, operation: () => Promise<T>): Promise<T> {
+      return withProjectLock(projectId, 'shared', () => {
+        recheck(caller, scope)
+        return operation()
+      })
+    }
+    function projectExclusive<T>(projectId: string, caller: Caller, scope: DeviceScope, operation: () => Promise<T>): Promise<T> {
+      return withProjectLock(projectId, 'exclusive', () => {
         recheck(caller, scope)
         return operation()
       })
     }
 
-    /** Serializes configuration changes; each re-checks the caller first. */
-    function serial<T>(caller: Caller, scope: DeviceScope | undefined, operation: () => Promise<T>): Promise<T> {
-      const change = changes.then(() => {
-        recheck(caller, scope)
-        return operation()
-      })
-      changes = change.then(
+    /**
+     * Serializes mutations within one domain queue. Strict DAG order to prevent deadlocks:
+     * `projectLock` → `plugins` → (`providers` | `agents` | `web-search` | `mcp` | `workspaces` | `preferences` | `devices` | `customization`) → `policy`.
+     */
+    function domainLock<T>(domain: SerialDomain, operation: () => Promise<T>): Promise<T> {
+      const pending = (domainQueues.get(domain) ?? Promise.resolve()).then(operation)
+      const tail = pending.then(
         () => {},
         () => {},
       )
-      return change
+      domainQueues.set(domain, tail)
+      void tail.then(() => {
+        if (domainQueues.get(domain) === tail) domainQueues.delete(domain)
+      })
+      return pending
+    }
+
+    /** Serializes configuration changes within a domain; each re-checks the caller first. */
+    function serialIn<T>(domain: SerialDomain, caller: Caller, scope: DeviceScope | undefined, operation: () => Promise<T>): Promise<T> {
+      return domainLock(domain, () => {
+        recheck(caller, scope)
+        return operation()
+      })
+    }
+
+    function hasConfirmationHeader(req: IncomingMessage): boolean {
+      return typeof req.headers['x-latch-confirmation'] === 'string' && req.headers['x-latch-confirmation'].length > 0
     }
 
     /**
@@ -7304,8 +7369,9 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
       ].filter((path): path is string => path !== undefined)
       if (resolved && !next.accountDirectory && runsPresetCommand(next) && onPath(resolved) && bound.every(path => path === resolved)) {
         requireDevice(caller)
-        await presence.assertNotHeldBack('harness.command.apply', devices.get(caller.device.id)?.scopes.includes('view') === true)
-        return { stepup: 'preset', found: resolved }
+        // Silent preset binding stays instant when idle; while a full-access (L3) session runs, step up to Touch ID instead of 409.
+        // If the retry already carries `x-latch-confirmation`, still consume it even if the L3 session finished in the meantime.
+        if (!hasConfirmationHeader(req) && (await presence.activeBlockingTasks()).length === 0) return { stepup: 'preset', found: resolved }
       }
       const found = resolved ?? next.command
       const names = Object.keys(next.env).sort()
@@ -7373,7 +7439,7 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
       const { stepup, found } = await confirmHarnessCommand(req, caller, record)
       if (!found) throw new AppError(503, 'agent-not-found', `未找到命令 ${record.command}`)
       const next: AgentRecord = { ...record, confirmedCommand: found }
-      await serial(caller, 'run', async () => {
+      await serialIn('agents', caller, 'run', async () => {
         const latest = config.settings().agents.find(agent => agent.id === record.id)
         if (!latest || definitionHash(latest) !== definitionHash(record) || latest.confirmedCommand !== undefined)
           throw new AppError(409, 'agent-changed', 'Agent 定义已被修改，请刷新后重试')
@@ -7977,7 +8043,7 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
         throw new AppError(409, 'provider-offer-owned', '插件提供的模型服务只能改到插件设置里的端口。')
       const plan = await planDestination(baseURL, { key: false, confirm: true })
       await confirmDestination(req, caller, plan, { baseURL, provider: current })
-      return serial(caller, 'admin', async () => {
+      return serialIn('plugins', caller, 'admin', async () => {
         const latest = effectiveProvider(current.id)
         if (
           !latest
@@ -8049,12 +8115,7 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
      */
     function settleWiring(pluginId: string, inside = false): Promise<{ audited: boolean }> {
       if (inside) return settleWiringNow(pluginId)
-      const run = changes.then(() => settleWiringNow(pluginId))
-      changes = run.then(
-        () => {},
-        () => {},
-      )
-      return run
+      return domainLock('plugins', () => settleWiringNow(pluginId))
     }
     async function settleWiringNow(pluginId: string): Promise<{ audited: boolean }> {
       const wiring = appliedWiring(pluginId)
@@ -8084,10 +8145,11 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
       }
       const failed = (what: string) => (error: unknown) =>
         logNoted('plugin-settings-failed', { id: pluginId, error }, `插件 ${pluginId} 的${what}没有接好：${errorText(error)}`)
-      for (const record of goneProviders) await removeOwnedProvider(record.id).catch(failed('模型服务'))
-      for (const agent of goneAgents) await removeOwnedAgent(agent.id).catch(failed('Harness'))
-      for (const item of wiring?.models ?? []) await wireModel(pluginId, item).catch(failed('模型服务'))
-      for (const item of wiring?.harnesses ?? []) await wireHarness(pluginId, item, active).catch(failed('Harness'))
+      for (const record of goneProviders) await domainLock('providers', () => removeOwnedProvider(record.id)).catch(failed('模型服务'))
+      for (const agent of goneAgents) await domainLock('agents', () => removeOwnedAgent(agent.id)).catch(failed('Harness'))
+      for (const item of wiring?.models ?? []) await domainLock('providers', () => wireModel(pluginId, item)).catch(failed('模型服务'))
+      for (const item of wiring?.harnesses ?? [])
+        await domainLock('agents', () => wireHarness(pluginId, item, active)).catch(failed('Harness'))
       if (goneProviders.length || goneAgents.length || wiring) refresh()
       return { audited }
     }
@@ -8137,18 +8199,13 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
           { fetch: providerFetchFor(record.baseURL) },
         )
         if (!models.length) return
-        const run = changes.then(async () => {
+        await domainLock('providers', async () => {
           const latest = effectiveProvider(id)
           if (!latest?.offer?.owned || latest.baseURL !== record.baseURL || latest.kind !== record.kind || latest.models.length) return
           const listed = models.slice(0, 1000)
           await saveProviderAs(() => {}, { ...latest, models: listed, defaultModel: listed[0]! })
           refresh()
         })
-        changes = run.then(
-          () => {},
-          () => {},
-        )
-        await run
       } catch (error) {
         log(`插件提供的模型服务 ${id} 没有列出模型：${errorText(error)}`)
       } finally {
@@ -8715,15 +8772,13 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
     }
 
     /**
-     * A key typed for a preset's HTTPS origin takes no confirmation; while a full-access session runs or waits it is
-     * refused all the same, as the confirmation it replaces would be.
+     * A key typed for a preset's HTTPS origin takes no confirmation when idle; while a full-access (L3) session runs or
+     * waits, it steps up to interactive Touch ID (with an L3 warning) instead of blocking the user with 409.
      */
-    async function holdPresetKey(caller: Caller, baseURL: string, key: boolean): Promise<void> {
-      if (!key || destinationOf(baseURL) !== 'preset') return
-      await presence.assertNotHeldBack(
-        'provider.confirm-origin',
-        !!caller.device && devices.get(caller.device.id)?.scopes.includes('view') === true,
-      )
+    async function needsPresetKeyConfirmation(req: IncomingMessage, baseURL: string, key: boolean): Promise<boolean> {
+      if (!key || destinationOf(baseURL) !== 'preset') return false
+      if (hasConfirmationHeader(req)) return true
+      return (await presence.activeBlockingTasks()).length > 0
     }
 
     const confirmsDestination = (plan: DestinationPlan | undefined): plan is DestinationPlan =>
@@ -8779,10 +8834,10 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
     }
 
     /**
-     * Adds the planned address and allowance in one audited policy change and returns its undo. Undoing only removes, so
-     * the audit log never holds it back; the response then says the record is missing.
+     * Adds the planned address and allowance in one audited policy change and returns its undo. Caller must already hold
+     * the `policy` domain lock; the returned undo acquires `policy` when invoked later.
      */
-    async function addDestination(
+    async function addDestinationLocked(
       caller: Caller,
       plan: DestinationPlan,
       stepup: StepupMethod,
@@ -8801,17 +8856,26 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
       if (egress) next.hostEgressAllow = [...current.hostEgressAllow, egress]
       await policy.update(next, actorOf(caller), stepup)
       return async res => {
-        const latest = policy.get()
-        const lowered = structuredClone(latest)
-        if (address) lowered.confirmedAddresses = (latest.confirmedAddresses ?? []).filter(item => item !== address)
-        if (egress) lowered.hostEgressAllow = latest.hostEgressAllow.filter(item => item !== egress)
-        try {
-          const { audited } = await policy.update(lowered, actorOf(caller), 'none')
-          if (!audited && !res.headersSent) res.setHeader('x-latch-audit', 'failed')
-        } catch (error) {
-          log(`模型服务保存失败后未能撤回它的地址：${errorText(error)}`)
-        }
+        await domainLock('policy', async () => {
+          const latest = policy.get()
+          const lowered = structuredClone(latest)
+          if (address) lowered.confirmedAddresses = (latest.confirmedAddresses ?? []).filter(item => item !== address)
+          if (egress) lowered.hostEgressAllow = latest.hostEgressAllow.filter(item => item !== egress)
+          try {
+            const { audited } = await policy.update(lowered, actorOf(caller), 'none')
+            if (!audited && !res.headersSent) res.setHeader('x-latch-audit', 'failed')
+          } catch (error) {
+            log(`模型服务保存失败后未能撤回它的地址：${errorText(error)}`)
+          }
+        })
       }
+    }
+
+    /**
+     * Adds the planned address and allowance under the `policy` domain lock and returns its undo.
+     */
+    function addDestination(caller: Caller, plan: DestinationPlan, stepup: StepupMethod): Promise<(res: ServerResponse) => Promise<void>> {
+      return domainLock('policy', () => addDestinationLocked(caller, plan, stepup))
     }
 
     /**
@@ -10826,7 +10890,7 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
       }
     }
 
-    /** Replaces a definition: the old driver detaches first (409 while it runs), then the new one mounts. */
+    /** Replaces a definition: name-only updates apply in place; runtime changes detach first (409 while it runs), then remount. */
     function saveAgent(caller: Caller, next: AgentRecord, created: boolean): Promise<void> {
       return saveAgentAs(actorOf(caller), () => recheck(caller, 'admin'), next, created)
     }
@@ -10834,6 +10898,24 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
       const plugin = buildAgent(next)
       const previous = agentPluginId(next.id)
       if (plugin.id !== previous && pluginInfo(plugin.id)) throw new AppError(409, 'agent-exists', `插件标识 ${plugin.id} 已被占用`)
+      const current = !created ? config.settings().agents.find(agent => agent.id === next.id) : undefined
+      // Renaming changes only the display label: update settings and mounted hub/registry in place so active sessions are not interrupted.
+      if (
+        current !== undefined
+        && previous !== undefined
+        && plugin.id === previous
+        && canonicalJson({ ...current, name: next.name }) === canonicalJson(next)
+      ) {
+        await writeSettingsAs(actor, check, draft => {
+          const index = draft.agents.findIndex(agent => agent.id === next.id)
+          if (index < 0) draft.agents.push(structuredClone(next))
+          else draft.agents[index] = structuredClone(next)
+          keepBinding(draft, next)
+        })
+        registry.rename(previous, next.name)
+        hub!.rename(next.id, next.name)
+        return
+      }
       if (previous) await unmountPlugin(previous)
       try {
         await writeSettingsAs(actor, check, draft => {
@@ -10926,15 +11008,19 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
       if (!info) throw new AppError(404, 'plugin-not-found', '找不到该插件')
       if (info.managed === 'core') throw new AppError(409, 'plugin-locked', '内置插件不能停用')
       if (info.managed === 'provider') {
-        const record = effectiveProvider(id)
-        if (!record) throw new AppError(404, 'provider-not-found', '找不到该模型服务')
-        if (record.enabled !== enabled) await saveProvider(caller, ...editProvider(id, current => ({ ...current, enabled }))!)
+        await domainLock('providers', async () => {
+          const record = effectiveProvider(id)
+          if (!record) throw new AppError(404, 'provider-not-found', '找不到该模型服务')
+          if (record.enabled !== enabled) await saveProvider(caller, ...editProvider(id, current => ({ ...current, enabled }))!)
+        })
         return
       }
       if (info.managed === 'agent') {
-        const agent = config.settings().agents.find(item => item.id === agentPlugins.get(id))
-        if (!agent) throw new AppError(404, 'agent-not-found', '找不到该 Agent')
-        if (agent.enabled !== enabled) await saveAgent(caller, { ...agent, enabled }, false)
+        await domainLock('agents', async () => {
+          const agent = config.settings().agents.find(item => item.id === agentPlugins.get(id))
+          if (!agent) throw new AppError(404, 'agent-not-found', '找不到该 Agent')
+          if (agent.enabled !== enabled) await saveAgent(caller, { ...agent, enabled }, false)
+        })
         return
       }
       const persist = () =>
@@ -10957,7 +11043,8 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
       }
       await unmountPlugin(id)
       try {
-        await registry.disable(id)
+        // Harness plugins already checked active sessions in unmountPlugin above; non-harness plugins retire gracefully so active runs settle on their leased generation.
+        await registry.disable(id, { retire: true })
       } catch (error) {
         await mountPlugin(id)
         throw error
@@ -11049,7 +11136,7 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
               [],
               `${ssh.host}:${ssh.port ?? 22}`,
             )
-            await serial(caller, 'admin', async () => {
+            await serialIn('policy', caller, 'admin', async () => {
               actor.authorize()
               await audited({ action: 'plugin.source.read', actor: actor.actor, stepup, detail: { repositoryHash } })
             })
@@ -11081,11 +11168,15 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
             [],
             `${target.hostname}:${target.port || '443'}`,
           )
-          return serial(caller, 'admin', async () => {
+          return serialIn('policy', caller, 'admin', async () => {
             actor.authorize()
             await audited({ action: 'plugin.source.read', actor: actor.actor, stepup, detail: { repositoryHash } })
             if (!egress) return undefined
-            const undo = await addDestination(caller, { origin: '', address: '', hostPort: egress, addAddress: false, egress }, stepup)
+            const undo = await addDestinationLocked(
+              caller,
+              { origin: '', address: '', hostPort: egress, addAddress: false, egress },
+              stepup,
+            )
             // A read that fails takes the allowance back, so a mistyped or unreadable repository leaves nothing allowed.
             return () => undo({ headersSent: true, setHeader: () => {} } as unknown as ServerResponse)
           })
@@ -11122,7 +11213,7 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
               ],
             )
           }
-          const written = await serial(caller, 'admin', () => {
+          const written = await serialIn('policy', caller, 'admin', () => {
             actor.authorize()
             if (!expected()) return Promise.resolve({ audited: true })
             const next = { ...policy.get(), pluginNpmRegistry: settings }
@@ -11297,15 +11388,10 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
         return { audited }
       },
       serial(actor, operation) {
-        const pending = changes.then(() => {
+        return domainLock('plugins', () => {
           actor.authorize()
           return operation()
         })
-        changes = pending.then(
-          () => {},
-          () => {},
-        )
-        return pending
       },
       async unmount(id) {
         try {
@@ -11649,7 +11735,7 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
       const requestHash = sha256Hex(body.requestId)
       const target = { workspaceId: record.id, ...(sessionId ? { sessionId } : {}), worktreeHash: sha256Hex(path), requestHash }
       const removal = (): Promise<WorktreeRemoval> =>
-        projectOperation(record.id, caller, 'run', async () => {
+        projectExclusive(record.id, caller, 'run', async () => {
           if (!projectFiles(caller)) throw new AppError(403, 'file-scope', '这台设备的数据范围不包括项目文件夹中的文件。')
           if (sessionId) {
             checkPrivateSession(caller, sessionId)
@@ -13755,7 +13841,7 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
       let written: { audited: boolean }
       if (isLowering(previous, next)) {
         // Applied to the policy current at commit time, so a concurrent change is narrowed further, never undone.
-        written = await serial(caller, 'admin', async () => {
+        written = await serialIn('policy', caller, 'admin', async () => {
           for (let attempt = 1; ; attempt++) {
             const current = policy.get()
             const currentHash = policy.hash()
@@ -13784,7 +13870,7 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
           [],
           onlyAddress ? added[0] : undefined,
         )
-        written = await serial(caller, 'admin', () => policy.update(next, actorOf(caller), stepup, baseHash))
+        written = await serialIn('policy', caller, 'admin', () => policy.update(next, actorOf(caller), stepup, baseHash))
       }
       if (!written.audited) res.setHeader('x-latch-audit', 'failed')
       refresh()
@@ -14616,64 +14702,69 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
         const preferred = project ?? gateway
         if (preferred) input = { ...input, model: preferred }
       }
-      // The queue of the project the session starts in; a fork's source session does not choose it.
-      return await projectOperation(input.workspaceId ?? 'default', caller, 'run', async () => {
+      // Read-only fork/edit lookups and stale CLI version checks happen before entering the project lock.
+      recheck(caller, 'run')
+      const fork = input.forkOf
+        ? await (async () => {
+            requireScope(caller, 'view')
+            checkPrivateSession(caller, input.forkOf!.taskId)
+            const detail = await hub!.detail(input.forkOf!.taskId)
+            recheck(caller, 'view')
+            privateAccess(caller, detail.summary)
+            if (input.forkOf!.brief && !input.forkOf!.moved) throw new AppError(400, 'invalid-input', '交接说明只用于换 Harness 继续')
+            const seeded = {
+              ...forkSeed(detail, input.forkOf!.upToMessageId, undefined, input.forkOf!.brief === true),
+              source: detail.summary,
+              resume: undefined as { taskId: string; upToMessageId: string; instead: string } | undefined,
+            }
+            if (!input.forkOf!.moved || hub!.info(harnessId)?.capabilities.fork !== 'native') return seeded
+            // Back to a Harness the conversation left earlier, which can fork its own record: it goes on from the
+            // session it had (its own context, as it kept it) and is told only what was said since, or the note.
+            const since = [{ detail, upTo: input.forkOf!.upToMessageId }]
+            let anchor: { detail: TaskDetail; upTo: string } | undefined
+            for (let step = detail.summary.forkOf, depth = 0; step?.moved && depth < 8; depth++) {
+              let earlier: TaskDetail
+              try {
+                checkPrivateSession(caller, step.taskId)
+                earlier = await hub!.detail(step.taskId)
+                privateAccess(caller, earlier.summary)
+              } catch {
+                break
+              }
+              // Each session only as far as the conversation went in it: where the next one forked.
+              const upTo = step.upToMessageId
+              if (!earlier.messages.some(message => message.id === upTo)) break
+              if (earlier.summary.harnessId === harnessId) {
+                anchor = { detail: earlier, upTo }
+                break
+              }
+              since.unshift({ detail: earlier, upTo })
+              step = earlier.summary.forkOf
+            }
+            if (!anchor) return seeded
+            // The whole record stays in the prompt for when it cannot fork there; when it does, this goes instead.
+            const instead = input.forkOf!.brief ? seeded.text : relaySeed(since).text
+            return { ...seeded, resume: { taskId: anchor.detail.summary.id, upToMessageId: anchor.upTo, instead } }
+          })()
+        : undefined
+      if (input.editOf && input.forkOf) throw new AppError(400, 'edit-invalid', '编辑与分叉不能同时使用')
+      // 从这里编辑 on a first message: the source decides how private the new session is and what it starts from.
+      const edited = input.editOf
+        ? await (async () => {
+            requireScope(caller, 'view')
+            checkPrivateSession(caller, input.editOf!.taskId)
+            const summary = await hub!.summary(input.editOf!.taskId)
+            recheck(caller, 'view')
+            privateAccess(caller, summary)
+            return summary
+          })()
+        : undefined
+      await rereadOutdated(harnessId)
+      // Shared lock for normal starts so multiple sessions start concurrently in the same project; exclusive lock
+      // when creating or reusing a worktree so Git worktree operations and reuse markers serialize per project.
+      const projectLock = input.worktree ? projectExclusive : projectShared
+      return await projectLock(input.workspaceId ?? 'default', caller, 'run', async () => {
         recheck(caller, 'run')
-        const fork = input.forkOf
-          ? await (async () => {
-              requireScope(caller, 'view')
-              checkPrivateSession(caller, input.forkOf!.taskId)
-              const detail = await hub!.detail(input.forkOf!.taskId)
-              recheck(caller, 'view')
-              privateAccess(caller, detail.summary)
-              if (input.forkOf!.brief && !input.forkOf!.moved) throw new AppError(400, 'invalid-input', '交接说明只用于换 Harness 继续')
-              const seeded = {
-                ...forkSeed(detail, input.forkOf!.upToMessageId, undefined, input.forkOf!.brief === true),
-                source: detail.summary,
-                resume: undefined as { taskId: string; upToMessageId: string; instead: string } | undefined,
-              }
-              if (!input.forkOf!.moved || hub!.info(harnessId)?.capabilities.fork !== 'native') return seeded
-              // Back to a Harness the conversation left earlier, which can fork its own record: it goes on from the
-              // session it had (its own context, as it kept it) and is told only what was said since, or the note.
-              const since = [{ detail, upTo: input.forkOf!.upToMessageId }]
-              let anchor: { detail: TaskDetail; upTo: string } | undefined
-              for (let step = detail.summary.forkOf, depth = 0; step?.moved && depth < 8; depth++) {
-                let earlier: TaskDetail
-                try {
-                  checkPrivateSession(caller, step.taskId)
-                  earlier = await hub!.detail(step.taskId)
-                  privateAccess(caller, earlier.summary)
-                } catch {
-                  break
-                }
-                // Each session only as far as the conversation went in it: where the next one forked.
-                const upTo = step.upToMessageId
-                if (!earlier.messages.some(message => message.id === upTo)) break
-                if (earlier.summary.harnessId === harnessId) {
-                  anchor = { detail: earlier, upTo }
-                  break
-                }
-                since.unshift({ detail: earlier, upTo })
-                step = earlier.summary.forkOf
-              }
-              if (!anchor) return seeded
-              // The whole record stays in the prompt for when it cannot fork there; when it does, this goes instead.
-              const instead = input.forkOf!.brief ? seeded.text : relaySeed(since).text
-              return { ...seeded, resume: { taskId: anchor.detail.summary.id, upToMessageId: anchor.upTo, instead } }
-            })()
-          : undefined
-        if (input.editOf && input.forkOf) throw new AppError(400, 'edit-invalid', '编辑与分叉不能同时使用')
-        // 从这里编辑 on a first message: the source decides how private the new session is and what it starts from.
-        const edited = input.editOf
-          ? await (async () => {
-              requireScope(caller, 'view')
-              checkPrivateSession(caller, input.editOf!.taskId)
-              const summary = await hub!.summary(input.editOf!.taskId)
-              recheck(caller, 'view')
-              privateAccess(caller, summary)
-              return summary
-            })()
-          : undefined
         const prompt = fork ? fork.text + (input.prompt || '请接着这个会话继续。') : input.prompt
         const startScope = withoutPrivateContext ? undefined : devices.get(caller.device.id)?.dataScope
         // A session that names no Agent carries no Agent's instructions or memories at all.
@@ -14688,7 +14779,6 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
             : undefined)
           ?? (edited && privateSession(edited) ? { instructions: '', revision: sha256Hex(canonicalJson(['edit', edited.id])) } : undefined)
           ?? (privateFrom ? { instructions: '', revision: sha256Hex(canonicalJson(['handoff', privateFrom])) } : undefined)
-        await rereadOutdated(harnessId)
         const agentContext = baseContext
         const harness = hub!.info(harnessId)
         if (!harness || !hub!.has(harnessId)) throw new AppError(409, 'harness-unavailable', `Harness ${harnessId} 未启用`)
@@ -16686,7 +16776,7 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
       if (pluginMatch && method === 'POST') {
         requireScope(caller, 'admin')
         const input = z.object({ enabled: z.boolean() }).parse(await jsonBody(req))
-        await serial(caller, 'admin', () => setPluginEnabled(caller, safeDecode(pluginMatch[1]!), input.enabled))
+        await serialIn('plugins', caller, 'admin', () => setPluginEnabled(caller, safeDecode(pluginMatch[1]!), input.enabled))
         refresh()
         json(res, { plugins: await pluginList() })
         return true
@@ -16711,16 +16801,17 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
         const current = effectiveProvider(LEGACY_PROVIDER_ID)
         if (input.apiKey) requireKeyEntry(caller)
         const plan = await planDestination(input.baseURL, { key: Boolean(input.apiKey), confirm: false })
-        await holdPresetKey(caller, input.baseURL, Boolean(input.apiKey))
-        const stepup = confirmsDestination(plan)
-          ? await confirmDestination(req, caller, plan, {
-              baseURL: input.baseURL,
-              provider: { id: LEGACY_PROVIDER_ID, name: current?.name ?? 'OpenAI 兼容接口' },
-              apiKey: input.apiKey,
-            })
-          : 'none'
+        const confirmPreset = await needsPresetKeyConfirmation(req, input.baseURL, Boolean(input.apiKey))
+        const stepup =
+          confirmsDestination(plan) || confirmPreset
+            ? await confirmDestination(req, caller, plan, {
+                baseURL: input.baseURL,
+                provider: { id: LEGACY_PROVIDER_ID, name: current?.name ?? 'OpenAI 兼容接口' },
+                apiKey: input.apiKey,
+              })
+            : 'none'
         const scope = keyScopeOf(input.baseURL)
-        await serial(caller, 'admin', async () => {
+        await serialIn('providers', caller, 'admin', async () => {
           // This form always replaces the key: saving it without one removes a saved key, a tightening that is recorded.
           if (!input.apiKey && effectiveProvider(LEGACY_PROVIDER_ID)?.apiKey)
             await audited(
@@ -16847,7 +16938,7 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
         const plan = await planDestination(input.baseURL, { key: false, confirm: true })
         if (confirmsDestination(plan)) {
           const stepup = await confirmDestination(req, caller, plan, { baseURL: input.baseURL })
-          await serial(caller, 'admin', () => addDestination(caller, plan, stepup))
+          await serialIn('policy', caller, 'admin', () => addDestinationLocked(caller, plan, stepup))
           refresh()
         }
         json(res, {
@@ -16870,7 +16961,7 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
         const inputHash = requestId ? sha256Hex(canonicalJson(input)) : undefined
         const replay = requestId && addedProvider(caller, requestId, inputHash)
         if (replay && requestId) {
-          const record = await serial(caller, 'admin', () => {
+          const record = await serialIn('providers', caller, 'admin', () => {
             const current = addedProvider(caller, requestId, inputHash)
             if (!current) throw providerAdditionUnconfirmed()
             return settleProviderAddition(caller, current)
@@ -16893,16 +16984,17 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
           key: Boolean(apiKey),
           confirm: input.confirmOrigin === true || offer !== undefined,
         })
-        await holdPresetKey(caller, input.baseURL, Boolean(apiKey))
-        const stepup = confirmsDestination(plan)
-          ? await confirmDestination(req, caller, plan, {
-              baseURL: input.baseURL,
-              provider: { id, name: input.name },
-              ...(apiKey ? { apiKey } : {}),
-            })
-          : 'none'
+        const confirmPreset = await needsPresetKeyConfirmation(req, input.baseURL, Boolean(apiKey))
+        const stepup =
+          confirmsDestination(plan) || confirmPreset
+            ? await confirmDestination(req, caller, plan, {
+                baseURL: input.baseURL,
+                provider: { id, name: input.name },
+                ...(apiKey ? { apiKey } : {}),
+              })
+            : 'none'
         const scope = apiKey ? keyScopeOf(input.baseURL) : undefined
-        const record = await serial(caller, 'admin', async () => {
+        const record = await serialIn('providers', caller, 'admin', async () => {
           const replayed = requestId && addedProvider(caller, requestId, inputHash)
           if (replayed) return settleProviderAddition(caller, replayed)
           if (requestId) config.requireProviderAdditionRoom()
@@ -16955,7 +17047,7 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
             ? addedProvider(caller, requestId)
             : await (async () => {
                 z.strictObject({}).parse(await jsonBody(req))
-                return serial(caller, 'admin', async () => {
+                return serialIn('providers', caller, 'admin', async () => {
                   const current = addedProvider(caller, requestId)
                   return current && (await settleProviderAddition(caller, current))
                 })
@@ -17030,11 +17122,21 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
             input.baseURL !== undefined || newKey || confirming
               ? await planDestination(plannedURL, { key: Boolean(newKey), confirm: confirming })
               : undefined
-          await holdPresetKey(caller, plannedURL, Boolean(newKey))
-          const stepup = confirmsDestination(plan)
-            ? await confirmDestination(req, caller, plan, { baseURL: plannedURL, provider: current, ...(newKey ? { apiKey: newKey } : {}) })
-            : 'none'
-          const record = await serial(caller, 'admin', async () => {
+          const confirmPreset = await needsPresetKeyConfirmation(req, plannedURL, Boolean(newKey))
+          const stepup =
+            confirmsDestination(plan) || confirmPreset
+              ? await confirmDestination(
+                  req,
+                  caller,
+                  plan ?? (await planDestination(plannedURL, { key: Boolean(newKey), confirm: false })),
+                  {
+                    baseURL: plannedURL,
+                    provider: current,
+                    ...(newKey ? { apiKey: newKey } : {}),
+                  },
+                )
+              : 'none'
+          const record = await serialIn('providers', caller, 'admin', async () => {
             const before = effectiveProvider(id)
             if (!before || (pluginInfo(id) && pluginInfo(id)?.managed !== 'provider'))
               throw new AppError(404, 'provider-not-found', '找不到该模型服务')
@@ -17142,7 +17244,7 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
         if (method === 'DELETE' && !providerMatch[2]) {
           requireScope(caller, 'admin')
           if (effectiveProvider(id)?.offer?.owned) throw ownedLocked()
-          await serial(caller, 'admin', async () => {
+          await serialIn('providers', caller, 'admin', async () => {
             const current = effectiveProvider(id)
             if (current?.offer?.owned) throw ownedLocked()
             if (current?.apiKey)
@@ -17216,19 +17318,17 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
           baseURL && !isPreset && (input.enabled || Boolean(newKey))
             ? await planDestination(baseURL, { key: Boolean(newKey), confirm: input.enabled })
             : undefined
-        if (newKey && isPreset)
-          await presence.assertNotHeldBack(
-            'provider.confirm-origin',
-            !!caller.device && devices.get(caller.device.id)?.scopes.includes('view') === true,
-          )
-        const stepup = confirmsDestination(plan)
-          ? await confirmDestination(req, caller, plan, {
-              baseURL,
-              provider: { id: 'web-search', name: preset.name },
-              ...(newKey ? { apiKey: newKey } : {}),
-            })
-          : 'none'
-        const updated = await serial(caller, 'admin', async () => {
+        const confirmPreset =
+          Boolean(newKey) && isPreset && (hasConfirmationHeader(req) || (await presence.activeBlockingTasks()).length > 0)
+        const stepup =
+          confirmsDestination(plan) || confirmPreset
+            ? await confirmDestination(req, caller, plan ?? (await planDestination(baseURL, { key: Boolean(newKey), confirm: false })), {
+                baseURL,
+                provider: { id: 'web-search', name: preset.name },
+                ...(newKey ? { apiKey: newKey } : {}),
+              })
+            : 'none'
+        const updated = await serialIn('web-search', caller, 'admin', async () => {
           if (newKey) recheck(caller, 'secrets')
           const undo = confirmsDestination(plan) ? await addDestination(caller, plan, stepup) : undefined
           try {
@@ -17462,7 +17562,7 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
         const discardManaged = async () => {
           if (managed && next.accountHome) await discardAccountHome(managed)
         }
-        const record = await serial(caller, 'admin', async () => {
+        const record = await serialIn('agents', caller, 'admin', async () => {
           if (config.settings().agents.some(agent => agent.id === id)) throw new AppError(409, 'agent-exists', `标识 ${id} 已被占用`)
           // Still offered as confirmed, and still not added, after the confirmation round trip.
           if (input.offer) {
@@ -18010,7 +18110,7 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
           next.routeKept = true
         }
         const hash = changed || stepup !== 'none' ? checkAgent(next) : undefined
-        const record = await serial(caller, 'admin', async () => {
+        const record = await serialIn('agents', caller, 'admin', async () => {
           const latest = config.settings().agents.find(agent => agent.id === id)
           if (!latest) throw new AppError(404, 'agent-not-found', '找不到该 Agent')
           if (definitionHash(latest) !== definitionHash(current))
@@ -18043,7 +18143,7 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
         const removeDirectory = new URL(req.url ?? '/', 'http://latch.invalid').searchParams.get('directory') === 'remove'
         if (removeDirectory) requireLocal(caller)
         if (config.settings().agents.find(agent => agent.id === id)?.offer?.owned) throw agentOwned()
-        const directory = await serial(caller, 'admin', () => deleteAgent(caller, id, res, removeDirectory))
+        const directory = await serialIn('agents', caller, 'admin', () => deleteAgent(caller, id, res, removeDirectory))
         refresh()
         json(res, { deleted: true, ...(directory ? { directory } : {}) })
         return true
@@ -18174,7 +18274,7 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
               await audited({ action: 'git.clone.result', actor: actorOf(caller), detail })
             },
             register: async folder => {
-              const workspace = await serial(caller, 'admin', async () => {
+              const workspace = await serialIn('workspaces', caller, 'admin', async () => {
                 const plan = await planFolders({ current: [], paths: [folder], primaries: primaries(), guard: workspaceGuard })
                 if (plan.added.length === 0) throw foldersRefused(plan.refused)
                 return saveNewProject(caller, newProject({ folders: plan.folders, taken: takenIds() }), 'clone')
@@ -18203,13 +18303,13 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
         if (signed.via === 'session') {
           const input = sessionProjectSchema.parse(signed)
           // The folder it saves is a session's own folder in the start directory, so it waits for starts there.
-          result = await projectOperation('default', caller, 'admin', () =>
-            serial(caller, 'admin', () => saveSessionProject(caller, input)),
+          result = await projectExclusive('default', caller, 'admin', () =>
+            serialIn('workspaces', caller, 'admin', () => saveSessionProject(caller, input)),
           )
         } else {
           const input = projectCreateSchema.parse(signed)
-          // A new project has no sessions and no ID yet: no start can be in it, so it waits only for other changes.
-          result = await serial(caller, 'admin', () => createProject(caller, input))
+          // A new project has no sessions and no ID yet: no start can be in it, so it waits only for workspace writes.
+          result = await serialIn('workspaces', caller, 'admin', () => createProject(caller, input))
         }
         refresh()
         json(res, result, 201)
@@ -18221,7 +18321,9 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
         requireDesktop(caller)
         const id = safeDecode(foldersMatch[1]!)
         const input = folderAddSchema.parse(await signedFolderBody(req, caller))
-        const result = await projectOperation(id, caller, 'admin', () => serial(caller, 'admin', () => addFolders(caller, id, input)))
+        const result = await projectExclusive(id, caller, 'admin', () =>
+          serialIn('workspaces', caller, 'admin', () => addFolders(caller, id, input)),
+        )
         refresh()
         json(res, result)
         return true
@@ -18231,8 +18333,8 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
         requireScope(caller, 'admin')
         const id = safeDecode(folderMatch[1]!)
         const folderId = safeDecode(folderMatch[2]!)
-        const workspace = await projectOperation(id, caller, 'admin', () =>
-          serial(caller, 'admin', () => removeFolder(caller, id, folderId, res)),
+        const workspace = await projectExclusive(id, caller, 'admin', () =>
+          serialIn('workspaces', caller, 'admin', () => removeFolder(caller, id, folderId, res)),
         )
         refresh()
         json(res, { workspace })
@@ -18243,7 +18345,13 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
         requireScope(caller, 'admin')
         const id = safeDecode(workspaceMatch[1]!)
         const input = projectPatchSchema.parse(await jsonBody(req))
-        const workspace = await projectOperation(id, caller, 'admin', () => serial(caller, 'admin', () => patchProject(caller, id, input)))
+        // Metadata-only updates (name, glyph, defaultModel) don't change folders or primary path, so they skip the project lock.
+        const workspace =
+          input.order !== undefined
+            ? await projectExclusive(id, caller, 'admin', () =>
+                serialIn('workspaces', caller, 'admin', () => patchProject(caller, id, input)),
+              )
+            : await serialIn('workspaces', caller, 'admin', () => patchProject(caller, id, input))
         refresh()
         json(res, { workspace })
         return true
@@ -18251,7 +18359,7 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
       if (workspaceMatch && method === 'DELETE') {
         requireScope(caller, 'admin')
         const id = safeDecode(workspaceMatch[1]!)
-        await projectOperation(id, caller, 'admin', () => serial(caller, 'admin', () => removeWorkspace(caller, id, res)))
+        await projectExclusive(id, caller, 'admin', () => serialIn('workspaces', caller, 'admin', () => removeWorkspace(caller, id, res)))
         refresh()
         json(res, { deleted: true })
         return true
@@ -18259,7 +18367,7 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
       if (path === '/link/api/preferences' && method === 'PUT') {
         requireScope(caller, 'admin')
         const input = preferencesSchema.parse(await jsonBody(req))
-        await serial(caller, 'admin', () => savePreferences(caller, input.defaults))
+        await serialIn('preferences', caller, 'admin', () => savePreferences(caller, input.defaults))
         refresh()
         json(res, { defaults: sessionDefaults() })
         return true
@@ -19267,7 +19375,7 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
           await endStreams(lifecycle.stopping())
           const failures: unknown[] = []
           for (const dispose of [
-            () => changes,
+            () => Promise.all([...domainQueues.values()]),
             () => configRequests.close(),
             () => promptQueues.close(),
             () => conversationRefs.close(),

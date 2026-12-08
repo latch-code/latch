@@ -202,7 +202,7 @@ describe('plugin mutation review', () => {
     }
   })
 
-  it('keeps a confirmation off while a full-access session runs, except for sending an unknown write again', async () => {
+  it('keeps Desktop plugin confirmation enabled while a full-access session runs so Touch ID can proceed with an L3 warning', async () => {
     vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
     vi.stubGlobal(
       'fetch',
@@ -233,19 +233,13 @@ describe('plugin mutation review', () => {
     try {
       await links([running])
       await render()
-      expect(action('确认更新').getAttribute('aria-disabled')).toBe('true')
-      expect(host.textContent).toContain('正在运行「修复设置页」，结束后才能应用插件。')
+      expect(action('确认更新').getAttribute('aria-disabled')).not.toBe('true')
       act(() => action('确认更新').click())
-      expect(onConfirm).not.toHaveBeenCalled()
+      expect(onConfirm).toHaveBeenCalledTimes(1)
       await render(retryRequest)
       expect(action('重试同一请求').getAttribute('aria-disabled')).not.toBe('true')
       act(() => action('重试同一请求').click())
       expect(retryRequest).toHaveBeenCalledTimes(1)
-      await render()
-      await links([{ ...running, status: 'completed' }])
-      expect(action('确认更新').getAttribute('aria-disabled')).not.toBe('true')
-      act(() => action('确认更新').click())
-      expect(onConfirm).toHaveBeenCalledTimes(1)
     } finally {
       provideSessionLinks(null)
       await act(async () => root.unmount())

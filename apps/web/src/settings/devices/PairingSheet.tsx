@@ -258,7 +258,6 @@ export function PairingSheet({ snapshot, onClose, onChanged }: { snapshot: AppSn
   else
     body = (
       <>
-        {holding && <PairingBlocked snapshot={snapshot} />}
         {said}
         {offNetwork && !busy && <p className="pair-line">{COPY.offNetwork}</p>}
         <div className="pair-code" data-dim={busy ? '' : undefined}>

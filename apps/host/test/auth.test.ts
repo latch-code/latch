@@ -1184,22 +1184,29 @@ describe('enrollment', () => {
     })
   })
 
-  it('keeps an invitation that a held-back enrollment could not use, so the same code works once the session ends', async () => {
+  it('keeps a CLI invitation that a held-back enrollment could not use, while allowing Desktop-invited enrollment with an L3 warning', async () => {
     let holding: BlockingTask[] = []
     const context = await fixture({ blockingTasks: async () => holding })
     const desktop = await enroll(context, unix, { name: '桌面' })
-    const invitation = await context.enrollments.createInvitation(
+    const cliInvitation = await context.enrollments.createInvitation({ listener: tls.listener, origin: tls.origin }, actor)
+    const desktopInvitation = await context.enrollments.createInvitation(
       { inviter: context.devices.get(desktop.id), listener: tls.listener, origin: tls.origin },
       actor,
     )
     holding = [{ id: 'ses_full', title: '修复设置页', harnessId: 'codex' }]
     const before = context.presence.requests.length
-    // Held back before the invitation is spent; an anonymous requester learns nothing about the session.
+    // CLI / non-local invitations are still held back before being spent; an anonymous requester learns nothing about the session.
     for (let attempt = 0; attempt < 2; attempt++) {
-      const refused = context.enrollments.create({ publicKey: testDeviceKey().spki, name: '手机', invitation: invitation.code }, tls)
+      const refused = context.enrollments.create({ publicKey: testDeviceKey().spki, name: '手机', invitation: cliInvitation.code }, tls)
       await expect(refused).rejects.toMatchObject({ status: 409, code: 'presence-blocked', details: { action: 'device.enroll' } })
       await expect(refused).rejects.not.toMatchObject({ details: { blockingTasks: expect.anything() } })
     }
+    // Anonymous uninvited host.sock enrollment is also still held back while L3 runs.
+    await expect(context.enrollments.create({ publicKey: testDeviceKey().spki, name: '未邀请设备' }, unix)).rejects.toMatchObject({
+      status: 409,
+      code: 'presence-blocked',
+      details: { action: 'device.enroll' },
+    })
     // Without a valid invitation the refusal stays the invitation's, so nobody learns that a session runs.
     await expect(
       context.enrollments.create({ publicKey: testDeviceKey().spki, name: '手机', invitation: 'lpi1-AAAAAAAAAAAAAAAAAAAAAAAAAA' }, tls),
@@ -1209,11 +1216,18 @@ describe('enrollment', () => {
       context.auditRecords().some(record => record.action === 'device.enroll.requested' && record.detail.listener === 'tailnet-tls'),
     ).toBe(false)
 
+    // Desktop-invited enrollment proceeds through Touch ID while L3 runs, carrying the active L3 warning.
+    const invitedPhone = await enroll(context, tls, { invitation: desktopInvitation.code, name: '桌面邀请的手机' })
+    expect(context.devices.get(invitedPhone.id)).toMatchObject({ pairedBy: { method: 'invitation', deviceId: desktop.id } })
+    expect(context.presence.requests.at(-1)?.preview.warnings).toContain(
+      '当前有 1 个完全访问会话正在运行或等待审批，请确认这项操作由你本人发起。',
+    )
+
     holding = []
-    const phone = await enroll(context, tls, { invitation: invitation.code, name: '手机' })
-    expect(context.devices.get(phone.id)).toMatchObject({ pairedBy: { method: 'invitation', deviceId: desktop.id } })
+    const phone = await enroll(context, tls, { invitation: cliInvitation.code, name: '手机' })
+    expect(context.devices.get(phone.id)).toBeDefined()
     await expect(
-      context.enrollments.create({ publicKey: testDeviceKey().spki, name: '第二台', invitation: invitation.code }, tls),
+      context.enrollments.create({ publicKey: testDeviceKey().spki, name: '第二台', invitation: cliInvitation.code }, tls),
     ).rejects.toMatchObject({ code: 'invitation-invalid' })
   })
 

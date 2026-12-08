@@ -271,12 +271,21 @@ describe('applying plugin pages', () => {
     const bundle = appBundle({ version: '2.0.0' })
     bundle.manifest.apps!.push({ ...bundle.manifest.apps![0]!, id: 'second', title: '第二页' })
     const draft = await save(owner, bundle)
-    const blocked = await owner.request(`plugin-packages/${PLUGIN}/apply`, { body: { requestId: randomUUID(), revision: draft.revision } })
-    expect(blocked.status).toBe(409)
-    expect(await errorOf(blocked)).toBe('presence-blocked')
+    // Authenticated Desktop apply during active L3 requires Touch ID with an active-L3 warning rather than 409 presence-blocked.
+    const stepped = await owner.request(`plugin-packages/${PLUGIN}/apply`, { body: { requestId: randomUUID(), revision: draft.revision } })
+    expect(stepped.status).toBe(403)
+    expect(await errorOf(stepped)).toBe('stepup-required')
+    expect(host.presence.requests.at(-1)?.preview.warnings).toContain(
+      '当前有 1 个完全访问会话正在运行或等待审批，请确认这项操作由你本人发起。',
+    )
     const same = await save(owner, appBundle({ version: '1.0.1' }))
     expect(
       (await owner.request(`plugin-packages/${PLUGIN}/apply`, { body: { requestId: randomUUID(), revision: same.revision } })).status,
+    ).toBe(200)
+    // Confirming the widening update succeeds even while the L3 session is still waiting.
+    const widened = await save(owner, bundle)
+    expect(
+      (await owner.confirmed(`plugin-packages/${PLUGIN}/apply`, { body: { requestId: randomUUID(), revision: widened.revision } })).status,
     ).toBe(200)
   })
 })

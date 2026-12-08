@@ -45,6 +45,18 @@ export interface Caller {
 }
 export type DeviceCaller = Caller & { device: Device }
 
+export type SerialDomain =
+  | 'policy'
+  | 'devices'
+  | 'providers'
+  | 'agents'
+  | 'workspaces'
+  | 'preferences'
+  | 'web-search'
+  | 'plugins'
+  | 'mcp'
+  | 'customization'
+
 export type PreviewLine = PresencePreview['lines'][number]
 export type AuditEvent = Parameters<AuditLog['append']>[0]
 
@@ -131,8 +143,10 @@ export interface RouteContext {
     target?: string,
     launchKey?: string,
   ) => Promise<StepupMethod>
-  /** Serializes configuration changes; each re-checks the caller first. */
+  /** Serializes configuration changes within this module's domain; each re-checks the caller first. */
   serial: <T>(caller: Caller, scope: DeviceScope | undefined, operation: () => Promise<T>) => Promise<T>
+  /** Serializes configuration changes in an explicit domain queue, independent of unrelated domains. */
+  serialIn: <T>(domain: SerialDomain, caller: Caller, scope: DeviceScope | undefined, operation: () => Promise<T>) => Promise<T>
   /**
    * Appends before the action takes effect. Privilege-granting actions fail with the audit; reducing ones (`tolerant`)
    * still proceed and the response says the record is missing. `true`: tolerant with no response to tell, as for a
