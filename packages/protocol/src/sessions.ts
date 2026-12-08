@@ -962,10 +962,11 @@ export interface TaskDetail {
   liveText: string
   cursor: number
   /**
-   * Optional live projection; external HarnessDrivers may omit it. `starting`: an agent's process and session are being
-   * prepared and nothing has been sent yet. `since`: when this phase began.
+   * Optional live projection; external HarnessDrivers may omit it. `tracking`: the project folders' state is being recorded
+   * before the turn, so its file changes can be shown; nothing has been sent yet. `starting`: an agent's process and session
+   * are being prepared and nothing has been sent yet. `since`: when this phase began.
    */
-  activity?: { phase: 'starting' | 'model' | 'tool' | 'approval' | 'cancelling'; toolName?: string; since?: string }
+  activity?: { phase: 'tracking' | 'starting' | 'model' | 'tool' | 'approval' | 'cancelling'; toolName?: string; since?: string }
   /** Retained as the assistant message ID when this streamed reply settles. */
   liveMessageId?: string
   /** Reasoning streamed for the live reply; settles into `Message.reasoning`. */

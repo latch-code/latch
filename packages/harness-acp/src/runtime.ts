@@ -126,6 +126,7 @@ import {
 import {
   canonicalJson,
   isoTime,
+  maskKnownSecrets,
   maskKnownSecretsIn,
   ReasoningTimer,
   redactKnownSecrets,
@@ -332,6 +333,14 @@ const QUEUE_MESSAGE_LIMIT = 200
 /** Updates that are the turn's output: the request they answer has left the Harness's queue. */
 const QUEUE_ENDS = new Set(['agent_message_chunk', 'agent_thought_chunk', 'tool_call', 'tool_call_update', 'plan'])
 const UNRECOGNIZED_METHOD_LIMIT = 200
+/** Snapshot delay after any change other than a running call's output. */
+const WRITE_DELAY_MS = 150
+/** Snapshot delay while only running calls' output changed: a restart marks such a call's result unknown either way. */
+const PROGRESS_WRITE_DELAY_MS = 2_000
+/** How often a running call's output alone moves the session's revision and notifies the Host. */
+const OUTPUT_NOTIFY_MS = 125
+/** Fields of a tool update that only carry its output (and its running status). */
+const OUTPUT_FIELDS: ReadonlySet<string> = new Set(['sessionUpdate', 'toolCallId', 'status', 'content', 'rawOutput'])
 const UNRECOGNIZED_METHODS = 8
 const UNRECOGNIZED_PARAMS_LIMIT = 2000
 
@@ -1060,6 +1069,26 @@ function confirmedOf(acp: AcpRecord): Confirmed {
   }
 }
 
+/** A call reported running that nothing else holds: no ask, no result, no refusal, no row of another kind. */
+function streaming(state: ToolState): boolean {
+  return (
+    state.status === 'in_progress'
+    && !state.final
+    && state.awaiting === 0
+    && !state.blocked
+    && !state.coalescedSubagent
+    && !state.imageGeneration
+  )
+}
+
+/** An update that carries only a call's output, and at most that it is running. */
+function outputOnly(fields: ToolFields, raw: Record<string, unknown> | undefined): boolean {
+  if (!raw || (fields.status != null && fields.status !== 'in_progress')) return false
+  for (const key of Object.keys(raw)) if (!OUTPUT_FIELDS.has(key)) return false
+  for (const [key, value] of Object.entries(fields)) if (value !== undefined && !OUTPUT_FIELDS.has(key)) return false
+  return true
+}
+
 function isActive(summary: DriverTaskSummary): boolean {
   return summary.status === 'running' || summary.status === 'waiting-approval'
 }
@@ -1237,10 +1266,19 @@ export class AgentRuntime implements Bridge {
   private storageFailure?: unknown
   private writing?: Promise<void>
   private writeTimer?: ReturnType<typeof setTimeout>
+  /** When the pending `writeTimer` fires (`performance.now()`); read only while it is set. */
+  private writeDue = 0
   private version = 0
+  /** The latest version marked by a change other than a running call's output. */
+  private urgentVersion = 0
   private durable = 0
   private waiters: Array<{ version: number; resolve(): void; reject(error: unknown): void }> = []
   private readonly serializedTasks = new Map<string, string>()
+  /**
+   * Sessions whose rows took running output in place: their revision, snapshot and notice wait for `OUTPUT_NOTIFY_MS`.
+   * `dirty` is false when the output changed nothing (the notice still reports the session alive).
+   */
+  private readonly lagging = new Map<string, { task: AcpTask; timer: ReturnType<typeof setTimeout>; dirty: boolean }>()
   private readonly detailMessagesCache = new Map<string, { revision: number; stopsKey: string; messages: Message[] }>()
   private readonly detailStaticCache = new Map<
     string,
@@ -1307,8 +1345,10 @@ export class AgentRuntime implements Bridge {
   /** Back to work after a call, a reply or an answer: a call still running is what the turn is doing. */
   private working(run: Run): void {
     const calls = this.tools.get(run.taskId)
-    const running =
-      calls?.seq === run.seq ? [...calls.calls.values()].findLast(state => state.status === 'in_progress' && !state.final) : undefined
+    // The last one still running, read in place: this runs for every chunk of a reply.
+    let running: ToolState | undefined
+    if (calls?.seq === run.seq)
+      for (const state of calls.calls.values()) if (state.status === 'in_progress' && !state.final) running = state
     run.runningTool = running
     if (running) this.phase(run, 'tool', toolLabel(running))
     else this.phase(run, 'model')
@@ -1320,7 +1360,8 @@ export class AgentRuntime implements Bridge {
     const tool = phase === 'tool' ? run.runningTool : undefined
     return {
       runId: run.id,
-      activity: phase === 'tool' ? (tool?.kind === 'execute' ? 'command' : 'tool') : phase,
+      // The summary's activity has no phase of its own for recording the folders: still starting.
+      activity: phase === 'tool' ? (tool?.kind === 'execute' ? 'command' : 'tool') : phase === 'tracking' ? 'starting' : phase,
       ...(tool ? { commandName: clip(this.redact(commandName(tool)), COMMAND_NAME_LIMIT) } : {}),
       since: since ?? isoTime(run.clock.startedAt),
       ...run.clock.live(),
@@ -1488,6 +1529,7 @@ export class AgentRuntime implements Bridge {
       await this.fileTracking.close()
       // Turns whose tokens the Host is still reading are recorded before the driver is gone.
       await Promise.allSettled([...this.usageReads])
+      for (const taskId of [...this.lagging.keys()]) this.catchUp(taskId)
       if (this.writeTimer !== undefined) {
         clearTimeout(this.writeTimer)
         this.writeTimer = undefined
@@ -2035,7 +2077,7 @@ export class AgentRuntime implements Bridge {
         this.state.catalogueRead = { definitionHash, at: this.now(), ok: !failure, ...failure }
         if (failure?.code === 'agent-auth-required') this.observeOwnLogin(undefined, 'unauthenticated', false)
         else if (!failure && observedAuth) this.observeOwnLogin(undefined, 'authenticated', false)
-        this.mark()
+        this.markMeta()
         await this.flush()
       }
       return { ran: true }
@@ -2361,7 +2403,7 @@ export class AgentRuntime implements Bridge {
     if (!this.state.quota && !this.quotaFacts.snapshot(this.clock())) return
     this.quotaFacts.clear()
     delete this.state.quota
-    this.mark()
+    this.markMeta()
     this.notify()
   }
 
@@ -2508,7 +2550,7 @@ export class AgentRuntime implements Bridge {
     this.auth.forgetReports()
     this.quotaFacts.clear()
     delete this.state.quota
-    this.mark()
+    this.markMeta()
     // Only processes whose sessions can be restored; another keeps its session, with the login it read when it started.
     for (const live of [...this.lives.values()])
       if (live.initialized && (live.capabilities.resume || live.capabilities.load) && !this.busy(live.key) && !live.wire.stopping)
@@ -2970,14 +3012,14 @@ export class AgentRuntime implements Bridge {
         },
       }
       this.tools.set(input.sessionId, { seq: 0, calls: new Map() })
-      this.mark()
+      this.mark(input.sessionId)
       this.notify(input.sessionId)
       try {
         await this.flush()
       } catch (error) {
         delete this.state.tasks[input.sessionId]
         this.tools.delete(input.sessionId)
-        this.mark()
+        this.mark(input.sessionId)
         throw error
       }
       return { sessionId: input.sessionId, launchHash: launch.hash, messageCount: kept.messages.length, droppedBefore: kept.droppedBefore }
@@ -3099,7 +3141,7 @@ export class AgentRuntime implements Bridge {
         stored.perModel = withModelOptions(stored.perModel, this.withLaunchThinking(switched))
         // What the model offers is known now, even when it offers nothing that follows it.
         if (!stored.perModel.some(entry => entry.model === model)) return observedAuth
-        this.mark()
+        this.markMeta()
         await this.flush()
         return observedAuth
       }
@@ -3227,7 +3269,7 @@ export class AgentRuntime implements Bridge {
     if (kept.length > MAX_CUSTOM_MODELS) throw new AppError(400, 'model-id-invalid', `最多填写 ${MAX_CUSTOM_MODELS} 个模型 ID。`)
     if (kept.length) this.state.customModels = kept
     else delete this.state.customModels
-    this.mark()
+    this.markMeta()
     await this.flush()
     this.notify()
   }
@@ -3566,7 +3608,7 @@ export class AgentRuntime implements Bridge {
       }
       this.state.receipts[create.key] = { taskId: sessionId, payloadHash: create.payloadHash, kind: 'create' }
       this.tools.set(sessionId, { seq: 0, calls: new Map() })
-      this.mark()
+      this.mark(sessionId)
       this.notify(sessionId)
       try {
         await this.flush()
@@ -3574,7 +3616,7 @@ export class AgentRuntime implements Bridge {
         delete this.state.tasks[sessionId]
         delete this.state.receipts[create.key]
         this.tools.delete(sessionId)
-        this.mark()
+        this.mark(sessionId)
         throw error
       }
       this.scheduleIdle(sessionId)
@@ -3650,7 +3692,7 @@ export class AgentRuntime implements Bridge {
     }
     this.state.receipts[create.key] = { taskId: sessionId, payloadHash: create.payloadHash, kind: 'create' }
     this.tools.set(sessionId, { seq: 1, calls: new Map() })
-    this.mark()
+    this.mark(sessionId)
     this.notify(sessionId)
     try {
       await this.flush()
@@ -3713,7 +3755,7 @@ export class AgentRuntime implements Bridge {
     }
     this.state.receipts[create.key] = { taskId: sessionId, payloadHash: create.payloadHash, kind: 'create' }
     this.tools.set(sessionId, { seq: 0, calls: new Map() })
-    this.mark()
+    this.mark(sessionId)
     this.notify(sessionId)
     try {
       await this.flush()
@@ -3721,7 +3763,7 @@ export class AgentRuntime implements Bridge {
       delete this.state.tasks[sessionId]
       delete this.state.receipts[create.key]
       this.tools.delete(sessionId)
-      this.mark()
+      this.mark(sessionId)
       throw error
     }
     // A process started to learn whether it takes the folders is let go while the session waits.
@@ -3882,7 +3924,7 @@ export class AgentRuntime implements Bridge {
         this.state.receipts[key] = { taskId: sessionId, payloadHash, kind: 'prompt' }
         this.tools.set(sessionId, { seq: run.seq, calls: new Map() })
         this.stray.delete(sessionId)
-        this.mark()
+        this.mark(sessionId)
         this.notify(sessionId)
         await this.flush()
       } catch (error) {
@@ -4072,7 +4114,7 @@ export class AgentRuntime implements Bridge {
     ) {
       // The caller now sends or queues the text as a turn; a retry must get that answer, not steer it into the turn.
       this.state.receipts[key] = { taskId: sessionId, payloadHash, kind: 'steer', steer: 'prompt-required' }
-      this.mark()
+      this.markMeta()
       await this.flush()
       return 'prompt-required'
     }
@@ -4128,7 +4170,7 @@ export class AgentRuntime implements Bridge {
     const live = run.live!
     const queued = options && 'runId' in options ? options : undefined
     this.state.receipts[key] = { taskId: run.taskId, payloadHash, kind: 'steer', steer: 'sending' }
-    this.mark()
+    this.markMeta()
     await this.flush()
     let blocks: unknown[]
     try {
@@ -4137,14 +4179,14 @@ export class AgentRuntime implements Bridge {
       this.assertNotChecking(run.taskId)
     } catch (error) {
       delete this.state.receipts[key]
-      this.mark()
+      this.markMeta()
       await this.flush()
       throw error
     }
     // Writing the receipt and rechecking the devices may outlast the turn the person saw.
     if (this.runs.get(run.taskId) !== run || !this.steerable(run)) {
       this.state.receipts[key] = { taskId: run.taskId, payloadHash, kind: 'steer', steer: 'prompt-required' }
-      this.mark()
+      this.markMeta()
       await this.flush()
       return 'prompt-required'
     }
@@ -4180,7 +4222,7 @@ export class AgentRuntime implements Bridge {
       if (added || this.state.receipts[key]?.steer !== 'sending') return
       delete this.state.receipts[key]
       steersSinceOutput.delete(requestId)
-      this.mark()
+      this.markMeta()
       void this.flush().catch(() => {})
     }
     try {
@@ -4225,7 +4267,7 @@ export class AgentRuntime implements Bridge {
         this.state.receipts[key] = { taskId: run.taskId, payloadHash, kind: 'steer', steer: 'prompt-required' }
       else delete this.state.receipts[key]
     }
-    this.mark()
+    this.markMeta()
     await this.flush()
     this.notify(run.taskId)
     if (outcome === 'injected') return 'injected'
@@ -4980,7 +5022,7 @@ export class AgentRuntime implements Bridge {
           : []
       if (kept.length + ownChoice.length) acp.startConfig = [...kept, ...ownChoice]
       else delete acp.startConfig
-      this.mark()
+      this.mark(id)
       reach.sent = true
       await this.attach(id)
       options.authorize?.()
@@ -5436,7 +5478,7 @@ export class AgentRuntime implements Bridge {
         : []
       if (kept.length + modelChoice.length) acp.startConfig = [...kept, ...modelChoice]
       else delete acp.startConfig
-      this.mark()
+      this.mark(id)
       reach.sent = true
       await this.attach(id)
       options.authorize?.()
@@ -5855,6 +5897,48 @@ export class AgentRuntime implements Bridge {
     this.serializedTasks.delete(task.summary.id)
     this.detailMessagesCache.delete(task.summary.id)
     this.detailStaticCache.delete(task.summary.id)
+  }
+
+  /** A turn whose running output may wait for `lag`: nothing about it is being stopped, woken or queued. */
+  private batchable(run: Run | undefined): run is Run {
+    return run !== undefined && !run.cancelRequested && !run.reactivePhase && !run.queue
+  }
+
+  /**
+   * Running output reached the session's rows in place, so whatever reads or settles them next sees it; the session's
+   * revision, snapshot and notice follow within `OUTPUT_NOTIFY_MS`. `dirty` is false when the output changed nothing.
+   */
+  private lag(task: AcpTask, dirty: boolean): void {
+    const taskId = task.summary.id
+    const pending = this.lagging.get(taskId)
+    if (pending) {
+      pending.dirty ||= dirty
+      return
+    }
+    const timer = setTimeout(() => this.catchUp(taskId), OUTPUT_NOTIFY_MS)
+    timer.unref()
+    this.lagging.set(taskId, { task, timer, dirty })
+  }
+
+  private catchUp(taskId: string): void {
+    const pending = this.lagging.get(taskId)
+    if (!pending) return
+    clearTimeout(pending.timer)
+    this.lagging.delete(taskId)
+    if (this.state.tasks[taskId] !== pending.task) return
+    if (pending.dirty) {
+      this.touch(pending.task)
+      this.markProgress(taskId)
+    }
+    this.notify(taskId)
+  }
+
+  /** For a caller that records and announces the session itself. */
+  private dropLag(taskId: string): void {
+    const pending = this.lagging.get(taskId)
+    if (!pending) return
+    clearTimeout(pending.timer)
+    this.lagging.delete(taskId)
   }
 
   private openApprovals(taskId: string): Approval[] {
@@ -7099,22 +7183,39 @@ export class AgentRuntime implements Bridge {
       this.pump()
       return
     }
-    if (this.writeTimer !== undefined) return
+    // Output-only progress waits longer; any other change pulls a waiting write in to its own delay.
+    const delay = this.urgentVersion > this.durable ? WRITE_DELAY_MS : PROGRESS_WRITE_DELAY_MS
+    const due = performance.now() + delay
+    if (this.writeTimer !== undefined) {
+      if (this.writeDue <= due) return
+      clearTimeout(this.writeTimer)
+    }
+    this.writeDue = due
     this.writeTimer = setTimeout(() => {
       this.writeTimer = undefined
       this.pump()
-    }, 150)
+    }, delay)
     this.writeTimer.unref()
   }
 
+  /** One task's record changed (`taskId`), or, without one, any task's: only those caches are dropped. */
   private mark(taskId?: string): void {
     this.invalidateCaches(taskId)
     this.version++
+    this.urgentVersion = this.version
     this.schedulePump()
   }
 
   /** Marks top-level metadata (receipts, catalogue, quota, custom models) dirty without invalidating cached task JSON. */
   private markMeta(): void {
+    this.version++
+    this.urgentVersion = this.version
+    this.schedulePump()
+  }
+
+  /** A running call's output alone changed: written with the next change, or after `PROGRESS_WRITE_DELAY_MS`. */
+  private markProgress(taskId: string): void {
+    this.invalidateCaches(taskId)
     this.version++
     this.schedulePump()
   }
@@ -7420,15 +7521,23 @@ export class AgentRuntime implements Bridge {
         return
       }
       const task = this.task(run.taskId)
-      if (task.summary.mode !== 'chat')
+      if (task.summary.mode !== 'chat' && this.fileTracking.active) {
+        // Recording the folders before the turn can take a while in a large project: said as its own phase.
+        this.phase(run, 'tracking')
+        this.notify(run.taskId)
         await this.fileTracking.start(
           run.taskId,
           run.id,
           task.summary.folders?.length ? task.summary.folders : [{ id: 'default', path: task.acp.cwd }],
         )
+      }
       if (run.cancelRequested) {
         status = 'cancelled'
         return
+      }
+      if (run.activity.phase === 'tracking') {
+        this.phase(run, 'starting')
+        this.notify(run.taskId)
       }
       // A process whose gateway token stopped working, because the service's settings changed, is replaced before the
       // next turn: its successor gets a token for the service as it is now, or the turn says why it cannot.
@@ -8160,6 +8269,8 @@ export class AgentRuntime implements Bridge {
 
   private finishTurn(run: Run, status: TaskStatus, notes: string[]): void {
     clearTimeout(run.graceTimer)
+    // The end records and announces the session with every row as it now stands.
+    this.dropLag(run.taskId)
     for (const asking of run.asking ?? []) asking.abort()
     // A subagent that outlives a turn that ended by itself still waits on its answer; any other end answers everything.
     const kept: Permission[] = []
@@ -9294,7 +9405,7 @@ export class AgentRuntime implements Bridge {
     // ended before the session opened leaves a later one to open it as any new session would.
     if (this.runs.get(taskId)?.seq !== 1) {
       delete task.acp.fork
-      this.mark()
+      this.mark(taskId)
       return undefined
     }
     const point = this.forkPoint(task, fork, live)
@@ -9493,7 +9604,7 @@ export class AgentRuntime implements Bridge {
     const current = this.task(taskId)
     delete current.acp.startConfig
     this.touch(current)
-    this.mark()
+    this.mark(taskId)
     this.notify(taskId)
     await this.flush()
     return refused
@@ -9562,7 +9673,9 @@ export class AgentRuntime implements Bridge {
       const target = task.config?.find(item => item.id === option.id)
       if (target) target.currentValue = value
       this.applyModel(task)
-    }
+    } else return
+    this.touch(task)
+    this.mark(taskId)
   }
 
   private publicError(error: unknown, live: Live | undefined): AppError {
@@ -10429,7 +10542,7 @@ export class AgentRuntime implements Bridge {
                 attachments: [ref],
               })
               this.touch(task)
-              this.mark()
+              this.mark(taskId)
               this.notify(taskId)
             } catch {
               run.notes.push('一张 Agent 图片未保存：图片类型、大小或附件存储不可用。')
@@ -10881,10 +10994,16 @@ export class AgentRuntime implements Bridge {
     return state
   }
 
-  private upsert(task: AcpTask, item: Message): void {
-    const index = task.messages.findIndex(existing => existing.id === item.id)
-    if (index >= 0) task.messages[index] = item
-    else task.messages.push(item)
+  /** Replaces the row with the same ID (rows are appended, so it is searched from the end) and returns the one replaced. */
+  private upsert(task: AcpTask, item: Message): Message | undefined {
+    const index = task.messages.findLastIndex(existing => existing.id === item.id)
+    if (index < 0) {
+      task.messages.push(item)
+      return undefined
+    }
+    const replaced = task.messages[index]
+    task.messages[index] = item
+    return replaced
   }
 
   /** A row Latch's own Codex wire marks as its image tool's (`IMAGE_GENERATION_META`); any other agent's mark is ignored. */
@@ -10965,6 +11084,11 @@ export class AgentRuntime implements Bridge {
   ): void {
     if (created && run?.segment) this.settleSegment(run, task, 'completed')
     const state = this.toolState(task, fields.toolCallId)
+    // More output of a call already running, and nothing else, as a command prints: see `lag`.
+    const progress = !created && this.batchable(run) && streaming(state) && outputOnly(fields, rawUpdate)
+    const activity = run?.activity
+    let replaced: Message | undefined
+    let row: Message | undefined
     mergeTool(state, fields, this.now())
     this.judge(task, state, fields.toolCallId, denial)
     if (!state.blocked && state.status !== 'failed' && state.awaiting === 0) {
@@ -10987,7 +11111,8 @@ export class AgentRuntime implements Bridge {
       if (!askedOnParent) state.coalescedSubagent = true
       else this.upsert(task, toolMessage(state))
     } else if (!state.coalescedSubagent || askedOnParent) {
-      this.upsert(task, toolMessage(state))
+      row = toolMessage(state)
+      replaced = this.upsert(task, row)
     }
     if ((task.acp.proposals || task.acp.workProposals) && (state.status === 'completed' || state.status === 'failed')) {
       this.collectProposals(task.summary.id)
@@ -10996,12 +11121,20 @@ export class AgentRuntime implements Bridge {
     // A board proposal in flight waits for the Host's answer: read its lines while it runs, not only when it ends.
     else if (task.acp.workProposals && !state.coalescedSubagent && boardTool(toolMessage(state))) this.watchProposals(task.summary.id)
     if (run) this.recordOutput(run)
-    if (run && !run.cancelRequested && !this.openApprovals(task.summary.id).length) {
+    const asked = run !== undefined && this.openApprovals(task.summary.id).length > 0
+    if (run && !run.cancelRequested && !asked) {
       if (state.status === 'in_progress' && !state.coalescedSubagent) {
         run.runningTool = state
         this.phase(run, 'tool', toolLabel(state))
       } else if (state.status === 'completed' || state.status === 'failed') this.working(run)
     }
+    // Still running, still the turn's phase, nobody asked: the row is current, the notice waits.
+    if (progress && row && !subCall && !denial && !asked && streaming(state) && run?.activity === activity) {
+      this.lag(task, !isDeepStrictEqual(replaced, row))
+      return
+    }
+    // Recorded and announced now, with any output that was waiting.
+    this.dropLag(task.summary.id)
     this.touch(task)
     this.mark(task.summary.id)
     this.notify(task.summary.id)
@@ -11499,11 +11632,11 @@ export class AgentRuntime implements Bridge {
     })
   }
 
-  /** The row of a subagent, found through the subagents that started it. */
+  /** The row of a subagent, found through the subagents that started it; rows are appended, so from the end. */
   private childRow(task: AcpTask, child: Child): Message | undefined {
     if (!child.messageId) return undefined
-    if (!child.parent) return task.messages.find(item => item.id === child.messageId)
-    return this.childRow(task, child.parent)?.subagent?.steps.find(item => item.id === child.messageId)
+    if (!child.parent) return task.messages.findLast(item => item.id === child.messageId)
+    return this.childRow(task, child.parent)?.subagent?.steps.findLast(item => item.id === child.messageId)
   }
 
   /** What a subagent reports on its own session: its reply, its calls and its own subagents. Its reasoning is not kept. */
@@ -11511,15 +11644,22 @@ export class AgentRuntime implements Bridge {
     const task = this.state.tasks[child.taskId]
     if (!task) return
     const row = this.childRow(task, child)
-    const update = this.selection.profile?.normalizeUpdate?.(raw) ?? raw
+    // Masked as the session's own updates are (`onUpdate`): a subagent may echo a Latch MCP server's secret too.
+    const update = maskKnownSecretsIn(this.selection.profile?.normalizeUpdate?.(raw) ?? raw)
     const candidate = this.runs.get(child.taskId)
     const run = candidate?.sent && candidate.live === live ? candidate : undefined
     if (run) run.lastEventAt = this.clock()
+    // Nothing is stopping the turn or this subagent: more of what it is already writing or printing may wait for `lag`.
+    const batching = this.batchable(run) && !child.stopping
+    /** Set when only such output came: whether it changed anything. */
+    let progress: boolean | undefined
     switch (update.sessionUpdate) {
       case 'agent_message_chunk': {
         const parsed = chunkUpdate.safeParse(update)
         const piece = parsed.success && parsed.data.content.type === 'text' ? (parsed.data.content.text ?? '') : ''
         if (!piece || !row) return
+        // A new text step is announced at once; more of the one it continues waits.
+        if (batching && child.textStep !== undefined && row.subagent?.steps.at(-1)?.id === child.textStep) progress = true
         if (row.subagent) row.subagent.observability = 'streamed'
         childText(child, row, piece, this.now())
         break
@@ -11532,10 +11672,20 @@ export class AgentRuntime implements Bridge {
         const denial = this.selection.profile?.readDenial?.(update)
         const nestedCall = !denial && child.depth < MAX_DEPTH ? this.selection.profile?.readSubagentCall?.(own, update) : undefined
         if (nestedCall && this.applySubagentCall(live, task, run, child, own, nestedCall)) break
+        const prior =
+          batching && !denial && !nestedCall && !child.loose.has(own.toolCallId) && outputOnly(own, update)
+            ? child.tools.get(own.toolCallId)
+            : undefined
+        const shown = prior && streaming(prior) ? row?.subagent?.steps.findLast(step => step.id === prior.id) : undefined
         const state = childCall(child, row, own, this.now())
         // Latch knows no mode of a subagent's own, so its calls are judged by the mode of the session that started it.
         this.judge(task, state, parsed.data.toolCallId, denial)
         if (!row || !upsertStep(row, toolMessage(state))) return
+        if (shown && state === prior && streaming(state))
+          progress = !isDeepStrictEqual(
+            shown,
+            row.subagent?.steps.findLast(step => step.id === state.id),
+          )
         break
       }
       case 'subagent_update': {
@@ -11562,6 +11712,11 @@ export class AgentRuntime implements Bridge {
         return
     }
     if (run) this.recordOutput(run)
+    if (progress !== undefined) {
+      this.lag(task, progress)
+      return
+    }
+    this.dropLag(task.summary.id)
     this.touch(task)
     this.mark(task.summary.id)
     this.notify(task.summary.id)
@@ -11579,7 +11734,9 @@ export class AgentRuntime implements Bridge {
     let child = live.sessions.has(parsed.data.sessionId) ? undefined : live.children.get(parsed.data.sessionId)
     const taskId = child?.taskId ?? live.sessions.get(parsed.data.sessionId)
     const task = taskId ? this.state.tasks[taskId] : undefined
-    let toolCall = parsed.data.toolCall
+    // The call asked about is stored and shown as its updates are (`onUpdate`): masked. The request's session and its
+    // options are not, and neither is whose call it is: they say whom to answer and what to answer with.
+    let toolCall = maskKnownSecretsIn(parsed.data.toolCall)
     let unresolved = false
     if (!child && task) {
       const asked: unknown = Reflect.get(params as object, 'toolCall')
@@ -11587,7 +11744,7 @@ export class AgentRuntime implements Bridge {
       const own = projected && !live.sessions.has(projected.child.sessionId) ? toolFields.safeParse(projected.value) : undefined
       if (projected && own?.success) {
         child = this.projectedChild(live, task, parsed.data.sessionId, projected.child)
-        if (child) toolCall = own.data
+        if (child) toolCall = maskKnownSecretsIn(own.data)
       }
       unresolved = !!projected && !child
     }
@@ -11665,7 +11822,7 @@ export class AgentRuntime implements Bridge {
     state.awaiting++
     const options = filtered.visible.map(option => ({
       id: option.optionId,
-      label: clip(option.name, 200),
+      label: clip(maskKnownSecrets(option.name), 200),
       kind: option.kind as ApprovalOptionKind,
     }))
     const approval: Approval = {

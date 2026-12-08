@@ -769,7 +769,8 @@ class HarnessRuntime implements Bridge {
     const tool = activity.phase === 'tool' ? run.running : undefined
     return {
       runId: run.id,
-      activity: activity.phase === 'tool' ? (tool?.command ? 'command' : 'tool') : activity.phase,
+      // The summary's activity has no phase of its own for recording the folders: it reads as waiting on the model, as before.
+      activity: activity.phase === 'tool' ? (tool?.command ? 'command' : 'tool') : activity.phase === 'tracking' ? 'model' : activity.phase,
       ...(tool ? { commandName: tool.name } : {}),
       since: activity.since,
       ...run.clock.live(),
@@ -2469,7 +2470,16 @@ class HarnessRuntime implements Bridge {
     let failureCode: string | undefined
     let sentSteers: Message[] = []
     try {
-      if (run.mode === 'agent') await this.fileTracking.start(run.sessionId, run.id, run.folders)
+      if (run.mode === 'agent' && this.fileTracking.active) {
+        // Recording the folders before the turn can take a while in a large project: said as its own phase.
+        this.phase(run, { phase: 'tracking' })
+        this.notify(run.sessionId)
+        await this.fileTracking.start(run.sessionId, run.id, run.folders)
+        if (run.activity?.phase === 'tracking') {
+          this.phase(run, { phase: 'model' })
+          this.notify(run.sessionId)
+        }
+      }
       signal.throwIfAborted()
       // The run's own propose_memory and propose_schedule stand in for any plugin's tool of those names. They are the only
       // tools a 只对话 run has: they read and change nothing, and only hand the Host a proposal that waits for the person.

@@ -3145,6 +3145,34 @@ describe('Standard file observation', () => {
   })
 })
 
+describe('recording the project folders before a turn', () => {
+  it('says so until it is done, then waits on the model, while the summary still reads as waiting on the model', async () => {
+    const dataDir = await directory()
+    const provider = textProvider()
+    const gate = deferred()
+    const bridge = own(
+      createRuntime({
+        dataDir,
+        workspaceRoot: dataDir,
+        registry: registry(provider),
+        providerId: provider.id,
+        trackFiles: async () => {
+          await gate.promise
+          return { finish: async () => ({ files: [] }), dispose: () => {} }
+        },
+      }),
+    )
+    const { sessionId } = await bridge.createTask({ prompt: 'first', requestId: 'tracking-1' })
+    await vi.waitFor(async () => expect((await bridge.detail(sessionId)).activity?.phase).toBe('tracking'))
+    const tracking = await bridge.detail(sessionId)
+    expect(tracking.summary.live?.activity).toBe('model')
+    expect(tracking.messages.some(message => message.role === 'assistant')).toBe(false)
+    gate.resolve()
+    await waitStatus(bridge, sessionId, 'idle')
+    expect((await bridge.detail(sessionId)).messages.findLast(message => message.role === 'assistant')?.text).toBeTruthy()
+  })
+})
+
 describe('file observation recovery', () => {
   it('preserves idle state and sorting time while marking an interrupted observation partial', async () => {
     const dataDir = await directory(),

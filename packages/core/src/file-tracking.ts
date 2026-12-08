@@ -42,8 +42,13 @@ export class RunFileTracking {
     this.options = options
   }
 
+  /** Whether `start` records anything: a Host that tracks files, not yet closed. */
+  get active(): boolean {
+    return this.options.track !== undefined && !this.stopped
+  }
+
   async start(sessionId: string, runId: string, folders: readonly ProjectFolder[]): Promise<void> {
-    if (!this.options.track || this.stopped) return
+    if (!this.active) return
     const record: Record = { sessionId, runId, result: { files: [] }, state: 'watching' }
     this.records.set(runId, record)
     const setup = (async () => {

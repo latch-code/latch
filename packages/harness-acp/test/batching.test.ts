@@ -1,0 +1,283 @@
+import { mkdir, mkdtemp, readFile, rm } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { setTimeout as sleep } from 'node:timers/promises'
+import { afterEach, expect, it, vi } from 'vitest'
+import type { DriverTaskDetail, Message } from '@latch-code/protocol'
+import type { Bridge, HarnessDriver, HarnessPlugin } from '@latch-code/sdk'
+import { FAKE_ACP_AGENT, FAKE_CODEX_APP_SERVER } from '@latch-code/testkit'
+import { createAcpAgentPlugin, type AcpAgentOptions } from '../src/index.ts'
+import { TOOL_TEXT_LIMIT } from '../src/mapping.ts'
+import { CodexWire } from '../src/wires/codex.ts'
+
+const FAST: AcpAgentOptions = { cancelGraceMs: 300, stopGraceMs: 200, restartDelayMs: 0, requestTimeoutMs: 5_000, log: () => {} }
+const cleanups: Array<() => Promise<void> | void> = []
+afterEach(async () => {
+  for (const cleanup of cleanups.splice(0).reverse()) await cleanup()
+})
+
+let requests = 0
+const rid = () => `batching-${++requests}`
+
+async function activate(plugin: HarnessPlugin): Promise<HarnessDriver> {
+  const drivers: HarnessDriver[] = []
+  const disposers: Array<() => void | Promise<void>> = []
+  await plugin.activate({
+    registerHarness: driver => void drivers.push(driver),
+    registerProvider: () => {},
+    registerTool: () => {},
+    registerClientPanel: () => {},
+    registerSkill: () => {},
+    registerTransport: () => {},
+    registerModelService: () => {},
+    registerHarnessOffer: () => {},
+    registerMethod: () => {},
+    findCommand: () => undefined,
+    settings: { get: () => undefined, secret: () => undefined },
+    registerUiPanel: () => {},
+    onDispose: dispose => void disposers.push(dispose),
+  })
+  cleanups.push(async () => {
+    for (const dispose of disposers.reverse()) await dispose()
+  })
+  return drivers[0]!
+}
+
+/** A bridge on the fake agent, in fresh directories. */
+async function open(): Promise<{ bridge: Bridge; dataDir: string; workspace: string }> {
+  const root = await mkdtemp(join(tmpdir(), 'latch-batching-'))
+  cleanups.push(() => rm(root, { recursive: true, force: true }))
+  const workspace = join(root, 'workspace')
+  const dataDir = join(root, 'data')
+  const tmpRoot = join(root, 'run-tmp')
+  await mkdir(workspace)
+  await mkdir(tmpRoot, { mode: 0o700 })
+  const driver = await activate(
+    createAcpAgentPlugin(
+      {
+        id: 'fake',
+        name: 'Fake',
+        command: process.execPath,
+        args: [FAKE_ACP_AGENT],
+        enabled: true,
+        env: { FAKE_ACP_STATE: join(root, 'agent-state.json'), FAKE_ACP_LOG: join(root, 'agent.log') },
+      },
+      FAST,
+    ),
+  )
+  const bridge = driver.create({
+    dataDir,
+    workspaceRoot: workspace,
+    tmpRoot,
+    providerId: 'unused',
+    registry: {
+      acquire() {
+        throw new Error('ACP sessions do not lease Host providers')
+      },
+    },
+    securityEvent: () => {},
+  })
+  cleanups.push(() => bridge.close())
+  await bridge.start()
+  return { bridge, dataDir, workspace }
+}
+
+async function start(bridge: Bridge, workspace: string, prompt: string): Promise<string> {
+  const { launchHash } = await bridge.launchPreview!({ cwd: workspace })
+  const { sessionId } = await bridge.createTask({ prompt, requestId: rid(), cwd: workspace, expectedLaunchHash: launchHash })
+  return sessionId
+}
+
+async function until(bridge: Bridge, id: string, predicate: (detail: DriverTaskDetail) => boolean): Promise<DriverTaskDetail> {
+  await vi.waitFor(async () => expect(predicate(await bridge.detail(id))).toBe(true), { timeout: 8_000, interval: 10 })
+  return bridge.detail(id)
+}
+
+const settled = (bridge: Bridge, id: string) =>
+  until(bridge, id, detail => detail.summary.status !== 'running' && detail.summary.status !== 'waiting-approval')
+
+it('keeps the cached record of other sessions when one session takes a turn', async () => {
+  const { bridge, workspace } = await open()
+  const busy = await start(bridge, workspace, 'echo one')
+  const other = await start(bridge, workspace, 'echo two')
+  await settled(bridge, busy)
+  const before = await settled(bridge, other)
+  await bridge.prompt(busy, 'echo again', rid())
+  await settled(bridge, busy)
+  const after = await bridge.detail(other)
+  expect(after.cursor).toBe(before.cursor)
+  // The same frozen rows: the other session's detail was not cloned again.
+  expect(after.messages.length).toBeGreaterThan(0)
+  after.messages.forEach((message, index) => expect(message).toBe(before.messages[index]))
+})
+
+/** Sends updates into a session's running turn as its agent does, or (`child`) as its subagent on its own session. */
+function agentOf(bridge: Bridge, id: string, child = ''): (update: Record<string, unknown>) => void {
+  const runtime = bridge as unknown as {
+    lives: Map<string, unknown>
+    runs: Map<string, { acpSessionId?: string }>
+    onUpdate(live: unknown, params: unknown): void
+  }
+  const live = runtime.lives.get(id)
+  const sessionId = runtime.runs.get(id)?.acpSessionId
+  expect(live).toBeDefined()
+  expect(sessionId).toBeDefined()
+  return update => runtime.onUpdate(live, { sessionId: `${sessionId}${child}`, update })
+}
+
+const printed = (text: string, status = 'in_progress') => ({
+  sessionUpdate: 'tool_call_update',
+  toolCallId: 'call_1',
+  status,
+  content: [{ type: 'content', content: { type: 'text', text } }],
+})
+const toolRow = (detail: DriverTaskDetail): Message | undefined => detail.messages.find(message => message.role === 'tool')
+
+/** A session whose turn runs one call (`call_1`) until it is stopped, with everything so far written. */
+async function running(): Promise<{ bridge: Bridge; id: string; stored: () => Promise<string> }> {
+  const { bridge, dataDir, workspace } = await open()
+  const id = await start(bridge, workspace, 'endturn')
+  await until(bridge, id, detail => toolRow(detail)?.state === 'running')
+  const stored = () => readFile(join(dataDir, 'acp.json'), 'utf8')
+  await vi.waitFor(async () => expect(await stored()).toContain('Long job'))
+  return { bridge, id, stored }
+}
+
+it("batches a running call's output and records a settled call at once", async () => {
+  const { bridge, id, stored } = await running()
+  const send = agentOf(bridge, id)
+  let notices = 0
+  cleanups.push(bridge.subscribe(sessionId => void (sessionId === id && notices++)))
+  const before = await bridge.detail(id)
+  for (let line = 0; line < 20; line++) send(printed(`line ${line}`))
+  expect(notices).toBe(0)
+  expect((await bridge.detail(id)).cursor).toBe(before.cursor)
+  // One notice for the batch, with the last output in the row.
+  await vi.waitFor(() => expect(notices).toBe(1))
+  const batched = await bridge.detail(id)
+  expect(batched.cursor).toBe(before.cursor + 1)
+  expect(toolRow(batched)?.tool?.output).toBe('line 19')
+  // Output alone is written later than other changes.
+  await sleep(500)
+  expect(await stored()).not.toContain('line 19')
+  // A settled call is announced and written without waiting, with its final output and nothing older after it.
+  send(printed('line 20'))
+  send(printed('all done', 'completed'))
+  expect(notices).toBe(2)
+  expect(toolRow(await bridge.detail(id))).toMatchObject({ state: 'completed', tool: { output: 'all done' } })
+  await vi.waitFor(async () => expect(await stored()).toContain('all done'), { timeout: 1_000 })
+  // The output that was waiting went with it: nothing more is announced.
+  await sleep(300)
+  expect(notices).toBe(2)
+  expect(toolRow(await bridge.detail(id))).toMatchObject({ state: 'completed', tool: { output: 'all done' } })
+})
+
+it('reports a running call alive without a new revision when its updates change nothing', async () => {
+  const { bridge, id } = await running()
+  const send = agentOf(bridge, id)
+  let notices = 0
+  cleanups.push(bridge.subscribe(sessionId => void (sessionId === id && notices++)))
+  const before = await bridge.detail(id)
+  for (let step = 0; step < 10; step++) send({ sessionUpdate: 'tool_call_update', toolCallId: 'call_1', status: 'in_progress' })
+  expect(notices).toBe(0)
+  await vi.waitFor(() => expect(notices).toBe(1))
+  const after = await bridge.detail(id)
+  expect(after.cursor).toBe(before.cursor)
+  expect(after.lastOutputAt).toBeDefined()
+})
+
+it("batches a subagent's reply and its running call's output, and announces anything else at once", async () => {
+  const { bridge, dataDir, workspace } = await open()
+  const id = await start(bridge, workspace, 'delegate hang')
+  const row = (detail: DriverTaskDetail) => detail.messages.find(message => message.subagent)!.subagent!
+  await until(bridge, id, detail => row(detail).steps.some(step => step.role === 'tool' && step.state === 'running'))
+  const say = agentOf(bridge, id, ':child')
+  const chunk = (text: string) => ({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text } })
+  let notices = 0
+  cleanups.push(bridge.subscribe(sessionId => void (sessionId === id && notices++)))
+  // Its first words after a call start a step, announced at once; more of them wait.
+  say(chunk('checking'))
+  expect(notices).toBe(1)
+  const started = await bridge.detail(id)
+  for (let word = 0; word < 20; word++) say(chunk(` ${word}`))
+  expect(notices).toBe(1)
+  expect((await bridge.detail(id)).cursor).toBe(started.cursor)
+  await vi.waitFor(() => expect(notices).toBe(2))
+  const words = Array.from({ length: 20 }, (_, word) => ` ${word}`).join('')
+  expect(row(await bridge.detail(id)).steps.at(-1)?.text).toBe(`checking${words}`)
+  // Its running call's output waits too; the call settling does not.
+  for (let line = 0; line < 10; line++) say(printed(`line ${line}`))
+  expect(notices).toBe(2)
+  await vi.waitFor(() => expect(notices).toBe(3))
+  say(printed('line 10'))
+  say(printed('all passed', 'completed'))
+  expect(notices).toBe(4)
+  const call = (detail: DriverTaskDetail) => row(detail).steps.find(step => step.role === 'tool')
+  expect(call(await bridge.detail(id))).toMatchObject({ state: 'completed', tool: { output: 'all passed' } })
+  // A report of how it is doing is announced at once.
+  say(chunk('done'))
+  say(chunk(' here'))
+  expect(notices).toBe(5)
+  const lead = agentOf(bridge, id)
+  const runs = (bridge as unknown as { runs: Map<string, { acpSessionId: string }> }).runs
+  lead({ sessionUpdate: 'subagent_update', sessionId: `${runs.get(id)!.acpSessionId}:child`, description: 'Ran the tests' })
+  expect(notices).toBe(6)
+  // Words that were waiting when the turn ends are kept, in order.
+  say(chunk(' and'))
+  say(chunk(' stopped'))
+  await bridge.cancel(id)
+  const ended = await settled(bridge, id)
+  expect(row(ended).steps.at(-1)?.text).toBe('done here and stopped')
+  await vi.waitFor(async () => expect(await readFile(join(dataDir, 'acp.json'), 'utf8')).toContain('done here and stopped'))
+})
+
+it("sends a command's output unchanged once it reaches the limit, with secrets redacted", async () => {
+  const root = await mkdtemp(join(tmpdir(), 'latch-batching-codex-'))
+  cleanups.push(() => rm(root, { recursive: true, force: true }))
+  const texts: string[] = []
+  const wire = CodexWire.spawn(
+    {
+      command: process.execPath,
+      args: [FAKE_CODEX_APP_SERVER],
+      cwd: root,
+      env: { PATH: process.env.PATH },
+      maxLineBytes: 1 << 20,
+      redact: text => text,
+    },
+    {
+      request: async () => ({}),
+      notification: (_method, params) => {
+        const update = (params as { update?: { toolCallId?: string; content?: Array<{ content?: { text?: string } }> } }).update
+        if (update?.toolCallId === 'cmd-1') texts.push(update.content?.[0]?.content?.text ?? '')
+      },
+      exit: () => {},
+    },
+  )
+  cleanups.push(() => void wire.stop('kill', 100))
+  await wire.request('initialize', {}, 5_000)
+  const opened = (await wire.request('session/new', { cwd: root, mcpServers: [] }, 5_000)) as { sessionId: string }
+  void wire.request('session/prompt', { sessionId: opened.sessionId, prompt: [{ type: 'text', text: 'sleep' }] }, 5_000).catch(() => {})
+  const native = wire as unknown as {
+    turn?: unknown
+    threadId?: string
+    onNotification(method: string, params: Record<string, unknown>): void
+  }
+  await vi.waitFor(() => expect(native.turn).toBeDefined())
+  const secret = `lmg1.${'A'.repeat(43)}`
+  const deltas = [
+    `start ${secret.slice(0, 20)}`,
+    `${secret.slice(20)} end\n`,
+    'x'.repeat(TOOL_TEXT_LIMIT),
+    `after ${secret}\n`,
+    'more\n',
+    'last\n',
+  ]
+  for (const delta of deltas)
+    native.onNotification('item/commandExecution/outputDelta', { threadId: native.threadId, itemId: 'cmd-1', delta })
+  // Every delta is still heard; none carries the key; past the limit the text no longer moves.
+  expect(texts).toHaveLength(deltas.length)
+  for (const text of texts) expect(text).not.toContain(secret)
+  expect(texts[1]).toContain('[redacted]')
+  expect(texts[2]!.length).toBeGreaterThan(TOOL_TEXT_LIMIT)
+  expect(new Set(texts.slice(2)).size).toBe(1)
+})

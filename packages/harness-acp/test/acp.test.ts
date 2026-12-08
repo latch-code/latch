@@ -52,7 +52,7 @@ import type {
   ToolGatewayCallContext,
   ProjectFolder,
 } from '@latch-code/sdk'
-import { canonicalJson, sha256Hex } from '@latch-code/core/node-kit'
+import { canonicalJson, setKnownSecrets, sha256Hex } from '@latch-code/core/node-kit'
 import { FAKE_ACP_AGENT, FAKE_PI_AGENT, startFakeModels, type FakeModels } from '@latch-code/testkit'
 import { AcpWire } from '../src/wires/acp.ts'
 import { CODEX_MCP_ARG_CHARS } from '../src/wires/codex.ts'
@@ -5052,6 +5052,41 @@ describe('ACP file observation', () => {
   })
 })
 
+describe('recording the project folders before an ACP turn', () => {
+  it('says so until it is done, then starting, and a stop meanwhile ends the turn before it is sent', async () => {
+    const gates: Array<() => void> = []
+    const f = await setup(
+      {},
+      {},
+      {},
+      {
+        trackFiles: async () => {
+          await new Promise<void>(resolve => gates.push(resolve))
+          return { finish: async () => ({ files: [] }), dispose: () => {} }
+        },
+      },
+    )
+    const bridge = await f.open()
+    const { sessionId } = await bridge.createTask({ prompt: 'first', requestId: rid() })
+    const tracking = await until(bridge, sessionId, detail => detail.activity?.phase === 'tracking')
+    // The summary has no phase of its own for it: still starting.
+    expect(tracking.summary.live?.activity).toBe('starting')
+    expect(received(await f.log(), 'session/prompt')).toHaveLength(0)
+    gates[0]!()
+    expect(assistants(await settled(bridge, sessionId)).at(-1)?.text).toBeTruthy()
+    // A stop while the folders are recorded: nothing is sent.
+    await bridge.prompt(sessionId, 'second', rid())
+    await until(bridge, sessionId, detail => detail.activity?.phase === 'tracking')
+    const stopping = bridge.cancel(sessionId)
+    await until(bridge, sessionId, detail => detail.activity?.phase === 'cancelling')
+    gates[1]!()
+    await stopping
+    const stopped = await settled(bridge, sessionId)
+    expect(stopped.summary.runOutcome).toBe('cancelled')
+    expect(received(await f.log(), 'session/prompt')).toHaveLength(1)
+  })
+})
+
 it('marks a recovered idle ACP file observation partial without changing the conversation order', async () => {
   const fixture = await setup()
   await mkdir(fixture.dataDir, { recursive: true })
@@ -7281,6 +7316,97 @@ describe('ACP subagents', () => {
     // Kept across a restart as it was.
     await bridge.close()
     expect(subagents(await (await fixture.open()).detail(sessionId))[0]!.subagent!.steps).toHaveLength(4)
+  })
+
+  it("masks a Latch MCP server's secret in what a subagent says and prints", async () => {
+    const secret = 'subagent-known-secret-0123456789'
+    setKnownSecrets('acp-subagent-test', [secret])
+    cleanups.push(() => setKnownSecrets('acp-subagent-test', []))
+    const fixture = await setup()
+    const bridge = await fixture.open()
+    const { sessionId } = await bridge.createTask({ prompt: 'delegate hang', requestId: rid() })
+    await until(
+      bridge,
+      sessionId,
+      detail => subagents(detail)[0]?.subagent?.steps.some(step => step.role === 'tool' && step.state === 'running') === true,
+    )
+    const runtime = bridge as unknown as {
+      lives: Map<string, unknown>
+      runs: Map<string, { acpSessionId?: string }>
+      onUpdate(live: unknown, params: unknown): void
+    }
+    const child = `${runtime.runs.get(sessionId)!.acpSessionId}:child`
+    const say = (update: Record<string, unknown>) => runtime.onUpdate(runtime.lives.get(sessionId), { sessionId: child, update })
+    say({
+      sessionUpdate: 'tool_call_update',
+      toolCallId: 'call_1',
+      status: 'in_progress',
+      content: [{ type: 'content', content: { type: 'text', text: `printed ${secret}` } }],
+    })
+    say({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: `env ${secret}` } })
+    const detail = await until(bridge, sessionId, item => JSON.stringify(item).includes('env '))
+    expect(JSON.stringify(detail)).not.toContain(secret)
+    const steps = subagents(detail)[0]!.subagent!.steps
+    expect(steps.map(step => step.text || step.tool?.output)).toEqual(['running the tests', 'printed [redacted]', 'env [redacted]'])
+    await bridge.cancel(sessionId)
+    await vi.waitFor(async () => expect(await readFile(join(fixture.dataDir, 'acp.json'), 'utf8')).toContain('printed [redacted]'))
+    expect(await readFile(join(fixture.dataDir, 'acp.json'), 'utf8')).not.toContain(secret)
+  })
+
+  it("masks a Latch MCP server's secret in what the session or a subagent asks about, and answers with the agent's own option", async () => {
+    const secret = 'permission-known-secret-0123456789'
+    setKnownSecrets('acp-permission-test', [secret])
+    cleanups.push(() => setKnownSecrets('acp-permission-test', []))
+    const fixture = await setup()
+    const bridge = await fixture.open()
+    const { sessionId } = await bridge.createTask({ prompt: 'delegate hang', requestId: rid() })
+    await until(
+      bridge,
+      sessionId,
+      detail => subagents(detail)[0]?.subagent?.steps.some(step => step.role === 'tool' && step.state === 'running') === true,
+    )
+    const runtime = bridge as unknown as {
+      lives: Map<string, unknown>
+      runs: Map<string, { acpSessionId?: string }>
+      onPermission(live: unknown, params: unknown, rpcId: number): Promise<unknown>
+    }
+    const acpSessionId = runtime.runs.get(sessionId)!.acpSessionId!
+    const options = [
+      { optionId: 'allow', name: `Allow ${secret}`, kind: 'allow_once' },
+      { optionId: 'reject', name: 'Reject', kind: 'reject_once' },
+    ]
+    const ask = (asking: string, toolCallId: string) =>
+      runtime.onPermission(
+        runtime.lives.get(sessionId),
+        {
+          sessionId: asking,
+          toolCall: { toolCallId, title: `run ${secret}`, kind: 'execute', status: 'pending', rawInput: { command: `echo ${secret}` } },
+          options,
+        },
+        9_000 + toolCallId.length,
+      )
+    const own = ask(acpSessionId, 'own_call')
+    const childs = ask(`${acpSessionId}:child`, 'child_call')
+    const waiting = await until(bridge, sessionId, detail => detail.approvals.length === 2)
+    expect(JSON.stringify(waiting)).not.toContain(secret)
+    for (const approval of waiting.approvals) {
+      expect(approval.reason).toBe('run [redacted]')
+      expect(approval.arguments).toContain('echo [redacted]')
+      expect(approval.options?.map(option => [option.id, option.label])).toEqual([
+        ['allow', 'Allow [redacted]'],
+        ['reject', 'Reject'],
+      ])
+    }
+    expect(waiting.messages.find(message => message.id.endsWith('own_call'))?.tool).toMatchObject({ title: 'run [redacted]' })
+    // Answered with the agent's own option IDs, on the session's call and the subagent's.
+    for (const approval of waiting.approvals) expect(await bridge.decide(approval.id, 'allow')).toBe(true)
+    expect(await own).toEqual({ outcome: { outcome: 'selected', optionId: 'allow' } })
+    expect(await childs).toEqual({ outcome: { outcome: 'selected', optionId: 'allow' } })
+    const answered = await bridge.detail(sessionId)
+    expect(answered.messages.find(message => message.id.endsWith('own_call'))?.tool?.decision?.outcome).toBe('allowed')
+    await bridge.cancel(sessionId)
+    await vi.waitFor(async () => expect(await readFile(join(fixture.dataDir, 'acp.json'), 'utf8')).toContain('run [redacted]'))
+    expect(await readFile(join(fixture.dataDir, 'acp.json'), 'utf8')).not.toContain(secret)
   })
 
   it("asks for a subagent's call in the session that started it, by the subagent's name", async () => {

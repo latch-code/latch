@@ -272,6 +272,8 @@ interface Tool {
   name: string
   input: Json
   metadata: unknown
+  /** Its running update went out with this input: progress, which changes only the metadata, adds nothing to it. */
+  running?: true
 }
 
 type Terminal = 'succeeded' | 'failed' | 'interrupted'
@@ -882,17 +884,19 @@ export class OpencodeWire implements AgentWire {
             this.streamLost()
             return
           }
+          // Lines are read in place and the rest kept once per chunk, not cut off line by line.
+          let start = 0
           let newline = buffer.indexOf('\n')
           while (newline >= 0) {
-            let line = buffer.slice(0, newline)
-            buffer = buffer.slice(newline + 1)
-            if (line.endsWith('\r')) line = line.slice(0, -1)
-            if (!line) {
+            const end = newline > start && buffer.charCodeAt(newline - 1) === 13 ? newline - 1 : newline
+            if (end === start) {
               if (data.length) this.onEventText(data.join('\n'))
               data = []
-            } else if (line.startsWith('data:')) data.push(line.slice(line.startsWith('data: ') ? 6 : 5))
-            newline = buffer.indexOf('\n')
+            } else if (buffer.startsWith('data:', start)) data.push(buffer.slice(start + (buffer.startsWith('data: ', start) ? 6 : 5), end))
+            start = newline + 1
+            newline = buffer.indexOf('\n', start)
           }
+          if (start) buffer = buffer.slice(start)
         })
         response.on('end', () => this.streamLost())
         response.on('error', () => this.streamLost())
@@ -1831,7 +1835,7 @@ export class OpencodeWire implements AgentWire {
         return
       }
       case 'session.tool.called': {
-        const called = { ...tool(), input: rec(data.input) }
+        const called: Tool = { ...tool(), input: rec(data.input), running: true }
         turn.tools.set(key, called)
         send({ sessionUpdate: 'tool_call_update', ...runningToolUpdate(called.id, called.name, called.input, turn.cwd) })
         return
@@ -1840,7 +1844,11 @@ export class OpencodeWire implements AgentWire {
         const current = turn.tools.get(key)
         if (!current) return
         current.metadata = data.metadata
-        send({ sessionUpdate: 'tool_call_update', ...runningToolUpdate(current.id, current.name, current.input, turn.cwd) })
+        if (current.running) send({ sessionUpdate: 'tool_call_update', toolCallId: current.id, status: 'in_progress' })
+        else {
+          current.running = true
+          send({ sessionUpdate: 'tool_call_update', ...runningToolUpdate(current.id, current.name, current.input, turn.cwd) })
+        }
         return
       }
       case 'session.tool.success': {
