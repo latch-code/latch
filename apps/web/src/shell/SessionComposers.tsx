@@ -939,14 +939,17 @@ export function SessionComposer({
         ?? ownModelName(current?.config)
         ?? summary?.model
         ?? startOwnModel)
+  const spendRevision = shell.active
+    ? `active:${summary?.id ?? ''}:${Math.floor((Date.parse(summary?.updatedAt ?? '') || 0) / 15_000)}`
+    : `settled:${summary?.id ?? ''}:${summary?.status ?? ''}:${current?.messages.length ?? 0}`
   const usageChip = !catalog ? undefined : serviceId ? (
     <ServiceBudgetChip
       providerId={serviceId}
       name={catalog.providers.find(provider => provider.id === serviceId)?.name ?? serviceId}
-      revision={current?.messages.length}
+      revision={spendRevision}
     />
   ) : ownLogin && ownLogin.capabilities.models.owner === 'harness' ? (
-    <HarnessLimitChip harness={ownLogin} model={ownModel} />
+    <HarnessLimitChip harness={ownLogin} model={ownModel} active={shell.active} />
   ) : undefined
   // Where in the project the new session starts, one quiet line under the input: the computer, then the project folder
   // or a new worktree, then the branch. The project itself is the headline's.

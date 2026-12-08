@@ -662,6 +662,26 @@ const UNREPORTED_MODE = '未报告'
  */
 const LOOKING_KINDS = new Set(['read', 'search', 'think', 'fetch'])
 
+/** Freezes a freshly cloned snapshot graph iteratively so downstream caches can trust its immutability. */
+function deepFreeze<T>(root: T): T {
+  const stack: unknown[] = [root]
+  while (stack.length > 0) {
+    const value = stack.pop()
+    if (!value || typeof value !== 'object' || Object.isFrozen(value)) continue
+    Object.freeze(value)
+    if (Array.isArray(value)) {
+      for (const item of value) {
+        if (item && typeof item === 'object' && !Object.isFrozen(item)) stack.push(item)
+      }
+    } else {
+      for (const item of Object.values(value)) {
+        if (item && typeof item === 'object' && !Object.isFrozen(item)) stack.push(item)
+      }
+    }
+  }
+  return root
+}
+
 /** ACP's names for the parts as `TokenUsage` names them; a part that was not reported stays out. */
 function tokenUsage(reported: TurnTokens): TokenUsage {
   return {
@@ -1219,6 +1239,16 @@ export class AgentRuntime implements Bridge {
   private waiters: Array<{ version: number; resolve(): void; reject(error: unknown): void }> = []
   private readonly serializedTasks = new Map<string, string>()
   private readonly detailMessagesCache = new Map<string, { revision: number; stopsKey: string; messages: Message[] }>()
+  private readonly detailStaticCache = new Map<
+    string,
+    {
+      revision: number
+      fields: Pick<
+        DriverTaskDetail,
+        'usageReport' | 'contextEvents' | 'commands' | 'skills' | 'skillsTruncated' | 'plan' | 'config' | 'startChoices' | 'contextCleared'
+      >
+    }
+  >()
 
   constructor(
     private readonly agent: AgentRecord,
@@ -1476,8 +1506,27 @@ export class AgentRuntime implements Bridge {
     if (!cached || cached.revision !== task.revision || cached.stopsKey !== stopsKey) {
       const cloned = structuredClone(task.messages)
       this.markStops(sessionId, cloned)
+      for (const message of cloned) deepFreeze(message)
       cached = { revision: task.revision, stopsKey, messages: cloned }
       this.detailMessagesCache.set(sessionId, cached)
+    }
+    let staticFields = this.detailStaticCache.get(sessionId)
+    if (!staticFields || staticFields.revision !== task.revision) {
+      const fields = deepFreeze(
+        structuredClone({
+          ...(task.usageReport ? { usageReport: task.usageReport } : {}),
+          ...(task.contextEvents?.length ? { contextEvents: task.contextEvents } : {}),
+          ...(task.commands ? { commands: task.commands } : {}),
+          ...(task.skills ? { skills: task.skills } : {}),
+          ...(task.skills && task.skillsTruncated ? { skillsTruncated: true as const } : {}),
+          ...(task.plan ? { plan: task.plan } : {}),
+          ...(task.config?.length ? { config: task.config } : {}),
+          ...(task.acp.startConfig?.length ? { startChoices: task.acp.startConfig } : {}),
+          ...(task.acp.contextCleared ? { contextCleared: true as const } : {}),
+        }),
+      )
+      staticFields = { revision: task.revision, fields }
+      this.detailStaticCache.set(sessionId, staticFields)
     }
     const detail: DriverTaskDetail = {
       ...structuredClone({
@@ -1490,22 +1539,14 @@ export class AgentRuntime implements Bridge {
         ...(segment?.reasoning ? { liveReasoning: segment.reasoning, ...segment.reasoningTimer.live() } : {}),
         ...(active && run ? { activity: run.activity, ...run.clock.live() } : {}),
         ...(active && run?.lastOutputAt !== undefined ? { lastOutputAt: isoTime(run.lastOutputAt) } : {}),
-        ...(task.usageReport ? { usageReport: task.usageReport } : {}),
-        ...(task.contextEvents?.length ? { contextEvents: task.contextEvents } : {}),
-        ...(task.commands ? { commands: task.commands } : {}),
-        ...(task.skills ? { skills: task.skills } : {}),
-        ...(task.skills && task.skillsTruncated ? { skillsTruncated: true as const } : {}),
-        ...(task.plan ? { plan: task.plan } : {}),
-        ...(task.config?.length ? { config: task.config } : {}),
-        ...(task.acp.startConfig?.length ? { startChoices: task.acp.startConfig } : {}),
         permission: this.permissionView(task),
         ...(active && run && this.steerable(run)
           ? { steer: true as const, ...(run.live?.capabilities.steerAttachments ? { steerAttachments: true as const } : {}) }
           : {}),
         clearContext: true,
-        ...(task.acp.contextCleared ? { contextCleared: true as const } : {}),
         ...(codexTeam ? { codexTeam } : {}),
       }),
+      ...staticFields.fields,
       messages: cached.messages.slice(),
     }
     return detail
@@ -5751,6 +5792,7 @@ export class AgentRuntime implements Bridge {
     task.summary.updatedAt = this.now()
     this.serializedTasks.delete(task.summary.id)
     this.detailMessagesCache.delete(task.summary.id)
+    this.detailStaticCache.delete(task.summary.id)
   }
 
   private openApprovals(taskId: string): Approval[] {
@@ -6977,9 +7019,11 @@ export class AgentRuntime implements Bridge {
     if (taskId !== undefined) {
       this.serializedTasks.delete(taskId)
       this.detailMessagesCache.delete(taskId)
+      this.detailStaticCache.delete(taskId)
     } else {
       this.serializedTasks.clear()
       this.detailMessagesCache.clear()
+      this.detailStaticCache.clear()
     }
   }
 
@@ -7029,6 +7073,7 @@ export class AgentRuntime implements Bridge {
         if (!Object.hasOwn(tasks, id)) {
           this.serializedTasks.delete(id)
           this.detailMessagesCache.delete(id)
+          this.detailStaticCache.delete(id)
         }
       }
     }
@@ -10243,12 +10288,19 @@ export class AgentRuntime implements Bridge {
       if (this.reportsOwnMcp() && live.account === undefined) this.noteOwnMcp(update, 'session')
       return
     }
-    // Token counts and the plan's limits as Codex's app-server read them: Latch's own wire sends these, so no ACP agent's
-    // word is taken for them.
+    // Token counts and the plan's limits as Latch's own direct wires (Codex and Claude) read them: no external ACP
+    // agent's word is taken for them.
     if (update.sessionUpdate === TOKENS_UPDATE) {
-      const tokens = this.selection.profile?.wire === 'codex' ? tokensUpdate.safeParse(update) : undefined
+      const wire = this.selection.profile?.wire
+      const tokens = wire === 'codex' || wire === 'claude' ? tokensUpdate.safeParse(update) : undefined
       if (!tokens?.success) return
-      const { scope, stream, turnId, beforeTurnId, ...reported } = tokens.data
+      const { scope, stream, turnId, beforeTurnId, ...rawReported } = tokens.data
+      const reported = this.selection.profile?.inputExcludesCache
+        ? {
+            ...rawReported,
+            inputTokens: rawReported.inputTokens + (rawReported.cachedReadTokens ?? 0) + (rawReported.cachedWriteTokens ?? 0),
+          }
+        : rawReported
       const current = this.runs.get(taskId)
       const active = current?.sent && current.live === live ? current : undefined
       const owner = turnId && active?.userMessageId === turnId ? active : undefined

@@ -22,12 +22,14 @@ export function DiagramCanvas({
   url,
   expanded = false,
   onError,
+  onMeasured,
   label = COPY.diagram,
   hint,
 }: {
   url: string
   expanded?: boolean
   onError: () => void
+  onMeasured?: (size: Room) => void
   /** The image's accessible name. */
   label?: string
   /** The size the picture is expected to have, to hold its place before it loads. */
@@ -165,8 +167,10 @@ export function DiagramCanvas({
               style={size && room ? { width: size.width * scale, height: size.height * scale } : { visibility: 'hidden' }}
               onLoad={event => {
                 const { naturalWidth: width, naturalHeight: height } = event.currentTarget
-                if (width > 0 && height > 0) setSize({ width, height })
-                else onError()
+                if (width > 0 && height > 0) {
+                  setSize({ width, height })
+                  onMeasured?.({ width, height })
+                } else onError()
               }}
               onError={onError}
             />

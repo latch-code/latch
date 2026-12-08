@@ -2488,19 +2488,38 @@ export function useShellLayout({ harness, snapshot }: { harness: Harness; snapsh
   }
   const activeContextRow = canViewContext && current?.summary.id === contextRow?.sessionId ? contextRow : null
   const shownContextRow = useRef<ContextRow | null>(null)
+  const [revealMessageId, setRevealMessageId] = useState<string | undefined>(undefined)
+  useEffect(() => {
+    setRevealMessageId(undefined)
+  }, [selectedId])
   /** Open each enclosing process disclosure before giving the exact row to the reading position. */
   const revealRow = useStableCallback((messageId: string, offset?: number, hold?: boolean, scoped?: ContextRow) => {
     if (scoped && !canRevealContextRow(scoped)) return
     const selector = `[data-message-id="${CSS.escape(messageId)}"]`
-    const rows = reading.contentRef.current?.querySelectorAll(selector)
-    if (scoped && rows?.length !== 1) return
-    const row = rows?.[0]
-    for (let hidden = row?.closest('[hidden="until-found"]'); hidden; hidden = hidden.parentElement?.closest('[hidden="until-found"]')) {
-      hidden.dispatchEvent(new Event('beforematch'))
+    const openEnclosing = () => {
+      const rows = reading.contentRef.current?.querySelectorAll(selector)
+      if (!rows?.length) return false
+      if (scoped && rows.length !== 1) return true
+      const row = rows[0]
+      for (
+        let hidden: Element | null = row?.closest('[hidden="until-found"]') ?? null;
+        hidden;
+        hidden = hidden.parentElement?.closest('[hidden="until-found"]') ?? null
+      ) {
+        hidden.dispatchEvent(new Event('beforematch'))
+      }
+      requestAnimationFrame(() => {
+        if (scoped && (!canRevealContextRow(scoped) || reading.contentRef.current?.querySelectorAll(selector).length !== 1)) return
+        reveal(messageId, offset, hold)
+      })
+      return true
     }
+    if (openEnclosing()) return
+    // The row lives inside a deferred closed disclosure: mount its enclosing disclosure first, then open and reveal it.
+    setRevealMessageId(messageId)
     requestAnimationFrame(() => {
-      if (scoped && (!canRevealContextRow(scoped) || reading.contentRef.current?.querySelectorAll(selector).length !== 1)) return
-      reveal(messageId, offset, hold)
+      if (scoped && !canRevealContextRow(scoped)) return
+      openEnclosing()
     })
   })
   useEffect(() => {
@@ -3262,6 +3281,7 @@ export function useShellLayout({ harness, snapshot }: { harness: Harness; snapsh
     inspectedSubagentId: inspectedSubagent?.sessionId === selectedId ? inspectedSubagent.id : null,
     inspectSubagent,
     contextToolMessageId: activeContextRow?.kind === 'tool' ? activeContextRow.messageId : undefined,
+    revealMessageId,
     itemReturn,
     returnToWorkItem,
     openWorkItem,

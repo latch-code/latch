@@ -29,6 +29,7 @@ import {
 } from '@latch-code/ui'
 import { defineCopy } from '../core/i18n.ts'
 import { pictureBlob, pngBlob } from '../preview/fileImages.ts'
+import { invalidateMediaUrl, isImageLoaded, markImageLoaded, preloadImage, unmarkImageLoaded } from '../preview/mediaCache.ts'
 import {
   fitScale,
   inReadingOrder,
@@ -321,6 +322,7 @@ function Viewer({
   const image = useRef<HTMLImageElement>(null)
   const [room, setRoom] = useState<Room>()
   const [natural, setNatural] = useState<{ url: string; width: number; height: number }>()
+  const [loadedUrl, setLoadedUrl] = useState<string | undefined>(isImageLoaded(picture.url) ? picture.url : undefined)
   const [download, setDownload] = useState<{ url: string; state: 'running' | 'failed' }>()
   const gesture = useRef<Gesture | null>(null)
   const lastTap = useRef<{ time: number; x: number; y: number } | null>(null)
@@ -359,9 +361,19 @@ function Viewer({
   // A picture already in the cache may be complete before its load event is listened for.
   useLayoutEffect(() => {
     const element = image.current
-    if (element?.complete && element.naturalWidth > 0 && element.naturalHeight > 0)
+    if (element?.complete && element.naturalWidth > 0 && element.naturalHeight > 0) {
+      markImageLoaded(picture.url)
+      setLoadedUrl(picture.url)
       setNatural({ url: picture.url, width: element.naturalWidth, height: element.naturalHeight })
+    }
   }, [drawing, picture.url])
+  // Warm adjacent pictures in the group so stepping with arrows or swiping paints immediately.
+  useEffect(() => {
+    const next = state.pictures[state.index + 1]
+    const prev = state.pictures[state.index - 1]
+    if (next) preloadImage(live(next).url)
+    if (prev) preloadImage(live(prev).url)
+  }, [state.pictures, state.index, live])
 
   // A new scale keeps the point it was asked about under the pointer or between the fingers; without one, the middle.
   useLayoutEffect(() => {
@@ -629,6 +641,8 @@ function Viewer({
   }
   const saving = download?.url === picture.url ? download.state : undefined
   const shown = size && drawn !== undefined ? { width: size.width * drawn, height: size.height * drawn } : undefined
+  const fullLoaded = loadedUrl === picture.url || isImageLoaded(picture.url)
+  const showPreview = !fullLoaded && !!picture.previewUrl && picture.previewUrl !== picture.url
 
   return (
     <Modal label={picture.name} variant="dialog" onClose={() => onClose()} className="picture-viewer">
@@ -646,16 +660,29 @@ function Viewer({
           onPointerUp={onPointerUp}
           onPointerCancel={onPointerCancel}
           onClick={onClick}>
+          {showPreview && (
+            <img
+              className="picture-viewer-preview"
+              src={picture.previewUrl}
+              alt=""
+              aria-hidden="true"
+              draggable={false}
+              style={shown ? { width: shown.width, height: shown.height } : undefined}
+            />
+          )}
           <img
             key={drawing}
             ref={image}
             className="picture-viewer-image"
+            data-pending-preview={showPreview ? '' : undefined}
             src={picture.url}
             alt={picture.name}
             draggable={false}
             decoding="async"
             style={shown ? { width: shown.width, height: shown.height } : undefined}
             onError={() => {
+              unmarkImageLoaded(picture.url)
+              invalidateMediaUrl(picture.url)
               if (renewed?.id === picture.id || !picture.renew) return
               picture.renew()
               setRenewed({ id: picture.id, again: false })
@@ -663,7 +690,11 @@ function Viewer({
             }}
             onLoad={event => {
               const { naturalWidth, naturalHeight } = event.currentTarget
-              if (naturalWidth > 0 && naturalHeight > 0) setNatural({ url: picture.url, width: naturalWidth, height: naturalHeight })
+              if (naturalWidth > 0 && naturalHeight > 0) {
+                markImageLoaded(picture.url)
+                setLoadedUrl(picture.url)
+                setNatural({ url: picture.url, width: naturalWidth, height: naturalHeight })
+              }
             }}
           />
         </div>

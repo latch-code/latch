@@ -1086,4 +1086,72 @@ describe('whether the snapshot lists every session', () => {
     const other = await partial.enroll({ listener: 'unix' })
     expect((await other.json<{ tasksComplete?: true }>('snapshot')).tasksComplete).toBeUndefined()
   })
+
+  it('batch-resolves attachments in one request without leaking unauthorized drafts, and serves 304 ETag on web GET /tasks/:id', async () => {
+    const host = await startTestHost()
+    hosts.push(host)
+    const owner = await host.enroll({ listener: 'unix' })
+    const stranger = await host.enroll({ listener: 'unix' })
+    const upload = async (device: typeof owner, name: string) => {
+      const response = await device.request('attachments', {
+        method: 'POST',
+        rawBody: png,
+        headers: {
+          'content-type': 'application/octet-stream',
+          'x-latch-attachment': Buffer.from(
+            JSON.stringify({ requestId: randomUUID(), name, size: png.length, selection: { harnessId: 'standard' } }),
+          ).toString('base64url'),
+        },
+      })
+      expect(response.status).toBe(201)
+      return ((await response.json()) as { attachment: AttachmentRef }).attachment
+    }
+    const first = await upload(owner, 'first.png')
+    const second = await upload(owner, 'second.png')
+    const strangerDraft = await upload(stranger, 'private-draft.png')
+    const missingId = 'Z'.repeat(22)
+
+    const created = await owner.json<{ sessionId: string }>('tasks', {
+      body: { prompt: 'two pics', requestId: randomUUID(), attachmentIds: [first.id, second.id] },
+    })
+    await vi.waitFor(async () => expect((await owner.json<TaskDetail>(`tasks/${created.sessionId}`)).summary.status).toBe('idle'))
+
+    // Batch resolve returns handles for authorized attachments and hides missing + another device's draft identically.
+    const batch = await owner.json<{ files: Array<{ id: string; status: string; file?: { handle: string; attachmentId?: string } }> }>(
+      'attachments/resolve',
+      { body: { ids: [first.id, second.id, strangerDraft.id, missingId] } },
+    )
+    expect(batch.files.map(entry => [entry.id, entry.status])).toEqual([
+      [first.id, 'ok'],
+      [second.id, 'ok'],
+      [strangerDraft.id, 'missing'],
+      [missingId, 'missing'],
+    ])
+    const firstContent = await owner.request(`attachments/${batch.files[0]!.file!.handle}/content`)
+    expect(firstContent.status).toBe(200)
+    // Rejects invalid batch shapes.
+    expect((await owner.request('attachments/resolve', { body: { ids: [] } })).status).toBe(400)
+    expect((await owner.request('attachments/resolve', { body: { ids: ['bad-id'] } })).status).toBe(400)
+
+    // Web GET /tasks/:id emits ETag and responds 304 Not Modified when unchanged.
+    const full = await owner.request(`tasks/${created.sessionId}`)
+    expect(full.status).toBe(200)
+    const etag = full.headers.get('etag')
+    expect(etag).toMatch(/^"[a-f0-9]{32}"$/u)
+    const detail = (await full.json()) as TaskDetail
+
+    const notModified = await owner.request(`tasks/${created.sessionId}`, { headers: { 'if-none-match': etag! } })
+    expect(notModified.status).toBe(304)
+    expect(notModified.headers.get('etag')).toBe(etag)
+    expect(notModified.headers.get('x-latch-instance')).toBe(detail.sync?.instanceId)
+    expect(Number(notModified.headers.get('x-latch-revision'))).toBeGreaterThanOrEqual(detail.sync?.revision ?? 0)
+    expect(notModified.headers.get('cache-control')).toBe('no-store')
+    expect(await notModified.text()).toBe('')
+
+    // After session metadata changes, the old ETag gets a fresh 200 with a new ETag.
+    await owner.json(`tasks/${created.sessionId}`, { method: 'PATCH', body: { title: 'Updated title' } })
+    const changed = await owner.request(`tasks/${created.sessionId}`, { headers: { 'if-none-match': etag! } })
+    expect(changed.status).toBe(200)
+    expect(changed.headers.get('etag')).not.toBe(etag)
+  })
 })

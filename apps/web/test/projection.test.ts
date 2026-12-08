@@ -1,7 +1,14 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { AppSnapshot, CurrentDevice, HostView, TaskDetail } from '@latch-code/protocol'
 import { api, ApiTimeoutError } from '../src/core/api.ts'
-import { detailOwnsSummary, mergeTaskSnapshot, parseTaskState, ProjectionGuard } from '../src/core/projection.ts'
+import {
+  AHEAD_LIMIT,
+  detailOwnsSummary,
+  mergeTaskSnapshot,
+  parseTaskState,
+  ProjectionGuard,
+  RECENT_DETAILS,
+} from '../src/core/projection.ts'
 
 const device: CurrentDevice = {
   id: 'dev_owner',
@@ -68,17 +75,17 @@ describe('authoritative stream projection', () => {
     expect(guard.select('A', true)).toBe(fresh)
   })
 
-  it('retains eight details by recent use and removes them on deletion or a change of authority', () => {
+  it('retains recent details up to the warm cache limit by recent use and removes them on deletion or a change of authority', () => {
     const guard = new ProjectionGuard()
     guard.bind('host')
-    const details = Array.from({ length: 9 }, (_, index) => detail(String(index), 2))
-    for (const row of details.slice(0, 8)) {
+    const details = Array.from({ length: RECENT_DETAILS + 1 }, (_, index) => detail(String(index), 2))
+    for (const row of details.slice(0, RECENT_DETAILS)) {
       expect(guard.select(row.summary.id, true)).toBeNull()
       expect(guard.accept(guard.capture(), row)).toBe(true)
     }
     expect(guard.select('0', true)).toBe(details[0])
-    expect(guard.select('8', true)).toBeNull()
-    expect(guard.accept(guard.capture(), details[8]!)).toBe(true)
+    expect(guard.select(String(RECENT_DETAILS), true)).toBeNull()
+    expect(guard.accept(guard.capture(), details[RECENT_DETAILS]!)).toBe(true)
     expect(guard.select('1', true)).toBeNull()
     guard.retain({ tasks: [], revision: 3 }) // A partial listing does not remove anything.
     expect(guard.select('0', true)).toBe(details[0])
@@ -120,10 +127,10 @@ describe('authoritative stream projection', () => {
     const guard = new ProjectionGuard()
     guard.bind('host')
     const long = detail('large-text', 8)
-    long.messages = [{ id: 'reply', role: 'assistant', text: 'a'.repeat(3 * 1024 * 1024) }]
+    long.messages = [{ id: 'reply', role: 'assistant', text: 'a'.repeat(5 * 1024 * 1024) }]
     const nested = detail('large-tool', 9)
     nested.messages = [
-      { id: 'tool', role: 'tool', text: '', tool: { actions: Array.from({ length: 24_000 }, () => ({ kind: 'read', path: 'file.txt' })) } },
+      { id: 'tool', role: 'tool', text: '', tool: { actions: Array.from({ length: 40_000 }, () => ({ kind: 'read', path: 'file.txt' })) } },
     ]
     for (const large of [long, nested]) {
       expect(guard.select(large.summary.id, true)).toBeNull()
@@ -138,22 +145,40 @@ describe('authoritative stream projection', () => {
     }
   })
 
-  it('keeps recent details within a shared budget and releases the oldest warm entry first', () => {
+  it('keeps heavy multi-step details warm within the shared budget and releases the oldest warm entry first', () => {
     const guard = new ProjectionGuard()
     guard.bind('host')
-    const first = detail('first', 1)
-    const second = detail('second', 2)
-    for (const large of [first, second]) {
-      large.messages = [{ id: 'reply', role: 'assistant', text: large.summary.id[0]!.repeat(1_200_000) }]
-      guard.select(large.summary.id)
-      expect(guard.accept(guard.capture(), large)).toBe(true)
-    }
+    const heavy = detail('heavy-305', 1)
+    heavy.messages = Array.from({ length: 305 }, (_, i) => ({
+      id: `tool:${i}`,
+      role: 'tool',
+      text: 'ok',
+      state: 'completed',
+      toolName: 'exec_command',
+      tool: { kind: 'execute', input: '{"command":"ls"}', output: 'line\n'.repeat(100) },
+    }))
+    guard.select('heavy-305')
+    expect(guard.accept(guard.capture(), heavy)).toBe(true)
     guard.select('other')
-    expect(guard.select('first', true) === null).toBe(true)
-    expect(guard.select('second', true)).toBe(second)
+    expect(guard.select('heavy-305', true)).toBe(heavy)
+
+    const budgetGuard = new ProjectionGuard()
+    budgetGuard.bind('host')
+    const batch = ['first', 'second', 'third', 'fourth'].map((id, index) => {
+      const value = detail(id, index + 1)
+      value.messages = [{ id: 'reply', role: 'assistant', text: id[0]!.repeat(3_000_000) }]
+      return value
+    })
+    for (const item of batch) {
+      budgetGuard.select(item.summary.id)
+      expect(budgetGuard.accept(budgetGuard.capture(), item)).toBe(true)
+    }
+    budgetGuard.select('other')
+    expect(budgetGuard.select('first', true)).toBeNull()
+    expect(budgetGuard.select('fourth', true)).toBe(batch[3])
   })
 
-  it('keeps one session read ahead, draws it on opening, and never lets it displace an opened one', () => {
+  it('keeps bounded read-ahead sessions in LRU order, draws them on opening, and never lets them displace opened ones', () => {
     const guard = new ProjectionGuard()
     guard.bind('host')
     guard.select('open')
@@ -163,15 +188,16 @@ describe('authoritative stream projection', () => {
     const next = detail('next', 2)
     expect(guard.keepAhead(guard.aheadTicket(), next)).toBe(true)
     expect(guard.wantsAhead('next')).toBe(false)
-    // A second read ahead takes the one slot.
-    const other = detail('other', 3)
-    expect(guard.keepAhead(guard.aheadTicket(), other)).toBe(true)
+    // Additional reads ahead stay in the LRU up to AHEAD_LIMIT, evicting the oldest once full.
+    const extras = Array.from({ length: AHEAD_LIMIT }, (_, index) => detail(`extra-${index}`, index + 3))
+    for (const item of extras) expect(guard.keepAhead(guard.aheadTicket(), item)).toBe(true)
     expect(guard.wantsAhead('next')).toBe(true)
-    expect(guard.select('other', true)).toBe(other)
-    // Opened, it is a recent one like any other; the slot is free again.
-    expect(guard.wantsAhead('other')).toBe(false)
+    const other = extras.at(-1)!
+    expect(guard.select(other.summary.id, true)).toBe(other)
+    // Opened, it is a recent one like any other.
+    expect(guard.wantsAhead(other.summary.id)).toBe(false)
     expect(guard.select('open', true)?.summary.id).toBe('open')
-    expect(guard.select('other', true)).toBe(other)
+    expect(guard.select(other.summary.id, true)).toBe(other)
     // Unopened it is never drawn for a session the listing does not hold (`warm` false), and it is gone after that.
     expect(guard.keepAhead(guard.aheadTicket(), next)).toBe(true)
     expect(guard.select('next', false)).toBeNull()
@@ -197,7 +223,7 @@ describe('authoritative stream projection', () => {
     // The opened sessions' budget comes first: a read ahead too large beside them is not kept, and a later one pushes it out.
     const large = (id: string) => {
       const value = detail(id, 4)
-      value.messages = [{ id: 'reply', role: 'assistant', text: id[0]!.repeat(1_200_000) }]
+      value.messages = [{ id: 'reply', role: 'assistant', text: id[0]!.repeat(3_500_000) }]
       return value
     }
     for (const id of ['a', 'b', 'c']) {

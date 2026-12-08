@@ -1,10 +1,11 @@
-import { useCallback, useEffect, useState, type KeyboardEvent } from 'react'
+import { useCallback, useEffect, useRef, useState, type KeyboardEvent } from 'react'
 import { createPortal } from 'react-dom'
 import { Store } from 'lucide-react'
 
 import type { AgentWorkComputer } from '@latch-code/protocol'
 import { Button, ICON_STROKE, IconButton, InlineNotice, ChevronLeftGlyph, HistoryGlyph, PlusGlyph, OfflineGlyph } from '@latch-code/ui'
 import { useBackLayer } from '../hooks/backStack.ts'
+import { useRowPrefetch } from '../hooks/useRowPrefetch.ts'
 import type { ShellState } from '../shell/useShellLayout.tsx'
 import { NavTop, shellOverview, shellSpaces, ShellNewAgent, ShellNavFoot } from '../shell/SpaceNav.tsx'
 import { WorkbenchComputer } from '../shell/WorkbenchNav.tsx'
@@ -30,8 +31,10 @@ import { SHELL_COPY } from '../shell/copy.ts'
  * and the shared foot.
  */
 function AgentsNav({ shell }: { shell: ShellState }) {
+  const navRef = useRef<HTMLDivElement>(null)
+  useRowPrefetch(navRef, shell.prefetchSession, !shell.phone)
   return (
-    <div className="sidebar-body agents-nav-body agents-sidebar" data-space="agents">
+    <div ref={navRef} className="sidebar-body agents-nav-body agents-sidebar" data-space="agents">
       <NavTop
         snapshot={shell.snapshot}
         spaces={shellSpaces(shell)}

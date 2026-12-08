@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { createPortal } from 'react-dom'
 import { Maximize2 } from 'lucide-react'
 import {
@@ -20,6 +20,7 @@ import {
 import { defineCopy } from '../core/i18n.ts'
 import { useShellTheme } from '../hooks/useShellTheme.ts'
 import { DiagramCanvas, surfaceStyle } from './DiagramCanvas.tsx'
+import { peekDiagramCache, storeDiagramCache, updateDiagramSize } from './diagramCache.ts'
 import { HighlightedCode } from './HighlightedCode.tsx'
 import { drawingSizeHint, isSafeDiagramSvg, isSafeDrawingSvg, validDiagramSource, validDrawingSource } from './diagram-svg.ts'
 import { isFrameEvent, type FrameInput } from './types.ts'
@@ -96,7 +97,12 @@ function DiagramPreview({ source, renderFrame, kind, fallback }: DiagramProps & 
   // A drawing's frame is made only as it nears the view.
   const seen = useSeen(box)
   const [expanded, setExpanded] = useState(false)
-  const [rendered, setRendered] = useState<{ theme: typeof theme; svg: string; label?: string }>()
+  const cached = peekDiagramCache(kind, theme, source)
+  const [rendered, setRendered] = useState<{ theme: typeof theme; svg: string; label?: string } | undefined>(() =>
+    cached ? { theme, svg: cached.svg, ...(cached.label ? { label: cached.label } : {}) } : undefined,
+  )
+  const activeRendered =
+    rendered?.theme === theme ? rendered : cached ? { theme, svg: cached.svg, ...(cached.label ? { label: cached.label } : {}) } : undefined
   const [url, setUrl] = useState('')
   const [failedTheme, setFailedTheme] = useState<typeof theme>()
   // The frame or the parent refused it, as opposed to running out of time: retrying cannot change that.
@@ -104,9 +110,9 @@ function DiagramPreview({ source, renderFrame, kind, fallback }: DiagramProps & 
   const { state: copyState, copy } = useCopy()
   const data = useMemo(() => new TextEncoder().encode(source).buffer, [source])
   const options = useMemo(() => ({ theme }), [theme])
-  const hint = useMemo(() => (kind === 'svg' ? drawingSizeHint(source) : undefined), [kind, source])
+  const hint = useMemo(() => cached?.size ?? (kind === 'svg' ? drawingSizeHint(source) : undefined), [cached?.size, kind, source])
   const failed = failedTheme === theme
-  const rendering = show && !failed && rendered?.theme !== theme && (kind !== 'svg' || seen)
+  const rendering = show && !failed && !activeRendered && (kind !== 'svg' || seen)
   const visible = show && !failed && !!url
   useEffect(() => {
     if (!rendering) return
@@ -116,12 +122,15 @@ function DiagramPreview({ source, renderFrame, kind, fallback }: DiagramProps & 
     }, 5000)
     return () => clearTimeout(timer)
   }, [rendering, theme])
-  useEffect(() => {
-    if (!rendered) return
-    const blob = URL.createObjectURL(new Blob([rendered.svg], { type: 'image/svg+xml' }))
+  useLayoutEffect(() => {
+    if (!activeRendered) {
+      setUrl('')
+      return undefined
+    }
+    const blob = URL.createObjectURL(new Blob([activeRendered.svg], { type: 'image/svg+xml' }))
     setUrl(blob)
     return () => URL.revokeObjectURL(blob)
-  }, [rendered])
+  }, [activeRendered?.svg])
   const fail = () => {
     setFailedTheme(theme)
     setExpanded(false)
@@ -133,9 +142,11 @@ function DiagramPreview({ source, renderFrame, kind, fallback }: DiagramProps & 
   const message = (value: unknown) => {
     if (!isFrameEvent(value)) return
     if (value.type === 'diagram') {
-      if (kind === 'svg' ? isSafeDrawingSvg(value.svg) : isSafeDiagramSvg(value.svg))
-        setRendered({ theme, svg: value.svg, ...(kind === 'svg' && value.label ? { label: value.label } : {}) })
-      else refuse()
+      if (kind === 'svg' ? isSafeDrawingSvg(value.svg) : isSafeDiagramSvg(value.svg)) {
+        const entry = { svg: value.svg, ...(kind === 'svg' && value.label ? { label: value.label } : {}) }
+        storeDiagramCache(kind, theme, source, entry)
+        setRendered({ theme, ...entry })
+      } else refuse()
     }
     if (value.type === 'error') refuse()
   }
@@ -156,7 +167,7 @@ function DiagramPreview({ source, renderFrame, kind, fallback }: DiagramProps & 
   if (show && !failed) items.push({ id: 'source', icon: EyeGlyph, label: COPY.source, onSelect: () => setShow(false) })
   // A drawing that cannot be drawn is the code it was written as, said once in its header.
   if (failed && refusedTheme === theme && fallback) return fallback(COPY.asCode)
-  const name = kind === 'svg' ? (rendered?.label ?? COPY.svg) : COPY.mermaid
+  const name = kind === 'svg' ? (activeRendered?.label ?? COPY.svg) : COPY.mermaid
   return (
     <div ref={box} className="message-diagram">
       <div className="message-diagram-controls">
@@ -207,13 +218,21 @@ function DiagramPreview({ source, renderFrame, kind, fallback }: DiagramProps & 
           {renderFrame({ kind, data, versionKey: `${source}\n${theme}`, options, onMessage: message })}
         </div>
       )}
-      {show && !failed && !url && hint && (
+      {show && !failed && !url && (
         <div className="diagram-canvas" aria-hidden="true">
-          <div className="diagram-surface" style={surfaceStyle(hint)} />
+          <div className="diagram-surface ui-skeleton" style={hint ? surfaceStyle(hint) : { aspectRatio: '16 / 9' }} />
         </div>
       )}
       {failed && <InlineNotice>{COPY.unavailable}</InlineNotice>}
-      {visible && <DiagramCanvas url={url} onError={kind === 'svg' ? refuse : fail} label={name} hint={hint} />}
+      {visible && (
+        <DiagramCanvas
+          url={url}
+          onError={kind === 'svg' ? refuse : fail}
+          onMeasured={measured => updateDiagramSize(kind, theme, source, measured)}
+          label={name}
+          hint={hint}
+        />
+      )}
       {(!show || failed) && <DiagramSource source={source} kind={kind} />}
       {expanded
         && visible

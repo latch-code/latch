@@ -10,7 +10,7 @@ import { bodyOnlyChange, LiveDetail } from './liveDetail.ts'
 import { connectionFailure, noticeOf, parseHostState, type ConnectionFailure, type HostNotice } from './hostState.ts'
 import { hostView } from './permissions.ts'
 import { observeHostTime } from './hostClock.ts'
-import { detailOwnsSummary, mergeTaskSnapshot, ProjectionGuard, type ProjectionTicket } from './projection.ts'
+import { detailOwnsSummary, mergeTaskSnapshot, ProjectionGuard, type AheadTicket, type ProjectionTicket } from './projection.ts'
 import { TaskStreamProjection } from './taskStream.ts'
 import type { EnrollmentReason } from './securityCopy.ts'
 import { currentShell } from './shell.ts'
@@ -45,9 +45,44 @@ export interface AuthState {
 export const missingMeansDeleted = (snapshot: Pick<AppSnapshot, 'tasksComplete'>): boolean => snapshot.tasksComplete === true
 export const isMissingTask = (cause: unknown) => cause instanceof ApiError && cause.status === 404 && cause.code === 'task-not-found'
 
-async function readTaskDetail(id: string, signal: AbortSignal): Promise<TaskDetail | null> {
+async function readTaskDetail(
+  id: string,
+  signal: AbortSignal,
+  conditional?: { detail: TaskDetail; etag: string },
+): Promise<{ detail: TaskDetail; etag?: string } | null> {
   try {
-    return await api<TaskDetail>(`tasks/${encodeURIComponent(id)}`, { signal })
+    let meta: { status: number; headers: Headers } | undefined
+    const data = await api<TaskDetail | undefined>(`tasks/${encodeURIComponent(id)}`, {
+      signal,
+      ...(conditional ? { ifNoneMatch: conditional.etag, allowNotModified: true } : {}),
+      onMeta: value => {
+        meta = value
+      },
+    })
+    const etag = meta?.headers.get('etag') ?? undefined
+    if (meta?.status === 304) {
+      const headerInstance = meta.headers.get('x-latch-instance')
+      const rawRevision = meta.headers.get('x-latch-revision')
+      const headerRevision = rawRevision !== null && /^\d+$/u.test(rawRevision) ? Number(rawRevision) : NaN
+      if (
+        conditional
+        && headerInstance
+        && headerInstance === conditional.detail.sync?.instanceId
+        && Number.isSafeInteger(headerRevision)
+        && headerRevision >= 0
+      ) {
+        return {
+          detail: {
+            ...conditional.detail,
+            sync: { ...conditional.detail.sync, instanceId: headerInstance, revision: headerRevision },
+          },
+          etag: etag ?? conditional.etag,
+        }
+      }
+      return await readTaskDetail(id, signal)
+    }
+    if (data === undefined) return null
+    return { detail: data, ...(etag ? { etag } : {}) }
   } catch (cause) {
     if (isMissingTask(cause)) return null
     throw cause
@@ -114,6 +149,12 @@ export function useHarness(startAtHome = false) {
   const pendingResync = useRef(false)
   const request = useRef<AbortController | null>(null)
   const readSelection = useRef<ProjectionTicket | null>(null)
+  /** In-flight prefetch adopted by `select(id)` so pointerdown/hover clicks reuse the same HTTP request instead of restarting it. */
+  const adoptedAhead = useRef<{
+    ticket: ProjectionTicket
+    controller: AbortController
+    promise: Promise<{ detail: TaskDetail; etag?: string } | null>
+  } | null>(null)
   /** Fresh detail returned inline with `POST /tasks` or `POST /tasks/:id/prompt`; cleared on any global refresh or re-select. */
   const seededDetail = useRef<{ sessionId: string; instanceId: string; revision: number } | null>(null)
   const selectionSync = useRef<{ ticket: ProjectionTicket; done: Promise<boolean> } | null>(null)
@@ -298,15 +339,28 @@ export function useHarness(startAtHome = false) {
           const ticket = guard.current.capture()
           const controller = new AbortController()
           request.current = controller
+          let adoptedController: AbortController | null = null
           try {
             // Overlap a listed session's read with the listing. Only the fresh listing can authorize publication.
             const prefetch = readSelection.current
             readSelection.current = null
+            const adopted = adoptedAhead.current
+            adoptedAhead.current = null
+            let earlyDetail: Promise<{ detail: TaskDetail; etag?: string } | null> | undefined
+            if (prefetch && ticket.sessionId !== null && guard.current.current(prefetch) && !currentResync) {
+              if (adopted && adopted.ticket === prefetch) {
+                adoptedController = adopted.controller
+                earlyDetail = adopted.promise.catch(() => null)
+              } else {
+                adopted?.controller.abort()
+                earlyDetail = readTaskDetail(ticket.sessionId, controller.signal, guard.current.conditionalOf(ticket.sessionId)).catch(
+                  () => null,
+                )
+              }
+            } else {
+              adopted?.controller.abort()
+            }
             const listing = api<AppSnapshot>('snapshot', { signal: controller.signal })
-            const earlyDetail =
-              prefetch && ticket.sessionId !== null && guard.current.current(prefetch) && !currentResync
-                ? readTaskDetail(ticket.sessionId, controller.signal).catch(() => null)
-                : undefined
             const next = await listing
             observeHostTime(next.hostTime)
             if (!alive.current || !guard.current.current(ticket)) continue
@@ -408,12 +462,16 @@ export function useHarness(startAtHome = false) {
                 const early = earlyDetail && guard.current.current(ticket) ? await earlyDetail : null
                 if (controller.signal.aborted || !guard.current.current(detailTicket)) continue
                 // Older Hosts, an earlier revision, a missing task, or changed authority need a read after the listing.
-                let nextDetail: TaskDetail | null
+                let nextRead: { detail: TaskDetail; etag?: string } | null
                 try {
-                  nextDetail =
-                    early && detailOwnsSummary(next, early) && listed
+                  nextRead =
+                    early && detailOwnsSummary(next, early.detail) && listed
                       ? early
-                      : await readTaskDetail(detailTicket.sessionId, controller.signal)
+                      : await readTaskDetail(
+                          detailTicket.sessionId,
+                          controller.signal,
+                          sameAuthority ? guard.current.conditionalOf(detailTicket.sessionId) : undefined,
+                        )
                 } catch (cause) {
                   if (holdForDetail && alive.current && guard.current.current(detailTicket))
                     publishSnapshot(
@@ -423,6 +481,8 @@ export function useHarness(startAtHome = false) {
                   throw cause
                 }
                 if (!alive.current || !guard.current.current(detailTicket)) continue
+                const nextDetail = nextRead?.detail ?? null
+                if (nextRead?.etag) guard.current.rememberEtag(detailTicket.sessionId, nextRead.etag)
                 // Missing while a Harness is off, starting or failed to list is not a deletion: only a whole listing
                 // proves the session is gone. Until then it stays selected with what was last read.
                 if (nextDetail === null) {
@@ -486,6 +546,7 @@ export function useHarness(startAtHome = false) {
             }
           } finally {
             controller.abort() // Also cancel an unused prefetched detail if the listing failed or removed the selection.
+            adoptedController?.abort()
             if (detailRequest.current === controller) detailRequest.current = null
             if (request.current === controller) request.current = null
             if (alive.current) setLoading(false)
@@ -538,13 +599,18 @@ export function useHarness(startAtHome = false) {
       },
     }
   }, [synchronize, signOut])
-  const ahead = useRef<{ id: string; controller: AbortController } | null>(null)
+  const ahead = useRef<{
+    id: string
+    ticket: AheadTicket
+    controller: AbortController
+    promise: Promise<{ detail: TaskDetail; etag?: string } | null>
+  } | null>(null)
   /**
    * Reads a session's detail before it is opened, so opening it draws at once (`ProjectionGuard.keepAhead`); `null`
    * stops the read under way. One at a time, only for a listed session, never on a hidden page. The caller decides
    * which sessions this device may read ahead; the Host checks the read as any other.
    */
-  const prefetch = useCallback((id: string | null) => {
+  const prefetch = useCallback((id: string | null, onLoaded?: (detail: TaskDetail) => void) => {
     const running = ahead.current
     if (running && running.id === id) return
     running?.controller.abort()
@@ -553,10 +619,14 @@ export function useHarness(startAtHome = false) {
     if (!latestSnapshot.current?.tasks.some(task => task.id === id)) return
     const ticket = guard.current.aheadTicket()
     const controller = new AbortController()
-    ahead.current = { id, controller }
-    void readTaskDetail(id, controller.signal)
-      .then(detail => {
-        if (detail && alive.current && !controller.signal.aborted) guard.current.keepAhead(ticket, detail)
+    const promise = readTaskDetail(id, controller.signal, guard.current.conditionalOf(id))
+    ahead.current = { id, ticket, controller, promise }
+    void promise
+      .then(read => {
+        if (read && alive.current && !controller.signal.aborted && guard.current.keepAhead(ticket, read.detail)) {
+          guard.current.rememberEtag(id, read.etag)
+          onLoaded?.(read.detail)
+        }
       })
       .catch(() => {})
       .finally(() => {
@@ -578,10 +648,15 @@ export function useHarness(startAtHome = false) {
   )
   const select = useCallback(
     (id: string | null, initialDetail?: TaskDetail): void => {
-      // The selection reads its own detail; a read ahead still under way only competes with it.
-      ahead.current?.controller.abort()
+      // Reuse an in-flight read-ahead for the exact session being opened (e.g. from pointerdown/hover) instead of
+      // aborting and starting a duplicate request; cancel any read-ahead targeting another session.
+      const pendingAhead = ahead.current
       ahead.current = null
+      const reusableAhead = id !== null && pendingAhead?.id === id && guard.current.currentAhead(pendingAhead.ticket) ? pendingAhead : null
+      if (!reusableAhead) pendingAhead?.controller.abort()
       if (id !== guard.current.sessionId) {
+        adoptedAhead.current?.controller.abort()
+        adoptedAhead.current = null
         const listed = id !== null && latestSnapshot.current?.tasks.some(task => task.id === id) === true
         const cached = guard.current.select(id, listed)
         request.current?.abort()
@@ -592,6 +667,7 @@ export function useHarness(startAtHome = false) {
           && initialDetail.summary.id === id
           && guard.current.accept(ticket, initialDetail, 'http')
         if (seeded) {
+          reusableAhead?.controller.abort()
           seededDetail.current = initialDetail.sync
             ? { sessionId: id, instanceId: initialDetail.sync.instanceId, revision: initialDetail.sync.revision }
             : null
@@ -602,11 +678,17 @@ export function useHarness(startAtHome = false) {
           publishDetail(cached, cached !== null)
         }
         setSelectedId(id)
-        if (listed && !seeded) readSelection.current = ticket
+        if (listed && !seeded) {
+          readSelection.current = ticket
+          if (reusableAhead) adoptedAhead.current = { ticket, controller: reusableAhead.controller, promise: reusableAhead.promise }
+        } else {
+          reusableAhead?.controller.abort()
+        }
         const reuse = activeStream.current?.stream.open && navigator.onLine && noticeRef.current === null
         const done = synchronize('all')
         selectionSync.current = reuse ? { ticket, done } : null
       } else {
+        reusableAhead?.controller.abort()
         if (initialDetail !== undefined) adoptDetail(initialDetail)
         void synchronize('all')
       }
@@ -655,6 +737,10 @@ export function useHarness(startAtHome = false) {
       alive.current = false
       clearSyncRetry()
       guard.current.invalidate()
+      ahead.current?.controller.abort()
+      ahead.current = null
+      adoptedAhead.current?.controller.abort()
+      adoptedAhead.current = null
       request.current?.abort()
       renewal.stop()
       stopResume?.()

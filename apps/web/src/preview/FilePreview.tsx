@@ -33,7 +33,7 @@ import { HtmlPreview } from './HtmlPreview.tsx'
 import { ImagePreview } from './ImagePreview.tsx'
 import { FileOpenContext, FolderOpenContext, contextOf, fileContextBody, fileContextKey, fileRoute, targetIn } from './fileContext.ts'
 import { resolvedFolder } from './treeFiles.ts'
-import { resolveFileImage } from './fileImages.ts'
+import { resolveFileImageCached } from './mediaCache.ts'
 import type { FileTab } from './useFileTabs.ts'
 import { selectedQuote, type FileQuote, type PreviewQuote } from './quote.ts'
 import { FileBreadcrumb, writtenPlace } from './FileBreadcrumb.tsx'
@@ -476,7 +476,7 @@ export function FilePreview({
     : ''
   const imageRoot = file?.root ?? rootId
   const resolveImage = useCallback(
-    (reference: string, signal: AbortSignal) => resolveFileImage(context, reference, imageRoot, signal),
+    (reference: string, signal: AbortSignal) => resolveFileImageCached(context, reference, imageRoot, signal),
     [contextKey, imageRoot],
   )
   // A document's own renderer knows its selection and page. In text, the selection quotes, and without one the file itself.

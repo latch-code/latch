@@ -13,9 +13,11 @@ export interface AheadTicket {
 
 type DetailSource = 'http' | 'stream'
 type ReadDetail = { detail: TaskDetail; source: DetailSource }
-const RECENT_DETAILS = 8
-const RECENT_DETAIL_BUDGET = 4 * 1024 * 1024
-const MAX_DETAIL_SLOTS = 20_000
+export const RECENT_DETAILS = 16
+export const RECENT_DETAIL_BUDGET = 16 * 1024 * 1024
+export const MAX_SINGLE_DETAIL_COST = 8 * 1024 * 1024
+export const MAX_DETAIL_SLOTS = 100_000
+export const AHEAD_LIMIT = 4
 
 /** Estimate retained text and structure without serializing the full history or traversing unbounded tool payloads. */
 function detailCost(detail: TaskDetail): number {
@@ -24,26 +26,44 @@ function detailCost(detail: TaskDetail): number {
   let slots = 0
   while (pending.length > 0) {
     const value = pending.pop()
-    if (typeof value === 'string') cost += value.length * 2
+    if (typeof value === 'string') {
+      cost += value.length * 2
+      if (cost > MAX_SINGLE_DETAIL_COST) return Infinity
+      continue
+    }
     if (value && typeof value === 'object') {
       cost += 32
       if (Array.isArray(value)) {
-        slots += value.length
-        cost += value.length * 16
-        if (slots > MAX_DETAIL_SLOTS || cost > RECENT_DETAIL_BUDGET) return Infinity
-        for (const item of value) pending.push(item)
+        const length = value.length
+        slots += length
+        cost += length * 16
+        if (slots > MAX_DETAIL_SLOTS || cost > MAX_SINGLE_DETAIL_COST) return Infinity
+        for (let index = 0; index < length; index++) {
+          const item = value[index]
+          if (typeof item === 'string') {
+            cost += item.length * 2
+            if (cost > MAX_SINGLE_DETAIL_COST) return Infinity
+          } else if (item && typeof item === 'object') {
+            pending.push(item)
+          }
+        }
       } else {
-        for (const key in value) {
-          if (!Object.hasOwn(value, key)) continue
+        const record = value as Record<string, unknown>
+        for (const key in record) {
+          if (!Object.hasOwn(record, key)) continue
           slots++
           cost += key.length * 2 + 16
-          if (slots > MAX_DETAIL_SLOTS || cost > RECENT_DETAIL_BUDGET) return Infinity
-          const entry: unknown = Reflect.get(value, key)
-          pending.push(entry)
+          if (slots > MAX_DETAIL_SLOTS || cost > MAX_SINGLE_DETAIL_COST) return Infinity
+          const entry = record[key]
+          if (typeof entry === 'string') {
+            cost += entry.length * 2
+            if (cost > MAX_SINGLE_DETAIL_COST) return Infinity
+          } else if (entry && typeof entry === 'object') {
+            pending.push(entry)
+          }
         }
       }
     }
-    if (cost > RECENT_DETAIL_BUDGET) return Infinity
   }
   return cost
 }
@@ -57,10 +77,13 @@ export class ProjectionGuard {
   private readonly recent = new Map<string, ReadDetail & { cost: number }>()
   private recentCost = 0
   /**
-   * One detail read before it was opened (a pointer resting on its row). It shares the recent details' budget but never
-   * displaces one of them: it is the first to go when they need the room, and it is not an opened session.
+   * Details read ahead before they are opened (pointer hover/press on sidebar rows). They share the recent details'
+   * budget in bounded LRU order, never displace an opened session, and are evicted first when opened sessions need room.
    */
-  private ahead: (ReadDetail & { cost: number }) | null = null
+  private readonly ahead = new Map<string, ReadDetail & { cost: number }>()
+  private aheadCost = 0
+  /** Last HTTP content ETag per session under the current authority, for conditional `GET /tasks/:id` (`304`). */
+  private readonly etags = new Map<string, string>()
   private authority = 0
   instanceId: string | null = null
   sessionId: string | null = null
@@ -70,6 +93,9 @@ export class ProjectionGuard {
   }
   current(ticket: ProjectionTicket): boolean {
     return ticket.generation === this.generation && ticket.sessionId === this.sessionId
+  }
+  currentAhead(ticket: AheadTicket): boolean {
+    return ticket.authority === this.authority && ticket.instanceId !== null && ticket.instanceId === this.instanceId
   }
   private reset(): void {
     this.generation++
@@ -82,7 +108,9 @@ export class ProjectionGuard {
     this.reset()
     this.recent.clear()
     this.recentCost = 0
-    this.ahead = null
+    this.ahead.clear()
+    this.aheadCost = 0
+    this.etags.clear()
     this.authority++
   }
   bind(instanceId: string | null): void {
@@ -93,8 +121,8 @@ export class ProjectionGuard {
   select(sessionId: string | null, warm = false): TaskDetail | null {
     if (this.sessionId === sessionId) return null
     const previous = this.displayed
-    const aheadOf = this.ahead?.detail.summary.id === sessionId ? this.ahead : null
-    if (aheadOf) this.ahead = null
+    const aheadOf = sessionId !== null ? (this.ahead.get(sessionId) ?? null) : null
+    if (aheadOf && sessionId !== null) this.dropAhead(sessionId)
     const saved = warm && sessionId !== null ? (this.recent.get(sessionId) ?? aheadOf ?? undefined) : undefined
     if (saved) this.dropRecent(saved.detail.summary.id)
     this.sessionId = sessionId
@@ -102,7 +130,8 @@ export class ProjectionGuard {
     // Once per switch, never on a text delta: the detail in use can be larger than the warm cache.
     if (previous) {
       const cost = detailCost(previous.detail)
-      if (cost <= RECENT_DETAIL_BUDGET) {
+      if (cost <= MAX_SINGLE_DETAIL_COST && cost <= RECENT_DETAIL_BUDGET) {
+        this.dropAhead(previous.detail.summary.id)
         this.recent.set(previous.detail.summary.id, { ...previous, cost })
         this.recentCost += cost
         this.trimRecent(RECENT_DETAILS)
@@ -115,35 +144,71 @@ export class ProjectionGuard {
     if (entry) this.recentCost -= entry.cost
     this.recent.delete(sessionId)
   }
+  private dropAhead(sessionId: string): void {
+    const entry = this.ahead.get(sessionId)
+    if (entry) this.aheadCost -= entry.cost
+    this.ahead.delete(sessionId)
+  }
+  private trimAhead(): void {
+    while (this.ahead.size > AHEAD_LIMIT || (this.ahead.size > 0 && this.recentCost + this.aheadCost > RECENT_DETAIL_BUDGET))
+      this.dropAhead(this.ahead.keys().next().value!)
+  }
   private trimRecent(count: number): void {
     while (this.recent.size > count || this.recentCost > RECENT_DETAIL_BUDGET) this.dropRecent(this.recent.keys().next().value!)
-    if (this.ahead && (this.recentCost + this.ahead.cost > RECENT_DETAIL_BUDGET || this.recent.has(this.ahead.detail.summary.id)))
-      this.ahead = null
+    for (const id of [...this.ahead.keys()]) {
+      if (this.recent.has(id)) this.dropAhead(id)
+    }
+    this.trimAhead()
   }
   /** Whether a read ahead of `sessionId` could add anything: it is neither open nor already held. */
   wantsAhead(sessionId: string): boolean {
-    return sessionId !== this.sessionId && !this.recent.has(sessionId) && this.ahead?.detail.summary.id !== sessionId
+    return sessionId !== this.sessionId && !this.recent.has(sessionId) && !this.ahead.has(sessionId)
   }
   aheadTicket(): AheadTicket {
     return { authority: this.authority, instanceId: this.instanceId }
   }
   /**
-   * Keeps a detail read ahead of its selection, in place of the one held before. Refused when this page's authority or
-   * Host changed since the read began, when the session was opened meanwhile, or when it does not fit beside the recent
+   * Keeps a detail read ahead of its selection, in bounded LRU order. Refused when this page's authority or Host
+   * changed since the read began, when the session was opened meanwhile, or when it does not fit beside the recent
    * details.
    */
   keepAhead(ticket: AheadTicket, detail: TaskDetail): boolean {
     const id = detail.summary.id
-    if (ticket.authority !== this.authority || ticket.instanceId === null || ticket.instanceId !== this.instanceId) return false
+    if (!this.currentAhead(ticket)) return false
     if (detail.sync?.instanceId !== this.instanceId || id === this.sessionId || this.recent.has(id)) return false
     const cost = detailCost(detail)
-    if (this.recentCost + cost > RECENT_DETAIL_BUDGET) return false
-    this.ahead = { detail, source: 'http', cost }
-    return true
+    if (cost > MAX_SINGLE_DETAIL_COST || this.recentCost + cost > RECENT_DETAIL_BUDGET) return false
+    this.dropAhead(id)
+    this.ahead.set(id, { detail, source: 'http', cost })
+    this.aheadCost += cost
+    this.trimAhead()
+    return this.ahead.has(id)
+  }
+  /** Returns the currently held detail and ETag for `sessionId` (if any) so `GET /tasks/:id` can revalidate with 304. */
+  conditionalOf(sessionId: string): { detail: TaskDetail; etag: string } | undefined {
+    const etag = this.etags.get(sessionId)
+    if (!etag) return undefined
+    const detail =
+      this.displayed?.detail.summary.id === sessionId
+        ? this.displayed.detail
+        : (this.recent.get(sessionId)?.detail ?? this.ahead.get(sessionId)?.detail)
+    return detail ? { detail, etag } : undefined
+  }
+  /** Records the Host's content ETag for `sessionId` under the current authority. */
+  rememberEtag(sessionId: string, etag: string | undefined): void {
+    if (!etag) return
+    this.etags.delete(sessionId)
+    this.etags.set(sessionId, etag)
+    while (this.etags.size > (RECENT_DETAILS + AHEAD_LIMIT) * 2) {
+      const oldest = this.etags.keys().next().value
+      if (oldest === undefined) break
+      this.etags.delete(oldest)
+    }
   }
   forget(sessionId: string): void {
-    if (this.ahead?.detail.summary.id === sessionId) this.ahead = null
+    this.dropAhead(sessionId)
     this.dropRecent(sessionId)
+    this.etags.delete(sessionId)
     if (this.sessionId === sessionId) this.reset()
   }
   /** A complete, current listing can end the selected detail's visibility. Return its ID for the view to close. */
@@ -156,11 +221,16 @@ export class ProjectionGuard {
       // The snapshot request may have started before the session's first streamed detail.
       if (listed.has(id) || (detail.sync?.revision ?? -1) > snapshot.revision) continue
       this.dropRecent(id)
+      this.etags.delete(id)
     }
-    const ahead = this.ahead?.detail
-    if (ahead && !listed.has(ahead.summary.id) && (ahead.sync?.revision ?? -1) <= snapshot.revision) this.ahead = null
+    for (const [id, { detail }] of [...this.ahead]) {
+      if (listed.has(id) || (detail.sync?.revision ?? -1) > snapshot.revision) continue
+      this.dropAhead(id)
+      this.etags.delete(id)
+    }
     if (current === null || !selected || listed.has(current) || (selected.detail.sync?.revision ?? -1) > snapshot.revision) return null
     this.sessionId = null
+    this.etags.delete(current)
     this.reset()
     return current
   }

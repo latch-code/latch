@@ -154,6 +154,12 @@ export interface ApiOptions {
   response?: 'bytes'
   range?: { start: number; end?: number }
   ifMatch?: string
+  /** Conditional GET entity tag (`If-None-Match`); paired with `allowNotModified` to handle `304 Not Modified`. */
+  ifNoneMatch?: string
+  /** Accept `304 Not Modified` as a non-error response (returning `undefined`) and report status/headers via `onMeta`. */
+  allowNotModified?: boolean
+  /** Reports response status and headers for conditional caching (`ETag`, `304 Not Modified`). */
+  onMeta?: (meta: { status: number; headers: Headers }) => void
 }
 
 const MAX_AUTOMATIC_WAIT_SECONDS = 5
@@ -177,8 +183,11 @@ async function failureOf(response: Response): Promise<ApiError> {
   return new ApiError(status, code, () => describeFailure(status, code, host === undefined ? {} : { host }, details), details, host)
 }
 
-/** Cookie-authenticated API (the desktop shell adds its own header). Credentials never enter a URL or browser storage. */
-export async function api<T>(path: string, options: ApiOptions = {}): Promise<T> {
+async function requestApi<T>(
+  path: string,
+  options: ApiOptions,
+  allowNotModified: boolean,
+): Promise<{ status: number; data: T; headers: Headers }> {
   const controller = new AbortController()
   const headers: Record<string, string> = { Accept: 'application/json' }
   if (options.body !== undefined) headers['Content-Type'] = 'application/json'
@@ -186,6 +195,7 @@ export async function api<T>(path: string, options: ApiOptions = {}): Promise<T>
   if (options.include !== undefined) headers['x-latch-include'] = options.include
   if (options.range) headers.Range = `bytes=${options.range.start}-${options.range.end ?? ''}`
   if (options.ifMatch) headers['if-match'] = options.ifMatch
+  if (options.ifNoneMatch) headers['if-none-match'] = options.ifNoneMatch
   // Checked before anything is sent, so what the page got wrong (a header that is not Latin-1, a body that cannot be
   // serialised) throws here as the page's own error, never as a request without an answer.
   // The constructor rejects any value fetch would, before anything is sent.
@@ -208,6 +218,13 @@ export async function api<T>(path: string, options: ApiOptions = {}): Promise<T>
   let inCaller = false
   try {
     const response = await fetch(`/link/api/${path}`, init)
+    if (allowNotModified && response.status === 304) {
+      inCaller = true
+      options.onHeaders?.(response.headers)
+      inCaller = false
+      void response.body?.cancel().catch(() => {})
+      return { status: 304, data: undefined as T, headers: response.headers }
+    }
     if (!response.ok) failure = await failureOf(response)
     else {
       inCaller = true
@@ -215,9 +232,10 @@ export async function api<T>(path: string, options: ApiOptions = {}): Promise<T>
       inCaller = false
       if (response.status === 204 || options.discardBody) {
         void response.body?.cancel().catch(() => {})
-        return undefined as T
+        return { status: response.status, data: undefined as T, headers: response.headers }
       }
-      return (options.response === 'bytes' ? await response.arrayBuffer() : await response.json()) as T
+      const data = (options.response === 'bytes' ? await response.arrayBuffer() : await response.json()) as T
+      return { status: response.status, data, headers: response.headers }
     }
   } catch (error) {
     if (controller.signal.reason instanceof ApiTimeoutError) throw controller.signal.reason
@@ -230,7 +248,7 @@ export async function api<T>(path: string, options: ApiOptions = {}): Promise<T>
   }
   if (failure === undefined) throw new Error('unreachable')
   if (failure.status === 401 && failure.code === 'renewal-required' && !options.noRenew && authHooks.renew) {
-    if (await authHooks.renew().catch(() => false)) return api<T>(path, { ...options, noRenew: true })
+    if (await authHooks.renew().catch(() => false)) return requestApi<T>(path, { ...options, noRenew: true }, allowNotModified)
   }
   if (failure.status === 401 && failure.code !== 'renewal-required') authHooks.unauthorized?.(failure)
   // A refused request was not executed, so one automatic retry after a short wait is safe.
@@ -244,9 +262,16 @@ export async function api<T>(path: string, options: ApiOptions = {}): Promise<T>
     && !options.rateRetried
   ) {
     await pause(Math.max(0, wait) * 1000)
-    return api<T>(path, { ...options, rateRetried: true })
+    return requestApi<T>(path, { ...options, rateRetried: true }, allowNotModified)
   }
   throw failure
+}
+
+/** Cookie-authenticated API (the desktop shell adds its own header). Credentials never enter a URL or browser storage. */
+export async function api<T>(path: string, options: ApiOptions = {}): Promise<T> {
+  const result = await requestApi<T>(path, options, options.allowNotModified === true)
+  options.onMeta?.({ status: result.status, headers: result.headers })
+  return result.data
 }
 
 /**

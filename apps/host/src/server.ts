@@ -536,7 +536,7 @@ import { HostLifecycle, hostStateInputSchema } from './lifecycle.ts'
 import { HostComputer, KEEP_AWAKE_HOLD_MS, desktopReportSchema } from './computer.ts'
 import { TrafficMeter, type FrameKind, type StreamMeter } from './traffic.ts'
 import { type TaskDeltaBatch, TaskDeltaCache, TaskDeltaStream } from './task-delta.ts'
-import { shapeNativeTaskDetail, transcriptResponseEntity, transcriptRow } from './transcript-page.ts'
+import { shapeNativeTaskDetail, taskDetailEntity, transcriptResponseEntity, transcriptRow } from './transcript-page.ts'
 import {
   allApproval,
   allTaskContent,
@@ -16123,7 +16123,21 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
           traffic.response('detail', jsonText(res, body), id)
         } else {
           const shown = shownDetail(caller, detail)
-          traffic.response('detail', json(res, { ...shown, sync: { instanceId, revision: detailRevision } }), id)
+          const { body, etag } = taskDetailEntity(shown, { instanceId, revision: detailRevision })
+          recheck(caller, 'view')
+          if (req.headers['if-none-match'] === etag) {
+            res.writeHead(304, {
+              etag,
+              'x-latch-instance': instanceId,
+              'x-latch-revision': String(detailRevision),
+              'cache-control': 'no-store',
+            })
+            res.end()
+            traffic.response('detail', 0, id)
+            return true
+          }
+          res.setHeader('etag', etag)
+          traffic.response('detail', jsonText(res, body), id)
         }
         return true
       }
@@ -18367,29 +18381,39 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
                 modelConfigurationRequired: providerId === LEGACY_PROVIDER_ID && !effectiveProvider(LEGACY_PROVIDER_ID),
               }
             : { ready: true }
-        const listing = await hub!.listTasksProven()
+        const snapshotDevice = currentDevice(caller)
+        const [listing, hostInfo, hostCatalog, appSummaries] = await Promise.all([
+          hub!.listTasksProven(),
+          hostView(),
+          catalog(caller),
+          appRoutes.summaries(),
+        ])
         if (privateAgentView(caller) && !customAgents.hasPending())
           await migrateAgentChats(caller, listing).catch(error => log(`Agent 聊天未能核对：${errorText(error)}`))
         const hasBodyWindow = () => !nativeOpening || nativeRoutes.verifiedUntil(nativeOpening) > now()
         const itemRecords = workItems
           .list()
           .filter(record => privateAgentView(caller) || !itemIsPrivate(record, id => hub!.agentPrivate(id)))
-        const postAttention = hasBodyWindow() ? await workThreadRoutes.attention(caller, itemRecords, listing.tasks) : undefined
         const tasks = listing.tasks.filter(task => privateVisible(caller, task)).map(questionSummary)
+        const visibleTaskIds = new Set(tasks.map(task => task.id))
+        const [postAttention, approvals] = await Promise.all([
+          hasBodyWindow() ? workThreadRoutes.attention(caller, itemRecords, listing.tasks) : Promise.resolve(undefined),
+          nativeOpening
+            ? Promise.resolve([])
+            : decorateAll(
+                hub!.approvals().filter(approval => visibleTaskIds.has(approval.sessionId)),
+                tasks,
+              ),
+        ])
         const whole = wholeListing(listing)
         const snapshot: AppSnapshot = {
           instanceId,
           revision: snapshotRevision,
-          device: currentDevice(caller),
-          host: await hostView(),
+          device: snapshotDevice,
+          host: hostInfo,
           tasks,
           ...(whole ? { tasksComplete: true as const, tasksAsOf } : {}),
-          approvals: nativeOpening
-            ? []
-            : await decorateAll(
-                hub!.approvals().filter(approval => tasks.some(task => task.id === approval.sessionId)),
-                tasks,
-              ),
+          approvals,
           demo: options.demo,
           hostName: options.hostName ?? hostname(),
           harness: {
@@ -18397,7 +18421,7 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
             name: (hub!.info(defaultId) ?? presetsToOffer().find(offer => offer.id === defaultId))?.capabilities.display.label ?? defaultId,
           },
           execution,
-          catalog: await catalog(caller),
+          catalog: hostCatalog,
           ...agentSummaries(caller, tasks),
           version: LATCH_VERSION,
           ...(uiBuild ? { build: uiBuild } : {}),
@@ -18405,12 +18429,12 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
         }
         recheck(caller, 'view')
         snapshot.tasks = snapshot.tasks.filter(task => privateVisible(caller, task))
-        snapshot.approvals = snapshot.approvals.filter(approval => snapshot.tasks.some(task => task.id === approval.sessionId))
-        const handoffSummaries = handoffs.summaries(new Set(snapshot.tasks.map(task => task.id)))
+        const taskIdsAfterFirstRecheck = new Set(snapshot.tasks.map(task => task.id))
+        snapshot.approvals = snapshot.approvals.filter(approval => taskIdsAfterFirstRecheck.has(approval.sessionId))
+        const handoffSummaries = handoffs.summaries(taskIdsAfterFirstRecheck)
         if (handoffSummaries?.length) snapshot.handoffs = handoffSummaries
-        const noteCounts = reviewNotes.counts(new Set(snapshot.tasks.map(task => task.id)))
+        const noteCounts = reviewNotes.counts(taskIdsAfterFirstRecheck)
         if (noteCounts.length) snapshot.reviewNotes = noteCounts
-        const appSummaries = await appRoutes.summaries()
         if (appSummaries.length) snapshot.apps = appSummaries
         snapshot.customization = customizationRoutes.state()
         recheck(caller, 'view')
@@ -18418,11 +18442,12 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
           throw new AppError(403, 'device-scope-changed', '设备的数据范围已变化，请重新读取。')
         if (privateAgentView(caller) && !customAgents.hasPending()) snapshot.agentChats = customAgents.chats()
         snapshot.tasks = snapshot.tasks.filter(task => privateVisible(caller, task))
-        snapshot.approvals = snapshot.approvals.filter(approval => snapshot.tasks.some(task => task.id === approval.sessionId))
+        const taskById = new Map(snapshot.tasks.map(task => [task.id, task]))
+        snapshot.approvals = snapshot.approvals.filter(approval => taskById.has(approval.sessionId))
         const scope = currentDevice(caller).dataScope
         snapshot.approvals = snapshot.approvals.map(approval => {
           if (scope === 'all') return allApproval(approval)
-          const task = snapshot.tasks.find(item => item.id === approval.sessionId)
+          const task = taskById.get(approval.sessionId)
           return scope === 'files' && task ? filesApproval(approval, insideSession(task)) : workApproval(approval)
         })
         // Private task metadata is shown alongside its discussion, only within the native body window.

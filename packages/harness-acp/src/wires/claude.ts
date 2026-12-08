@@ -32,6 +32,7 @@ import {
   RPC,
   RpcError,
   STEER_METHOD,
+  TOKENS_UPDATE,
   addTurnTokens,
   type TurnTokens,
 } from '../protocol.ts'
@@ -341,12 +342,21 @@ class Inbox implements AsyncIterable<unknown> {
   }
 }
 
+/** Minimum gap between mid-turn context usage samples on long multi-step turns. */
+const LIVE_CONTEXT_SAMPLE_MS = 15_000
+
 /** The prompt being run, answered once its result came and, after a cancel, once `claude` acknowledged the interrupt. */
 interface Turn {
   uuid: string
   uuids: Set<string>
   pendingSteers?: Set<string>
   usage?: TurnTokens
+  /** Per-assistant-message usage observed mid-turn, deduplicated by message ID so multi-block frames never double-count. */
+  stepUsages?: Map<string, TurnTokens>
+  /** Distinct top-level assistant message IDs seen in this turn, to detect multi-step turns for live context sampling. */
+  assistantSteps?: Set<string>
+  lastContextSampleAt?: number
+  contextSampling?: boolean
   messageId?: string
   resolve(result: unknown): void
   reject(error: Error): void
@@ -1253,9 +1263,11 @@ export class ClaudeWire implements AgentWire {
     const owner = this.ownerOf(session, message.parent_tool_use_id)
     const id = typeof said.id === 'string' ? said.id : undefined
     const seen = id ? session.streamed.get(id) : undefined
+    let sawToolUse = false
     for (const block of blocks) {
       if (!isRecord(block)) continue
       if (block.type === 'tool_use' && typeof block.id === 'string' && typeof block.name === 'string') {
+        sawToolUse = true
         this.reportCall(session, owner, block.id, block.name, block.input)
       } else if (block.type === 'text' && typeof block.text === 'string' && block.text && (!top || !seen?.text)) {
         this.emit(session, owner, {
@@ -1271,6 +1283,66 @@ export class ClaudeWire implements AgentWire {
         })
       }
     }
+    if (top && this.turn) {
+      const turn = this.turn
+      const stepKey = id ?? `step:${(turn.assistantSteps?.size ?? 0) + 1}`
+      const stepUsage = !this.route ? readTurnTokens(said.usage) : undefined
+      if (stepUsage) {
+        turn.stepUsages ??= new Map()
+        const previous = turn.stepUsages.get(stepKey)
+        const changed =
+          !previous
+          || previous.inputTokens !== stepUsage.inputTokens
+          || previous.outputTokens !== stepUsage.outputTokens
+          || previous.cachedReadTokens !== stepUsage.cachedReadTokens
+          || previous.cachedWriteTokens !== stepUsage.cachedWriteTokens
+        if (changed) {
+          turn.stepUsages.set(stepKey, stepUsage)
+          let sum: TurnTokens | undefined
+          for (const entry of turn.stepUsages.values()) sum = addTurnTokens(sum, entry)
+          if (sum) {
+            this.update(session, {
+              sessionUpdate: TOKENS_UPDATE,
+              scope: 'turn',
+              ...sum,
+              ...(turn.messageId ? { turnId: turn.messageId } : {}),
+            })
+          }
+        }
+      }
+      turn.assistantSteps ??= new Set()
+      turn.assistantSteps.add(stepKey)
+      // Sample live context usage periodically once a turn enters multiple steps or tool work, never blocking the stream.
+      if (
+        (sawToolUse || turn.assistantSteps.size >= 2)
+        && !turn.contextSampling
+        && Date.now() - (turn.lastContextSampleAt ?? 0) >= LIVE_CONTEXT_SAMPLE_MS
+      ) {
+        turn.lastContextSampleAt = Date.now()
+        turn.contextSampling = true
+        void this.sampleContextUsage(session, turn).finally(() => {
+          turn.contextSampling = false
+        })
+      }
+    }
+  }
+
+  /** Reads Claude's context window mid-turn without touching cost or blocking stream processing. */
+  private async sampleContextUsage(session: Session, turn: Turn): Promise<void> {
+    if (this.turn !== turn || this.session !== session) return
+    const generation = session.contextGeneration
+    const readNumber = (session.contextReads = (session.contextReads ?? 0) + 1)
+    const sample = await this.withTimeout(session.query.getContextUsage(), CONTEXT_TIMEOUT_MS).catch(() => undefined)
+    if (this.session !== session || readNumber <= (session.contextReported ?? 0)) return
+    const context = generation === session.contextGeneration ? contextUsage.safeParse(sample).data : undefined
+    if (!context) return
+    session.contextReported = readNumber
+    this.update(session, {
+      sessionUpdate: 'usage_update',
+      used: context.totalTokens,
+      _meta: { latchClaudeContext: { turnId: turn.messageId, breakdown: claudeContextBreakdown(sample) } },
+      ...(context.maxTokens ? { size: context.maxTokens } : {}),
+    })
   }
 
   /**

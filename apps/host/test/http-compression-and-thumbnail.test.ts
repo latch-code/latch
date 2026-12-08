@@ -5,7 +5,7 @@ import { canCompressPath, chooseEncoding, jsonText } from '../src/http-util.ts'
 import type { TaskDetail } from '@latch-code/protocol'
 import { clearThumbnailCache, parseThumbnailRequest, thumbnailOf } from '../src/files/thumbnail.ts'
 import { allTaskContent, workTaskContent } from '../src/task-content.ts'
-import { transcriptResponseEntity } from '../src/transcript-page.ts'
+import { taskDetailEntity, transcriptResponseEntity } from '../src/transcript-page.ts'
 
 function fakeReq(header?: string): IncomingMessage {
   return { headers: header === undefined ? {} : { 'accept-encoding': header } } as IncomingMessage
@@ -275,5 +275,12 @@ describe('Host reader-v1 detail ETag invariants', () => {
     expect(earlier.etag).toBeUndefined()
     const row = transcriptResponseEntity(detail, allTaskContent, 'inst-a', 10, new URLSearchParams('row=0'), undefined)
     expect(row.etag).toBeUndefined()
+
+    // Full web TaskDetail entity shares the same revision-independent ETag property.
+    const web1 = taskDetailEntity(allTaskContent(detail), { instanceId: 'inst-a', revision: 10 })
+    const web2 = taskDetailEntity(allTaskContent(detail), { instanceId: 'inst-a', revision: 42 })
+    expect(web1.etag).toMatch(/^"[a-f0-9]{32}"$/u)
+    expect(web2.etag).toBe(web1.etag)
+    expect(JSON.parse(web2.body).sync).toEqual({ instanceId: 'inst-a', revision: 42 })
   })
 })

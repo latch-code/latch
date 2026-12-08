@@ -1,4 +1,16 @@
-import { Fragment, memo, useId, useMemo, useRef, useState, type ReactNode, type RefObject } from 'react'
+import {
+  createContext,
+  Fragment,
+  memo,
+  useContext,
+  useEffect,
+  useId,
+  useMemo,
+  useRef,
+  useState,
+  type ReactNode,
+  type RefObject,
+} from 'react'
 import { Eraser, RotateCcw } from 'lucide-react'
 import {
   type Approval,
@@ -11,6 +23,9 @@ import {
   type TurnChanges,
 } from '@latch-code/protocol'
 import { THOUGHT_WORDS } from '../agents/personWords.ts'
+import { FileOpenContext } from '../preview/fileContext.ts'
+import { clearPlainFileMedia } from '../preview/mediaCache.ts'
+import { prewarmSessionMedia } from '../preview/prewarmMedia.ts'
 import { wasSendingBubblePainted } from './SendingMessage.tsx'
 import { TeamResults } from '../teams/TeamResults.tsx'
 import { returnOf } from '../teams/model.ts'
@@ -176,12 +191,46 @@ function QuestionRow({ message, context }: { message: Message; context: RowConte
 }
 
 /**
+ * Large closed process disclosures defer mounting their inner rows until opened, searched (`FindBar`), or targeted by
+ * `reveal`, eliminating hundreds of hidden DOM nodes and tool-card parses on heavy multi-step turns while keeping small
+ * disclosures mounted for instant find and context-panel inspection.
+ */
+const DEFER_WORK_STEPS = 24
+const DEFER_REST_STEPS = 16
+
+interface TranscriptHydration {
+  forceMount: boolean
+  revealMessageId?: string | undefined
+}
+
+const TranscriptHydrationContext = createContext<TranscriptHydration>({ forceMount: false })
+
+function messageContainsId(message: Message, id: string): boolean {
+  if (message.id === id) return true
+  return message.subagent?.steps.some(step => messageContainsId(step, id)) === true
+}
+
+function workItemContainsId(item: WorkItem, id: string): boolean {
+  if (item.kind === 'run' || item.kind === 'steps') return item.items.some(step => messageContainsId(step.message, id))
+  return messageContainsId(item.message, id)
+}
+
+function workItemCount(item: WorkItem): number {
+  return item.kind === 'run' || item.kind === 'steps' ? item.items.length : 1
+}
+
+/**
  * An opened list of steps, compact: its first `STEP_CAP` steps, then 「显示其余 N 步」 with the rest kept in the document
  * (find and `reveal` open it), and what still runs or streams below. Nothing that always shows is behind the button.
  */
 function StepList({ rows, context, visible }: { rows: readonly WorkItem[]; context: RowContext; visible: boolean }) {
   const [all, setAll] = useState(false)
+  const hydration = useContext(TranscriptHydrationContext)
   const capped = useMemo(() => capRows(rows, context.streamingId), [rows, context.streamingId])
+  const restCount = useMemo(() => capped.rest.reduce((sum, item) => sum + workItemCount(item), 0), [capped.rest])
+  const restHasTarget =
+    hydration.revealMessageId !== undefined && capped.rest.some(item => workItemContainsId(item, hydration.revealMessageId!))
+  const lazyRest = !all && !hydration.forceMount && !restHasTarget && restCount > DEFER_REST_STEPS
   const row = (item: WorkItem) => <WorkRow key={workItemKey(item)} item={item} context={context} visible={visible} />
   if (capped.count === 0) return <div className="reads-rows">{rows.map(row)}</div>
   return (
@@ -203,6 +252,7 @@ function StepList({ rows, context, visible }: { rows: readonly WorkItem[]; conte
       <Collapse
         className="steps-rest-body"
         open={all}
+        lazy={lazyRest}
         onReveal={() => {
           setAll(true)
         }}>
@@ -220,8 +270,12 @@ function StepList({ rows, context, visible }: { rows: readonly WorkItem[]; conte
 function RunRow({ items, context }: { items: WorkStep[]; context: RowContext }) {
   const [open, setOpen] = useState(false)
   const locale = useLocale()
+  const hydration = useContext(TranscriptHydrationContext)
   const tools = useMemo(() => runTools(items), [items])
   const words = useMemo(() => runWords(tools), [locale, tools])
+  const hasTarget =
+    hydration.revealMessageId !== undefined && items.some(item => messageContainsId(item.message, hydration.revealMessageId!))
+  const lazy = !open && !hydration.forceMount && !hasTarget && items.length > DEFER_WORK_STEPS
   return (
     <div className="reads-row" data-open={open ? '' : undefined}>
       <button
@@ -239,6 +293,7 @@ function RunRow({ items, context }: { items: WorkStep[]; context: RowContext }) 
       </button>
       <Collapse
         open={open}
+        lazy={lazy}
         onReveal={() => {
           setOpen(true)
         }}>
@@ -285,8 +340,12 @@ function StepsRow({
     ?? (thinking ? (context.person ? THOUGHT_WORDS.live : MESSAGE_COPY.thinking) : settledThoughtWords(duration, context.person))
   const text = thought?.reasoning
   const sections = useMemo(() => (text ? reasoningSections(text, thinking) : undefined), [text, thinking])
-  const rows = useMemo(() => (thought ? [] : sectionRows(items, context.streamingId)), [thought, items, context.streamingId])
   const [open, setOpen] = useState(false)
+  const hydration = useContext(TranscriptHydrationContext)
+  const hasTarget =
+    hydration.revealMessageId !== undefined && items.some(item => messageContainsId(item.message, hydration.revealMessageId!))
+  const lazy = !open && !hydration.forceMount && !hasTarget && !sections && items.length > DEFER_WORK_STEPS
+  const rows = useMemo(() => (thought || lazy ? [] : sectionRows(items, context.streamingId)), [thought, lazy, items, context.streamingId])
   // An open group shows activity on the step itself. A lone thought owns its body and keeps the indicator here.
   const showSpinner = summary.running && (!open || thought !== undefined)
   return (
@@ -319,6 +378,7 @@ function StepsRow({
       <Collapse
         id={bodyId}
         open={open}
+        lazy={lazy}
         onReveal={() => {
           setOpen(true)
         }}>
@@ -439,6 +499,15 @@ interface TurnViewProps {
   contextToolMessageId?: string
 }
 
+function sameShallowObject(a: object | undefined, b: object | undefined): boolean {
+  if (a === b) return true
+  if (a === undefined || b === undefined) return false
+  const left = a as Record<string, unknown>,
+    right = b as Record<string, unknown>
+  const keys = Object.keys(left)
+  return keys.length === Object.keys(right).length && keys.every(key => Object.hasOwn(right, key) && Object.is(left[key], right[key]))
+}
+
 /**
  * A settled turn draws only when its own data changes, so a streaming frame costs the turn that is streaming. Every prop
  * counts unless named here, so a new one can only cost a render, never leave a turn stale.
@@ -448,6 +517,12 @@ function sameTurnProps(a: TurnViewProps, b: TurnViewProps): boolean {
   if (keys.length !== Object.keys(b).length) return false
   return keys.every(key => {
     if (Object.is(a[key], b[key])) return true
+    if (key === 'retry') return a.retry !== undefined && b.retry !== undefined && a.retry.warning === b.retry.warning
+    if (key === 'chosen')
+      return (
+        a.chosen !== undefined && b.chosen !== undefined && a.chosen.model === b.chosen.model && a.chosen.reported === b.chosen.reported
+      )
+    if (key === 'status') return sameShallowObject(a.status, b.status)
     if (key === 'harness' || key === 'changes' || key === 'plan' || key === 'login' || key === 'speaker' || key === 'teamReturn')
       return sameData(a[key], b[key])
     if (key !== 'context') return false
@@ -465,9 +540,17 @@ function sameTurnProps(a: TurnViewProps, b: TurnViewProps): boolean {
 
 const NONE: readonly never[] = []
 
-/** Only body-frame fields are omitted; a new detail or summary field remains part of the history key. */
+/** Only body-frame fields and committed messages (already tracked by `projection`) are omitted; new fields stay in the key. */
 function historyDetail(detail: TaskDetail): Record<string, unknown> {
-  const { liveText: _text, liveReasoning: _reasoning, cursor: _cursor, sync: _sync, lastOutputAt: _output, ...rest } = detail
+  const {
+    liveText: _text,
+    liveReasoning: _reasoning,
+    cursor: _cursor,
+    sync: _sync,
+    lastOutputAt: _output,
+    messages: _messages,
+    ...rest
+  } = detail
   const { updatedAt: _updated, live, ...summary } = detail.summary
   const { lastEventAt: _event, lastOutputAt: _liveOutput, ...phase } = live ?? {}
   return { ...rest, summary: { ...summary, ...(live ? { live: phase } : {}) } }
@@ -628,6 +711,7 @@ const TurnView = memo(function TurnView({
   contextToolMessageId,
 }: TurnViewProps) {
   const locale = useLocale()
+  const hydration = useContext(TranscriptHydrationContext)
   const [tapped, setTapped] = useState(false)
   const [confirming, setConfirming] = useState(false)
   const [foldChoice, setFoldChoice] = useState<boolean | null>(null)
@@ -803,11 +887,16 @@ const TurnView = memo(function TurnView({
                   />
                 )
               }
+              const blockSteps = block.items.reduce((sum, item) => sum + workItemCount(item), 0)
+              const blockHasTarget =
+                hydration.revealMessageId !== undefined && block.items.some(item => workItemContainsId(item, hydration.revealMessageId!))
+              const lazyWork = !workOpen && !hydration.forceMount && !blockHasTarget && blockSteps > DEFER_WORK_STEPS
               return (
                 <Collapse
                   key={block.key}
                   className="work-group"
                   open={workOpen}
+                  lazy={lazyWork}
                   onReveal={() => {
                     setFoldChoice(true)
                   }}>
@@ -1028,6 +1117,10 @@ interface TranscriptProps {
   placed?: (turns: ReadonlyArray<{ key: string; at: number | undefined }>) => ReadonlyMap<string, ReactNode>
   /** The teams this session started: a message that is one's results shows as its members' results, not as a bubble. */
   teams?: readonly TeamSummary[] | undefined
+  /** True while in-session find is open so any deferred closed disclosures mount on demand for search. */
+  findOpen?: boolean | undefined
+  /** A message ID currently being revealed so its enclosing deferred disclosure mounts immediately. */
+  revealMessageId?: string | undefined
 }
 
 export function Transcript({ projectSessionContext, ...props }: TranscriptProps & { projectSessionContext?: ProjectSessionContextValue }) {
@@ -1064,6 +1157,8 @@ export function Transcript({ projectSessionContext, ...props }: TranscriptProps 
     failureSteps,
     onFailureStep,
     checkUnknown,
+    findOpen = false,
+    revealMessageId,
   } = props
   const detail = useLiveDetail(props.detail, props.live)
   const ownProjection = useTranscriptProjection(props.projection ? null : detail)
@@ -1101,7 +1196,23 @@ export function Transcript({ projectSessionContext, ...props }: TranscriptProps 
   const turnIndex = useMemo(() => (leadKey ? [{ key: leadKey, at: undefined }] : projection.index), [projection, leadKey])
   // Legacy/plugin details may settle a synthetic reply before committing any message; keep its run-record target.
   const recordTurns = useMemo<Turn[]>(() => (leadKey ? [{ key: leadKey, replies: [] }] : projection.turns), [projection, leadKey])
-  const inserts = useMemo(() => placed?.(turnIndex), [placed, turnIndex])
+  const rawInserts = useMemo(() => placed?.(turnIndex), [placed, turnIndex])
+  const inserts = rawInserts && rawInserts.size > 0 ? rawInserts : undefined
+  const openFile = useContext(FileOpenContext)
+  // Pre-warm tail attachments and Markdown media in one batch so visible turns draw on Frame 0.
+  const detailSessionId = detail.summary.id
+  const detailMessageCount = detail.messages.length
+  const latestDetailRef = useRef(detail)
+  latestDetailRef.current = detail
+  useEffect(() => {
+    if (!openFile) return
+    prewarmSessionMedia(latestDetailRef.current)
+  }, [openFile, detailSessionId, detailMessageCount])
+  const wasActiveRef = useRef(active)
+  useEffect(() => {
+    if (wasActiveRef.current && !active) clearPlainFileMedia(detailSessionId)
+    wasActiveRef.current = active
+  }, [active, detailSessionId])
   // Stable, so the subagent rows under it do not draw again with every render of the page.
   const stopSubagent = useStableCallback((subagentId: string) => onStopSubagent!(subagentId))
   const inspectSubagent = useStableCallback((subagentId: string) => onInspectSubagent!(subagentId))
@@ -1143,6 +1254,19 @@ export function Transcript({ projectSessionContext, ...props }: TranscriptProps 
   )
   const frozen = frozenAt !== undefined
   const engine = demo ? COPY.demo : undefined
+  const resendLatest = useStableCallback(() => {
+    if (tail?.user && retry) retry.onResend(resendText(tail.user), tail.user.teamRequest)
+  })
+  const hasRetry = Boolean(retry)
+  const tailResend = useMemo(
+    () => (!active && hasRetry && tail?.user ? { warning: resendWarning(sideEffects(tail)), onResend: resendLatest } : undefined),
+    [active, hasRetry, tail, resendLatest, locale],
+  )
+  const effectiveRevealId = revealMessageId ?? contextToolMessageId
+  const hydration = useMemo<TranscriptHydration>(
+    () => ({ forceMount: findOpen, ...(effectiveRevealId ? { revealMessageId: effectiveRevealId } : {}) }),
+    [findOpen, effectiveRevealId],
+  )
   const statusProps: StatusLineProps = {
     detail,
     messageFacts: projection.messageFacts,
@@ -1152,7 +1276,7 @@ export function Transcript({ projectSessionContext, ...props }: TranscriptProps 
     approvals: approvals.length,
     ...(fallbackElapsed !== undefined ? { fallbackElapsed } : {}),
     ...(frozenAt !== undefined ? { frozenAt } : {}),
-    ...(onReveal ? { onView: onReveal } : {}),
+    ...(onReveal ? { onView: revealSource } : {}),
   }
   const hasTurnPlan = projection.turns.some(item => (item.user?.turn?.plan?.length ?? 0) > 0)
   const renderTurn = (turn: Turn, index: number, latest: boolean) => {
@@ -1164,15 +1288,7 @@ export function Transcript({ projectSessionContext, ...props }: TranscriptProps 
     const outcome = trailingLive
       ? undefined
       : turnOutcome(turn, latest && !isActive(detail.summary.status) ? detail.summary.status : undefined)
-    const resend =
-      latest && !active && retry && turn.user
-        ? {
-            warning: resendWarning(sideEffects(turn)),
-            onResend: () => {
-              retry.onResend(resendText(turn.user!), turn.user!.teamRequest)
-            },
-          }
-        : undefined
+    const resend = latest ? tailResend : undefined
     const rowIds = new Set<string>()
     const collectRowIds = (rows: readonly Message[]) => {
       for (const message of rows) {
@@ -1276,6 +1392,8 @@ export function Transcript({ projectSessionContext, ...props }: TranscriptProps 
     locale,
     detail: historyDetail(detail),
     fallbackElapsed: undefined,
+    placed: undefined,
+    live: undefined,
     onFork: !!onFork,
     onEditFrom: !!onEditFrom,
     onSource: !!onSource,
@@ -1341,7 +1459,9 @@ export function Transcript({ projectSessionContext, ...props }: TranscriptProps 
               )}
               {inserts?.get('')}
               <ProjectSessionContext.Provider value={projectSessionContext}>
-                <TurnEditLocked.Provider value={active}>{rows}</TurnEditLocked.Provider>
+                <TranscriptHydrationContext.Provider value={hydration}>
+                  <TurnEditLocked.Provider value={active}>{rows}</TurnEditLocked.Provider>
+                </TranscriptHydrationContext.Provider>
               </ProjectSessionContext.Provider>
             </FileReferences>
           </TurnSummaryOptions.Provider>

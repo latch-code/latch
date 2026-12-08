@@ -1,7 +1,8 @@
-import { forwardRef, useEffect, useState, type ReactNode } from 'react'
+import { forwardRef, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react'
 import { AudioLines, FileArchive, FileCode, FileSpreadsheet, FileText, Film, Image as ImageGlyph, Play } from 'lucide-react'
 import { Icon, FileGlyph, type IconComponent } from '@latch-code/ui'
 import type { AttachmentRef } from '@latch-code/protocol'
+import { invalidateMediaUrl, isImageLoaded, markImageLoaded, unmarkImageLoaded, useMediaLoadSlot } from '../preview/mediaCache.ts'
 import { VisibleText } from './VisibleText.tsx'
 
 /** What a tile shows: the media itself where a browser can draw it, else a typed tile with the file's extension. */
@@ -111,39 +112,121 @@ export function nameParts(name: string): { head: string; tail: string } {
 function Media({
   type,
   src,
+  fallbackSrc,
+  loading = false,
   name,
   caption,
   onDuration,
+  onBroken,
 }: {
   type: TileType
   src?: string
+  /** Original full-resolution URL to try if a Host thumbnail (`?variant=thumb`) is unavailable. */
+  fallbackSrc?: string
+  /** Media handle is resolving: show a calm breathing skeleton instead of flashing a file-type icon first. */
+  loading?: boolean
   name: string
   /** Under the glyph instead of the extension: a sound's length. */
   caption?: string
   onDuration(value: number): void
+  onBroken?(): void
 }) {
+  const [fallbackFor, setFallbackFor] = useState<string>()
   const [broken, setBroken] = useState<string>()
-  useEffect(() => setBroken(undefined), [src])
-  if (src && broken !== src && type === 'image')
-    return <img src={src} alt="" decoding="async" loading="lazy" draggable={false} onError={() => setBroken(src)} />
-  if (src && broken !== src && type === 'video')
+  const activeSrc = src && fallbackFor === src && fallbackSrc ? fallbackSrc : src
+  const cachedReady = type === 'image' && !!activeSrc && (typeof window === 'undefined' || isImageLoaded(activeSrc))
+  const [loadedSrc, setLoadedSrc] = useState<string | undefined>(cachedReady ? activeSrc : undefined)
+  const [videoReadySrc, setVideoReadySrc] = useState<string>()
+  const imgRef = useRef<HTMLImageElement>(null)
+  const videoRef = useRef<HTMLVideoElement>(null)
+  const loaded = cachedReady || (!!activeSrc && loadedSrc === activeSrc)
+  const { allowed, done } = useMediaLoadSlot(type === 'image' && activeSrc && broken !== activeSrc ? activeSrc : undefined, loaded)
+
+  useEffect(() => {
+    setBroken(undefined)
+    setFallbackFor(undefined)
+  }, [src])
+
+  useLayoutEffect(() => {
+    if (type === 'image' && activeSrc && !loaded && allowed) {
+      const element = imgRef.current
+      if (element?.complete && element.naturalWidth > 0) {
+        markImageLoaded(activeSrc)
+        done()
+        setLoadedSrc(activeSrc)
+      }
+    } else if (type === 'video' && activeSrc && videoReadySrc !== activeSrc) {
+      const element = videoRef.current
+      if (element && element.readyState >= 2) setVideoReadySrc(activeSrc)
+    }
+  }, [type, activeSrc, loaded, allowed, done, videoReadySrc])
+
+  if (activeSrc && broken !== activeSrc && type === 'image')
     return (
-      <video
-        src={src}
-        muted
-        playsInline
-        preload="metadata"
-        tabIndex={-1}
-        aria-hidden="true"
-        onLoadedMetadata={event => {
-          const video = event.currentTarget
-          if (Number.isFinite(video.duration)) onDuration(video.duration)
-          // The first frame, drawn once the browser has it.
-          video.currentTime = Math.min(0.1, video.duration / 2 || 0)
-        }}
-        onError={() => setBroken(src)}
-      />
+      <>
+        {!loaded && <span className="attachment-tile-skeleton ui-skeleton" aria-hidden="true" />}
+        <img
+          ref={imgRef}
+          data-loaded={loaded ? '' : undefined}
+          data-instant={cachedReady ? '' : undefined}
+          {...(allowed ? { src: activeSrc } : {})}
+          alt=""
+          decoding="async"
+          loading="lazy"
+          draggable={false}
+          onLoad={() => {
+            markImageLoaded(activeSrc)
+            done()
+            setLoadedSrc(activeSrc)
+          }}
+          onError={() => {
+            unmarkImageLoaded(activeSrc)
+            done()
+            if (src && fallbackSrc && activeSrc === src && fallbackSrc !== src) {
+              setFallbackFor(src)
+              return
+            }
+            invalidateMediaUrl(activeSrc)
+            setBroken(activeSrc)
+            onBroken?.()
+          }}
+        />
+      </>
     )
+  if (activeSrc && broken !== activeSrc && type === 'video') {
+    const videoLoaded = videoReadySrc === activeSrc
+    return (
+      <>
+        {!videoLoaded && <span className="attachment-tile-skeleton ui-skeleton" aria-hidden="true" />}
+        <video
+          ref={videoRef}
+          data-loaded={videoLoaded ? '' : undefined}
+          src={activeSrc}
+          muted
+          playsInline
+          preload="metadata"
+          tabIndex={-1}
+          aria-hidden="true"
+          onLoadedMetadata={event => {
+            const video = event.currentTarget
+            if (Number.isFinite(video.duration)) onDuration(video.duration)
+            // The first frame, drawn once the browser has it.
+            video.currentTime = Math.min(0.1, video.duration / 2 || 0)
+          }}
+          onLoadedData={() => setVideoReadySrc(activeSrc)}
+          onSeeked={() => setVideoReadySrc(activeSrc)}
+          onError={() => {
+            invalidateMediaUrl(activeSrc)
+            setBroken(activeSrc)
+            onBroken?.()
+          }}
+        />
+      </>
+    )
+  }
+  if (loading && !activeSrc && (type === 'image' || type === 'video')) {
+    return <span className="attachment-tile-skeleton ui-skeleton" aria-hidden="true" />
+  }
   const ext = extOf(name)
   return (
     <span className="attachment-tile-type">
@@ -181,6 +264,10 @@ export interface AttachmentTileProps {
   type: TileType
   /** The bytes as a URL the page may draw: an object URL of the draft, or the attachment's preview content. */
   src?: string
+  /** Full-resolution fallback URL when `src` is a Host thumbnail. */
+  fallbackSrc?: string
+  /** Whether the tile is actively resolving its visual preview handle. */
+  loading?: boolean
   /** Upload progress, 0–1, while it goes. */
   progress?: number
   /** Busy without a measurable progress (shrinking, retrieving). */
@@ -190,6 +277,8 @@ export interface AttachmentTileProps {
   title?: string
   /** The button that opens it; without it the tile only shows. */
   onOpen?(): void
+  /** Fired when the drawn media fails to load so the caller may renew its handle once. */
+  onBroken?(): void
   disabled?: boolean
   /** Its accessible name. */
   label: string
@@ -199,7 +288,7 @@ export interface AttachmentTileProps {
 
 /** A compact square of the attachment itself (a picture, a video's first frame, a typed tile) with its name under it. */
 export const AttachmentTile = forwardRef<HTMLButtonElement, AttachmentTileProps>(function AttachmentTile(
-  { name, type, src, progress, busy, failed, title, onOpen, disabled, label, corner },
+  { name, type, src, fallbackSrc, loading, progress, busy, failed, title, onOpen, onBroken, disabled, label, corner },
   ref,
 ) {
   const [duration, setDuration] = useState<number>()
@@ -210,9 +299,12 @@ export const AttachmentTile = forwardRef<HTMLButtonElement, AttachmentTileProps>
       <Media
         type={type}
         src={src}
+        {...(fallbackSrc ? { fallbackSrc } : {})}
+        {...(loading ? { loading } : {})}
         name={name}
         {...(type === 'audio' && duration !== undefined ? { caption: durationText(duration) } : {})}
         onDuration={setDuration}
+        {...(onBroken ? { onBroken } : {})}
       />
       {type === 'video' && src && duration !== undefined && (
         <span className="attachment-tile-play" aria-hidden="true">

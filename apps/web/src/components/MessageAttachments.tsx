@@ -1,12 +1,19 @@
 import { useContext, useEffect, useRef, useState, type ReactNode, type RefObject } from 'react'
-import { isFileMetadata, type AttachmentRef } from '@latch-code/protocol'
+import type { AttachmentRef } from '@latch-code/protocol'
 import { FileSession } from './FileChip.tsx'
 import { FileOpenContext } from '../preview/fileContext.ts'
+import { ReplyViewport } from '../MessageContent.tsx'
 import { AttachmentTile, tileType } from './AttachmentTile.tsx'
 import { InlineMedia, inlineImageWidth } from './InlineMedia.tsx'
 import { PictureGroup, useInPictureGroup, usePictureViewer } from './PictureViewer.tsx'
 import { drawableMedia, type MediaKind, type ResolvedMedia } from '../preview/fileImages.ts'
-import { api } from '../core/api.ts'
+import {
+  invalidateAttachmentMedia,
+  peekAttachmentMedia,
+  resolveAttachmentMedia,
+  type ResolvedAttachmentMedia,
+} from '../preview/mediaCache.ts'
+import { useSeen } from '../preview/viewportGate.ts'
 import { defineCopy } from '../core/i18n.ts'
 
 const COPY = defineCopy(
@@ -23,8 +30,9 @@ const sizeText = (bytes: number) =>
 
 /**
  * A stored attachment as a tile of the file itself. A picture, video or sound asks for its preview handle once the tile
- * comes into view and draws from it; nothing that may hold a secret is drawn. Pressing a drawn picture shows it large
- * over the page, from where it can open in the file pane; anything else opens the file pane.
+ * nears the view (batched and cached in memory per authority) and draws from it; nothing that may hold a secret is drawn.
+ * Pressing a drawn picture shows it large over the page, from where it can open in the file pane; anything else opens
+ * the file pane.
  */
 export function MessageAttachment({
   attachment,
@@ -38,90 +46,83 @@ export function MessageAttachment({
   corner?: ReactNode
 }) {
   const fileSession = useContext(FileSession),
-    open = useContext(FileOpenContext)
+    open = useContext(FileOpenContext),
+    viewport = useContext(ReplyViewport)
   const sessionId = sourceSessionId ?? fileSession?.id
   const anchor = useRef<HTMLElement>(null)
   const type = tileType(attachment)
   const drawn = type === 'image' || type === 'video' || type === 'audio'
   const key = `${sessionId ?? ''}\n${attachment.id}\n${attachment.sha256}`
-  const [media, setMedia] = useState<{ key: string; url: string; download: boolean }>()
+  const [media, setMedia] = useState<{ key: string; resolved: ResolvedAttachmentMedia }>()
   const [failed, setFailed] = useState<string>()
   // Its preview handle lapses (10 minutes): the first failure asks the Host once more and resumes where playback stood.
   const [retry, setRetry] = useState<{ key: string; at?: number }>()
-  const picture = type === 'image' && media?.key === key ? media.url : undefined
+  const seen = useSeen(anchor, viewport)
+  const cached =
+    drawn && sessionId && open && retry?.key !== key ? peekAttachmentMedia(sessionId, attachment.id, attachment.sha256) : undefined
+  const resolved = failed === key ? undefined : media?.key === key ? media.resolved : cached && cached !== 'failed' ? cached : undefined
+  const picture = type === 'image' && resolved ? resolved.url : undefined
+  const needsResolve = drawn && !!sessionId && !!open && (retry?.key === key || (!resolved && failed !== key && cached !== 'failed'))
+
   useEffect(() => {
     const again = retry?.key === key
-    if (!drawn || !sessionId || !open || (!anchor.current && !again)) return
+    if (!needsResolve || !sessionId || (!seen && !again)) return
     const controller = new AbortController()
-    let started = false
-    const load = () => {
-      if (started || controller.signal.aborted) return
-      started = true
-      observer.disconnect()
-      void api<{ file: unknown }>(`attachments/${encodeURIComponent(attachment.id)}/resolve`, {
-        method: 'POST',
-        signal: controller.signal,
+    void resolveAttachmentMedia(sessionId, attachment, type as MediaKind, controller.signal, again ? { force: true } : undefined)
+      .then(found => {
+        if (!controller.signal.aborted) {
+          setFailed(undefined)
+          setMedia({ key, resolved: found })
+        }
       })
-        .then(({ file }) => {
-          if (controller.signal.aborted) return
-          if (
-            !isFileMetadata(file)
-            || file.source !== 'attachment'
-            || file.attachmentId !== attachment.id
-            || file.kind !== type
-            || file.secret
-            || !file.actions.preview
-            || (type === 'image' && (!file.width || !file.height))
-          ) {
-            setFailed(key)
-            return
-          }
-          setMedia({ key, url: `/link/api/attachments/${encodeURIComponent(file.handle)}/content`, download: file.actions.download })
-        })
-        .catch(() => {
-          if (!controller.signal.aborted) setFailed(key)
-        })
-    }
-    const observer = new IntersectionObserver(entries => {
-      if (entries.some(entry => entry.isIntersecting)) load()
-    })
-    // Asked again after the drawn media failed: it is already in view.
-    if (again || !anchor.current) load()
-    else observer.observe(anchor.current)
+      .catch(() => {
+        if (!controller.signal.aborted) setFailed(key)
+      })
     return () => {
       controller.abort()
-      observer.disconnect()
     }
-  }, [key, attachment.id, type, drawn, sessionId, open, retry])
+  }, [needsResolve, seen, key, sessionId, attachment, type, retry])
+
   const openPane = () => {
     if (sessionId) open?.({ sessionId, reference: attachment.name, attachmentId: attachment.id })
   }
+  const renewHandle = (at?: number) => {
+    if (sessionId) invalidateAttachmentMedia(sessionId, attachment.id, attachment.sha256)
+    setMedia(undefined)
+    if (retry?.key === key) setFailed(key)
+    else setRetry({ key, ...(at ? { at } : {}) })
+  }
   // An agent's picture, video or sound is drawn in its reply at its own size, as media a reply links to is; until the
-  // Host answers, a picture or video holds its place, and what cannot be drawn is the tile.
-  const drawnInline = inline && drawn && failed !== key && !!sessionId && !!open
+  // Host answers, it holds its place with a calm breathing skeleton, and what cannot be drawn is the tile.
+  const drawnInline = inline && drawn && failed !== key && cached !== 'failed' && !!sessionId && !!open
+  const width = resolved?.width ?? attachment.width
+  const height = resolved?.height ?? attachment.height
   const shown: ResolvedMedia | undefined =
-    drawnInline && media?.key === key
+    drawnInline && resolved
       ? {
           kind: type as MediaKind,
-          url: media.url,
+          url: resolved.url,
           name: attachment.name,
-          download: media.download,
-          ...(type === 'image' && attachment.width && attachment.height ? { width: attachment.width, height: attachment.height } : {}),
+          size: resolved.size,
+          download: resolved.download,
+          ...(type === 'image' && width && height ? { width, height } : {}),
         }
       : undefined
-  const asMedia = !!shown && drawableMedia(shown, location.href)
-  const holding = drawnInline && !shown && type !== 'audio' && (type === 'video' || !!(attachment.width && attachment.height))
+  const here = typeof location === 'undefined' ? 'http://localhost/' : location.href
+  const asMedia = !!shown && drawableMedia(shown, here)
+  const holding = drawnInline && !shown
   // A sent picture drawn on its tile is shown large over the page the same way.
   const large = usePictureViewer(
     picture && !asMedia && !holding
       ? {
           url: picture,
+          ...(resolved?.thumbUrl ? { previewUrl: resolved.thumbUrl } : {}),
           name: attachment.name,
           fileName: attachment.name,
-          ...(attachment.width && attachment.height ? { width: attachment.width, height: attachment.height } : {}),
-          download: media?.download === true,
+          ...(width && height ? { width, height } : {}),
+          download: resolved?.download === true,
           ...(sessionId && open ? { openInFiles: openPane } : {}),
-          renew: () => setRetry({ key }),
+          renew: () => renewHandle(),
           element: () => anchor.current,
         }
       : undefined,
@@ -133,23 +134,24 @@ export function MessageAttachment({
           <InlineMedia
             media={shown}
             label={attachment.name}
-            onFail={at => (retry?.key === key ? setFailed(key) : setRetry({ key, ...(at ? { at } : {}) }))}
+            onFail={at => renewHandle(at)}
             {...(retry?.key === key && retry.at ? { startAt: retry.at } : {})}
             {...(type === 'image' ? { openInFiles: openPane } : {})}
           />
         </div>
       )
-    if (holding)
+    if (holding) {
+      const hasDimensions = type === 'image' && !!(attachment.width && attachment.height)
       return (
         <div className="message-attachment-media" data-type={type}>
           <span
             ref={anchor as RefObject<HTMLSpanElement>}
-            className="inline-media inline-media-frame"
+            className={`inline-media inline-media-frame ui-skeleton${type === 'image' && !hasDimensions ? ' inline-media-pending' : ''}`}
             data-type={type}
-            {...(type === 'image' && attachment.width && attachment.height
+            {...(hasDimensions
               ? {
                   style: {
-                    maxWidth: inlineImageWidth(attachment.width, attachment.height),
+                    maxWidth: inlineImageWidth(attachment.width!, attachment.height!),
                     aspectRatio: `${attachment.width} / ${attachment.height}`,
                   },
                 }
@@ -157,18 +159,25 @@ export function MessageAttachment({
           />
         </div>
       )
+    }
   }
+  const tileLoading = drawn && !!sessionId && !!open && failed !== key && cached !== 'failed' && !resolved
+  const tileSrc = resolved ? (type === 'image' && resolved.thumbUrl ? resolved.thumbUrl : resolved.url) : undefined
+  const tileFallback = resolved && type === 'image' && resolved.thumbUrl ? resolved.url : undefined
   return (
     <div className={corner ? 'attachment-draft' : 'message-attachment'} data-state={corner ? 'ready' : undefined} data-type={type}>
       <AttachmentTile
         ref={anchor as RefObject<HTMLButtonElement>}
         name={attachment.name}
         type={type}
-        {...(media?.key === key ? { src: media.url } : {})}
+        {...(tileSrc ? { src: tileSrc } : {})}
+        {...(tileFallback ? { fallbackSrc: tileFallback } : {})}
+        loading={tileLoading}
         label={`${attachment.name} ${sizeText(attachment.size)}`}
         title={`${attachment.name} · ${sizeText(attachment.size)}`}
         disabled={!sessionId || !open}
         corner={corner}
+        onBroken={() => renewHandle()}
         onOpen={() => {
           // A picture is looked at where it is, large; any other file opens in the file pane.
           if (picture) large.open()

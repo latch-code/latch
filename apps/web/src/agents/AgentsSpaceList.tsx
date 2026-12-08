@@ -27,7 +27,7 @@ import type { ShellState } from '../shell/useShellLayout.tsx'
 import { WriteNotice } from './AgentForm.tsx'
 import { AgentAvatar } from './AgentAvatar.tsx'
 import type { AvatarState } from './avatarFace.ts'
-import { ownerName, topicOwner } from './chat.ts'
+import { ownerName, personalChat, topicOwner } from './chat.ts'
 import { agentDelegatedHandoffs, listedAgents, readsAgents } from './model.ts'
 import { LockedAgents } from './parts.tsx'
 import { rosterRows, waitingTopic, type RosterRow, type RosterState } from './roster.ts'
@@ -211,12 +211,16 @@ function Roster({
             handoff.status === 'starting'
             || (handoff.status === 'started' && (target?.status === 'running' || target?.status === 'waiting-approval')),
         ).length
+        const chat = personalChat(shell.snapshot, row.id)
+        const prefetchTaskId =
+          continuing?.id ?? (row.gone || row.confirming ? row.topics[0]?.id : chat?.state === 'ready' ? chat.sessionId : undefined)
         return (
           <li key={row.id} className="agent-row">
             <button
               type="button"
               className="space-agent"
               data-agent-id={row.id}
+              data-prefetch-task-id={prefetchTaskId}
               data-gone={row.gone || row.confirming ? '' : undefined}
               data-unavailable={row.unavailable && row.state === 'idle' ? '' : undefined}
               data-state={page && !frozen ? row.state : undefined}

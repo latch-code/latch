@@ -691,7 +691,7 @@ Claude Agent 与 OpenCode 的预设原先保存的是适配器路线（`claude-a
 - **自己的 MCP 服务器。** 第一轮开始时报告 `mcpServerStatus()`（不含 Latch 给会话的服务器）作 `_latch_mcp_status`；没有会话时为「读取」开一个不留记录的会话（`persistSession: false`）读完即关。
 - **不经一轮的额度。** 问 Claude 的实验接口 `get_usage`（SDK 类型里没有的 `usage_EXPERIMENTAL_MAY_CHANGE_DO_NOT_RELY_ON_THIS_API_YET`，带 `skipBehaviors`，否则它会扫近 7 天的转录），只读认得的形状（`rate_limits` 各窗口的 `utilization` 0–100 与 `resets_at`、套餐）。会话打开时在会话自己的进程上问；有人看「额度」时照「有人看时」的规则在私有空目录起一个 `claude`，开一个只为这次读取的会话：`persistSession: false` 不留转录，`strictMcpConfig` 不启动人配置的 MCP 服务器，flag 设置 `disableAllHooks` 不运行人的 hooks（管理员的托管 hooks 仍运行），问完关掉。Claude 答 `rate_limits_available: false`（API 密钥、Bedrock、Vertex）或没有这个接口时不是失败：「额度」写「只在对话中报告」，30 分钟内有人看也不再问（「重试」除外）。经网关或形状不对时什么也不说，之前显示的照旧。
 - **经 Latch 使用模型服务的预检。** 第一轮开始时以 `notice` 警告：组织托管设置里的 `apiKeyHelper`、托管的 `availableModels` 不含这个模型；不经网关时设置 `env` 里自己的 `ANTHROPIC_BASE_URL`；设置 `env` 里写了 `CLAUDE_CONFIG_DIR`（这时 Latch 读到的存储可能不是 Claude 在用的那份）。
-- **用量与额度。** 结果的 `usage`：`input_tokens` 是不含缓存的输入，缓存读写另记。之后在 2 秒内读一次现有的 `getContextUsage()` 完整报告。`totalTokens` 是 Claude 对当前占用的估计，`maxTokens` 是它报告的窗口。详情同时保留这一次报告的分类计数，区分已用、剩余、压缩预留和延迟加载的定义；未知分类按这四种口径汇总。消息明细是消息类内部的分项，服务商上一次回复的 `apiUsage` 单独保存，两者都不加进窗口总量。文件名、MCP 服务器名和工具明细名称留在 Claude 线。`total_cost_usd` 作花费（经网关时不报）。`rate_limit_event` 照适配器放进 `usage_update._meta["_claude/rateLimit"]`；一轮因回复错误失败时错误 `data` 带 `errorKind`（适配器同样），`rate_limit` 时另带最近一次的 `rateLimit`，额度照常读。
+- **用量与额度。** 非网关路由的多步或工具轮次中，直连线按每条顶层 `assistant` 消息的 `id` 去重汇总 `usage`，在轮次进行中实时发出 `_latch_tokens`（`scope: 'turn'`），并以至多每 15 秒一次的频率在后台非阻塞采样 `getContextUsage()`（受压缩代次与单调序号门禁，不阻塞流式输出）。轮次结束时，最终结果的 `usage`（`input_tokens` 是不含缓存的输入，缓存读写另记）覆盖为权威计数，并在 2 秒内再读一次 `getContextUsage()` 完整报告。`totalTokens` 是 Claude 对当前占用的估计，`maxTokens` 是它报告的窗口。详情同时保留这一次报告的分类计数，区分已用、剩余、压缩预留和延迟加载的定义；未知分类按这四种口径汇总。消息明细是消息类内部的分项，服务商上一次回复的 `apiUsage` 单独保存，两者都不加进窗口总量。文件名、MCP 服务器名和工具明细名称留在 Claude 线。`total_cost_usd` 作花费（经网关时不报）。`rate_limit_event` 照适配器放进 `usage_update._meta["_claude/rateLimit"]`；一轮因回复错误失败时错误 `data` 带 `errorKind`（适配器同样），`rate_limit` 时另带最近一次的 `rateLimit`，额度照常读。
 - **窗口历史。** 最近 32 轮保留各自那次窗口报告自带的分类与时间；后续报告缺少分类时，该次分类显示为未知。更早的轮次保留已用量和已报告的容量。
 - **压缩。** `compact_boundary` 是 Claude 确认压缩完成的事件。会话只记录手动或自动、压缩前后 token 数和耗时中 Claude 确实报告的值，省略压缩摘要和被保留的消息清单。上下文占用下降时不推断压缩。
 - **登录。** 开会话时把 `initializationResult().account` 照适配器的 `fromAccountInfo` 推送为 `_auth/status_update`（`account` 套餐、`api_key`、`external`、经网关时 `gateway`），不带邮箱与组织；变了才推送。
@@ -781,7 +781,7 @@ Latch 从不替人登录：不调用 `authenticate`，不读凭据文件或钥�
 
 ## 额度
 
-Harness 用自己的订阅登录时，Latch 显示它自己的程序报告的额度（界面见 [DESIGN.md](DESIGN.md)「额度与用量」）。额度在有人看时读：打开「额度」视图或在输入框选中这个 Harness 时，Host 在后台问每个已绑定（这台 Mac 确认过命令）且能报告的 Harness，只问上次数字缺失或超过 5 分钟的；会话打开与一轮结束时照旧顺带问。读法都不起模型轮次、不开会话，不定时轮询。唯一读凭据的是 DeepSeek Harness 的余额：Host 用它自己保存的 DeepSeek API 密钥问 DeepSeek 文档里的余额接口（见下面「DeepSeek Harness 的余额」）；其他 CLI 的令牌不读，存储只读上面「DeepSeek Harness 的会话日志」那一处，其他厂商接口不调。
+Harness 用自己的订阅登录时，Latch 显示它自己的程序报告的额度（界面见 [DESIGN.md](DESIGN.md)「额度与用量」）。额度在有人看时读：打开「额度」视图、在输入框选中这个 Harness，或可见额度芯片在轮次结算、读数满 5 分钟/越过窗口重置时间或回到前台标签页时（前端按 Harness 30 秒冷却，仍受 Host 5 分钟新鲜窗口与 1 分钟下限约束），Host 在后台问每个已绑定（这台 Mac 确认过命令）且能报告的 Harness，只问上次数字缺失或超过 5 分钟的；刷新期间保留上一次读数，不闪烁。会话打开与一轮结束时照旧顺带问。读法都不起模型轮次、不开会话，不定时轮询。唯一读凭据的是 DeepSeek Harness 的余额：Host 用它自己保存的 DeepSeek API 密钥问 DeepSeek 文档里的余额接口（见下面「DeepSeek Harness 的余额」）；其他 CLI 的令牌不读，存储只读上面「DeepSeek Harness 的会话日志」那一处，其他厂商接口不调。
 
 | Harness | 来源 | 显示 |
 | --- | --- | --- |

@@ -96,25 +96,80 @@ export function createAttachmentRoutes<Caller extends AttachmentCaller>(options:
   const handles = new Map<string, { device: string; id: string; until: number }>(),
     viewed = new Map<string, number>(),
     quota = new FileReadQuota(options.now)
-  const get = async (caller: Caller, id: string) => {
+  const get = async (caller: Caller, id: string, sessions?: Map<string, TaskDetail | null>) => {
     options.recheck(caller, 'view')
     const device = caller.device
     if (!device) throw new AppError(401, 'unauthorized', '请先连接设备。')
     const entry = options.store.get(id)
     if (!entry) throw new AppError(404, 'attachment-missing', '附件已过期或不存在。')
     if (entry.taskId) {
-      const detail = await options.sessionAccess(caller, entry.taskId)
-      if (!detail.messages.some(message => message.attachments?.some(ref => ref.id === id)))
+      let detail: TaskDetail | null | undefined = sessions?.get(entry.taskId)
+      if (detail === undefined) {
+        try {
+          detail = await options.sessionAccess(caller, entry.taskId)
+          sessions?.set(entry.taskId, detail)
+        } catch (cause) {
+          if (sessions && cause instanceof AppError && (cause.status === 403 || cause.status === 404)) {
+            sessions.set(entry.taskId, null)
+            detail = null
+          } else throw cause
+        }
+      }
+      if (!detail || !detail.messages.some(message => message.attachments?.some(ref => ref.id === id)))
         throw new AppError(404, 'attachment-missing', '会话中没有这个附件。')
     } else if (entry.owner !== device.id) throw new AppError(404, 'attachment-missing', '附件已过期或不存在。')
     options.recheck(caller, 'view')
     return entry
+  }
+  const issueMetadata = (deviceId: string, id: string, entry: NonNullable<ReturnType<AttachmentStore['get']>>): FileMetadata => {
+    const now = options.now()
+    for (const [key, value] of handles) if (value.until <= now) handles.delete(key)
+    if (handles.size >= 4096) handles.delete(handles.keys().next().value!)
+    const handle = randomBytes(16).toString('base64url')
+    handles.set(handle, { device: deviceId, id, until: now + 10 * 60_000 })
+    return {
+      handle,
+      name: entry.ref.name,
+      root: 'attachment',
+      path: entry.ref.name,
+      ext: entry.ref.name.split('.').at(-1)?.toLowerCase() ?? '',
+      kind: previewKind(entry.ref),
+      mime: servedMime(entry.ref),
+      size: entry.ref.size,
+      mtime: 0,
+      etag: `"${entry.ref.sha256.slice(0, 32)}"`,
+      limit: entry.ref.size,
+      secret: entry.secret,
+      source: 'attachment',
+      attachmentId: id,
+      ...(entry.ref.width ? { width: entry.ref.width, height: entry.ref.height } : {}),
+      actions: { preview: true, download: true, reveal: false, quicklook: false, open: false },
+    }
   }
   return {
     async handle(req: IncomingMessage, res: ServerResponse, caller: Caller, path: string, method: string): Promise<boolean> {
       if (!path.startsWith('/link/api/attachments')) return false
       const device = caller.device
       if (!device) throw new AppError(401, 'unauthorized', '请先连接设备。')
+      if (path === '/link/api/attachments/resolve' && method === 'POST') {
+        options.authorize(caller, 'view')
+        const input = z.strictObject({ ids: z.array(z.string().regex(ID)).min(1).max(64) }).parse(await jsonBody(req))
+        const sessions = new Map<string, TaskDetail | null>()
+        const resolved = new Map<string, { id: string; status: 'ok'; file: FileMetadata } | { id: string; status: 'missing' }>()
+        for (const id of input.ids) {
+          if (resolved.has(id)) continue
+          try {
+            const entry = await get(caller, id, sessions)
+            resolved.set(id, { id, status: 'ok', file: issueMetadata(device.id, id, entry) })
+          } catch (cause) {
+            if (cause instanceof AppError && (cause.status === 403 || cause.status === 404)) resolved.set(id, { id, status: 'missing' })
+            else throw cause
+          }
+        }
+        options.recheck(caller, 'view')
+        json(res, { files: input.ids.map(id => resolved.get(id) ?? { id, status: 'missing' as const }) })
+        return true
+      }
       if (path === '/link/api/attachments/capabilities' && method === 'POST') {
         options.authorize(caller, 'run')
         const input = context.parse(await jsonBody(req))
@@ -379,29 +434,7 @@ export function createAttachmentRoutes<Caller extends AttachmentCaller>(options:
       if (method === 'POST' && action === 'resolve') {
         options.authorize(caller, 'view')
         const entry = await get(caller, id)
-        for (const [key, value] of handles) if (value.until <= options.now()) handles.delete(key)
-        if (handles.size >= 4096) handles.delete(handles.keys().next().value!)
-        const handle = randomBytes(16).toString('base64url')
-        handles.set(handle, { device: device.id, id, until: options.now() + 10 * 60_000 })
-        const file: FileMetadata = {
-          handle,
-          name: entry.ref.name,
-          root: 'attachment',
-          path: entry.ref.name,
-          ext: entry.ref.name.split('.').at(-1)?.toLowerCase() ?? '',
-          kind: previewKind(entry.ref),
-          mime: servedMime(entry.ref),
-          size: entry.ref.size,
-          mtime: 0,
-          etag: `"${entry.ref.sha256.slice(0, 32)}"`,
-          limit: entry.ref.size,
-          secret: entry.secret,
-          source: 'attachment',
-          attachmentId: id,
-          ...(entry.ref.width ? { width: entry.ref.width, height: entry.ref.height } : {}),
-          actions: { preview: true, download: true, reveal: false, quicklook: false, open: false },
-        }
-        json(res, { file })
+        json(res, { file: issueMetadata(device.id, id, entry) })
         return true
       }
       if ((method === 'GET' || method === 'HEAD') && action === 'content') {

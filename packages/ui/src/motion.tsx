@@ -92,6 +92,7 @@ export function Collapse({
   // Once open and still, the content may overflow the box (focus rings, rows that reach past the column).
   const [settled, setSettled] = useState(open)
   const [mounted, setMounted] = useState(open || !lazy)
+  if (!lazy && !mounted) setMounted(true)
   if (shownOpen !== open) {
     setShownOpen(open)
     if (open) {

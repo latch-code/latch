@@ -325,6 +325,15 @@ function appendSyncWithEtag(
   return { body, etag }
 }
 
+/** Projects an already-authorized full TaskDetail with `sync` and a content ETag for conditional GET (`304`). */
+export function taskDetailEntity(
+  shown: TaskDetail,
+  sync: { instanceId: string; revision: number; hostTime?: string },
+): { body: string; etag: string } {
+  const { sync: _ignoredSync, ...withoutSync } = shown
+  return appendSyncWithEtag(withoutSync, sync)
+}
+
 /**
  * Shapes an already-projected detail into a bounded native window for SSE streaming of long sessions. Returns
  * `undefined` when required fields (such as large approvals) exceed the native decoder budget.

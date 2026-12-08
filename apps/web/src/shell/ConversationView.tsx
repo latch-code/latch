@@ -17,7 +17,7 @@ import { ConversationRail } from '../components/ConversationRail.tsx'
 import { Transcript } from '../components/Transcript.tsx'
 import { MoveHistory } from '../conversation/HarnessMove.tsx'
 import { FillPlace } from '../panel/terminal/fills.ts'
-import { isLive, liveMessageId, renderedMessages } from '../conversation.ts'
+import { isLive, liveMessageId } from '../conversation.ts'
 import { ChangesLinkContext, OutputsOpenContext, ToolDiffOpenContext } from '../conversation/changesLink.ts'
 import { useTranscriptProjection } from '../conversation/useTranscriptProjection.ts'
 import {
@@ -310,7 +310,10 @@ export function ConversationView({
     (): readonly FailureStep[] | undefined => (canReseed ? [...(baseSteps ?? []), 'reseed'] : baseSteps),
     [canReseed, baseSteps],
   )
-  const placeOwnTeams = current && ownTeams.length ? placeTeams(ownTeams, current, { name: harnessName, harness: harnessInfo }) : undefined
+  const placeOwnTeams = useMemo(
+    () => (current && ownTeams.length ? placeTeams(ownTeams, current, { name: harnessName, harness: harnessInfo }) : undefined),
+    [current, ownTeams, harnessName, harnessInfo],
+  )
   const [handoffRequest, setHandoffRequest] = useState<HandoffRequest | null>(null)
   const [rebuilding, setRebuilding] = useState(false)
   // A session brought in as it was whose Harness lost it: rebuilt as text, through the same choice as an import.
@@ -330,13 +333,17 @@ export function ConversationView({
     handoffNonce.current += 1
     setHandoffRequest({ nonce: handoffNonce.current, sessionId: current!.summary.id, messageIds, ...(text ? { text } : {}) })
   }
-  const returned = handing
-    ? handoffs.handoffs.filter(
-        item =>
-          item.sourceSessionId === current.summary.id
-          && (item.result || (item.contentRemoved && item.status === 'returned') || (item.deliveryDraft && !item.contentRemoved)),
-      )
-    : []
+  const returned = useMemo(
+    () =>
+      handing
+        ? handoffs.handoffs.filter(
+            item =>
+              item.sourceSessionId === current.summary.id
+              && (item.result || (item.contentRemoved && item.status === 'returned') || (item.deliveryDraft && !item.contentRemoved)),
+          )
+        : [],
+    [handing, handoffs.handoffs, current?.summary.id],
+  )
   const mentions =
     shell.agentMentions.source && shell.agentMentions.source === topicOwner(current?.summary) ? shell.agentMentions : undefined
   const placeMentions = (turns: ReadonlyArray<{ key: string; at: number | undefined }>) => {
@@ -423,6 +430,20 @@ export function ConversationView({
       ]),
     )
   }
+  const transcriptPlaced = useMemo(() => {
+    if (!returned.length && !placeProposals && !placeResults && !placeBoard && !placeOwnTeams && !mentions?.rows.length) return undefined
+    return (turns: ReadonlyArray<{ key: string; at: number | undefined }>) =>
+      // After a turn, what it proposed comes first (想定时), then the results of what was
+      // set up since, which can only come later.
+      joinPlaced(
+        joinPlaced(
+          joinPlaced(joinPlaced(returned.length ? placeReturned(turns) : undefined, placeProposals?.(turns)), placeBoard?.(turns)),
+          // A team started from a turn's proposal stands where that proposal stood.
+          placeOwnTeams?.(turns),
+        ),
+        joinPlaced(placeResults?.(turns), placeMentions(turns)),
+      )
+  }, [returned, placeProposals, placeBoard, placeOwnTeams, placeResults, mentions])
   const forkChoice = () => ({
     harnessId: current?.summary.harnessId,
     workspaceId: projectFor(catalog, current?.summary),
@@ -458,6 +479,23 @@ export function ConversationView({
       shell.showHome()
     },
   })
+  const replyQuoteSource = useMemo(
+    () =>
+      current
+        ? {
+            id: current.summary.id,
+            open: (quote: Parameters<typeof revealQuote>[0]) => revealQuote(quote, reading.reveal),
+          }
+        : undefined,
+    [current?.summary.id, reading.reveal],
+  )
+  const changesEnabled = catalog?.features?.changes === true && readsProjectFiles(snapshot.device.dataScope)
+  const changesUndo: 'read-only' | 'open' = current && !sessionReadOnly(current.summary) && access.scopes.has('run') ? 'open' : 'read-only'
+  const changesOffline = connection === 'reconnecting' || connection === 'offline'
+  const transcriptChanges = useMemo(
+    () => ({ enabled: changesEnabled, undo: changesUndo, offline: changesOffline }),
+    [changesEnabled, changesUndo, changesOffline],
+  )
   // Same engine, same project, in a fork when the Host can make one; what was being written goes along.
   const continueInNew = () => {
     if (!current || !catalog?.features?.fork || !access.scopes.has('run')) {
@@ -595,8 +633,7 @@ export function ConversationView({
                                   resumed={current.messages.find(message => message.role === 'user')?.nativeFork === true}
                                 />
                               )}
-                              <ReplyQuoteSource.Provider
-                                value={{ id: current.summary.id, open: quote => revealQuote(quote, reading.reveal) }}>
+                              <ReplyQuoteSource.Provider value={replyQuoteSource!}>
                                 <SentCatalogue.Provider value={sentCatalogue}>
                                   <Transcript
                                     detail={current}
@@ -653,13 +690,7 @@ export function ConversationView({
                                     harness={topHarness}
                                     demo={demo}
                                     active={active}
-                                    changes={{
-                                      // The Host shows a session's files only to a device whose data scope covers them.
-                                      enabled: catalog?.features?.changes === true && readsProjectFiles(snapshot.device.dataScope),
-                                      undo: sessionReadOnly(current.summary) || !access.scopes.has('run') ? 'read-only' : 'open',
-                                      // As the 改动 tab reads it: nothing can be written until the connection is back.
-                                      offline: connection === 'reconnecting' || connection === 'offline',
-                                    }}
+                                    changes={transcriptChanges}
                                     {...(current.summary.personal
                                       ? {}
                                       : {
@@ -678,31 +709,11 @@ export function ConversationView({
                                     onReveal={reading.reveal}
                                     onInspectSubagent={shell.inspectSubagent}
                                     contextToolMessageId={shell.contextToolMessageId}
+                                    findOpen={findOpen}
+                                    revealMessageId={shell.revealMessageId}
                                     {...(handing ? { onHandoff: handOff } : {})}
                                     {...(ownTeams.length ? { teams: ownTeams } : {})}
-                                    {...(returned.length
-                                    || placeProposals
-                                    || placeResults
-                                    || placeBoard
-                                    || placeOwnTeams
-                                    || mentions?.rows.length
-                                      ? {
-                                          placed: (turns: ReadonlyArray<{ key: string; at: number | undefined }>) =>
-                                            // After a turn, what it proposed comes first (想定时), then the results of what was
-                                            // set up since, which can only come later.
-                                            joinPlaced(
-                                              joinPlaced(
-                                                joinPlaced(
-                                                  joinPlaced(returned.length ? placeReturned(turns) : undefined, placeProposals?.(turns)),
-                                                  placeBoard?.(turns),
-                                                ),
-                                                // A team started from a turn's proposal stands where that proposal stood.
-                                                placeOwnTeams?.(turns),
-                                              ),
-                                              joinPlaced(placeResults?.(turns), placeMentions(turns)),
-                                            ),
-                                        }
-                                      : {})}
+                                    {...(transcriptPlaced ? { placed: transcriptPlaced } : {})}
                                     {...(frozenAt !== undefined ? { frozenAt } : {})}
                                     cancelling={cancelState === 'cancelling'}
                                     coarse={coarse}
@@ -731,7 +742,7 @@ export function ConversationView({
                 key={`latest:${selectedId}`}
                 show={!reading.isFollowing}
                 onJump={jumpToLatest}
-                blocks={current ? renderedMessages(current).length : 0}
+                blocks={current ? current.messages.length + (isLive(current) && !projection.ids.has(liveMessageId(current)) ? 1 : 0) : 0}
               />
             )}
           </div>

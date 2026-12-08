@@ -258,11 +258,28 @@ export function turnsOf(messages: Message[]): Turn[] {
 export function sameData(a: unknown, b: unknown): boolean {
   if (a === b) return true
   if (typeof a !== 'object' || typeof b !== 'object' || a === null || b === null) return false
-  if (Array.isArray(a) !== Array.isArray(b)) return false
+  if (Array.isArray(a)) {
+    if (!Array.isArray(b) || a.length !== b.length) return false
+    // Compare backwards so tail appends/updates in long transcripts fail on the first step instead of scanning prefix rows.
+    for (let index = a.length - 1; index >= 0; index--) {
+      if (!sameData(a[index], b[index])) return false
+    }
+    return true
+  }
+  if (Array.isArray(b)) return false
   const left = a as Record<string, unknown>,
     right = b as Record<string, unknown>
-  const keys = Object.keys(left)
-  return keys.length === Object.keys(right).length && keys.every(key => Object.hasOwn(right, key) && sameData(left[key], right[key]))
+  let leftCount = 0
+  for (const key in left) {
+    if (!Object.hasOwn(left, key)) continue
+    leftCount++
+    if (!Object.hasOwn(right, key) || !sameData(left[key], right[key])) return false
+  }
+  let rightCount = 0
+  for (const key in right) {
+    if (Object.hasOwn(right, key)) rightCount++
+  }
+  return leftCount === rightCount
 }
 
 /**
@@ -654,11 +671,18 @@ export interface CommandLine extends UnwrappedCommand {
 }
 
 const COMMAND_KEYS = ['command', 'cmd']
+const commandLineCache = new WeakMap<NonNullable<Message['tool']>, CommandLine | null>()
+const approvalCommandCache = new WeakMap<NonNullable<Message['tool']>, CommandLine | null>()
 
 /** The command line of a call that reports one on a single line; a wrapper Latch does not recognise is shown as it is. */
 export function commandLine(tool: Message['tool']): CommandLine | undefined {
-  const reported = argument(tool?.input, COMMAND_KEYS)
-  return reported === undefined ? undefined : { reported, ...unwrapShell(reported) }
+  if (!tool) return undefined
+  const cached = commandLineCache.get(tool)
+  if (cached !== undefined) return cached ?? undefined
+  const reported = argument(tool.input, COMMAND_KEYS)
+  const result = reported === undefined ? null : { reported, ...unwrapShell(reported) }
+  commandLineCache.set(tool, result)
+  return result ?? undefined
 }
 
 /**
@@ -666,19 +690,30 @@ export function commandLine(tool: Message['tool']): CommandLine | undefined {
  * nothing is cut, and the wrapper it runs through is named beside it. Undefined when the call reports no command.
  */
 export function approvalCommand(tool: Message['tool'], fallback?: string): CommandLine | undefined {
-  const text = tool?.input ?? fallback
-  if (!text) return undefined
-  try {
-    const input: unknown = JSON.parse(text)
-    if (!input || typeof input !== 'object' || Array.isArray(input)) return undefined
-    for (const key of COMMAND_KEYS) {
-      const reported = (input as Record<string, unknown>)[key]
-      if (typeof reported === 'string' && reported.trim()) return { reported, ...unwrapShell(reported) }
-    }
-  } catch {
-    /* A plain-text or truncated argument block is kept as evidence but does not identify a command. */
+  if (tool && fallback === undefined) {
+    const cached = approvalCommandCache.get(tool)
+    if (cached !== undefined) return cached ?? undefined
   }
-  return undefined
+  const text = tool?.input ?? fallback
+  let result: CommandLine | null = null
+  if (text) {
+    try {
+      const input: unknown = JSON.parse(text)
+      if (input && typeof input === 'object' && !Array.isArray(input)) {
+        for (const key of COMMAND_KEYS) {
+          const reported = (input as Record<string, unknown>)[key]
+          if (typeof reported === 'string' && reported.trim()) {
+            result = { reported, ...unwrapShell(reported) }
+            break
+          }
+        }
+      }
+    } catch {
+      /* A plain-text or truncated argument block is kept as evidence but does not identify a command. */
+    }
+  }
+  if (tool && fallback === undefined) approvalCommandCache.set(tool, result)
+  return result ?? undefined
 }
 
 /**

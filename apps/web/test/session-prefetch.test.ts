@@ -16,6 +16,7 @@ vi.mock('../src/core/eventStream.ts', async original => ({
 
 afterEach(() => {
   vi.unstubAllGlobals()
+  vi.restoreAllMocks()
   vi.mocked(api).mockReset()
 })
 
@@ -154,9 +155,82 @@ it('starts a read once the pointer has rested on a sidebar row, stops it on leav
     pointer('pointerover', b!, 'touch')
     vi.advanceTimersByTime(ROW_REST_MS)
     expect(prefetch).toHaveBeenCalledTimes(3)
+
+    // Desktop primary-button pointerdown prefetches immediately with zero hover delay, for both sidebar rows and My Agent rows.
+    const agent = document.createElement('button')
+    agent.className = 'space-agent'
+    agent.dataset.prefetchTaskId = 'agent-chat-1'
+    aside.current!.append(agent)
+    b!.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, button: 2, pointerType: 'mouse' }))
+    expect(prefetch).toHaveBeenCalledTimes(3)
+    b!.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, button: 0, pointerType: 'touch' }))
+    expect(prefetch).toHaveBeenCalledTimes(3)
+    b!.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, button: 0, pointerType: 'mouse' }))
+    expect(prefetch).toHaveBeenLastCalledWith('b')
+    agent.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, button: 0, pointerType: 'mouse' }))
+    expect(prefetch).toHaveBeenLastCalledWith('agent-chat-1')
   } finally {
     await act(async () => root.unmount())
     container.remove()
     vi.useRealTimers()
+  }
+})
+
+it('adopts an in-flight prefetch when opening that session instead of issuing a second detail read', async () => {
+  vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
+  const container = document.createElement('div')
+  document.body.append(container)
+  const root = createRoot(container)
+  const reads: Array<{ path: string; signal: AbortSignal | undefined; answer: (value: TaskDetail) => void }> = []
+  let holdSnapshot = false
+  let resolveHeldSnapshot: ((value: AppSnapshot) => void) | undefined
+  vi.mocked(api).mockImplementation((path, options) => {
+    if (path === 'snapshot') {
+      if (!holdSnapshot) return Promise.resolve(snapshot())
+      return new Promise<AppSnapshot>(resolve => {
+        resolveHeldSnapshot = resolve
+      })
+    }
+    if (path === 'tasks/open') return Promise.resolve(detail('open'))
+    return new Promise(resolve => {
+      reads.push({ path, signal: options?.signal, answer: resolve as (value: TaskDetail) => void })
+    })
+  })
+  let handlers!: EventStreamHandlers
+  vi.mocked(connectEventStream).mockImplementation((_url, next) => {
+    handlers = next
+    return { open: true, close() {}, reconnect() {}, repair: () => false, suspend() {}, deferReconnect() {} }
+  })
+  let harness!: ReturnType<typeof useHarness>
+  function App() {
+    harness = useHarness(true)
+    return null
+  }
+  try {
+    await act(async () => root.render(createElement(App)))
+    await act(async () => handlers.onOpen())
+    await act(async () => harness.select('open'))
+    await act(async () => handlers.onOpen())
+    expect(harness.detail?.summary.id).toBe('open')
+
+    // Start prefetch (e.g. on pointerdown), then immediately open before the prefetch resolves.
+    await act(async () => harness.prefetch('next'))
+    expect(reads.map(read => read.path)).toEqual(['tasks/next'])
+    holdSnapshot = true
+    await act(async () => harness.select('next'))
+    // The in-flight prefetch is adopted rather than aborted and duplicated.
+    expect(reads.map(read => read.path)).toEqual(['tasks/next'])
+    expect(reads[0]!.signal?.aborted).toBe(false)
+
+    // Resolving the adopted detail still waits for the matching snapshot before publishing.
+    await act(async () => reads[0]!.answer(detail('next')))
+    expect(harness.detail?.summary.id).not.toBe('next')
+
+    await act(async () => resolveHeldSnapshot?.(snapshot()))
+    expect(harness.detail?.summary.id).toBe('next')
+    expect(harness.cachedDetail).toBe(false)
+  } finally {
+    await act(async () => root.unmount())
+    container.remove()
   }
 })

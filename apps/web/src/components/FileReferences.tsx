@@ -1,4 +1,4 @@
-import { createContext, useCallback, useContext, useEffect, useRef, useState, useSyncExternalStore, type ReactNode } from 'react'
+import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useSyncExternalStore, type ReactNode } from 'react'
 import { FileOpenContext } from '../preview/fileContext.ts'
 import { resolvedFolder } from '../preview/treeFiles.ts'
 import { api } from '../core/api.ts'
@@ -154,6 +154,62 @@ export class KnownFiles {
 
 export const KnownFilesContext = createContext<KnownFiles | null>(null)
 
+const KNOWN_FILES_CACHE_LIMIT = 16
+let knownFilesAuthority: string | null = null
+let knownFilesEpoch = 0
+const knownFilesAuthorityListeners = new Set<() => void>()
+const knownFilesCache = new Map<string, { sessionId: string; known: Known; store: KnownFiles }>()
+
+/** Purges every cached session's file-reference answers synchronously on authority change or sign-out. */
+export function bindKnownFilesAuthority(authority: string | null): void {
+  if (knownFilesAuthority === authority) return
+  knownFilesAuthority = authority
+  knownFilesEpoch++
+  for (const entry of knownFilesCache.values()) entry.store.close()
+  knownFilesCache.clear()
+  for (const listener of knownFilesAuthorityListeners) listener()
+}
+
+const subscribeKnownFilesAuthority = (listener: () => void) => {
+  knownFilesAuthorityListeners.add(listener)
+  return () => {
+    knownFilesAuthorityListeners.delete(listener)
+  }
+}
+const getKnownFilesEpoch = () => knownFilesEpoch
+
+export function forgetKnownFiles(sessionId: string): void {
+  for (const [key, entry] of [...knownFilesCache]) {
+    if (entry.sessionId !== sessionId) continue
+    entry.store.close()
+    knownFilesCache.delete(key)
+  }
+}
+
+function acquireKnownFiles(sessionId: string, known: Known, mode: 'api' | 'shell'): { store: KnownFiles; cached: boolean } {
+  if (knownFilesAuthority === null) return { store: new KnownFiles(sessionId, known), cached: false }
+  const key = `${sessionId}\0${mode}`
+  const existing = knownFilesCache.get(key)
+  if (existing && existing.known === known) {
+    knownFilesCache.delete(key)
+    knownFilesCache.set(key, existing)
+    return { store: existing.store, cached: true }
+  }
+  if (existing) {
+    existing.store.close()
+    knownFilesCache.delete(key)
+  }
+  const store = new KnownFiles(sessionId, known)
+  knownFilesCache.set(key, { sessionId, known, store })
+  while (knownFilesCache.size > KNOWN_FILES_CACHE_LIMIT) {
+    const oldestKey = knownFilesCache.keys().next().value
+    if (oldestKey === undefined) break
+    knownFilesCache.get(oldestKey)?.store.close()
+    knownFilesCache.delete(oldestKey)
+  }
+  return { store, cached: true }
+}
+
 /**
  * Gives a session's view its answers about references, in the desktop app with a shell that can ask (elsewhere
  * nothing is asked and every reference stays as written). `active`: the session is running; when it settles,
@@ -162,16 +218,19 @@ export const KnownFilesContext = createContext<KnownFiles | null>(null)
 export function FileReferences({ sessionId, active, children }: { sessionId: string; active: boolean; children: ReactNode }) {
   const preview = useContext(FileOpenContext)
   const known = preview ? apiKnown : shellFiles()?.known
-  const [store, setStore] = useState<KnownFiles | null>(null)
+  const mode: 'api' | 'shell' = preview ? 'api' : 'shell'
+  const authorityEpoch = useSyncExternalStore(subscribeKnownFilesAuthority, getKnownFilesEpoch, getKnownFilesEpoch)
+  const acquired = useMemo(() => {
+    void authorityEpoch
+    return typeof known === 'function' ? acquireKnownFiles(sessionId, known, mode) : null
+  }, [sessionId, known, mode, authorityEpoch])
+  const store = acquired?.store ?? null
   useEffect(() => {
-    if (typeof known !== 'function') return undefined
-    const next = new KnownFiles(sessionId, known)
-    setStore(next)
+    if (!acquired || acquired.cached) return undefined
     return () => {
-      next.close()
-      setStore(null)
+      acquired.store.close()
     }
-  }, [sessionId, known])
+  }, [acquired])
   const wasActive = useRef(active)
   useEffect(() => {
     if (wasActive.current && !active) store?.recheck(!!preview)

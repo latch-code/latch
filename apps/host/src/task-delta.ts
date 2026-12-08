@@ -5,10 +5,39 @@ import {
   scalarUtf8Length,
   TASK_DELTA_PROTOCOL,
   taskDelta,
+  type Message,
   type TaskDeltaEvent,
   type TaskStateEvent,
   type TaskStreamStamp,
 } from '@latch-code/protocol'
+
+const frozenMessageDigest = new WeakMap<Message, string>()
+
+/**
+ * Hashes one message's full JSON shape, caching only deep-frozen immutable messages so streaming chunks do not
+ * re-serialize and re-hash hundreds of settled tool rows while mutable objects are always hashed fresh.
+ */
+function messageDigest(message: Message): string {
+  if (Object.isFrozen(message)) {
+    const cached = frozenMessageDigest.get(message)
+    if (cached !== undefined) return cached
+    const digest = createHash('sha256').update(JSON.stringify(message)).digest('hex')
+    frozenMessageDigest.set(message, digest)
+    return digest
+  }
+  return createHash('sha256').update(JSON.stringify(message)).digest('hex')
+}
+
+function messagesSignature(messages: readonly Message[]): string {
+  if (messages.length === 0) return ''
+  const hash = createHash('sha256')
+  hash.update(String(messages.length))
+  for (const message of messages) {
+    hash.update('\0')
+    hash.update(messageDigest(message))
+  }
+  return hash.digest('hex')
+}
 
 interface Projection {
   revision: number
@@ -64,14 +93,14 @@ export class TaskDeltaCache {
 /** Unknown fields remain in this immutable signature. Only the documented scalar append/clock fields are removed. */
 function capture(event: TaskStateEvent): Projection | undefined {
   const { detail, revision, hostTime: _hostTime, stream: _stream, ...envelope } = event
-  const { liveText, liveReasoning, cursor: _cursor, lastOutputAt: _output, sync, summary, ...facts } = detail
+  const { liveText, liveReasoning, cursor: _cursor, lastOutputAt: _output, sync, summary, messages, ...facts } = detail
   const { updatedAt: _updated, live, ...summaryFacts } = summary
   if (
     summary.status !== 'running'
     || !summary.runId
     || (live !== undefined && live.runId !== summary.runId)
     || !detail.liveMessageId
-    || detail.messages.some(message => message.id === detail.liveMessageId)
+    || messages.some(message => message.id === detail.liveMessageId)
   )
     return
   const textBytes = scalarUtf8Length(liveText)
@@ -87,6 +116,7 @@ function capture(event: TaskStateEvent): Projection | undefined {
   const serialized = JSON.stringify([
     envelope,
     facts,
+    messagesSignature(messages),
     summaryFacts,
     live ? liveFacts : null,
     sync ? syncFacts : null,

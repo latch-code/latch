@@ -52,9 +52,38 @@ export function trustedMediaUrl(value: string, here: string): boolean {
     url.protocol === page.protocol
     && url.host === page.host
     && !url.hash
-    && ((/^\/link\/api\/files\/[A-Za-z0-9_-]{22}$/u.test(url.pathname) && (!url.search || /^\?v=[a-f0-9]{32}$/u.test(url.search)))
-      || (/^\/link\/api\/attachments\/[A-Za-z0-9_-]{22}\/content$/u.test(url.pathname) && !url.search))
+    && ((/^\/link\/api\/files\/[A-Za-z0-9_-]{22}$/u.test(url.pathname)
+      && (!url.search
+        || /^\?(?:v=[a-f0-9]{32}(?:&variant=thumb&max=(?:360|960|1600))?|variant=thumb&max=(?:360|960|1600))$/u.test(url.search)))
+      || (/^\/link\/api\/attachments\/[A-Za-z0-9_-]{22}\/content$/u.test(url.pathname)
+        && (!url.search || /^\?variant=thumb&max=(?:360|960|1600)$/u.test(url.search))))
   )
+}
+
+export type ThumbnailMax = 360 | 960 | 1600
+
+/** Minimum byte size or pixel edge where requesting a Host JPEG thumbnail beats transferring the full original. */
+const THUMB_MIN_BYTES = 128 * 1024
+const THUMB_MAX_SOURCE_BYTES = 8 * 1024 * 1024
+const THUMB_MIN_EDGE = 960
+
+/**
+ * Returns a Host thumbnail URL (`?variant=thumb&max=...`) when the picture is large enough to benefit from downscaling
+ * and is not an animated GIF or SVG. Returns `undefined` when the original should be drawn directly.
+ */
+export function thumbnailUrlFor(
+  url: string,
+  meta: { mime?: string; name?: string; size?: number; width?: number; height?: number; max: ThumbnailMax },
+): string | undefined {
+  const mime = meta.mime?.toLowerCase() ?? ''
+  if (mime === 'image/gif' || mime === 'image/svg+xml' || /\.gif$/iu.test(meta.name ?? '')) return undefined
+  if (meta.size !== undefined && meta.size > THUMB_MAX_SOURCE_BYTES) return undefined
+  const largeBytes = meta.size !== undefined && meta.size > THUMB_MIN_BYTES
+  const largePixels = Math.max(meta.width ?? 0, meta.height ?? 0) > THUMB_MIN_EDGE
+  if (!largeBytes && !largePixels) return undefined
+  if (/^\/link\/api\/files\/[A-Za-z0-9_-]{22}\?v=[a-f0-9]{32}$/u.test(url)) return `${url}&variant=thumb&max=${meta.max}`
+  if (/^\/link\/api\/attachments\/[A-Za-z0-9_-]{22}\/content$/u.test(url)) return `${url}?variant=thumb&max=${meta.max}`
+  return undefined
 }
 
 const dimension = (value: number | undefined) => value === undefined || (Number.isFinite(value) && value > 0 && value <= 40_000)
@@ -115,7 +144,8 @@ export function mediaBytes(url: string, here: string, signal?: AbortSignal): Pro
   if (attachment) return fileBytes(attachment[1]!, undefined, undefined, signal, undefined, 'attachment')
   const file = /^\/link\/api\/files\/([A-Za-z0-9_-]{22})$/u.exec(pathname)
   if (!file) return Promise.reject(new Error('media-unavailable'))
-  const version = /^\?v=([a-f0-9]{32})$/u.exec(search)?.[1]
+  const rawVersion = new URLSearchParams(search).get('v')
+  const version = rawVersion && /^[a-f0-9]{32}$/u.test(rawVersion) ? rawVersion : undefined
   return fileBytes(file[1]!, undefined, undefined, signal, version ? `"${version}"` : undefined)
 }
 

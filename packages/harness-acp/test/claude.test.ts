@@ -24,7 +24,7 @@ import {
   type ClaudeSpawnOptions,
 } from '../src/wires/claude.ts'
 import { ConnectionClosed, type ExitInfo, type SpawnSpec } from '../src/wires/process.ts'
-import { RpcError } from '../src/protocol.ts'
+import { RpcError, TOKENS_UPDATE } from '../src/protocol.ts'
 import { claudeErrorQuota, claudeUsageQuota, claudeUsageRead } from '../src/quota.ts'
 import { ForkRefused, type WireHandlers } from '../src/wires/types.ts'
 import { answer, claudeFixture, line, prompt, uuidOf, type ClaudeFixture } from './helpers/claude-store.ts'
@@ -349,6 +349,97 @@ describe('Claude through the Agent SDK', () => {
       used: 4321,
       size: 200_000,
       cost: { amount: 0.25, currency: 'USD' },
+    })
+  })
+
+  it('emits deduplicated live turn tokens per assistant step and samples live context usage during multi-step tool runs', async () => {
+    const h = harness()
+    const { sessionId } = (await h.wire.request('session/new', { cwd: '/work', mcpServers: [] })) as { sessionId: string }
+    const q = h.queries[0]!
+    const contextSpy = vi.spyOn(q, 'getContextUsage')
+    const answered = h.wire.request('session/prompt', { sessionId, prompt: [{ type: 'text', text: 'inspect' }] })
+    await tick()
+    const uuid = q.prompts[0]!.uuid as string
+
+    // First assistant message emitted in two content chunks sharing the same id (must deduplicate, not double-count).
+    q.out.push({
+      type: 'assistant',
+      parent_tool_use_id: null,
+      message: {
+        id: 'msg_step_1',
+        content: [{ type: 'thinking', thinking: 'planning' }],
+        usage: { input_tokens: 100, output_tokens: 15, cache_read_input_tokens: 2000, cache_creation_input_tokens: 50 },
+      },
+    })
+    q.out.push({
+      type: 'assistant',
+      parent_tool_use_id: null,
+      message: {
+        id: 'msg_step_1',
+        content: [{ type: 'tool_use', id: 'toolu_step_1', name: 'Read', input: { file_path: '/work/a.txt' } }],
+        usage: { input_tokens: 100, output_tokens: 40, cache_read_input_tokens: 2000, cache_creation_input_tokens: 50 },
+      },
+    })
+    q.out.push({
+      type: 'user',
+      message: { role: 'user', content: [{ type: 'tool_result', tool_use_id: 'toolu_step_1', content: 'ok' }] },
+    })
+    // Second assistant step adds to the running turn total.
+    q.out.push({
+      type: 'assistant',
+      parent_tool_use_id: null,
+      message: {
+        id: 'msg_step_2',
+        content: [{ type: 'text', text: 'All good.' }],
+        usage: { input_tokens: 120, output_tokens: 60, cache_read_input_tokens: 3000, cache_creation_input_tokens: 25 },
+      },
+    })
+
+    await vi.waitFor(() => {
+      expect(updates(h, TOKENS_UPDATE)).toHaveLength(3)
+      expect(contextSpy).toHaveBeenCalledTimes(1)
+      expect(updates(h, 'usage_update').some(update => update.used === 4321 && update.size === 200_000)).toBe(true)
+    })
+
+    expect(updates(h, TOKENS_UPDATE)).toEqual([
+      expect.objectContaining({
+        sessionUpdate: TOKENS_UPDATE,
+        scope: 'turn',
+        inputTokens: 100,
+        outputTokens: 15,
+        cachedReadTokens: 2000,
+        cachedWriteTokens: 50,
+      }),
+      expect.objectContaining({
+        sessionUpdate: TOKENS_UPDATE,
+        scope: 'turn',
+        inputTokens: 100,
+        outputTokens: 40,
+        cachedReadTokens: 2000,
+        cachedWriteTokens: 50,
+      }),
+      expect.objectContaining({
+        sessionUpdate: TOKENS_UPDATE,
+        scope: 'turn',
+        inputTokens: 220,
+        outputTokens: 100,
+        cachedReadTokens: 5000,
+        cachedWriteTokens: 75,
+      }),
+    ])
+
+    // Final authoritative result reconciles cleanly without duplicating earlier step totals.
+    q.out.push({
+      type: 'result',
+      subtype: 'success',
+      is_error: false,
+      stop_reason: 'end_turn',
+      user_message_uuid: uuid,
+      usage: { input_tokens: 220, output_tokens: 100, cache_read_input_tokens: 5000, cache_creation_input_tokens: 75 },
+    })
+    await expect(answered).resolves.toEqual({
+      stopReason: 'end_turn',
+      usage: { inputTokens: 220, outputTokens: 100, cachedReadTokens: 5000, cachedWriteTokens: 75 },
     })
   })
 

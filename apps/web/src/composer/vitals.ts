@@ -36,13 +36,38 @@ function addUsage(a: TokenUsage | undefined, b: TokenUsage): TokenUsage {
   return sum
 }
 
-/** What the gateway counted over the session's turns; undefined when no turn went through it. */
-function routedUsage(messages: readonly Message[]): TokenUsage | undefined {
-  let usage: TokenUsage | undefined
-  for (const message of messages)
-    for (const model of message.role === 'user' ? (message.turn?.routed?.models ?? []) : [])
-      if (model.usage) usage = addUsage(usage, model.usage)
-  return usage
+interface MessageVitalsScan {
+  turns: number
+  steps: number
+  latest?: Message | undefined
+  routed?: TokenUsage | undefined
+}
+
+const messageScanCache = new WeakMap<readonly Message[], MessageVitalsScan>()
+
+function scanMessages(messages: readonly Message[]): MessageVitalsScan {
+  const cached = messageScanCache.get(messages)
+  if (cached !== undefined) return cached
+  let turns = 0
+  let steps = 0
+  let latest: Message | undefined
+  let routed: TokenUsage | undefined
+  for (const message of messages) {
+    if (message.role === 'user' && !message.steered) {
+      turns++
+      latest = message
+    } else if (message.role === 'tool' && !message.subagent) {
+      steps++
+    }
+    if (message.role === 'user' && message.turn?.routed?.models) {
+      for (const model of message.turn.routed.models) {
+        if (model.usage) routed = addUsage(routed, model.usage)
+      }
+    }
+  }
+  const result: MessageVitalsScan = { turns, steps, latest, routed }
+  messageScanCache.set(messages, result)
+  return result
 }
 
 export function sessionVitals(
@@ -51,18 +76,9 @@ export function sessionVitals(
 ): SessionVitals {
   const own = detail?.summary.id === summary.id ? detail : undefined
   const vitals: SessionVitals = {}
-  const messages = own?.messages ?? []
-  let turns = 0
-  let steps = 0
-  let latest: Message | undefined
-  for (const message of messages) {
-    if (message.role === 'user' && !message.steered) {
-      turns++
-      latest = message
-    } else if (message.role === 'tool' && !message.subagent) steps++
-  }
-  if (turns > 0) vitals.turns = { turns, steps }
-  const routed = summary.usage ? undefined : routedUsage(messages)
+  const scan = own?.messages ? scanMessages(own.messages) : undefined
+  if (scan && scan.turns > 0) vitals.turns = { turns: scan.turns, steps: scan.steps }
+  const routed = summary.usage ? undefined : scan?.routed
   const usage = summary.usage ?? routed
   if (usage && usage.inputTokens + usage.outputTokens > 0) {
     const cached =
@@ -77,7 +93,7 @@ export function sessionVitals(
     }
   }
   const running = summary.status === 'running' || summary.status === 'waiting-approval'
-  const stats = latest?.turn
+  const stats = scan?.latest?.turn
   // Both from the Harness: the turn's output tokens and how long its output streamed by its own times.
   if (running && stats?.stream && stats.stream.ms >= MIN_STREAM_MS)
     vitals.speed = Math.round(stats.stream.outputTokens / (stats.stream.ms / 1000))

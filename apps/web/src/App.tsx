@@ -8,7 +8,13 @@ import { deviceAccess } from './core/permissions.ts'
 import { computerLabel } from './core/securityCopy.ts'
 import { currentShell } from './core/shell.ts'
 import { shortcutBindings, useShortcutBindings } from './core/shortcutBindings.ts'
-import { useHarness } from './core/useHarness.ts'
+import { snapshotAuthority, useHarness } from './core/useHarness.ts'
+import { bindMediaAuthority } from './preview/mediaCache.ts'
+import { bindTurnChangesAuthority } from './conversation/useTurnChanges.ts'
+import { bindKnownFilesAuthority } from './components/FileReferences.tsx'
+import { bindAgentDataAuthority } from './agents/useAgentData.ts'
+import { bindModelSpendAuthority } from './settings/ModelSpend.tsx'
+import { bindQuotaRefreshAuthority } from './usage/UsageChip.tsx'
 import { AppShell } from './shell/AppShell.tsx'
 import { ConnectScreen, CrashScreen, EnrollmentPage } from './components/EnrollmentPage.tsx'
 import { ErrorBoundary } from './components/ErrorBoundary.tsx'
@@ -65,6 +71,14 @@ export function App({ startAtHome = false }: { startAtHome?: boolean } = {}) {
     document.documentElement.toggleAttribute('data-host-accent-preview', accentPreview)
   }, [accentPreview])
   const snapshot = harness.snapshot
+  // Synchronously purge in-memory media, attachment, diagram, and SWR session caches before children render under a new authority or sign-out.
+  const authority = snapshot ? snapshotAuthority(snapshot) : null
+  bindMediaAuthority(authority)
+  bindTurnChangesAuthority(authority)
+  bindKnownFilesAuthority(authority)
+  bindAgentDataAuthority(authority)
+  bindModelSpendAuthority(authority)
+  bindQuotaRefreshAuthority(authority)
   const [writes] = useState(() => new CustomizationWrites())
   const identity = snapshot ? { hostId: snapshot.host.hostId, deviceId: snapshot.device.id } : null
   const writer = useCustomizationActions(writes, identity)

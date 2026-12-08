@@ -116,12 +116,24 @@ const CURRENCY_OPTIONS = COST_CURRENCIES.map(value => ({
   },
 }))
 
+let modelSpendAuthority: string | null = null
+let cachedModelSpend: { value: ModelSpend; at: number } | undefined
+
+/** Purges the shared in-memory model spend snapshot synchronously on authority change or sign-out. */
+export function bindModelSpendAuthority(authority: string | null): void {
+  if (modelSpendAuthority === authority) return
+  modelSpendAuthority = authority
+  cachedModelSpend = undefined
+}
+
 /**
  * Prices and budgets as the Host has them now, with this month's use. Read again whenever `revision` changes (the
- * snapshot's, so another device's change shows) and after this page's own writes.
+ * snapshot's, so another device's change shows) and after this page's own writes. Shares an authority-bound SWR copy
+ * so budget chips render on Frame 0 across session switches without flicker.
  */
 export function useModelSpend(enabled: boolean, revision: unknown, reads?: ModelSettingsReads) {
-  const [spend, setSpend] = useState(reads?.spend)
+  const initial = reads?.spend ?? (modelSpendAuthority !== null ? cachedModelSpend?.value : undefined)
+  const [spend, setSpend] = useState(initial)
   const [error, setError] = useState<() => string>()
   const reading = useRef<AbortController | undefined>(undefined)
   const reload = useCallback(async (): Promise<ModelSpend | undefined> => {
@@ -132,6 +144,7 @@ export function useModelSpend(enabled: boolean, revision: unknown, reads?: Model
     try {
       const result = await api<ModelSpend>('model-spend', { signal: controller.signal })
       if (controller.signal.aborted) return undefined
+      if (modelSpendAuthority !== null) cachedModelSpend = { value: result, at: Date.now() }
       reads?.keepSpend(result)
       setSpend(result)
       setError(undefined)
@@ -139,6 +152,7 @@ export function useModelSpend(enabled: boolean, revision: unknown, reads?: Model
     } catch (cause) {
       if (controller.signal.aborted) return undefined
       if (readDenied(cause)) {
+        cachedModelSpend = undefined
         reads?.keepSpend(undefined)
         setSpend(undefined)
       }

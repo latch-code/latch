@@ -1,4 +1,7 @@
-import { useEffect, useState, type RefObject } from 'react'
+import { createContext, useContext, useEffect, useState, type RefObject } from 'react'
+
+/** Direct replies share the transcript's scrollport. Other Markdown surfaces find their own. */
+export const ReplyViewport = createContext<RefObject<Element | null> | undefined>(undefined)
 
 /** Far enough ahead of a scroll that a block is coloured before it arrives. */
 const AHEAD = '800px 0px'
@@ -50,15 +53,17 @@ function onceSeen(element: Element, root: Element | null, seen: () => void): () 
 
 /** Whether the element has come near the view; it stays true once it has. */
 export function useSeen(ref: RefObject<Element | null>, viewport?: RefObject<Element | null>): boolean {
+  const inheritedViewport = useContext(ReplyViewport)
+  const effectiveViewport = viewport ?? inheritedViewport
   const [seen, setSeen] = useState(false)
   useEffect(() => {
     const element = ref.current
     if (seen || !element) return
-    const knownRoot = viewport?.current
+    const knownRoot = effectiveViewport?.current
     const root = knownRoot?.contains(element) ? knownRoot : scrollParent(element)
     return onceSeen(element, root, () => {
       setSeen(true)
     })
-  }, [seen, ref, viewport])
+  }, [seen, ref, effectiveViewport])
   return seen
 }

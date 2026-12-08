@@ -19,7 +19,8 @@ import remarkMath from 'remark-math'
 import { HighlightedCode } from './preview/HighlightedCode.tsx'
 import { MathFormula } from './preview/MathFormula.tsx'
 import { useHeightTransition } from './hooks/useHeightTransition.ts'
-import { useSeen } from './preview/viewportGate.ts'
+import { ReplyViewport, useSeen } from './preview/viewportGate.ts'
+export { ReplyViewport }
 import { Diagram, drawsOnOpen } from './preview/Diagram.tsx'
 import type { FrameInput } from './preview/types.ts'
 import { normalizeMathDelimiters, restrictInlineMath } from './preview/math.ts'
@@ -28,14 +29,14 @@ import { ErrorBoundary } from './components/ErrorBoundary.tsx'
 import { FileChip, FileRootContext, FileSession } from './components/FileChip.tsx'
 import { FileOpenContext } from './preview/fileContext.ts'
 import { FileSandbox } from './preview/FileSandbox.tsx'
+import { drawableMedia, drawingTypeOf, mediaTypeOf, type ResolvedMedia } from './preview/fileImages.ts'
 import {
-  drawableMedia,
-  drawingTypeOf,
-  mediaTypeOf,
-  resolveFileDrawing,
-  resolveFileMedia,
-  type ResolvedMedia,
-} from './preview/fileImages.ts'
+  invalidateFileMedia,
+  peekFileDrawing,
+  peekFileMedia,
+  resolveFileDrawingCached,
+  resolveFileMediaCached,
+} from './preview/mediaCache.ts'
 import { InlineMedia } from './components/InlineMedia.tsx'
 import { KnownFilesContext, ReplySettled, useKnownFiles } from './components/FileReferences.tsx'
 import { ReplyFileIcon } from './components/ReplyFileIcon.tsx'
@@ -100,9 +101,15 @@ export interface MarkdownFiles {
   onOpenFile?: (reference: string) => void
   resolveImage?: (reference: string, signal: AbortSignal) => Promise<{ url: string; width?: number; height?: number }>
   /** A reference as a picture, video or sound the Host authorized; a reply's files have it, a document's do not. */
-  resolveMedia?: (reference: string, signal: AbortSignal) => Promise<ResolvedMedia>
+  resolveMedia?: (reference: string, signal: AbortSignal, options?: { force?: boolean }) => Promise<ResolvedMedia>
+  /** Synchronous peek into the in-memory authority-scoped media cache so revisited/prewarmed replies render on Frame 0. */
+  peekMedia?: (reference: string) => ResolvedMedia | 'plain' | undefined
+  /** Invalidates a cached media entry before retrying a lapsed handle or mid-stream miss. */
+  invalidateMedia?: (reference: string) => void
   /** An SVG file a reply names, as the source of a drawing; a reply's files have it, a document's do not. */
   resolveDrawing?: (reference: string, signal: AbortSignal) => Promise<{ source: string }>
+  /** Synchronous peek into the in-memory authority-scoped drawing cache. */
+  peekDrawing?: (reference: string) => { source: string } | undefined
 }
 export interface MessageContentProps extends MarkdownFiles {
   text: string
@@ -227,8 +234,6 @@ type CopyResult = { status: 'copied' | 'failed'; value: string } | null
 const COLLAPSED_LINES = 18
 const TAIL_LINES = COLLAPSED_LINES - 1
 
-/** Direct replies share the transcript's scrollport. Other Markdown surfaces find their own. */
-export const ReplyViewport = createContext<RefObject<Element | null> | undefined>(undefined)
 /** A picture the turn's Harness generated, as its stored copy measures: bytes and pixels. */
 export interface TurnPicture {
   size: number
@@ -378,6 +383,8 @@ function textOf(node: { type: string; value?: string; children?: unknown[] } | u
 }
 
 const SourceText = createContext('')
+/** Whether this Markdown block is already closed before the active streaming tail, allowing media to load mid-stream. */
+const BlockSettled = createContext(true)
 const FrameRenderer = createContext<((input: FrameInput) => ReactNode) | undefined>(undefined)
 /**
  * Whether the code block at `start` has closed while the reply still arrives. A block with no fence has ended once
@@ -447,10 +454,9 @@ function relativeFile(reference: string, path?: string): string | undefined {
 }
 /**
  * A local file a reply or document names. `![](…)` and a link (`fallback` given: a reply's path chip) draw the picture,
- * video or sound it names once the reply settled and the place nears the view, from a handle the Host authorized: a
- * picture alone, a video or sound above its chip. What the Host does not authorize as media stays the chip or link it
- * was. A picture the turn already shows as generated is not shown again; until that is known, a link to a picture in
- * such a turn holds no chip, so none appears and goes.
+ * video or sound it names once its block is closed (or immediately for complete `![](…)` tags) and nears the view, from a
+ * handle the Host authorized: a picture alone, a video or sound above its chip. What the Host does not authorize as media
+ * stays the chip or link it was. Pending media shows a calm skeleton placeholder instead of flashing an icon chip first.
  */
 function MarkdownFile({
   reference,
@@ -466,7 +472,9 @@ function MarkdownFile({
   fallback?: ReactNode
 }) {
   const files = useContext(MarkdownFileContext),
-    settled = useContext(ReplySettled),
+    replySettled = useContext(ReplySettled),
+    blockSettled = useContext(BlockSettled),
+    viewport = useContext(ReplyViewport),
     path = relativeFile(reference, files.path),
     anchor = useRef<HTMLSpanElement>(null),
     [value, setValue] = useState<{ key: string; media: ResolvedMedia }>(),
@@ -474,7 +482,9 @@ function MarkdownFile({
     [plainKey, setPlainKey] = useState<string>(),
     [failed, setFailed] = useState<string>(),
     // A handle idles out (15 minutes): the first failure asks the Host once more and resumes where playback stood.
-    [retry, setRetry] = useState<{ key: string; at?: number }>()
+    [retry, setRetry] = useState<{ key: string; at?: number }>(),
+    // If a mid-stream resolve missed (file written slightly later), check once more when the whole reply settles.
+    [recheck, setRecheck] = useState(0)
   const resolve = useMemo(
     () =>
       files.resolveMedia
@@ -486,28 +496,46 @@ function MarkdownFile({
   const pictured = useContext(TurnPictured)
   const linked = fallback !== undefined && path ? mediaTypeOf(path) : undefined
   const wanted = !!path && !!resolve && (image || linked !== undefined)
-  const seen = useSeen(anchor)
+  const seen = useSeen(anchor, viewport)
   // A new resolver is a new session or root: what an older one answered is not shown for it.
   const key = `${path ?? ''}\n${image}`
-  const ready = wanted && settled && seen
+  const here = typeof location === 'undefined' ? 'http://localhost/' : location.href
+  const cached = path && wanted && retry?.key !== key && recheck === 0 ? files.peekMedia?.(path) : undefined
+  const cachedMedia = cached && cached !== 'plain' && drawableMedia(cached, here) ? cached : undefined
+  const shown = failed === key ? undefined : value?.key === key ? value.media : cachedMedia
+  const settledPlain = plainKey === key || (cached === 'plain' && replySettled)
+  // Complete `![](…)` tags never come from `closeInline`, so they can resolve immediately while the turn streams.
+  const canResolve = replySettled || blockSettled || image
+  const ready = wanted && canResolve && (seen || retry?.key === key) && (!shown || retry?.key === key)
+  const wasReplySettled = useRef(replySettled)
+  useEffect(() => {
+    const becameSettled = !wasReplySettled.current && replySettled
+    wasReplySettled.current = replySettled
+    if (becameSettled && path && wanted && !shown && (plainKey === key || cached === 'plain')) {
+      files.invalidateMedia?.(path)
+      setPlainKey(undefined)
+      setRecheck(n => n + 1)
+    }
+  }, [replySettled, path, wanted, shown, plainKey, key, cached, files])
   useEffect(() => {
     if (!ready || !path || !resolve) return
+    const force = retry?.key === key || recheck > 0
     const controller = new AbortController()
-    void resolve(path, controller.signal)
+    void resolve(path, controller.signal, force ? { force: true } : undefined)
       .then(media => {
         if (controller.signal.aborted) return
-        if (drawableMedia(media, location.href)) setValue({ key, media })
-        else setPlainKey(key)
+        if (drawableMedia(media, location.href)) {
+          setPlainKey(undefined)
+          setValue({ key, media })
+        } else setPlainKey(key)
       })
       .catch(() => {
         if (!controller.signal.aborted) setPlainKey(key)
       })
     return () => {
       controller.abort()
-      setValue(undefined)
     }
-  }, [ready, path, key, resolve, retry])
-  const shown = value?.key === key && failed !== key ? value.media : undefined
+  }, [ready, path, key, resolve, retry, recheck])
   if (shown && pictured.some(picture => samePicture(shown, picture))) return <span className="media-omitted" hidden />
   if (path && shown) {
     const label = alt || (typeof children === 'string' ? children : '') || referenceName(path)
@@ -515,7 +543,12 @@ function MarkdownFile({
       <InlineMedia
         media={shown}
         label={label}
-        onFail={at => (retry?.key === key ? setFailed(key) : setRetry({ key, ...(at ? { at } : {}) }))}
+        onFail={at => {
+          files.invalidateMedia?.(path)
+          setValue(undefined)
+          if (retry?.key === key) setFailed(key)
+          else setRetry({ key, ...(at ? { at } : {}) })
+        }}
         {...(retry?.key === key && retry.at ? { startAt: retry.at } : {})}
         {...(files.onOpenFile && shown.kind === 'image' ? { openInFiles: () => files.onOpenFile?.(path) } : {})}
       />
@@ -538,14 +571,24 @@ function MarkdownFile({
     )
   // In a turn with a generated picture, a link to a picture waits unseen for the Host's answer instead of showing a chip
   // that may then go.
-  const holding = wanted && pictured.length > 0 && (image || linked === 'image') && plainKey !== key && failed !== key
-  return wanted ? (
-    <span ref={anchor} className={holding ? 'media-omitted' : undefined}>
-      {holding ? null : plain}
-    </span>
-  ) : (
-    plain
-  )
+  const holdingDuplicate = wanted && pictured.length > 0 && (image || linked === 'image') && !settledPlain && failed !== key
+  if (holdingDuplicate) return <span ref={anchor} className="media-omitted" />
+  // Explicit `![](…)` reserves a calm breathing media box instead of flashing a file chip icon before the picture lands.
+  const pendingImage = wanted && image && !settledPlain && failed !== key
+  if (pendingImage && path) {
+    return (
+      <span
+        ref={anchor}
+        className="inline-media inline-media-frame inline-media-pending ui-skeleton"
+        data-type="image"
+        aria-hidden="true"
+      />
+    )
+  }
+  // A media link actively resolving avoids flashing a file-type icon chip for a few milliseconds before becoming media.
+  const pendingLink = wanted && ready && linked !== undefined && !settledPlain && failed !== key
+  if (pendingLink) return <span ref={anchor} className="file-chip-pending ui-skeleton" aria-hidden="true" />
+  return wanted ? <span ref={anchor}>{plain}</span> : plain
 }
 
 /** A paragraph that is one local SVG picture and nothing else: a drawing may take its place. */
@@ -576,13 +619,27 @@ function MarkdownImage({ reference, alt }: { reference: string; alt?: string }) 
  */
 function MarkdownDrawing({ reference, path, alt }: { reference: string; path: string; alt?: string }) {
   const files = useContext(MarkdownFileContext),
-    settled = useContext(ReplySettled),
+    replySettled = useContext(ReplySettled),
+    viewport = useContext(ReplyViewport),
     renderFrame = useContext(FrameRenderer),
     anchor = useRef<HTMLSpanElement>(null),
-    seen = useSeen(anchor),
-    [drawing, setDrawing] = useState<{ path: string; source: string }>()
+    seen = useSeen(anchor, viewport),
+    [drawing, setDrawing] = useState<{ path: string; source: string }>(),
+    [failedPath, setFailedPath] = useState<string>(),
+    [recheck, setRecheck] = useState(0)
   const resolve = files.resolveDrawing
-  const ready = settled && seen && !!renderFrame && !!resolve
+  const cached = files.peekDrawing?.(path)
+  const shown = drawing?.path === path ? drawing : cached ? { path, source: cached.source } : undefined
+  const ready = seen && !!renderFrame && !!resolve && !shown && failedPath !== path
+  const wasReplySettled = useRef(replySettled)
+  useEffect(() => {
+    const becameSettled = !wasReplySettled.current && replySettled
+    wasReplySettled.current = replySettled
+    if (becameSettled && !shown && failedPath === path) {
+      setFailedPath(undefined)
+      setRecheck(n => n + 1)
+    }
+  }, [replySettled, shown, failedPath, path])
   useEffect(() => {
     if (!ready || !resolve) return
     const controller = new AbortController()
@@ -590,15 +647,26 @@ function MarkdownDrawing({ reference, path, alt }: { reference: string; path: st
       .then(found => {
         if (!controller.signal.aborted) setDrawing({ path, source: found.source })
       })
-      .catch(() => undefined)
+      .catch(() => {
+        if (!controller.signal.aborted) setFailedPath(path)
+      })
     return () => {
       controller.abort()
-      setDrawing(undefined)
     }
-  }, [ready, path, resolve])
+  }, [ready, path, resolve, recheck])
   const chip = <MarkdownFileLink reference={reference} path={path} image alt={alt} />
-  if (drawing?.path === path && renderFrame)
-    return <Diagram key={drawing.source} kind="svg" source={drawing.source} renderFrame={renderFrame} fallback={() => chip} />
+  if (shown && renderFrame)
+    return <Diagram key={shown.source} kind="svg" source={shown.source} renderFrame={renderFrame} fallback={() => chip} />
+  if (failedPath !== path && renderFrame && resolve) {
+    return (
+      <span
+        ref={anchor}
+        className="inline-media inline-media-frame inline-media-pending ui-skeleton"
+        data-type="image"
+        aria-hidden="true"
+      />
+    )
+  }
   return <span ref={anchor}>{chip}</span>
 }
 
@@ -824,8 +892,11 @@ export const MessageContent = memo(function MessageContent({
       openFile && session
         ? {
             onOpenFile: reference => openFile({ sessionId: session.id, reference, ...(rootId ? { rootId } : {}) }),
-            resolveMedia: (reference, signal) => resolveFileMedia(session.id, reference, rootId, signal),
-            resolveDrawing: (reference, signal) => resolveFileDrawing(session.id, reference, rootId, signal),
+            resolveMedia: (reference, signal, options) => resolveFileMediaCached(session.id, reference, rootId, signal, options),
+            peekMedia: reference => peekFileMedia(session.id, reference, rootId),
+            invalidateMedia: reference => invalidateFileMedia(session.id, reference, rootId),
+            resolveDrawing: (reference, signal) => resolveFileDrawingCached(session.id, reference, rootId, signal),
+            peekDrawing: reference => peekFileDrawing(session.id, reference, rootId),
           }
         : {},
     [openFile, session?.id, rootId],
@@ -834,7 +905,10 @@ export const MessageContent = memo(function MessageContent({
   // A document given its own image resolver draws only its pictures, as before; a reply draws any media it names.
   const effectiveImage = resolveImage ?? inherited.resolveImage
   const effectiveMedia = resolveImage ? undefined : inherited.resolveMedia
+  const effectivePeekMedia = resolveImage ? undefined : inherited.peekMedia
+  const effectiveInvalidateMedia = resolveImage ? undefined : inherited.invalidateMedia
   const effectiveDrawing = resolveImage ? undefined : inherited.resolveDrawing
+  const effectivePeekDrawing = resolveImage ? undefined : inherited.peekDrawing
   const normalized = useMemo(() => normalizeMathDelimiters(text), [text])
   // Footnote ids must be unique across messages in the same conversation.
   const footnoteLabel = COPY.footnotes
@@ -903,10 +977,12 @@ export const MessageContent = memo(function MessageContent({
             skipHtml: true,
           })
         },
-        (source, child, index) => (
-          <SourceText.Provider key={index} value={source}>
-            {isValidElement(child) ? cloneElement(child, { key: 'content' }) : child}
-          </SourceText.Provider>
+        (source, child, index, blockSettled) => (
+          <BlockSettled.Provider key={index} value={blockSettled}>
+            <SourceText.Provider value={source}>
+              {isValidElement(child) ? cloneElement(child, { key: 'content' }) : child}
+            </SourceText.Provider>
+          </BlockSettled.Provider>
         ),
       ),
     [path, remarkRehypeOptions, messageComponents],
@@ -921,9 +997,21 @@ export const MessageContent = memo(function MessageContent({
       onOpenFile: effectiveOpenFile,
       resolveImage: effectiveImage,
       resolveMedia: effectiveMedia,
+      peekMedia: effectivePeekMedia,
+      invalidateMedia: effectiveInvalidateMedia,
       resolveDrawing: effectiveDrawing,
+      peekDrawing: effectivePeekDrawing,
     }),
-    [path, effectiveOpenFile, effectiveImage, effectiveMedia, effectiveDrawing],
+    [
+      path,
+      effectiveOpenFile,
+      effectiveImage,
+      effectiveMedia,
+      effectivePeekMedia,
+      effectiveInvalidateMedia,
+      effectiveDrawing,
+      effectivePeekDrawing,
+    ],
   )
   const plain = <PlainText text={text} />
   const content = (

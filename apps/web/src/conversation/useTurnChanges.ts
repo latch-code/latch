@@ -10,12 +10,48 @@ const SETTLE_RETRY = 1500
 const SETTLE_RETRIES = 40
 /** Coming back to the page re-reads the records, for what another device did; flicking between windows should not. */
 const RETURN_INTERVAL = 30_000
+const TURN_CHANGES_CACHE_LIMIT = 32
+
+let turnChangesAuthority: string | null = null
+const turnChangesCache = new Map<string, { revision: string; turns: TurnChanges[] }>()
+
+/** Purges cached per-turn change records synchronously whenever Host authority or device scope changes. */
+export function bindTurnChangesAuthority(authority: string | null): void {
+  if (turnChangesAuthority === authority) return
+  turnChangesAuthority = authority
+  turnChangesCache.clear()
+}
+
+export function forgetTurnChanges(sessionId: string): void {
+  turnChangesCache.delete(sessionId)
+}
+
+function readCachedTurnChanges(sessionId: string): { revision: string; turns: TurnChanges[] } | undefined {
+  if (turnChangesAuthority === null) return undefined
+  const hit = turnChangesCache.get(sessionId)
+  if (!hit) return undefined
+  turnChangesCache.delete(sessionId)
+  turnChangesCache.set(sessionId, hit)
+  return hit
+}
+
+function writeCachedTurnChanges(sessionId: string, revision: string, turns: TurnChanges[]): void {
+  if (turnChangesAuthority === null) return
+  turnChangesCache.delete(sessionId)
+  turnChangesCache.set(sessionId, { revision, turns })
+  while (turnChangesCache.size > TURN_CHANGES_CACHE_LIMIT) {
+    const oldest = turnChangesCache.keys().next().value
+    if (oldest === undefined) break
+    turnChangesCache.delete(oldest)
+  }
+}
 
 type ChangesWriter = 'conversation' | 'panel'
 const writeListeners = new Set<(sessionId: string, from: ChangesWriter) => void>()
 
 /** An undo pressed in one place: the other place that can press it shows the same turn and must not go on offering it. */
 export function announceChangesWrite(sessionId: string, from: ChangesWriter): void {
+  turnChangesCache.delete(sessionId)
   for (const listener of writeListeners) listener(sessionId, from)
 }
 
@@ -75,16 +111,27 @@ export function useTurnChanges(
   turns: readonly Turn[],
   { enabled, revision, active, latestRunId }: { enabled: boolean; revision: string; active: boolean; latestRunId?: string },
 ): ReadonlyMap<string, TurnChanges> {
-  const [records, setRecords] = useState<{ sessionId: string; turns: TurnChanges[] } | null>(null)
+  const cached = enabled ? readCachedTurnChanges(sessionId) : undefined
+  const [records, setRecords] = useState<{ sessionId: string; turns: TurnChanges[] } | null>(() =>
+    cached ? { sessionId, turns: cached.turns } : null,
+  )
   const retries = useRef(0)
   useEffect(() => {
     if (!enabled || active) return undefined
+    const hit = readCachedTurnChanges(sessionId)
+    if (hit) {
+      setRecords(current =>
+        current?.sessionId === sessionId && sameData(current.turns, hit.turns) ? current : { sessionId, turns: hit.turns },
+      )
+      if (hit.revision === revision && hit.turns.at(-1)?.state !== 'running') return undefined
+    }
     const controller = new AbortController()
     let timer: ReturnType<typeof setTimeout> | undefined
     const read = () => {
       void api<{ turns: TurnChanges[] }>(`tasks/${encodeURIComponent(sessionId)}/changes/turns`, { signal: controller.signal })
         .then(answer => {
           if (controller.signal.aborted) return
+          writeCachedTurnChanges(sessionId, revision, answer.turns)
           setRecords(current =>
             current?.sessionId === sessionId && sameData(current.turns, answer.turns) ? current : { sessionId, turns: answer.turns },
           )
@@ -102,7 +149,7 @@ export function useTurnChanges(
       if (timer !== undefined) clearTimeout(timer)
     }
   }, [enabled, active, sessionId, revision])
-  const list = records?.sessionId === sessionId ? records.turns : undefined
+  const list = records?.sessionId === sessionId ? records.turns : cached?.turns
   const turnKeys = useMemo(() => turns.map(turn => `${turn.key}:${turn.user?.createdAt ?? ''}`).join('\n'), [turns])
   const stable = useRef(turns)
   stable.current = turns

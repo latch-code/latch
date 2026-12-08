@@ -13,6 +13,10 @@ import {
   type NotificationKind,
 } from '@latch-code/protocol'
 import { snapshotAuthority, type useHarness } from '../core/useHarness.ts'
+import { forgetSessionMedia } from '../preview/mediaCache.ts'
+import { forgetTurnChanges } from '../conversation/useTurnChanges.ts'
+import { forgetKnownFiles } from '../components/FileReferences.tsx'
+import { prewarmSessionMedia } from '../preview/prewarmMedia.ts'
 import { hasFileMention } from '../fileMentions.ts'
 import type { AttachmentRef, FileMention } from '@latch-code/protocol'
 import {
@@ -1154,7 +1158,12 @@ export function useSessionController({
     }
   }, [toast])
   useEffect(() => {
-    if (harness.removed) setToast({ text: harness.removed.deleted ? COPY.deleted : COPY.hidden, tone: 'ok' })
+    if (harness.removed) {
+      forgetSessionMedia(harness.removed.sessionId)
+      forgetTurnChanges(harness.removed.sessionId)
+      forgetKnownFiles(harness.removed.sessionId)
+      setToast({ text: harness.removed.deleted ? COPY.deleted : COPY.hidden, tone: 'ok' })
+    }
   }, [harness.removed])
 
   // Per-device read markers; the selected session is read while it is open.
@@ -2225,7 +2234,8 @@ export function useSessionController({
       connected: harness.connection === 'connected',
       selectedId,
     }
-    harness.prefetch(mayReadAhead(task, reader) ? task.id : null)
+    const canPreview = catalog?.features?.filePreview === true
+    harness.prefetch(mayReadAhead(task, reader) ? task.id : null, canPreview ? detail => prewarmSessionMedia(detail) : undefined)
   })
 
   const sessionPending = sessionTarget ? submission.pendingFor(sessionTarget) : null

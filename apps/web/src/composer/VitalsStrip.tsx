@@ -1,4 +1,4 @@
-import { Fragment, useMemo, type ReactNode } from 'react'
+import { Fragment, memo, useMemo, type ReactNode } from 'react'
 import { Database, Gauge } from 'lucide-react'
 import { ICON_STROKE, Popover, Tooltip } from '@latch-code/ui'
 import type { HarnessInfo, TaskDetail, TaskSummary } from '@latch-code/protocol'
@@ -227,7 +227,7 @@ function VitalsStrip({
  * The line for one open session, read from its summary and detail on each change. The line keeps its height while
  * nothing is reported yet.
  */
-export function SessionVitalsLine({
+export const SessionVitalsLine = memo(function SessionVitalsLine({
   summary,
   detail,
   harness,
@@ -241,4 +241,4 @@ export function SessionVitalsLine({
   const vitals = useMemo(() => sessionVitals(summary, detail), [summary, detail])
   if (!hasVitals(vitals)) return <div className="vitals-strip" aria-hidden="true" />
   return <VitalsStrip vitals={vitals} by={harness ? harnessName(harness) : 'Harness'} phone={phone} />
-}
+})

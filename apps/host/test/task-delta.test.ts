@@ -237,6 +237,28 @@ describe('scoped text delta encoding', () => {
     expect(encoder.encode(mutable).type).toBe('task-state')
   })
 
+  it('reuses cached digests for frozen messages during streaming and detects replacement with a new frozen message', () => {
+    const encoder = stream()
+    const frozenHistory = Array.from({ length: 120 }, (_, i) =>
+      Object.freeze({ id: `step-${i}`, role: 'tool' as const, name: 'read', text: `body-${i}`, state: 'completed' as const }),
+    )
+    const first = state('正文🙂', 1)
+    first.detail.messages = [...frozenHistory]
+    expect(encoder.encode(first).type).toBe('task-state')
+
+    const next = state('正文🙂追加', 2)
+    next.detail.messages = [...frozenHistory]
+    expect(encoder.encode(next)).toMatchObject({ type: 'task-delta', text: { append: '追加' } })
+
+    const updated = state('正文🙂追加更多', 3)
+    updated.detail.messages = [
+      ...frozenHistory.slice(0, 60),
+      Object.freeze({ ...frozenHistory[60]!, text: 'changed-body-60' }),
+      ...frozenHistory.slice(61),
+    ]
+    expect(encoder.encode(updated).type).toBe('task-state')
+  })
+
   it('keeps absent reasoning distinct from an empty present string', () => {
     const encoder = stream()
     const empty = state()

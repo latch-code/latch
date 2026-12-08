@@ -1,0 +1,888 @@
+import { useCallback, useLayoutEffect, useRef, useState } from 'react'
+import { isFileMetadata, type AttachmentRef, type FileContext, type FileMetadata } from '@latch-code/protocol'
+import { api, ApiError } from '../core/api.ts'
+import { fileContextBody, fileRoute } from './fileContext.ts'
+import { DRAWING_LIMITS } from './diagram-svg.ts'
+import { drawingFromAnswer, mediaBytes, mediaFromAnswer, thumbnailUrlFor, type MediaKind, type ResolvedMedia } from './fileImages.ts'
+
+/** Resolved preview handle for an attachment, cached in memory for the current authority only. */
+export interface ResolvedAttachmentMedia {
+  kind: MediaKind
+  url: string
+  thumbUrl?: string
+  download: boolean
+  width?: number
+  height?: number
+  size: number
+  mime: string
+}
+
+const MAX_FILE_MEDIA = 512
+const MAX_ATTACHMENTS = 512
+const MAX_DRAWINGS = 64
+const MAX_DRAWING_BYTES = 4 * 1024 * 1024
+const MAX_LOADED_URLS = 1024
+const BATCH_LIMIT = 64
+const BATCH_DELAY_MS = 12
+// Keep TTLs comfortably below Host handle expirations (15 min file handles, 10 min attachment handles).
+const FILE_MEDIA_TTL_MS = 10 * 60_000
+const PLAIN_TTL_MS = 30_000
+const ATTACHMENT_TTL_MS = 8 * 60_000
+const FAILED_ATTACHMENT_TTL_MS = 15_000
+const DRAWING_TTL_MS = 10 * 60_000
+// Stay strictly below Host's per-device FileReadQuota concurrency limit (8) to leave headroom for video/audio/previews.
+const MAX_CONCURRENT_MEDIA_LOADS = 6
+const LOAD_SLOT_SAFETY_MS = 12_000
+
+type FileMediaEntry = {
+  sessionId?: string
+  value: ResolvedMedia | 'plain'
+  mime?: string
+  expiresAt: number
+}
+type AttachmentEntry = {
+  sessionId: string
+  value: ResolvedAttachmentMedia | 'failed'
+  expiresAt: number
+}
+type DrawingEntry = {
+  sessionId?: string
+  value: { source: string; name: string }
+  bytes: number
+  expiresAt: number
+}
+
+let currentAuthority: string | null | undefined = undefined
+let authorityEpoch = 0
+let batchAttachmentSupported = true
+
+const fileMediaCache = new Map<string, FileMediaEntry>()
+const attachmentCache = new Map<string, AttachmentEntry>()
+const drawingCache = new Map<string, DrawingEntry>()
+let drawingCacheBytes = 0
+const loadedImageUrls = new Set<string>()
+const resetHooks = new Set<() => void>()
+
+function touchLru<K, V>(map: Map<K, V>, key: K, value: V, limit: number): void {
+  map.delete(key)
+  map.set(key, value)
+  while (map.size > limit) {
+    const oldest = map.keys().next().value
+    if (oldest === undefined) break
+    map.delete(oldest)
+  }
+}
+
+function storeDrawing(key: string, entry: DrawingEntry): void {
+  if (entry.bytes > MAX_DRAWING_BYTES) return
+  const existing = drawingCache.get(key)
+  if (existing) {
+    drawingCacheBytes -= existing.bytes
+    drawingCache.delete(key)
+  }
+  drawingCache.set(key, entry)
+  drawingCacheBytes += entry.bytes
+  while (drawingCache.size > MAX_DRAWINGS || drawingCacheBytes > MAX_DRAWING_BYTES) {
+    const oldest = drawingCache.keys().next().value
+    if (oldest === undefined) break
+    const dropped = drawingCache.get(oldest)
+    drawingCache.delete(oldest)
+    if (dropped) drawingCacheBytes -= dropped.bytes
+  }
+}
+
+function toContext(scope: string | FileContext): FileContext {
+  return typeof scope === 'string' ? { kind: 'session', sessionId: scope } : scope
+}
+
+function scopeKey(context: FileContext): string {
+  return context.kind === 'session' ? `s:${context.sessionId}` : `w:${context.workspaceId}:${context.harnessId ?? ''}`
+}
+
+function fileCacheKey(scope: string | FileContext, reference: string, rootId: string | undefined): string {
+  return `${scopeKey(toContext(scope))}\0${rootId ?? ''}\0${reference}`
+}
+
+function attachmentCacheKey(sessionId: string, attachmentId: string, sha256: string): string {
+  return `${sessionId}\0${attachmentId}\0${sha256}`
+}
+
+function abortError(): DOMException {
+  return new DOMException('Aborted', 'AbortError')
+}
+
+function withCallerAbort<T>(promise: Promise<T>, signal: AbortSignal | undefined, onAbort?: () => void): Promise<T> {
+  if (!signal) return promise
+  if (signal.aborted) {
+    onAbort?.()
+    return Promise.reject(abortError())
+  }
+  return new Promise<T>((resolve, reject) => {
+    const aborted = () => {
+      onAbort?.()
+      reject(abortError())
+    }
+    signal.addEventListener('abort', aborted, { once: true })
+    promise.then(
+      value => {
+        signal.removeEventListener('abort', aborted)
+        resolve(value)
+      },
+      cause => {
+        signal.removeEventListener('abort', aborted)
+        reject(cause)
+      },
+    )
+  })
+}
+
+// --- Batch queues (cleared on authority change) ---
+
+interface FileBatchItem {
+  reference: string
+  waiters: number
+  resolve: (answer: { status?: string; file?: unknown } | undefined) => void
+  reject: (cause: unknown) => void
+}
+interface FileBatchBucket {
+  epoch: number
+  context: FileContext
+  rootId: string | undefined
+  timer: ReturnType<typeof setTimeout> | undefined
+  items: Map<string, FileBatchItem>
+}
+const pendingFileBatches = new Map<string, FileBatchBucket>()
+const inflightFileRequests = new Map<
+  string,
+  { epoch: number; promise: Promise<ResolvedMedia | 'plain'>; waiters: number; controller: AbortController }
+>()
+
+interface AttachmentBatchItem {
+  id: string
+  waiters: number
+  resolve: (file: FileMetadata | undefined) => void
+  reject: (cause: unknown) => void
+}
+let pendingAttachmentBatch: {
+  epoch: number
+  timer: ReturnType<typeof setTimeout> | undefined
+  items: Map<string, AttachmentBatchItem>
+} | null = null
+const inflightAttachments = new Map<
+  string,
+  { epoch: number; promise: Promise<ResolvedAttachmentMedia | 'failed'>; waiters: number; controller: AbortController }
+>()
+const inflightDrawings = new Map<string, { epoch: number; promise: Promise<{ source: string; name: string }> }>()
+
+// --- Client-side media load concurrency gate ---
+
+let activeMediaLoads = 0
+const mediaLoadWaiters: Array<() => void> = []
+
+function drainMediaLoadQueue(): void {
+  while (activeMediaLoads < MAX_CONCURRENT_MEDIA_LOADS && mediaLoadWaiters.length > 0) {
+    // LIFO prioritizes newly visible / bottom-of-transcript images when scrolling fast.
+    const next = mediaLoadWaiters.pop()
+    if (next) {
+      activeMediaLoads++
+      next()
+    }
+  }
+}
+
+/** Registers a callback to purge companion in-memory caches (e.g. rendered diagrams) when authority changes. */
+export function registerMediaCacheReset(hook: () => void): () => void {
+  resetHooks.add(hook)
+  return () => {
+    resetHooks.delete(hook)
+  }
+}
+
+function purgeAllCaches(): void {
+  authorityEpoch++
+  batchAttachmentSupported = true
+  fileMediaCache.clear()
+  attachmentCache.clear()
+  drawingCache.clear()
+  drawingCacheBytes = 0
+  loadedImageUrls.clear()
+  for (const bucket of pendingFileBatches.values()) {
+    if (bucket.timer !== undefined) clearTimeout(bucket.timer)
+    for (const item of bucket.items.values()) item.reject(abortError())
+  }
+  pendingFileBatches.clear()
+  for (const inflight of inflightFileRequests.values()) inflight.controller.abort()
+  inflightFileRequests.clear()
+  if (pendingAttachmentBatch) {
+    if (pendingAttachmentBatch.timer !== undefined) clearTimeout(pendingAttachmentBatch.timer)
+    for (const item of pendingAttachmentBatch.items.values()) item.reject(abortError())
+    pendingAttachmentBatch = null
+  }
+  for (const inflight of inflightAttachments.values()) inflight.controller.abort()
+  inflightAttachments.clear()
+  inflightDrawings.clear()
+  for (const hook of resetHooks) hook()
+}
+
+/**
+ * Binds all in-memory media/attachment/diagram caches to the current Host & device authority. Any authority change or
+ * sign-out immediately wipes cached handles, metadata, diagrams and pending batches.
+ */
+export function bindMediaAuthority(authority: string | null): void {
+  if (currentAuthority === authority) return
+  const hadAuthority = currentAuthority !== undefined
+  currentAuthority = authority
+  if (hadAuthority || authority === null) purgeAllCaches()
+}
+
+/** Purges cached media handles for a session that was removed or forgotten. */
+export function forgetSessionMedia(sessionId: string): void {
+  for (const [key, entry] of fileMediaCache) if (entry.sessionId === sessionId) fileMediaCache.delete(key)
+  for (const [key, entry] of attachmentCache) if (entry.sessionId === sessionId) attachmentCache.delete(key)
+  for (const [key, entry] of drawingCache) {
+    if (entry.sessionId === sessionId) {
+      drawingCacheBytes -= entry.bytes
+      drawingCache.delete(key)
+    }
+  }
+}
+
+/** Drops negative ('plain') file-media entries for a session once a turn settles, so newly written files resolve. */
+export function clearPlainFileMedia(sessionId: string): void {
+  for (const [key, entry] of fileMediaCache) {
+    if (entry.sessionId === sessionId && entry.value === 'plain') fileMediaCache.delete(key)
+  }
+}
+
+/** Clears every in-memory media cache and resets the load gate (for unit tests). */
+export function resetMediaCaches(): void {
+  currentAuthority = undefined
+  purgeAllCaches()
+  activeMediaLoads = 0
+  mediaLoadWaiters.length = 0
+}
+
+// --- Loaded/decoded image state ---
+
+export function markImageLoaded(url: string): void {
+  if (!url) return
+  if (loadedImageUrls.has(url)) {
+    loadedImageUrls.delete(url)
+    loadedImageUrls.add(url)
+    return
+  }
+  loadedImageUrls.add(url)
+  while (loadedImageUrls.size > MAX_LOADED_URLS) {
+    const oldest = loadedImageUrls.values().next().value
+    if (oldest === undefined) break
+    loadedImageUrls.delete(oldest)
+  }
+}
+
+export function isImageLoaded(url: string | undefined): boolean {
+  return !!url && loadedImageUrls.has(url)
+}
+
+export function unmarkImageLoaded(url: string): void {
+  loadedImageUrls.delete(url)
+}
+
+/** Quietly warms an image URL in the browser (e.g. adjacent pictures in PictureViewer). */
+export function preloadImage(url: string | undefined): void {
+  if (!url || typeof Image === 'undefined' || loadedImageUrls.has(url)) return
+  const img = new Image()
+  img.decoding = 'async'
+  img.onload = () => markImageLoaded(url)
+  img.src = url
+}
+
+// --- File media cache & micro-batcher ---
+
+export function peekFileMedia(scope: string | FileContext, reference: string, rootId?: string): ResolvedMedia | 'plain' | undefined {
+  const key = fileCacheKey(scope, reference, rootId)
+  const entry = fileMediaCache.get(key)
+  if (!entry) return undefined
+  if (entry.expiresAt <= Date.now()) {
+    fileMediaCache.delete(key)
+    return undefined
+  }
+  touchLru(fileMediaCache, key, entry, MAX_FILE_MEDIA)
+  return entry.value
+}
+
+export function peekFileMediaThumb(
+  scope: string | FileContext,
+  reference: string,
+  rootId: string | undefined,
+  max: 360 | 960 = 360,
+): { url: string; thumbUrl?: string; width: number; height: number } | undefined {
+  const key = fileCacheKey(scope, reference, rootId)
+  const entry = fileMediaCache.get(key)
+  if (!entry || entry.expiresAt <= Date.now()) {
+    if (entry) fileMediaCache.delete(key)
+    return undefined
+  }
+  if (entry.value === 'plain' || entry.value.kind !== 'image' || !entry.value.width || !entry.value.height) return undefined
+  const thumbUrl = thumbnailUrlFor(entry.value.url, {
+    ...(entry.mime ? { mime: entry.mime } : {}),
+    ...(entry.value.name ? { name: entry.value.name } : {}),
+    ...(entry.value.size !== undefined ? { size: entry.value.size } : {}),
+    width: entry.value.width,
+    height: entry.value.height,
+    max,
+  })
+  return {
+    url: entry.value.url,
+    ...(thumbUrl ? { thumbUrl } : {}),
+    width: entry.value.width,
+    height: entry.value.height,
+  }
+}
+
+export function invalidateFileMedia(scope: string | FileContext, reference: string, rootId?: string): void {
+  const key = fileCacheKey(scope, reference, rootId)
+  const entry = fileMediaCache.get(key)
+  if (entry && entry.value !== 'plain') loadedImageUrls.delete(entry.value.url)
+  fileMediaCache.delete(key)
+}
+
+/** Evicts any cached file or attachment entry matching a drawn URL (used when an `<img>`/`<video>` handle lapses). */
+export function invalidateMediaUrl(url: string): void {
+  loadedImageUrls.delete(url)
+  for (const [key, entry] of fileMediaCache) {
+    if (entry.value !== 'plain' && entry.value.url === url) fileMediaCache.delete(key)
+  }
+  for (const [key, entry] of attachmentCache) {
+    if (entry.value !== 'failed' && (entry.value.url === url || entry.value.thumbUrl === url)) {
+      loadedImageUrls.delete(entry.value.url)
+      if (entry.value.thumbUrl) loadedImageUrls.delete(entry.value.thumbUrl)
+      attachmentCache.delete(key)
+    }
+  }
+}
+
+function flushFileBatch(bucketKey: string): void {
+  const bucket = pendingFileBatches.get(bucketKey)
+  if (!bucket) return
+  pendingFileBatches.delete(bucketKey)
+  if (bucket.timer !== undefined) clearTimeout(bucket.timer)
+  const entries = [...bucket.items.values()]
+  if (entries.length === 0) return
+  if (bucket.epoch !== authorityEpoch) {
+    for (const item of entries) item.reject(abortError())
+    return
+  }
+  const paths = entries.map(item => item.reference)
+  void api<{ files?: Array<{ input?: string; status?: string; file?: unknown }> }>(fileRoute(bucket.context, 'resolve'), {
+    method: 'POST',
+    body: { ...fileContextBody(bucket.context), paths, ...(bucket.rootId ? { rootId: bucket.rootId } : {}) },
+  }).then(
+    result => {
+      if (bucket.epoch !== authorityEpoch) {
+        for (const item of entries) item.reject(abortError())
+        return
+      }
+      const list = result.files ?? []
+      const byInput = new Map<string, { status?: string; file?: unknown }>()
+      for (const answer of list) {
+        if (typeof answer.input === 'string') byInput.set(answer.input, answer)
+      }
+      entries.forEach((item, index) => {
+        item.resolve(byInput.get(item.reference) ?? list[index])
+      })
+    },
+    cause => {
+      for (const item of entries) item.reject(cause)
+    },
+  )
+}
+
+function queueFileAnswer(
+  context: FileContext,
+  reference: string,
+  rootId: string | undefined,
+  epoch: number,
+): Promise<{ status?: string; file?: unknown } | undefined> {
+  const bucketKey = `${epoch}\0${scopeKey(context)}\0${rootId ?? ''}`
+  let bucket = pendingFileBatches.get(bucketKey)
+  if (!bucket) {
+    bucket = { epoch, context, rootId, timer: undefined, items: new Map() }
+    pendingFileBatches.set(bucketKey, bucket)
+  }
+  const existing = bucket.items.get(reference)
+  if (existing) {
+    return new Promise((resolve, reject) => {
+      const prevResolve = existing.resolve
+      const prevReject = existing.reject
+      existing.resolve = value => {
+        prevResolve(value)
+        resolve(value)
+      }
+      existing.reject = cause => {
+        prevReject(cause)
+        reject(cause)
+      }
+    })
+  }
+  return new Promise((resolve, reject) => {
+    bucket!.items.set(reference, { reference, waiters: 1, resolve, reject })
+    if (bucket!.items.size >= BATCH_LIMIT) flushFileBatch(bucketKey)
+    else if (bucket!.timer === undefined) {
+      bucket!.timer = setTimeout(() => flushFileBatch(bucketKey), BATCH_DELAY_MS)
+    }
+  })
+}
+
+/**
+ * Resolves a session or workspace file reference as media, using the authority-scoped in-memory cache and micro-batching
+ * concurrent resolves (up to 64 paths per Host request).
+ */
+export async function resolveFileMediaCached(
+  scope: string | FileContext,
+  reference: string,
+  rootId: string | undefined,
+  signal?: AbortSignal,
+  options?: { force?: boolean },
+): Promise<ResolvedMedia> {
+  const context = toContext(scope)
+  const key = fileCacheKey(context, reference, rootId)
+  if (options?.force) invalidateFileMedia(context, reference, rootId)
+  else {
+    const cached = peekFileMedia(context, reference, rootId)
+    if (cached === 'plain') throw new Error('media-unavailable')
+    if (cached) return cached
+  }
+  const epoch = authorityEpoch
+  const inflightKey = `${epoch}\0${key}`
+  let inflight = options?.force ? undefined : inflightFileRequests.get(inflightKey)
+  if (!inflight) {
+    const controller = new AbortController()
+    const promise = (async (): Promise<ResolvedMedia | 'plain'> => {
+      const answer = options?.force
+        ? (
+            await api<{ files?: Array<{ status?: string; file?: unknown }> }>(fileRoute(context, 'resolve'), {
+              method: 'POST',
+              body: { ...fileContextBody(context), paths: [reference], ...(rootId ? { rootId } : {}) },
+              signal: controller.signal,
+            })
+          ).files?.[0]
+        : await queueFileAnswer(context, reference, rootId, epoch)
+      const media = mediaFromAnswer(answer)
+      const mime = answer?.status === 'ok' && isFileMetadata(answer.file) ? answer.file.mime : undefined
+      if (epoch === authorityEpoch) {
+        const now = Date.now()
+        touchLru(
+          fileMediaCache,
+          key,
+          {
+            ...(context.kind === 'session' ? { sessionId: context.sessionId } : {}),
+            value: media ?? 'plain',
+            ...(mime ? { mime } : {}),
+            expiresAt: now + (media ? FILE_MEDIA_TTL_MS : PLAIN_TTL_MS),
+          },
+          MAX_FILE_MEDIA,
+        )
+      }
+      return media ?? 'plain'
+    })().finally(() => {
+      if (inflightFileRequests.get(inflightKey)?.promise === promise) inflightFileRequests.delete(inflightKey)
+    })
+    inflight = { epoch, promise, waiters: 0, controller }
+    if (!options?.force) inflightFileRequests.set(inflightKey, inflight)
+  }
+  inflight.waiters++
+  const entry = inflight
+  const resolved = await withCallerAbort(entry.promise, signal, () => {
+    entry.waiters--
+    if (entry.waiters <= 0 && options?.force) entry.controller.abort()
+  })
+  if (resolved === 'plain') throw new Error('media-unavailable')
+  return resolved
+}
+
+/** Resolves an image file reference via the shared cache & batcher, optionally returning a Host thumbnail URL for tiles. */
+export async function resolveFileImageCached(
+  scope: string | FileContext,
+  reference: string,
+  rootId: string | undefined,
+  signal?: AbortSignal,
+  options?: { force?: boolean; thumbMax?: 360 | 960 },
+): Promise<{ url: string; thumbUrl?: string; width: number; height: number }> {
+  const media = await resolveFileMediaCached(scope, reference, rootId, signal, options)
+  if (media.kind !== 'image' || !media.width || !media.height) throw new Error('image-unavailable')
+  const cached = fileMediaCache.get(fileCacheKey(scope, reference, rootId))
+  const thumbUrl = options?.thumbMax
+    ? thumbnailUrlFor(media.url, {
+        ...(cached?.mime ? { mime: cached.mime } : {}),
+        ...(media.name ? { name: media.name } : {}),
+        ...(media.size !== undefined ? { size: media.size } : {}),
+        width: media.width,
+        height: media.height,
+        max: options.thumbMax,
+      })
+    : undefined
+  return {
+    url: media.url,
+    ...(thumbUrl ? { thumbUrl } : {}),
+    width: media.width,
+    height: media.height,
+  }
+}
+
+/** Fire-and-forget batch pre-warming for session file media references. */
+export function prewarmFileMedia(scope: string | FileContext, references: readonly string[], rootId?: string): void {
+  const context = toContext(scope)
+  const seen = new Set<string>()
+  for (const reference of references) {
+    if (!reference || seen.has(reference)) continue
+    seen.add(reference)
+    if (seen.size > BATCH_LIMIT) break
+    if (peekFileMedia(context, reference, rootId) !== undefined) continue
+    void resolveFileMediaCached(context, reference, rootId).catch(() => undefined)
+  }
+}
+
+// --- Attachment media cache & micro-batcher ---
+
+function attachmentFromMetadata(
+  attachment: Pick<AttachmentRef, 'id' | 'mime' | 'size' | 'width' | 'height' | 'name'>,
+  type: MediaKind,
+  file: unknown,
+): ResolvedAttachmentMedia | undefined {
+  if (
+    !isFileMetadata(file)
+    || file.source !== 'attachment'
+    || file.attachmentId !== attachment.id
+    || file.kind !== type
+    || file.secret
+    || !file.actions.preview
+    || (type === 'image' && (!file.width || !file.height))
+  )
+    return undefined
+  const url = `/link/api/attachments/${encodeURIComponent(file.handle)}/content`
+  const width = file.width ?? attachment.width
+  const height = file.height ?? attachment.height
+  const mime = file.mime || attachment.mime
+  const size = file.size || attachment.size
+  const thumbUrl =
+    type === 'image'
+      ? thumbnailUrlFor(url, { mime, name: attachment.name, size, ...(width ? { width } : {}), ...(height ? { height } : {}), max: 360 })
+      : undefined
+  return {
+    kind: type,
+    url,
+    ...(thumbUrl ? { thumbUrl } : {}),
+    download: file.actions.download,
+    ...(width && height ? { width, height } : {}),
+    size,
+    mime,
+  }
+}
+
+export function peekAttachmentMedia(
+  sessionId: string,
+  attachmentId: string,
+  sha256: string,
+): ResolvedAttachmentMedia | 'failed' | undefined {
+  const key = attachmentCacheKey(sessionId, attachmentId, sha256)
+  const entry = attachmentCache.get(key)
+  if (!entry) return undefined
+  if (entry.expiresAt <= Date.now()) {
+    attachmentCache.delete(key)
+    return undefined
+  }
+  touchLru(attachmentCache, key, entry, MAX_ATTACHMENTS)
+  return entry.value
+}
+
+export function invalidateAttachmentMedia(sessionId: string, attachmentId: string, sha256: string): void {
+  const key = attachmentCacheKey(sessionId, attachmentId, sha256)
+  const entry = attachmentCache.get(key)
+  if (entry && entry.value !== 'failed') {
+    loadedImageUrls.delete(entry.value.url)
+    if (entry.value.thumbUrl) loadedImageUrls.delete(entry.value.thumbUrl)
+  }
+  attachmentCache.delete(key)
+}
+
+function resolveSingleAttachment(id: string, signal?: AbortSignal): Promise<FileMetadata | undefined> {
+  return api<{ file: unknown }>(`attachments/${encodeURIComponent(id)}/resolve`, {
+    method: 'POST',
+    ...(signal ? { signal } : {}),
+  }).then(({ file }) => (isFileMetadata(file) ? file : undefined))
+}
+
+function flushAttachmentBatch(): void {
+  const batch = pendingAttachmentBatch
+  if (!batch) return
+  pendingAttachmentBatch = null
+  if (batch.timer !== undefined) clearTimeout(batch.timer)
+  const entries = [...batch.items.values()]
+  if (entries.length === 0) return
+  if (batch.epoch !== authorityEpoch) {
+    for (const item of entries) item.reject(abortError())
+    return
+  }
+  if (!batchAttachmentSupported || entries.length === 1) {
+    for (const item of entries) {
+      void resolveSingleAttachment(item.id).then(
+        file => {
+          if (batch.epoch !== authorityEpoch) item.reject(abortError())
+          else item.resolve(file)
+        },
+        cause => item.reject(cause),
+      )
+    }
+    return
+  }
+  const ids = entries.map(item => item.id)
+  void api<{ files?: Array<{ id?: string; status?: string; file?: unknown }> }>('attachments/resolve', {
+    method: 'POST',
+    body: { ids },
+  }).then(
+    result => {
+      if (batch.epoch !== authorityEpoch) {
+        for (const item of entries) item.reject(abortError())
+        return
+      }
+      const byId = new Map<string, FileMetadata>()
+      for (const entry of result.files ?? []) {
+        if (entry.status === 'ok' && typeof entry.id === 'string' && isFileMetadata(entry.file)) byId.set(entry.id, entry.file)
+      }
+      for (const item of entries) item.resolve(byId.get(item.id))
+    },
+    cause => {
+      if (cause instanceof ApiError && (cause.status === 404 || cause.status === 405)) {
+        if (batch.epoch === authorityEpoch) batchAttachmentSupported = false
+        for (const item of entries) {
+          void resolveSingleAttachment(item.id).then(
+            file => {
+              if (batch.epoch !== authorityEpoch) item.reject(abortError())
+              else item.resolve(file)
+            },
+            err => item.reject(err),
+          )
+        }
+        return
+      }
+      for (const item of entries) item.reject(cause)
+    },
+  )
+}
+
+function queueAttachmentMetadata(id: string, epoch: number): Promise<FileMetadata | undefined> {
+  if (!pendingAttachmentBatch || pendingAttachmentBatch.epoch !== epoch) {
+    pendingAttachmentBatch = { epoch, timer: undefined, items: new Map() }
+  }
+  const batch = pendingAttachmentBatch
+  const existing = batch.items.get(id)
+  if (existing) {
+    return new Promise((resolve, reject) => {
+      const prevResolve = existing.resolve
+      const prevReject = existing.reject
+      existing.resolve = value => {
+        prevResolve(value)
+        resolve(value)
+      }
+      existing.reject = cause => {
+        prevReject(cause)
+        reject(cause)
+      }
+    })
+  }
+  return new Promise((resolve, reject) => {
+    batch.items.set(id, { id, waiters: 1, resolve, reject })
+    if (batch.items.size >= BATCH_LIMIT) flushAttachmentBatch()
+    else if (batch.timer === undefined) {
+      batch.timer = setTimeout(flushAttachmentBatch, BATCH_DELAY_MS)
+    }
+  })
+}
+
+/** Resolves an attachment's preview handle using the authority-scoped in-memory cache and micro-batcher. */
+export async function resolveAttachmentMedia(
+  sessionId: string,
+  attachment: Pick<AttachmentRef, 'id' | 'sha256' | 'name' | 'mime' | 'size' | 'width' | 'height'>,
+  type: MediaKind,
+  signal?: AbortSignal,
+  options?: { force?: boolean },
+): Promise<ResolvedAttachmentMedia> {
+  const key = attachmentCacheKey(sessionId, attachment.id, attachment.sha256)
+  if (options?.force) invalidateAttachmentMedia(sessionId, attachment.id, attachment.sha256)
+  else {
+    const cached = peekAttachmentMedia(sessionId, attachment.id, attachment.sha256)
+    if (cached === 'failed') throw new Error('attachment-unavailable')
+    if (cached) return cached
+  }
+  const epoch = authorityEpoch
+  const inflightKey = `${epoch}\0${key}`
+  let inflight = options?.force ? undefined : inflightAttachments.get(inflightKey)
+  if (!inflight) {
+    const controller = new AbortController()
+    const promise = (async (): Promise<ResolvedAttachmentMedia | 'failed'> => {
+      const file = options?.force
+        ? await resolveSingleAttachment(attachment.id, controller.signal)
+        : await queueAttachmentMetadata(attachment.id, epoch)
+      const resolved = attachmentFromMetadata(attachment, type, file)
+      if (epoch === authorityEpoch) {
+        const now = Date.now()
+        touchLru(
+          attachmentCache,
+          key,
+          {
+            sessionId,
+            value: resolved ?? 'failed',
+            expiresAt: now + (resolved ? ATTACHMENT_TTL_MS : FAILED_ATTACHMENT_TTL_MS),
+          },
+          MAX_ATTACHMENTS,
+        )
+      }
+      return resolved ?? 'failed'
+    })().finally(() => {
+      if (inflightAttachments.get(inflightKey)?.promise === promise) inflightAttachments.delete(inflightKey)
+    })
+    inflight = { epoch, promise, waiters: 0, controller }
+    if (!options?.force) inflightAttachments.set(inflightKey, inflight)
+  }
+  inflight.waiters++
+  const entry = inflight
+  const resolved = await withCallerAbort(entry.promise, signal, () => {
+    entry.waiters--
+    if (entry.waiters <= 0 && options?.force) entry.controller.abort()
+  })
+  if (resolved === 'failed') throw new Error('attachment-unavailable')
+  return resolved
+}
+
+/** Fire-and-forget batch pre-warming for message attachments. */
+export function prewarmAttachments(sessionId: string, items: ReadonlyArray<{ attachment: AttachmentRef; type: MediaKind }>): void {
+  const seen = new Set<string>()
+  for (const { attachment, type } of items) {
+    if (seen.has(attachment.id)) continue
+    seen.add(attachment.id)
+    if (seen.size > BATCH_LIMIT) break
+    if (peekAttachmentMedia(sessionId, attachment.id, attachment.sha256) !== undefined) continue
+    void resolveAttachmentMedia(sessionId, attachment, type).catch(() => undefined)
+  }
+}
+
+// --- SVG file drawing cache ---
+
+export function peekFileDrawing(
+  scope: string | FileContext,
+  reference: string,
+  rootId?: string,
+): { source: string; name: string } | undefined {
+  const key = fileCacheKey(scope, reference, rootId)
+  const entry = drawingCache.get(key)
+  if (!entry) return undefined
+  if (entry.expiresAt <= Date.now()) {
+    drawingCacheBytes -= entry.bytes
+    drawingCache.delete(key)
+    return undefined
+  }
+  drawingCache.delete(key)
+  drawingCache.set(key, entry)
+  return entry.value
+}
+
+export async function resolveFileDrawingCached(
+  scope: string | FileContext,
+  reference: string,
+  rootId: string | undefined,
+  signal?: AbortSignal,
+): Promise<{ source: string; name: string }> {
+  const context = toContext(scope)
+  const key = fileCacheKey(context, reference, rootId)
+  const cached = peekFileDrawing(context, reference, rootId)
+  if (cached) return cached
+  const epoch = authorityEpoch
+  const inflightKey = `${epoch}\0${key}`
+  let inflight = inflightDrawings.get(inflightKey)
+  if (!inflight) {
+    const promise = (async () => {
+      const answer = await queueFileAnswer(context, reference, rootId, epoch)
+      const drawing = drawingFromAnswer(answer)
+      if (!drawing) throw new Error('drawing-unavailable')
+      const bytes = await mediaBytes(drawing.url, location.href)
+      if (bytes.byteLength > DRAWING_LIMITS.sourceBytes) throw new Error('drawing-unavailable')
+      const value = { source: new TextDecoder('utf-8', { fatal: true }).decode(bytes), name: drawing.name }
+      if (epoch === authorityEpoch) {
+        storeDrawing(key, {
+          ...(context.kind === 'session' ? { sessionId: context.sessionId } : {}),
+          value,
+          bytes: value.source.length * 2,
+          expiresAt: Date.now() + DRAWING_TTL_MS,
+        })
+      }
+      return value
+    })().finally(() => {
+      if (inflightDrawings.get(inflightKey)?.promise === promise) inflightDrawings.delete(inflightKey)
+    })
+    inflight = { epoch, promise }
+    inflightDrawings.set(inflightKey, inflight)
+  }
+  return withCallerAbort(inflight.promise, signal)
+}
+
+// --- Concurrency-gated image loading hook ---
+
+const NOOP = () => {}
+
+/**
+ * Limits concurrent uncached `<img>` requests to stay below the Host's per-device `FileReadQuota` (8), preventing
+ * Electron/HTTP2 burst 429s while letting SSR, blob URLs, already-loaded images, and the first 6 visible images start
+ * before first paint.
+ */
+export function useMediaLoadSlot(url: string | undefined, immediate: boolean): { allowed: boolean; done: () => void } {
+  const bypass = typeof window === 'undefined' || !url || immediate || url.startsWith('blob:') || isImageLoaded(url)
+  const [grantedUrl, setGrantedUrl] = useState<string | undefined>(bypass ? url : undefined)
+  const releaseRef = useRef<(() => void) | null>(null)
+
+  useLayoutEffect(() => {
+    if (bypass || !url) return undefined
+    let active = true
+    let held = false
+    let safetyTimer: ReturnType<typeof setTimeout> | undefined
+    const release = () => {
+      if (!held) return
+      held = false
+      if (safetyTimer !== undefined) {
+        clearTimeout(safetyTimer)
+        safetyTimer = undefined
+      }
+      if (releaseRef.current === release) releaseRef.current = null
+      activeMediaLoads = Math.max(0, activeMediaLoads - 1)
+      drainMediaLoadQueue()
+    }
+    const grant = () => {
+      if (!active) {
+        activeMediaLoads = Math.max(0, activeMediaLoads - 1)
+        drainMediaLoadQueue()
+        return
+      }
+      held = true
+      releaseRef.current = release
+      safetyTimer = setTimeout(release, LOAD_SLOT_SAFETY_MS)
+      setGrantedUrl(url)
+    }
+    if (activeMediaLoads < MAX_CONCURRENT_MEDIA_LOADS) {
+      activeMediaLoads++
+      grant()
+    } else {
+      mediaLoadWaiters.push(grant)
+    }
+    return () => {
+      active = false
+      const idx = mediaLoadWaiters.indexOf(grant)
+      if (idx >= 0) mediaLoadWaiters.splice(idx, 1)
+      release()
+    }
+  }, [url, bypass])
+
+  const done = useCallback(() => {
+    releaseRef.current?.()
+  }, [])
+
+  return { allowed: bypass || grantedUrl === url, done: bypass ? NOOP : done }
+}

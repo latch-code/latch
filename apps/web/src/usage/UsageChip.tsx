@@ -1,15 +1,53 @@
 import { useShortcutBindings } from '../core/shortcutBindings.ts'
-import { useEffect } from 'react'
-import type { HarnessInfo, QuotaState } from '@latch-code/protocol'
+import { memo, useEffect, useRef } from 'react'
+import type { HarnessInfo, HarnessQuota, QuotaState } from '@latch-code/protocol'
 import { Tooltip } from '@latch-code/ui'
 import { harnessName } from '../composerChoice.ts'
-import { useTicker } from '../core/hostClock.ts'
+import { hostNow, useTicker } from '../core/hostClock.ts'
 import { currentShell } from '../core/shell.ts'
 import { useModelSpend } from '../settings/ModelSpend.tsx'
 import { shortcutKeys } from '../workbenchShortcuts.ts'
 import { budgetLimit, harnessLimits, limitWords, markParts, partReads, usedWords, type LimitView, type MarkPart } from './limits.ts'
 import { openUsage, refreshLimits, type UsageRequest } from './surface.ts'
 import { defineCopy, useLocale } from '../core/i18n.ts'
+
+/** Matches the Host's freshness window so a visible chip asks again once its reading ages out or a window resets. */
+const QUOTA_STALE_MS = 5 * 60_000
+/** Prevents rapid session switches on the same Harness from repeating background quota refresh calls. */
+const AUTO_REFRESH_COOLDOWN_MS = 30_000
+const SPEND_RETURN_INTERVAL_MS = 30_000
+
+let quotaRefreshAuthority: string | null = null
+const lastAutoQuotaRefresh = new Map<string, number>()
+
+/** Clears per-Harness automatic refresh throttle timestamps on authority change or sign-out. */
+export function bindQuotaRefreshAuthority(authority: string | null): void {
+  if (quotaRefreshAuthority === authority) return
+  quotaRefreshAuthority = authority
+  lastAutoQuotaRefresh.clear()
+}
+
+export function quotaNeedsRefresh(quota: HarnessQuota | undefined, now: number): boolean {
+  if (!quota) return true
+  const observed = Date.parse(quota.observedAt)
+  if (!Number.isFinite(observed) || now - observed >= QUOTA_STALE_MS) return true
+  return quota.windows.some(window => {
+    if (window.resetsAt === undefined) return false
+    const resets = Date.parse(window.resetsAt)
+    return Number.isFinite(resets) && resets <= now
+  })
+}
+
+function requestQuotaRefresh(harnessId: string, force = false): void {
+  if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return
+  const now = Date.now()
+  if (!force) {
+    const previous = lastAutoQuotaRefresh.get(harnessId)
+    if (previous !== undefined && now - previous < AUTO_REFRESH_COOLDOWN_MS) return
+  }
+  lastAutoQuotaRefresh.set(harnessId, now)
+  void refreshLimits([harnessId])
+}
 
 const COPY = defineCopy(
   {
@@ -120,13 +158,45 @@ const tipLine = (view: LimitView) => ({
 })
 
 /** A Harness on its own login: what its own program last said about its subscription; nothing when it said nothing. */
-export function HarnessLimitChip({ harness, model }: { harness: HarnessInfo; model?: string | undefined }) {
+export const HarnessLimitChip = memo(function HarnessLimitChip({
+  harness,
+  model,
+  active = false,
+}: {
+  harness: HarnessInfo
+  model?: string | undefined
+  active?: boolean | undefined
+}) {
   useLocale()
   const now = useTicker(harness.quota ? 'minute' : false)
   // Choosing a Harness is looking at it: its limits are asked for when missing or old.
   const reports = harness.capabilities.models.quota === true && harness.offer === undefined
+  const latestQuota = useRef(harness.quota)
+  latestQuota.current = harness.quota
   useEffect(() => {
-    if (reports) void refreshLimits([harness.id])
+    if (reports) requestQuotaRefresh(harness.id, true)
+  }, [reports, harness.id])
+  // Keep visible limits fresh as turns settle, when the reading ages past 5 min, or when a window crosses its reset time.
+  const wasActive = useRef(active)
+  useEffect(() => {
+    if (reports && wasActive.current && !active) requestQuotaRefresh(harness.id)
+    wasActive.current = active
+  }, [reports, harness.id, active])
+  useEffect(() => {
+    if (!reports || !harness.quota) return
+    if (quotaNeedsRefresh(harness.quota, now)) requestQuotaRefresh(harness.id)
+  }, [reports, harness.id, harness.quota, now])
+  useEffect(() => {
+    if (!reports) return undefined
+    const onVisible = () => {
+      if (document.visibilityState === 'visible' && quotaNeedsRefresh(latestQuota.current, hostNow())) {
+        requestQuotaRefresh(harness.id)
+      }
+    }
+    document.addEventListener('visibilitychange', onVisible)
+    return () => {
+      document.removeEventListener('visibilitychange', onVisible)
+    }
   }, [reports, harness.id])
   const limits = harnessLimits(harness.quota, now, model)
   // A balance alone is not a limit: the composer says something only once the account cannot be used.
@@ -141,15 +211,35 @@ export function HarnessLimitChip({ harness, model }: { harness: HarnessInfo; mod
       request={{ view: 'limits', harnessId: harness.id }}
     />
   )
-}
+})
 
 /**
  * A session on one of Latch's model services: that service's monthly budget, in the same words and bar as a Harness's
- * window; nothing when it has none. Read again as each turn ends (`revision`).
+ * window; nothing when it has none. Read again as each turn settles (`revision`) or when returning to the page.
  */
-export function ServiceBudgetChip({ providerId, name, revision }: { providerId: string; name: string; revision: unknown }) {
+export const ServiceBudgetChip = memo(function ServiceBudgetChip({
+  providerId,
+  name,
+  revision,
+}: {
+  providerId: string
+  name: string
+  revision: unknown
+}) {
   useLocale()
-  const { spend } = useModelSpend(true, revision)
+  const { spend, reload } = useModelSpend(true, revision)
+  useEffect(() => {
+    let last = Date.now()
+    const onVisible = () => {
+      if (document.visibilityState !== 'visible' || Date.now() - last < SPEND_RETURN_INTERVAL_MS) return
+      last = Date.now()
+      void reload()
+    }
+    document.addEventListener('visibilitychange', onVisible)
+    return () => {
+      document.removeEventListener('visibilitychange', onVisible)
+    }
+  }, [reload])
   const budget = spend?.budgets.find(item => item.scope === 'service' && item.id === providerId)
   if (!spend || !budget) return null
   const view = budgetLimit(budget, COPY.monthlyBudget, spend.month)
@@ -162,4 +252,4 @@ export function ServiceBudgetChip({ providerId, name, revision }: { providerId: 
   return (
     <LimitChip label={COPY.budget(name)} parts={[part]} tip={[tipLine(view)]} state={view.state} request={{ view: 'usage', providerId }} />
   )
-}
+})

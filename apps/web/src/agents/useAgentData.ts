@@ -23,40 +23,92 @@ export type AgentRead<T> =
   | { state: 'missing' }
   | { state: 'failed'; message: string; value?: T }
 
+const AGENT_READ_CACHE_LIMIT = 64
+let agentDataAuthority: string | null = null
+const agentReadCache = new Map<string, { version: string; value: unknown }>()
+
+/** Purges all cached My Agent reads synchronously on Host/device/scope change or sign-out. */
+export function bindAgentDataAuthority(authority: string | null): void {
+  if (agentDataAuthority === authority) return
+  agentDataAuthority = authority
+  agentReadCache.clear()
+}
+
+function readCachedAgent<T>(path: string | null): { version: string; value: T } | undefined {
+  if (agentDataAuthority === null || path === null) return undefined
+  const hit = agentReadCache.get(path)
+  if (!hit) return undefined
+  agentReadCache.delete(path)
+  agentReadCache.set(path, hit)
+  return hit as { version: string; value: T }
+}
+
+function writeCachedAgent(path: string, version: string, value: unknown): void {
+  if (agentDataAuthority === null) return
+  agentReadCache.delete(path)
+  agentReadCache.set(path, { version, value })
+  while (agentReadCache.size > AGENT_READ_CACHE_LIMIT) {
+    const oldest = agentReadCache.keys().next().value
+    if (oldest === undefined) break
+    agentReadCache.delete(oldest)
+  }
+}
+
 /**
  * Reads `path` and reads it again whenever `version` changes, keeping what it showed while it does. A device without the
- * full data scope is locked without asking: the Host would refuse.
+ * full data scope is locked without asking: the Host would refuse. Cached reads under the same authority draw on Frame 0
+ * when switching between Agents and skip redundant network calls when `version` is unchanged.
  */
 function useAgentRead<T>(snapshot: Pick<AppSnapshot, 'device'>, path: string | null, version: string) {
   const locked = !readsAgents(snapshot)
-  const [read, setRead] = useState<AgentRead<T>>(() => (locked ? { state: 'locked' } : { state: 'loading' }))
-  const shown = useRef<T | undefined>(undefined)
+  const cached = !locked ? readCachedAgent<T>(path) : undefined
+  const [read, setRead] = useState<AgentRead<T>>(() =>
+    locked ? { state: 'locked' } : cached ? { state: 'ready', value: cached.value } : { state: 'loading' },
+  )
+  const shown = useRef<T | undefined>(cached?.value)
   const [attempt, setAttempt] = useState(0)
+  const reloadToken = useRef(0)
   useEffect(() => {
     if (locked) {
+      shown.current = undefined
       setRead({ state: 'locked' })
       return undefined
     }
     if (path === null) return undefined
+    const hit = readCachedAgent<T>(path)
+    const manualReload = reloadToken.current !== attempt
+    reloadToken.current = attempt
+    if (hit) {
+      shown.current = hit.value
+      setRead(previous => (previous.state === 'ready' && previous.value === hit.value ? previous : { state: 'ready', value: hit.value }))
+      if (!manualReload && hit.version === version) return undefined
+    }
     const controller = new AbortController()
     let retry: ReturnType<typeof setTimeout> | undefined
     api<T>(path, { signal: controller.signal })
       .then(value => {
         if (controller.signal.aborted) return
+        writeCachedAgent(path, version, value)
         shown.current = value
         setRead({ state: 'ready', value })
       })
       .catch((error: unknown) => {
         if (controller.signal.aborted) return
-        if (lockedRead(error)) setRead({ state: 'locked' })
-        else if (error instanceof ApiError && error.code === 'agent-write-unknown') {
+        if (lockedRead(error)) {
+          agentReadCache.clear()
+          shown.current = undefined
+          setRead({ state: 'locked' })
+        } else if (error instanceof ApiError && error.code === 'agent-write-unknown') {
           setRead({ state: 'confirming', ...(shown.current ? { value: shown.current } : {}) })
           // The Host retries the write each second; reading again shortly after finds its answer.
           retry = setTimeout(() => {
             setAttempt(value => value + 1)
           }, 1500)
-        } else if (error instanceof ApiError && (error.code === 'agent-not-found' || error.status === 404)) setRead({ state: 'missing' })
-        else setRead({ state: 'failed', message: errorMessage(error), ...(shown.current ? { value: shown.current } : {}) })
+        } else if (error instanceof ApiError && (error.code === 'agent-not-found' || error.status === 404)) {
+          agentReadCache.delete(path)
+          shown.current = undefined
+          setRead({ state: 'missing' })
+        } else setRead({ state: 'failed', message: errorMessage(error), ...(shown.current ? { value: shown.current } : {}) })
       })
     return () => {
       controller.abort()

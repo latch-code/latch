@@ -1681,7 +1681,9 @@ describe('visual capture of the real product', () => {
       })
       await target.route(`**/link/api/tasks/${sessions.r1}`, async route => {
         if (route.request().method() !== 'GET') return route.fallback()
-        const response = await route.fetch()
+        const headers = { ...route.request().headers() }
+        delete headers['if-none-match']
+        const response = await route.fetch({ headers })
         const current: TaskDetail = await response.json()
         await route.fulfill({ response, json: { ...current, approvals: withoutApprovalMetadata(current.approvals) } })
       })

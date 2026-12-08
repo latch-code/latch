@@ -103,6 +103,10 @@ const FIXTURE_REVISION = 100_000
 async function pinDetailRevision(page: Page, id: string): Promise<void> {
   await page.route(`**/link/api/tasks/${id}`, async route => {
     const response = await route.fetch()
+    if (response.status() === 304) {
+      await route.fulfill({ response, headers: { ...response.headers(), 'x-latch-revision': String(FIXTURE_REVISION) } })
+      return
+    }
     const detail = (await response.json()) as TaskDetail
     expect(response.ok()).toBe(true)
     expect(detail.sync).toBeDefined()

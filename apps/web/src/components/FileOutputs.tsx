@@ -1,4 +1,4 @@
-import { useContext, useEffect, useRef, useState, type ReactNode } from 'react'
+import { useContext, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react'
 import { FileAudio, FileImage, FileVideo, Presentation, Sheet } from 'lucide-react'
 import type { FileChange, FileObservationReason } from '@latch-code/protocol'
 import {
@@ -15,7 +15,16 @@ import {
   WarningGlyph,
 } from '@latch-code/ui'
 import { FileOpenContext } from '../preview/fileContext.ts'
-import { resolveFileImage } from '../preview/fileImages.ts'
+import {
+  invalidateFileMedia,
+  isImageLoaded,
+  markImageLoaded,
+  peekFileMediaThumb,
+  resolveFileImageCached,
+  unmarkImageLoaded,
+  useMediaLoadSlot,
+} from '../preview/mediaCache.ts'
+import { useSeen } from '../preview/viewportGate.ts'
 import { OutputsOpenContext } from '../conversation/changesLink.ts'
 import { FileSession } from './FileChip.tsx'
 import { VisibleText } from './VisibleText.tsx'
@@ -98,50 +107,83 @@ function OutputThumbnail({ file, active }: { file: FileChange; active: boolean }
   const session = useContext(FileSession),
     open = useContext(FileOpenContext)
   const anchor = useRef<HTMLSpanElement>(null)
+  const imgRef = useRef<HTMLImageElement>(null)
   const key = `${session?.id ?? ''}\n${file.root}\n${file.path}`
-  const [value, setValue] = useState<{ key: string; url: string; width: number; height: number }>(),
-    [failureKey, setFailureKey] = useState('')
+  const [value, setValue] = useState<{ key: string; url: string; thumbUrl?: string; width: number; height: number }>()
+  const [fallbackKey, setFallbackKey] = useState('')
+  const [loadedSrc, setLoadedSrc] = useState<string>()
+  const [failureKey, setFailureKey] = useState('')
+  const seen = useSeen(anchor)
+  const cached = session && open ? peekFileMediaThumb(session.id, file.path, file.root, 360) : undefined
+  const resolved = value?.key === key ? value : cached ? { key, ...cached } : undefined
+  const displaySrc = resolved ? (fallbackKey === key || !resolved.thumbUrl ? resolved.url : resolved.thumbUrl) : undefined
+  const cachedReady = !!displaySrc && (typeof window === 'undefined' || isImageLoaded(displaySrc))
+  const loaded = cachedReady || (!!displaySrc && loadedSrc === displaySrc)
+  const { allowed, done } = useMediaLoadSlot(active && failureKey !== key ? displaySrc : undefined, loaded)
+
   useEffect(() => {
-    if (!active || !session || !open || !anchor.current) return
+    if (!active || !session || !open || !seen || resolved || failureKey === key) return
     const controller = new AbortController()
-    let started = false
-    const load = () => {
-      if (started || controller.signal.aborted) return
-      started = true
-      observer?.disconnect()
-      void resolveFileImage(session.id, file.path, file.root, controller.signal).then(
-        image => {
-          if (!controller.signal.aborted) setValue({ key, ...image })
-        },
-        () => {
-          if (!controller.signal.aborted) setFailureKey(key)
-        },
-      )
-    }
-    const observer =
-      typeof IntersectionObserver === 'undefined'
-        ? undefined
-        : new IntersectionObserver(entries => {
-            if (entries.some(entry => entry.isIntersecting)) load()
-          })
-    if (observer) observer.observe(anchor.current)
-    else load()
+    void resolveFileImageCached(session.id, file.path, file.root, controller.signal, { thumbMax: 360 }).then(
+      image => {
+        if (!controller.signal.aborted) setValue({ key, ...image })
+      },
+      () => {
+        if (!controller.signal.aborted) setFailureKey(key)
+      },
+    )
     return () => {
       controller.abort()
-      observer?.disconnect()
     }
-  }, [active, key, session?.id, open, file.path, file.root])
+  }, [active, seen, resolved, failureKey, key, session, open, file.path, file.root])
+
+  useLayoutEffect(() => {
+    if (!displaySrc || loaded || !allowed) return
+    const element = imgRef.current
+    if (element?.complete && element.naturalWidth > 0) {
+      markImageLoaded(displaySrc)
+      done()
+      setLoadedSrc(displaySrc)
+    }
+  }, [displaySrc, loaded, allowed, done])
+
   if (failureKey === key || !session || !open) return null
   return (
-    <span ref={anchor} className={value?.key === key ? 'file-output-picture' : 'file-output-picture-pending'}>
-      {value?.key === key && (
+    <span ref={anchor} className={resolved ? 'file-output-picture' : 'file-output-picture-pending ui-skeleton'}>
+      {resolved && (
         <Button
           size="xs"
           variant="ghost"
           className="file-output-thumbnail"
           aria-label={COPY.previewImage(file.path)}
           onClick={() => open({ sessionId: session.id, reference: file.path, rootId: file.root })}>
-          <img src={value.url} alt="" width={value.width} height={value.height} loading="lazy" onError={() => setFailureKey(key)} />
+          {!loaded && <span className="file-output-thumbnail-skeleton ui-skeleton" aria-hidden="true" />}
+          <img
+            ref={imgRef}
+            data-loaded={loaded ? '' : undefined}
+            data-instant={cachedReady ? '' : undefined}
+            {...(allowed && displaySrc ? { src: displaySrc } : {})}
+            alt=""
+            width={resolved.width}
+            height={resolved.height}
+            loading="lazy"
+            decoding="async"
+            onLoad={() => {
+              if (displaySrc) markImageLoaded(displaySrc)
+              done()
+              setLoadedSrc(displaySrc)
+            }}
+            onError={() => {
+              if (displaySrc) unmarkImageLoaded(displaySrc)
+              done()
+              if (resolved.thumbUrl && fallbackKey !== key) {
+                setFallbackKey(key)
+                return
+              }
+              invalidateFileMedia(session.id, file.path, file.root)
+              setFailureKey(key)
+            }}
+          />
         </Button>
       )}
     </span>

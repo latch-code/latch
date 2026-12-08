@@ -120,6 +120,30 @@ button.attachment-tile-face:disabled {
   height: 100%;
   object-fit: cover;
   pointer-events: none;
+  opacity: 0;
+  transition: opacity var(--m-micro) var(--e-micro);
+}
+.attachment-tile-face > :is(img, video)[data-loaded] {
+  opacity: 1;
+}
+.attachment-tile-face > img[data-instant] {
+  transition: none;
+}
+.attachment-tile-skeleton {
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  pointer-events: none;
+}
+:root[data-motion='reduce'] .attachment-tile-face > img,
+:root[data-motion='reduce'] .attachment-tile-face > video {
+  transition: none;
+}
+@media (prefers-reduced-motion: reduce) {
+  .attachment-tile-face > img,
+  .attachment-tile-face > video {
+    transition: none;
+  }
 }
 .attachment-tile-type {
   display: flex;

@@ -191,7 +191,9 @@ it('marks a failed run opened only when it is really shown, and checks unknown r
     let answered: TaskSummary | undefined
     await page.route(new RegExp(`/link/api/tasks/${done}$`, 'u'), async route => {
       if (route.request().method() !== 'GET') return route.continue()
-      const response = await route.fetch()
+      const headers = { ...route.request().headers() }
+      delete headers['if-none-match']
+      const response = await route.fetch({ headers })
       const detail = (await response.json()) as TaskDetail
       const summary = answered ?? held(detail.summary)
       return route.fulfill({ response, json: { ...detail, summary } })
