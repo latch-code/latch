@@ -218,12 +218,14 @@ test('personal Agents on both Standard and ACP Harnesses discover projects and s
   }
 }, 30_000)
 
-test('raising unattended.maxLevel to L3 requires local confirmation, enables ACP interval schedules, and lowering pauses them', async () => {
+test('ACP interval schedules run by default under L3, tightening to L1 pauses them, and raising back requires local confirmation', async () => {
   let clock = Date.now()
   const host = await startTestHost({ now: () => clock })
   try {
     const localOwner = await host.enroll({ listener: 'unix' })
     const remoteAdmin = await host.enroll({ listener: 'loopback-tcp', scopes: ['view', 'run', 'admin'] })
+
+    expect((await localOwner.json<AppSnapshot>('snapshot')).catalog?.unattendedMaxLevel).toBe('L3')
 
     await localOwner.confirmedJson('agents', {
       body: { id: 'sched-acp', name: 'Scheduled ACP', command: process.execPath, args: [FAKE_ACP_AGENT] },
@@ -233,41 +235,7 @@ test('raising unattended.maxLevel to L3 requires local confirmation, enables ACP
       body: { name: 'Nightly ACP', requestId: randomUUID(), harnessId: 'sched-acp', mode: 'agent', skills: [] },
     })
 
-    // Blocked while maxLevel is L1.
-    const refusedCreate = await localOwner.request('automations', {
-      method: 'POST',
-      body: {
-        requestId: randomUUID(),
-        name: 'Hourly check-in',
-        customAgentId: acpAgent.id,
-        prompt: 'Summarize repo status',
-        schedule: { kind: 'interval', hours: 4, time: '09:00' },
-        notify: false,
-      },
-    })
-    expect(refusedCreate.status).toBe(403)
-
-    // Remote/loopback caller cannot patch unattended.maxLevel even with admin scope.
-    const remoteAttempt = await remoteAdmin.request('policy', {
-      method: 'PATCH',
-      body: { unattended: { maxLevel: 'L3' } },
-    })
-    expect(remoteAttempt.status).toBe(403)
-
-    // Unconfirmed local raise returns 403 stepup-required; confirmed raise updates catalog.unattendedMaxLevel to L3.
-    const unconfirmed = await localOwner.request('policy', {
-      method: 'PATCH',
-      body: { unattended: { maxLevel: 'L3' } },
-    })
-    expect(unconfirmed.status).toBe(403)
-    expect(((await unconfirmed.json()) as { error?: string }).error).toBe('stepup-required')
-
-    await localOwner.confirmedJson('policy', {
-      method: 'PATCH',
-      body: { unattended: { maxLevel: 'L3' } },
-    })
-    expect((await localOwner.json<AppSnapshot>('snapshot')).catalog?.unattendedMaxLevel).toBe('L3')
-
+    // External ACP schedules are allowed out of the box while maxLevel is L3.
     const created = await localOwner.json<Automation>('automations', {
       method: 'POST',
       body: {
@@ -295,18 +263,51 @@ test('raising unattended.maxLevel to L3 requires local confirmation, enables ACP
     expect(afterFirstRun.nextRunAt).toBeDefined()
     expect(Date.parse(afterFirstRun.nextRunAt!) - Date.parse(created.nextRunAt!)).toBe(4 * 3600_000)
 
-    // Tightening back to L1 needs no confirmation and pauses the L3 schedule on its next due tick.
+    // Tightening to L1 needs no confirmation, blocks new L3 schedules, and pauses existing ones on next due tick.
     const lowered = await localOwner.request('policy', {
       method: 'PATCH',
       body: { unattended: { maxLevel: 'L1' } },
     })
     expect(lowered.status).toBe(200)
+    const refusedCreate = await localOwner.request('automations', {
+      method: 'POST',
+      body: {
+        requestId: randomUUID(),
+        name: 'Blocked under L1',
+        customAgentId: acpAgent.id,
+        prompt: 'Summarize repo status',
+        schedule: { kind: 'interval', hours: 4, time: '09:00' },
+        notify: false,
+      },
+    })
+    expect(refusedCreate.status).toBe(403)
     clock = Date.parse(afterFirstRun.nextRunAt!) + 1000
     await expect
       .poll(async () => (await localOwner.json<AutomationDetail>(`automations/${created.id}`)).automation.pause?.reason, {
         timeout: 8000,
       })
       .toBe('level-over')
+
+    // Remote/loopback caller cannot raise unattended.maxLevel back to L3 even with admin scope.
+    const remoteAttempt = await remoteAdmin.request('policy', {
+      method: 'PATCH',
+      body: { unattended: { maxLevel: 'L3' } },
+    })
+    expect(remoteAttempt.status).toBe(403)
+
+    // Unconfirmed local raise returns 403 stepup-required; confirmed raise restores catalog.unattendedMaxLevel to L3.
+    const unconfirmed = await localOwner.request('policy', {
+      method: 'PATCH',
+      body: { unattended: { maxLevel: 'L3' } },
+    })
+    expect(unconfirmed.status).toBe(403)
+    expect(((await unconfirmed.json()) as { error?: string }).error).toBe('stepup-required')
+
+    await localOwner.confirmedJson('policy', {
+      method: 'PATCH',
+      body: { unattended: { maxLevel: 'L3' } },
+    })
+    expect((await localOwner.json<AppSnapshot>('snapshot')).catalog?.unattendedMaxLevel).toBe('L3')
   } finally {
     await host.close()
   }
@@ -425,22 +426,6 @@ test('context.agents triggers dedicated unattended topic sessions with idempoten
       })
       .toBe(2)
 
-    // L3 Agent cannot be triggered by a plugin while unattended.maxLevel is L1.
-    await owner.confirmedJson('agents', {
-      body: { id: 'trigger-acp', name: 'ACP', command: process.execPath, args: [FAKE_ACP_AGENT] },
-    })
-    const l3Agent = await owner.json<CustomAgent>('custom-agents', {
-      method: 'POST',
-      body: { name: 'L3 Bot', requestId: randomUUID(), harnessId: 'trigger-acp', mode: 'agent', skills: [] },
-    })
-    await expect(
-      capturedBridge!.trigger({
-        requestId: 'evt_delivery_0003',
-        agentId: l3Agent.id,
-        prompt: 'Should be blocked under L1 ceiling',
-      }),
-    ).rejects.toMatchObject({ code: 'plugin-trigger-level' })
-
     // Audit entry recorded without leaking prompt or secret.
     const auditRecord = host.host.security.audit.lastOf('plugin.agent.triggered')
     expect(auditRecord?.detail).toMatchObject({
@@ -450,6 +435,40 @@ test('context.agents triggers dedicated unattended topic sessions with idempoten
     })
     expect(JSON.stringify(auditRecord)).not.toContain(fakeSecret)
     expect(JSON.stringify(auditRecord)).not.toContain('Reviewer left a follow-up comment')
+
+    // L3 Agent is triggerable by default under L3 ceiling, and blocked once explicitly tightened to L1.
+    await owner.confirmedJson('agents', {
+      body: { id: 'trigger-acp', name: 'ACP', command: process.execPath, args: [FAKE_ACP_AGENT] },
+    })
+    const l3Agent = await owner.json<CustomAgent>('custom-agents', {
+      method: 'POST',
+      body: { name: 'L3 Bot', requestId: randomUUID(), harnessId: 'trigger-acp', mode: 'agent', skills: [] },
+    })
+    expect((await capturedBridge!.list()).find(item => item.id === l3Agent.id)?.canTrigger).toBe(true)
+    const l3First = await capturedBridge!.trigger({
+      requestId: 'evt_delivery_l3_ok',
+      agentId: l3Agent.id,
+      prompt: 'Allowed under default L3 ceiling',
+    })
+    expect(l3First.created).toBe(true)
+    await expect
+      .poll(async () => (await owner.json<TaskDetail>(`tasks/${l3First.sessionId}`)).summary.status, { timeout: 15_000 })
+      .toBe('idle')
+    expect(host.host.security.audit.lastOf('plugin.agent.triggered')?.detail).toMatchObject({
+      pluginId: 'connector-fixture',
+      agentId: l3Agent.id,
+      hasThread: false,
+    })
+
+    await owner.json('policy', { method: 'PATCH', body: { unattended: { maxLevel: 'L1' } } })
+    expect((await capturedBridge!.list()).find(item => item.id === l3Agent.id)?.canTrigger).toBe(false)
+    await expect(
+      capturedBridge!.trigger({
+        requestId: 'evt_delivery_0003',
+        agentId: l3Agent.id,
+        prompt: 'Should be blocked once tightened to L1',
+      }),
+    ).rejects.toMatchObject({ code: 'plugin-trigger-level' })
   } finally {
     await host.close()
   }

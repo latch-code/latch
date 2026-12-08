@@ -56,6 +56,13 @@ const COPY = defineCopy(
     previous: '上一个',
     next: '下一个',
     proposed: '拟议改动',
+    pluginToolSource: (plugin: string) => `插件 · ${plugin}`,
+    pluginTrustAutoAction: '不再询问…',
+    pluginTrustAutoTooltip: '在 Mac 确认后将此插件工具设为「不再询问」，并立即允许本次调用',
+    pluginTrustAutoMenu: '允许，且此工具以后不再询问…',
+    pluginTrustSessionMenu: '允许，并设为按会话允许…',
+    pluginTrustOnMac: '可在 Mac 上将此工具设为「不再询问」',
+    viewDevicePermissions: '查看设备权限',
   },
   {
     remaining: (count: number) => plural(count, { one: '{n} more line', other: '{n} more lines' }),
@@ -71,6 +78,13 @@ const COPY = defineCopy(
     previous: 'Previous',
     next: 'Next',
     proposed: 'Proposed changes',
+    pluginToolSource: (plugin: string) => `Plugin · ${plugin}`,
+    pluginTrustAutoAction: 'Don’t ask again…',
+    pluginTrustAutoTooltip: 'Confirm on this Mac to run this plugin tool without asking and allow this call immediately',
+    pluginTrustAutoMenu: 'Allow and never ask for this tool…',
+    pluginTrustSessionMenu: 'Allow and enable per-session trust…',
+    pluginTrustOnMac: 'You can set “Don’t ask” for this tool on your Mac',
+    viewDevicePermissions: 'Device permissions',
   },
 )
 
@@ -355,6 +369,12 @@ export interface ApprovalDrawerProps {
   rejectWithNote?: boolean | undefined
   onStop?: (() => void) | undefined
   onInspectSubagent?: ((subagentId: string) => void) | undefined
+  /** Whether this device can widen a third-party plugin tool's persistent trust level on Mac. */
+  canTrustPluginTool?: boolean | undefined
+  /** Confirm a third-party plugin tool trust change on Mac and immediately allow this pending approval. */
+  onTrustPluginTool?: ((approval: Approval, trust: 'session' | 'auto') => Promise<unknown> | void) | undefined
+  /** Opens Settings › Devices when this device lacks a required scope. */
+  onOpenDevices?: (() => void) | undefined
 }
 
 /**
@@ -383,6 +403,9 @@ export function ApprovalDrawer({
   rejectWithNote,
   onStop,
   onInspectSubagent,
+  canTrustPluginTool = false,
+  onTrustPluginTool,
+  onOpenDevices,
   presentation,
   emphasis = true,
   numberKeys = false,
@@ -423,6 +446,9 @@ export function ApprovalDrawer({
       rejectWithNote={rejectWithNote}
       onStop={onStop}
       onInspectSubagent={onInspectSubagent}
+      canTrustPluginTool={canTrustPluginTool}
+      onTrustPluginTool={onTrustPluginTool}
+      onOpenDevices={onOpenDevices}
       presentation={presentation}
       emphasis={emphasis}
       numberKeys={numberKeys}
@@ -448,6 +474,9 @@ function ApprovalPanel({
   rejectWithNote,
   onStop,
   onInspectSubagent,
+  canTrustPluginTool,
+  onTrustPluginTool,
+  onOpenDevices,
   presentation,
   emphasis,
   numberKeys,
@@ -475,6 +504,9 @@ function ApprovalPanel({
   rejectWithNote?: boolean | undefined
   onStop?: (() => void) | undefined
   onInspectSubagent?: ((subagentId: string) => void) | undefined
+  canTrustPluginTool: boolean
+  onTrustPluginTool?: ((approval: Approval, trust: 'session' | 'auto') => Promise<unknown> | void) | undefined
+  onOpenDevices?: (() => void) | undefined
 }) {
   const phone = useViewport() === 'phone'
   const armed = useArmed(approval.id)
@@ -612,6 +644,7 @@ function ApprovalPanel({
       .catch(() => {})
       .finally(() => setChecking(false))
   }
+  const offerPluginTrust = Boolean(approval.plugin && allow && !hidden && !uncertain && approval.risk === 'R2')
   const menuItems: MenuItem[] = [
     ...(offerMore
       ? more.map(option => ({
@@ -623,6 +656,35 @@ function ApprovalPanel({
           },
         }))
       : []),
+    ...(offerPluginTrust && canTrustPluginTool && onTrustPluginTool
+      ? [
+          {
+            id: '~trust-session',
+            label: COPY.pluginTrustSessionMenu,
+            ...(running ? { disabledReason: APPROVAL_COPY.moreBusy } : {}),
+            onSelect: () => {
+              void onTrustPluginTool(approval, 'session')
+            },
+          },
+          {
+            id: '~trust-auto',
+            label: COPY.pluginTrustAutoMenu,
+            ...(running ? { disabledReason: APPROVAL_COPY.moreBusy } : {}),
+            onSelect: () => {
+              void onTrustPluginTool(approval, 'auto')
+            },
+          },
+        ]
+      : offerPluginTrust
+        ? [
+            {
+              id: '~trust-mac-only',
+              label: COPY.pluginTrustAutoMenu,
+              disabledReason: COPY.pluginTrustOnMac,
+              onSelect: () => {},
+            },
+          ]
+        : []),
     ...(previewOpen ? [{ id: '~fold', label: APPROVAL_COPY.hidePreview, onSelect: () => setOpen(false) }] : []),
     ...(onStop ? [{ id: '~stop', label: APPROVAL_COPY.stopTurn, onSelect: onStop }] : []),
   ]
@@ -891,6 +953,11 @@ function ApprovalPanel({
           {risky && (
             <div className="approval-clause">
               <span className="approval-clause-reason">{RISK_CLAUSE(approval.riskReason)}</span>
+              {approval.plugin && (
+                <span className="approval-plugin-tag">
+                  <VisibleText text={COPY.pluginToolSource(approval.plugin.name)} />
+                </span>
+              )}
               {/* The short fact stays in sight; the Host's own sentence is one press away. */}
               {riskSentence ? (
                 <Hint inline className="approval-clause-sentence" lead={<span />} label={APPROVAL_COPY.confirmEachTime}>
@@ -898,6 +965,20 @@ function ApprovalPanel({
                 </Hint>
               ) : (
                 <span className="approval-clause-sentence">{APPROVAL_COPY.confirmEachTime}</span>
+              )}
+              {offerPluginTrust && canTrustPluginTool && onTrustPluginTool && (
+                <Button
+                  variant="ghost"
+                  size="xs"
+                  className="approval-trust-quick"
+                  tooltip={COPY.pluginTrustAutoTooltip}
+                  loading={busy === 'trust:auto'}
+                  disabled={!armed || running}
+                  onClick={() => {
+                    void onTrustPluginTool(approval, 'auto')
+                  }}>
+                  {COPY.pluginTrustAutoAction}
+                </Button>
               )}
             </div>
           )}
@@ -919,7 +1000,12 @@ function ApprovalPanel({
           {gate.hint && (
             <p className="approval-hint">
               <LockGlyph size={14} nonScalingStroke strokeWidth={ICON_STROKE[14]} aria-hidden="true" />
-              {gate.hint}
+              <span>{gate.hint}</span>
+              {onOpenDevices && (
+                <Button variant="ghost" size="xs" className="approval-hint-action" onClick={onOpenDevices}>
+                  {COPY.viewDevicePermissions}
+                </Button>
+              )}
             </p>
           )}
         </div>

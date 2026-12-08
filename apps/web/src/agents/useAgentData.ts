@@ -125,7 +125,7 @@ function useAgentRead<T>(snapshot: Pick<AppSnapshot, 'device'>, path: string | n
 export function agentsVersion(snapshot: Pick<AppSnapshot, 'customAgents' | 'generalAgent' | 'tasks' | 'agentProposals'>): string {
   const agents =
     listedAgents(snapshot)
-      ?.map(agent => `${agent.id}:${agent.revision}:${agent.memoryCount}:${agent.available}`)
+      ?.map(agent => `${agent.id}:${agent.revision}:${agent.memoryCount}:${agent.available}:${agent.canAutomate}`)
       .join() ?? '-'
   const proposals = Object.entries(snapshot.agentProposals ?? {})
     .map(([owner, state]) => `${owner}:${state.pending}:${state.at}`)

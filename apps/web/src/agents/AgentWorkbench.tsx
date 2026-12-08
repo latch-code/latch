@@ -24,6 +24,8 @@ import {
 import type { TaskSummary } from '@latch-code/protocol'
 import { VisibleText } from '../components/VisibleText.tsx'
 import { useLastConfirmed } from '../components/SessionStatus.tsx'
+import { harnessName } from '../composerChoice.ts'
+import { api } from '../core/api.ts'
 import { defineCopy, formatNumber, plural } from '../core/i18n.ts'
 import { relativeTime } from '../format.ts'
 import { ConnectionBanners } from '../shell/ConnectionBanners.tsx'
@@ -31,6 +33,7 @@ import { WorkbenchDecision } from '../shell/WorkbenchDecision.tsx'
 import type { ShellState } from '../shell/useShellLayout.tsx'
 import { AgentAvatar } from './AgentAvatar.tsx'
 import { agentOpening } from './AgentChat.tsx'
+import { BatchApprovalAction } from './BatchApprovalAction.tsx'
 import { ProfileSlot } from './AgentProfile.tsx'
 import { RosterMark } from './AgentsSpaceList.tsx'
 import { WriteNotice } from './AgentForm.tsx'
@@ -96,6 +99,12 @@ const COPY = defineCopy(
     showMore: (count: number) => `还有 ${formatNumber(count)} 项`,
     collapse: '收起',
     reposCount: (count: number) => `GitHub（${formatNumber(count)} 个仓库）`,
+    pluginTrustLink: '插件权限',
+    bgReady: '后台可触发',
+    bgBuiltinOnly: '后台仅限内置',
+    acceptAllMemories: (count: number) => `全部记住（${formatNumber(count)}）`,
+    acceptedAllMemories: (count: number) => `已记住 ${formatNumber(count)} 条记忆提议`,
+    acceptedPartialMemories: (ok: number, failed: number) => `已记住 ${formatNumber(ok)} 条，另有 ${formatNumber(failed)} 条未能保存`,
   },
   {
     missing: 'Agent not found',
@@ -142,6 +151,12 @@ const COPY = defineCopy(
     showMore: (count: number) => plural(count, { one: '{n} more', other: '{n} more' }),
     collapse: 'Collapse',
     reposCount: (count: number) => `GitHub (${formatNumber(count)})`,
+    pluginTrustLink: 'Plugin tools',
+    bgReady: 'Background ready',
+    bgBuiltinOnly: 'Built-in only in background',
+    acceptAllMemories: (count: number) => `Remember all (${formatNumber(count)})`,
+    acceptedAllMemories: (count: number) => plural(count, { one: 'Remembered {n} proposal', other: 'Remembered {n} proposals' }),
+    acceptedPartialMemories: (ok: number, failed: number) => `Remembered ${formatNumber(ok)}; ${formatNumber(failed)} couldn’t be saved`,
   },
 )
 
@@ -286,12 +301,46 @@ export function AgentWorkbench({ shell, owner, onBack }: { shell: ShellState; ow
   )
   const [opened, setOpened] = useState<string>()
   const [showAllReturned, setShowAllReturned] = useState(false)
+  const [acceptingMemories, setAcceptingMemories] = useState(false)
 
   const pendingProposals = useMemo(
     () => ('value' in proposalRead && proposalRead.value ? proposalRead.value.proposals.filter(item => item.state === 'pending') : []),
     [proposalRead],
   )
+  const memoryProposals = useMemo(() => pendingProposals.filter(item => item.kind !== 'schedule'), [pendingProposals])
+  const batchApprovalTasks = useMemo(
+    () => [
+      ...data.attentionSessions,
+      ...data.attentionDelegated.map(item => item.target).filter((item): item is TaskSummary => Boolean(item)),
+    ],
+    [data.attentionSessions, data.attentionDelegated],
+  )
   const canRun = access.scopes.has('run') && !offline && !locked
+  const acceptAllMemories = async () => {
+    if (acceptingMemories || !canRun || memoryProposals.length < 2) return
+    setAcceptingMemories(true)
+    let ok = 0
+    let failed = 0
+    try {
+      for (const proposal of memoryProposals) {
+        try {
+          await api(`custom-agents/${encodeURIComponent(owner)}/proposals/${encodeURIComponent(proposal.id)}/save`, {
+            method: 'POST',
+            body: {},
+          })
+          ok += 1
+        } catch {
+          failed += 1
+        }
+      }
+      reloadProposals()
+      await refreshShell()
+      if (ok > 0 && failed === 0) shell.setToast({ text: COPY.acceptedAllMemories(ok), tone: 'ok' })
+      else if (ok > 0) shell.setToast({ text: COPY.acceptedPartialMemories(ok, failed), tone: 'error' })
+    } finally {
+      setAcceptingMemories(false)
+    }
+  }
   const harness = catalog?.harnesses.find(item => item.id === agent?.harnessId)
   const effect = effectWords(harness)
   const schedulesOn = catalog?.features?.automations === true
@@ -342,6 +391,15 @@ export function AgentWorkbench({ shell, owner, onBack }: { shell: ShellState; ow
                 <section className="agent-wb-hero" aria-label={COPY.capabilities}>
                   <div className="agent-wb-hero-meta">
                     <span className="agent-wb-place">{worksIn(catalog ?? undefined, agent?.defaultProjectId)}</span>
+                    {harness && (
+                      <span
+                        className="agent-wb-cap agent-wb-posture"
+                        data-warn={agent?.available && !agent.canAutomate ? '' : undefined}
+                        data-lock={agent?.available && !agent.canAutomate ? '' : undefined}>
+                        {harnessName(harness)}
+                        {agent?.available ? ` · ${agent.canAutomate ? COPY.bgReady : COPY.bgBuiltinOnly}` : ''}
+                      </span>
+                    )}
                     {capabilityTags.length > 0 ? (
                       <ul className="agent-wb-caps" aria-label={COPY.capabilities}>
                         {capabilityTags.map(tag => (
@@ -358,6 +416,11 @@ export function AgentWorkbench({ shell, owner, onBack }: { shell: ShellState; ow
                     <Button size="sm" variant={data.needsYouCount === 0 ? 'primary' : 'outline'} icon={MessageGlyph} onClick={openChat}>
                       {COPY.openChat}
                     </Button>
+                    {access.admin && catalog?.features?.pluginToolTrust && (
+                      <Button size="sm" variant="ghost" onClick={() => shell.openSettings('plugins')}>
+                        {COPY.pluginTrustLink}
+                      </Button>
+                    )}
                     <Button size="sm" variant="ghost" icon={SettingsGlyph} onClick={() => shell.openProfile(owner, 'settings')}>
                       {capabilityTags.length === 0 ? COPY.capConfigure : COPY.settings}
                     </Button>
@@ -383,6 +446,7 @@ export function AgentWorkbench({ shell, owner, onBack }: { shell: ShellState; ow
                           + pendingProposals.length
                         }
                       />
+                      <BatchApprovalAction shell={shell} tasks={batchApprovalTasks} agentNameFor={() => name} />
                     </header>
                     {data.attentionSessions.length > 0 && (
                       <ul className="work-overview-list">
@@ -420,6 +484,22 @@ export function AgentWorkbench({ shell, owner, onBack }: { shell: ShellState; ow
                     )}
                     {pendingProposals.length > 0 && (
                       <div className="agent-wb-proposals" role="group" aria-label={COPY.proposalsGroup}>
+                        {memoryProposals.length >= 2 && canRun && (
+                          <div className="agent-wb-proposals-head">
+                            <span>{COPY.proposalsGroup}</span>
+                            <Button
+                              size="xs"
+                              variant="outline"
+                              icon={CircleCheckGlyph}
+                              loading={acceptingMemories}
+                              disabled={acceptingMemories || writes.saving || writes.held}
+                              onClick={() => {
+                                void acceptAllMemories()
+                              }}>
+                              {COPY.acceptAllMemories(memoryProposals.length)}
+                            </Button>
+                          </div>
+                        )}
                         {pendingProposals.map(proposal =>
                           proposal.kind === 'schedule' ? (
                             <ScheduleProposalRow

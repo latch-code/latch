@@ -158,7 +158,7 @@ export function PluginToolTrustGroup({
   return (
     <SettingsGroup
       title={COPY.title}
-      secure
+      locked
       meta={
         hasRelaxed && (
           <Button

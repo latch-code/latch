@@ -26,6 +26,7 @@ import { ConnectionBanners } from '../shell/ConnectionBanners.tsx'
 import { WorkbenchDecision } from '../shell/WorkbenchDecision.tsx'
 import type { ShellState } from '../shell/useShellLayout.tsx'
 import { DelegatedAttention, delegatedAttention } from './DelegatedAttention.tsx'
+import { BatchApprovalAction } from './BatchApprovalAction.tsx'
 import { AgentAvatar } from './AgentAvatar.tsx'
 import { agentOpening } from './AgentChat.tsx'
 import { AgentsSpaceList, shellRoster } from './AgentsSpaceList.tsx'
@@ -318,6 +319,10 @@ export function AgentsHome({ shell, compact = false }: { shell: ShellState; comp
     const runningDelegated = liveAgents.flatMap(row => (workbenches.get(row.id)?.runningDelegated ?? []).map(item => ({ row, item })))
     return { proposals, deliveries, failedStarts, runningDelegated }
   }, [locked, liveAgents, workbenches])
+  const batchApprovalTasks = useMemo(
+    () => (locked ? [] : [...attention, ...[...delegated.values()].map(item => item.target)]),
+    [locked, attention, delegated],
+  )
   if (locked)
     return (
       <div className="workbench-home agents-home">
@@ -345,6 +350,7 @@ export function AgentsHome({ shell, compact = false }: { shell: ShellState; comp
               <Icon icon={WaitingGlyph} size={16} />
               <h3>{COPY.needsYou}</h3>
               <Count value={attentionTotal} />
+              <BatchApprovalAction shell={shell} tasks={batchApprovalTasks} agentNameFor={task => rowFor(rows, task)?.name} />
             </header>
             <ul className="work-overview-list">
               {(expanded ? attention : attention.slice(0, OVERVIEW_ROWS)).map(task => {

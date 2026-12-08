@@ -54,7 +54,7 @@ describe('policy defaults and schema', () => {
       hostEgressAllow: [],
       confirmedAddresses: [],
       keyBackend: 'file',
-      unattended: { maxLevel: 'L1', allowAutoApproveRules: false, approvalTtlHours: { standard: 8, acp: 1 }, pauseAfterIdleDays: 14 },
+      unattended: { maxLevel: 'L3', allowAutoApproveRules: false, approvalTtlHours: { standard: 8, acp: 1 }, pauseAfterIdleDays: 14 },
     })
     expect(defaultPolicy('linux').presence.backend).toBe('none')
     expect(policySchema.safeParse(defaultPolicy('linux')).success).toBe(true)
@@ -637,5 +637,27 @@ describe('PolicyStore when the audit log fails or policy.json disappears', () =>
       'offline',
     )
     expect(recreated.get().presence.helperCdhash).toBe('b'.repeat(40))
+  })
+
+  it('migrates legacy untouched L1 unattended ceiling to L3 on startup while preserving explicit tightening', async () => {
+    const { dataDir, open } = await fixture()
+    const legacy = edit(defaultPolicy('darwin'), draft => {
+      draft.unattended.maxLevel = 'L1'
+    })
+    writeFileSync(join(dataDir, 'policy.json'), `${JSON.stringify(legacy, null, 2)}\n`)
+    const store = await open()
+    expect(store.get().unattended.maxLevel).toBe('L1')
+    await store.migrateUnattendedDefault()
+    expect(store.get().unattended.maxLevel).toBe('L3')
+
+    // Once explicitly tightened by a person, restarting must keep L1.
+    const lowered = edit(store.get(), draft => {
+      draft.unattended.maxLevel = 'L1'
+    })
+    await store.update(lowered, { listener: 'unix', via: 'http' }, 'none')
+    expect(store.get().unattended.maxLevel).toBe('L1')
+    const reopened = await open()
+    await reopened.migrateUnattendedDefault()
+    expect(reopened.get().unattended.maxLevel).toBe('L1')
   })
 })

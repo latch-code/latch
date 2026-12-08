@@ -114,6 +114,9 @@ describe('plugin tool approval trust settings', () => {
       await openPluginDetail(page)
       const group = page.locator('section.settings-group', { hasText: '工具权限' })
       await group.scrollIntoViewIfNeeded()
+      // Token-locked (data-lock) rather than data-secure so sibling plugin settings iframes stay interactive.
+      expect(await group.getAttribute('data-lock')).toBe('')
+      expect(await group.getAttribute('data-secure')).toBeNull()
       await noHorizontalOverflow(page)
       await page.screenshot({ path: `${OUTPUT}/01-desktop-light-default.png` })
 
@@ -148,6 +151,9 @@ describe('plugin tool approval trust settings', () => {
       await openPluginDetail(page)
       const group = page.locator('section.settings-group', { hasText: '工具权限' })
       await group.scrollIntoViewIfNeeded()
+      // Token-locked (data-lock) rather than data-secure so sibling plugin settings iframes stay interactive.
+      expect(await group.getAttribute('data-lock')).toBe('')
+      expect(await group.getAttribute('data-secure')).toBeNull()
       await noHorizontalOverflow(page)
       await group.getByText('不先问你', { exact: true }).waitFor({ timeout: 5_000 })
       await page.screenshot({ path: `${OUTPUT}/04-desktop-dark-mixed.png` })
@@ -170,6 +176,9 @@ describe('plugin tool approval trust settings', () => {
       await openPluginDetail(page)
       const group = page.locator('section.settings-group', { hasText: '工具权限' })
       await group.scrollIntoViewIfNeeded()
+      // Token-locked (data-lock) rather than data-secure so sibling plugin settings iframes stay interactive.
+      expect(await group.getAttribute('data-lock')).toBe('')
+      expect(await group.getAttribute('data-secure')).toBeNull()
       await noHorizontalOverflow(page)
       await page.screenshot({ path: `${OUTPUT}/05-phone-remote-mixed.png` })
 

@@ -816,6 +816,8 @@ export interface Approval {
   risk?: 'R1' | 'R2'
   /** Set by the Host on an R2 request of the built-in harness when its classifier names the reason. */
   riskReason?: ApprovalRiskReason
+  /** Third-party plugin owning this tool when its per-tool approval trust can be configured in Latch. */
+  plugin?: { id: string; name: string }
   /** Asked by an L3 harness: a prompt, not a security boundary. */
   advisory?: true
   /** Asked by a subagent of the session (`Message.subagent`), by its name. */

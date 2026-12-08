@@ -129,7 +129,7 @@ export function defaultPolicy(platform: NodeJS.Platform): Policy {
     hostEgressAllow: [],
     confirmedAddresses: [],
     keyBackend: 'file',
-    unattended: { maxLevel: 'L1', allowAutoApproveRules: false, approvalTtlHours: { standard: 8, acp: 1 }, pauseAfterIdleDays: 14 },
+    unattended: { maxLevel: 'L3', allowAutoApproveRules: false, approvalTtlHours: { standard: 8, acp: 1 }, pauseAfterIdleDays: 14 },
   }
 }
 
@@ -452,6 +452,22 @@ export class PolicyStore {
       const candidate = structuredClone(this.policy)
       candidate.confirmedAddresses = [...new Set(addresses.filter(isConfirmedAddressEntry))].slice(0, 256)
       await this.commit(candidate, ['confirmedAddresses'], false, actor, 'none')
+    })
+    this.queue = run.catch(() => {})
+    return run
+  }
+
+  /**
+   * Startup only, no confirmation: upgrades legacy policies still holding the old `L1` default ceiling to `L3` when
+   * no person ever explicitly lowered `unattended.maxLevel`, so user-added external Harnesses can run schedules and
+   * plugin triggers out of the box (still stopping at every approval). Explicit tightenings to `L1` are preserved.
+   */
+  migrateUnattendedDefault(actor: AuditActor = { listener: 'host', via: 'startup' }): Promise<void> {
+    const run = this.queue.then(async () => {
+      if (this.policy.unattended.maxLevel !== 'L1' || this.audit.hasExplicitUnattendedLevelChange()) return
+      const candidate = structuredClone(this.policy)
+      candidate.unattended.maxLevel = 'L3'
+      await this.commit(candidate, ['unattended.maxLevel'], false, actor, 'none')
     })
     this.queue = run.catch(() => {})
     return run

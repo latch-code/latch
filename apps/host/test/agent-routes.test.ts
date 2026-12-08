@@ -1113,6 +1113,7 @@ test('uses the actual Agent Harness level for the unattended ceiling before acce
     method: 'POST',
     body: definition({ harnessId: 'native-schedule', model: undefined, mode: 'agent' }),
   })
+  await owner.json('policy', { method: 'PATCH', body: { unattended: { maxLevel: 'L1' } } })
   const response = await owner.request('automations', {
     method: 'POST',
     body: {
@@ -1152,6 +1153,7 @@ test('saves a native task closed and permits only an explicit manual run, withou
       engineOptions: { model: 'large', effort: 'high', mode: 'plan' },
     }),
   })
+  await owner.json('policy', { method: 'PATCH', body: { unattended: { maxLevel: 'L1' } } })
   const saved = await owner.json<Automation>('automations', {
     method: 'POST',
     body: {
@@ -1612,6 +1614,7 @@ test('keeps L3 manual starts on record, refuses unattended L3 and runs 通用 th
       engineOptions: { model: 'large', effort: 'high', mode: 'plan' },
     }),
   })
+  await owner.json('policy', { method: 'PATCH', body: { unattended: { maxLevel: 'L1' } } })
   const asked = host.presence.requests.length
   const onHarness = await owner.request('automations', {
     method: 'POST',

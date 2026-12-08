@@ -158,6 +158,7 @@ export class AuditLog {
   private readonly hashes: string[] = []
   private readonly latestByAction = new Map<AuditAction, AuditRecord>()
   private presenceCdhashRecorded = false
+  private explicitUnattendedLevelChange = false
   /** What full-access sessions started with: their launch fingerprints, definitions and harnesses. */
   private readonly started = { launches: new Set<string>(), definitions: new Set<string>(), harnesses: new Set<string>() }
   private bytes = 0
@@ -255,6 +256,13 @@ export class AuditLog {
         && record.detail.fields.includes('presence.helperCdhash'))
     )
       this.presenceCdhashRecorded = true
+    if (
+      record.action === 'policy.changed'
+      && record.actor.via !== 'startup'
+      && Array.isArray(record.detail.fields)
+      && record.detail.fields.includes('unattended.maxLevel')
+    )
+      this.explicitUnattendedLevelChange = true
     if (record.action === 'worktree.remove') {
       const key = String(record.detail.worktreeHash)
       this.worktreeRemovalsBegun.delete(key)
@@ -279,6 +287,11 @@ export class AuditLog {
 
   hasPresenceCdhashHistory(): boolean {
     return this.presenceCdhashRecorded
+  }
+
+  /** Whether a person or CLI explicitly modified `unattended.maxLevel` (as opposed to inheriting an older default). */
+  hasExplicitUnattendedLevelChange(): boolean {
+    return this.explicitUnattendedLevelChange
   }
 
   /**

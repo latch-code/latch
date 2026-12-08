@@ -449,6 +449,9 @@ export function WorkbenchDecision({
           onDecide={shell.onDecide}
           canRetry={shell.canRetryApproval}
           onCheck={shell.checkApproval}
+          canTrustPluginTool={enabled && shell.canTrustPluginTool}
+          onTrustPluginTool={shell.trustPluginTool}
+          {...(shell.access.admin ? { onOpenDevices: () => shell.openSettings('devices') } : {})}
         />
       ) : asked ? (
         <QuestionDrawer

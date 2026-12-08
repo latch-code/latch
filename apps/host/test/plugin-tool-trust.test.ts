@@ -226,6 +226,7 @@ describe('plugin tool approval trust', () => {
       .toBe('waiting-approval')
     const defaultDetail = await taskDetail(owner, defaultTask.sessionId)
     expect(defaultDetail.approvals[0]?.risk).toBe('R2')
+    expect(defaultDetail.approvals[0]?.plugin).toEqual({ id: 'ext-relay', name: 'External Relay' })
     expect(defaultDetail.approvals[0]?.options?.some(option => option.kind === 'allow_always')).toBe(false)
     await owner.json(`approvals/${defaultDetail.approvals[0]!.id}`, { method: 'POST', body: { decision: 'reject' } })
     await expect.poll(async () => (await taskDetail(owner, defaultTask.sessionId)).summary.status, { timeout: 15_000 }).toBe('idle')

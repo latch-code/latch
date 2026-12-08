@@ -2028,6 +2028,8 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
           ),
         )
     }
+    // A policy.json from before external Harnesses were allowed by default: upgrade untouched L1 defaults to L3 once.
+    await policy.migrateUnattendedDefault().catch(error => log(`默认后台运行等级未能升级：${errorText(error)}`))
 
     /** The TLS files checked as at startup; the HTTPS entry calls it again when they change on disk. */
     const loadTls = async (material: TlsListenerOptions): Promise<ValidatedTls> => {
@@ -12801,7 +12803,7 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
      * with `unparsable-arguments`.
      */
     async function decorate(approval: Approval, level: 'L1' | 'L3', session: SessionScope | undefined): Promise<Approval> {
-      const { risk: reported, advisory: _advisory, riskReason: _reported, ...rest } = approval
+      const { risk: reported, advisory: _advisory, riskReason: _reported, plugin: _plugin, ...rest } = approval
       if (level !== 'L1') return { ...rest, advisory: true, risk: 'R2' }
       const args = parseArguments(approval.arguments)
       const classified = args
@@ -12809,7 +12811,14 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
         : { risk: 'R2' as const, reason: 'unparsable-arguments' as const }
       const risk = maxRisk(maxRisk(classified.risk, reported ?? 'R1'), 'R1')
       const riskReason = risk === 'R2' && classified.risk === 'R2' ? classified.reason : undefined
-      return { ...rest, risk: risk === 'R2' ? 'R2' : 'R1', ...(riskReason ? { riskReason } : {}) }
+      const ownerId = toolOwner(approval.toolName)
+      const ownerPlugin = ownerId && !isBuiltInOrManagedPlugin(ownerId) ? pluginInfo(ownerId) : undefined
+      return {
+        ...rest,
+        risk: risk === 'R2' ? 'R2' : 'R1',
+        ...(riskReason ? { riskReason } : {}),
+        ...(ownerPlugin ? { plugin: { id: ownerPlugin.id, name: ownerPlugin.name } } : {}),
+      }
     }
 
     async function decorateAll(approvals: Approval[], tasks: TaskSummary[]): Promise<Approval[]> {

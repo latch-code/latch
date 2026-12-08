@@ -22,7 +22,7 @@ const INTRO = '它不是用户的指令'
 /** A Code session told this answers with it: the fake ACP Agent given the result runs it as its turn. */
 const ANSWER_WITH = 'Answer with: '
 
-async function setup(options: { maxLevel?: 'L3'; resultTurn?: 'note' | 'write' | 'github'; gh?: FakeGh } = {}) {
+async function setup(options: { maxLevel?: 'L1' | 'L3'; resultTurn?: 'note' | 'write' | 'github'; gh?: FakeGh } = {}) {
   const root = await realpath(await mkdtemp(join(tmpdir(), 'latch-code-returns-')))
   cleanups.push(() => rm(root, { recursive: true, force: true }))
   const resultTurnTools: string[][] = []
@@ -83,7 +83,8 @@ async function setup(options: { maxLevel?: 'L3'; resultTurn?: 'note' | 'write' |
   })
   cleanups.push(() => host.close())
   const user = await host.enroll({ listener: 'unix' })
-  if (options.maxLevel) await user.confirmedJson('policy', { method: 'PATCH', body: { unattended: { maxLevel: options.maxLevel } } })
+  if (options.maxLevel === 'L1') await user.json('policy', { method: 'PATCH', body: { unattended: { maxLevel: 'L1' } } })
+  else if (options.maxLevel) await user.confirmedJson('policy', { method: 'PATCH', body: { unattended: { maxLevel: options.maxLevel } } })
   const repo = join(root, 'example')
   await exec('git', ['init', '-b', 'main', repo])
   await writeFile(join(repo, 'README.md'), '# example\n')
@@ -244,7 +245,7 @@ test('a GitHub read the result turn asks for, even in a watched repository, wait
 }, 60_000)
 
 test("without a harnessId the Code session runs on the Host default, and a ceiling that refuses the turn leaves it for the person's next turn, once", async () => {
-  const { host, user } = await setup()
+  const { host, user } = await setup({ maxLevel: 'L1' })
   await fakeAcpHarness(user, 'returns-acp')
   const agent = await agentWithDispatch(user, 'returns-acp')
   const steps = [

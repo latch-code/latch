@@ -3011,6 +3011,64 @@ button.helper-card:focus-visible {
   text-align: start;
   overflow-wrap: anywhere;
 }
+.agents-batch-approve {
+  margin-inline-start: auto;
+  flex-shrink: 0;
+}
+.batch-approval-desc {
+  margin: 0 0 var(--sp-10);
+  color: var(--muted);
+  font-size: var(--fs-caption);
+  line-height: var(--lh-caption-para);
+}
+.batch-approval-list {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: var(--sp-8);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  max-height: 360px;
+  overflow-y: auto;
+}
+.batch-approval-item {
+  padding: var(--sp-10) var(--sp-12);
+  border: 1px solid var(--line);
+  border-radius: var(--r-8);
+  background: var(--surface);
+}
+.batch-approval-label {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--sp-6);
+  min-width: 0;
+}
+.batch-approval-action {
+  color: var(--ink);
+  font-weight: 500;
+  overflow-wrap: anywhere;
+}
+.batch-approval-tags {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--sp-4);
+}
+.agent-wb-proposals-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--sp-8);
+  padding: 0 var(--sp-4);
+  color: var(--muted);
+  font-size: var(--fs-caption);
+  line-height: var(--lh-caption);
+}
+.agent-wb-posture[data-warn] {
+  color: var(--amber);
+}
 @media (max-width: 767px) {
   .helper-template-grid,
   .agents-roster-cards,

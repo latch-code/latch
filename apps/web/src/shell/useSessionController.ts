@@ -33,6 +33,7 @@ import type { Approval, SessionConfigOption, TaskDetail, TaskSummary } from '@la
 import {
   api,
   ApiError,
+  ClientError,
   errorMessage,
   fromInput,
   inlineError,
@@ -43,6 +44,7 @@ import {
   type PendingSubmission,
   type SubmissionTargetKey,
 } from '../core/api.ts'
+import { withConfirmation } from '../core/confirmations.ts'
 import { choiceKind, DecisionRequests, retryApprovalOption, settledOutcome, type UncertainChoice } from '../core/approvalDecision.ts'
 import { cancelAnswer, CancelRequests } from '../core/cancelRequest.ts'
 import { checkReasonText, configBody, ConfigRequests, configUncertain, type ConfigRequest } from '../core/configRequest.ts'
@@ -170,6 +172,8 @@ const COPY = defineCopy(
     steerOrQueue: '补充或排队一条消息',
     writeNow: '可以先写，本轮结束后发送…',
     messageTopic: (name: string) => `给${name}发消息…`,
+    pluginToolTrustAuto: (tool: string) => `已允许，并将「${tool}」设为以后不再询问`,
+    pluginToolTrustSession: (tool: string) => `已允许，并开启「${tool}」按会话信任`,
   },
   {
     released: 'Released in Settings › Devices. Remove it and add it again.',
@@ -216,6 +220,8 @@ const COPY = defineCopy(
     steerOrQueue: 'Add or queue a message',
     writeNow: 'Draft now and send when this turn ends…',
     messageTopic: (name: string) => `Message ${name}…`,
+    pluginToolTrustAuto: (tool: string) => `Allowed, and set “${tool}” to run without asking`,
+    pluginToolTrustSession: (tool: string) => `Allowed, and enabled per-session trust for “${tool}”`,
   },
 )
 
@@ -2126,6 +2132,51 @@ export function useSessionController({
       else void decide(approval, decision, optionId, again?.note, again !== undefined)
     },
   )
+  const canTrustPluginTool = access.local && access.admin && catalog?.features?.pluginToolTrust === true
+  const trustPluginTool = useStableCallback(async (approval: Approval, trust: 'session' | 'auto'): Promise<boolean> => {
+    if (!canTrustPluginTool || !approval.plugin || approvalFlights.current.has(approval.id)) return false
+    const gated = gateFor(approval)
+    const allowOnce =
+      gated.options.find(option => option.kind === 'allow_once') ?? gated.options.find(option => option.kind.startsWith('allow'))
+    if (!allowOnce) return false
+    approvalFlights.current.add(approval.id)
+    setApprovalBusy(previous => new Map(previous).set(approval.id, `trust:${trust}`))
+    clearAction(approval.sessionId)
+    let saved = false
+    try {
+      await withConfirmation(confirmation =>
+        api(`plugins/${encodeURIComponent(approval.plugin!.id)}/tool-trust`, {
+          method: 'PUT',
+          body: { toolName: approval.toolName, trust },
+          ...(confirmation ? { confirmation } : {}),
+        }),
+      )
+      saved = true
+    } catch (cause) {
+      if (!(cause instanceof ClientError && cause.handled)) {
+        const text = inlineError(cause)
+        if (text) failAction(approval.sessionId, text)
+      }
+      return false
+    } finally {
+      approvalFlights.current.delete(approval.id)
+      setApprovalBusy(previous => {
+        const next = new Map(previous)
+        next.delete(approval.id)
+        return next
+      })
+    }
+    if (!saved) return false
+    const decided = await decide(approval, 'allow', gated.explicit ? allowOnce.id : undefined)
+    if (decided) {
+      const label = approval.tool?.toolTitle ?? approval.toolName
+      setToast({
+        text: trust === 'auto' ? COPY.pluginToolTrustAuto(label) : COPY.pluginToolTrustSession(label),
+        tone: 'ok',
+      })
+    }
+    return decided
+  })
   const statuses = approvalStatuses
   const noteComposer = rejection.composer
   // Developing the running copy affects the current workspace, regardless of the selected Harness.
@@ -2479,7 +2530,10 @@ export function useSessionController({
     sessionBlock,
     earlierDraft,
     rejection,
+    decideApproval: decide,
     onDecide,
+    canTrustPluginTool,
+    trustPluginTool,
     statuses,
     noteComposer,
     codeRootChoice,

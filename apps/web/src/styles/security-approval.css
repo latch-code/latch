@@ -456,6 +456,24 @@
 .approval-clause > .ui-hint.approval-clause-sentence > .ui-hint-label {
   overflow: visible;
 }
+.approval-plugin-tag {
+  margin-inline-start: var(--sp-8);
+  padding: 1px var(--sp-6);
+  border-radius: var(--r-4);
+  background: var(--tag) !important;
+  color: var(--ink-2) !important;
+  font-size: var(--fs-caption) !important;
+  line-height: var(--lh-caption) !important;
+  font-weight: 500;
+}
+.approval-trust-quick {
+  margin-inline-start: auto;
+  flex-shrink: 0;
+}
+.approval-hint-action {
+  margin-inline-start: var(--sp-6);
+  flex-shrink: 0;
+}
 .composer-stop[data-secure] {
   display: flex !important;
   opacity: 1 !important;

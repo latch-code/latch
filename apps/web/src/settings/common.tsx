@@ -74,6 +74,7 @@ export function SettingsGroup({
   note,
   bare = false,
   secure = false,
+  locked = false,
   children,
 }: {
   title?: string
@@ -88,6 +89,8 @@ export function SettingsGroup({
   /** The children lay out themselves instead of as rows. */
   bare?: boolean
   secure?: boolean
+  /** Pins visual tokens without marking the group as a modal-covering security surface (so sibling plugin pages stay clickable). */
+  locked?: boolean
   children: ReactNode
 }) {
   const id = useId()
@@ -96,6 +99,7 @@ export function SettingsGroup({
       className="settings-group"
       data-settings-anchor={anchor}
       data-secure={secure ? '' : undefined}
+      data-lock={locked && !secure ? '' : undefined}
       data-bare={bare ? '' : undefined}
       aria-labelledby={title ? id : undefined}>
       {(title || meta) && (

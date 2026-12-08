@@ -499,7 +499,7 @@ R2 的情形与原因（`riskReason`）：
 | `github-read` | Host 的 `github_read` 读不在 Agent 仓库列表里的仓库，或本轮已有外部内容；人这一轮亲手写的 issue 或 PR 链接为 R0 |
 
 - 第三方工具的 `requiresApproval: false` 被忽略。它只在没有分级器的场合（直接用 `createRuntime` 的测试）决定是否询问。
-- 第三方插件工具的审批默认一律落回 R2（`每次确认`）。人可以在 **设置 › 插件 › `<插件>` › 工具权限**（`GET`/`PUT /link/api/plugins/:id/tool-trust`）为单个第三方插件工具显式放宽到 `session`（按会话，R1）或 `auto`（不再询问，R0）：放宽只允许在本机经 `PresenceService` 确认并写入 `policy.json` 的 `pluginToolTrust`（先审计 `policy.changed`），收紧与重置无需确认且任意 `admin` 设备可执行；内置插件、受管插件、Host 工具与远程 MCP 工具始终忽略 `pluginToolTrust`。放宽后的第三方工具返回 `external: true`，仍会记录工具预览并标记会话已读外部内容（`outsideRead`）。卸载插件包时自动清除该插件已保存的 `pluginToolTrust` 条目。
+- 第三方插件工具的审批默认一律落回 R2（`每次确认`）。Host 在向界面下发审批卡时，为已注册的第三方插件工具附带归属信息 `Approval.plugin`（`{ id, name }`，丢弃 Driver 自报的值，内置与受管插件不附带）。人可以在 **设置 › 插件 › `<插件>` › 工具权限**（`GET`/`PUT /link/api/plugins/:id/tool-trust`）或直接在 Mac 审批卡上为单个第三方插件工具显式放宽到 `session`（按会话，R1）或 `auto`（不再询问，R0）：放宽只允许在本机经 `PresenceService` 确认并写入 `policy.json` 的 `pluginToolTrust`（先审计 `policy.changed`），收紧与重置无需确认且任意 `admin` 设备可执行；内置插件、受管插件、Host 工具与远程 MCP 工具始终忽略 `pluginToolTrust`。放宽后的第三方工具返回 `external: true`，仍会记录工具预览并标记会话已读外部内容（`outsideRead`）。卸载插件包时自动清除该插件已保存的 `pluginToolTrust` 条目。
 - 分级器抛错或返回未知值按 R2。分级器返回等级，或 `{ risk, reason, external }`（`ToolRisk`）：R2 带 Host 的原因，供权限档位判断；`external: true` 保留外部内容标记与预览记录。
 - 审批的 `risk` 由 Host 按当前分级重算：不低于运行时记录的值，至少 R1；Driver 自报的 `riskReason` 被丢弃。Host 重启后旧审批失效，不会被重新批准。
 - 允许 R2 要 `approve:elevated`，允许 R1 要 `approve:standard`；拒绝与取消只要 `view`。都不弹本机确认，每次决定有审计。

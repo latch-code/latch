@@ -807,6 +807,9 @@ export function SessionComposer({
         onDecide={onDecide}
         canRetry={shell.canRetryApproval}
         onCheck={shell.checkApproval}
+        canTrustPluginTool={shell.canTrustPluginTool}
+        onTrustPluginTool={shell.trustPluginTool}
+        {...(shell.access.admin ? { onOpenDevices: () => shell.openSettings('devices') } : {})}
         rejectWithNote={noteComposer?.rejectWithNote}
         onInspectSubagent={shell.inspectSubagent}
         {...(run ? { onStop: run.onCancel } : {})}

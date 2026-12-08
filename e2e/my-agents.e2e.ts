@@ -358,7 +358,7 @@ it('creates an Agent, continues its one chat, keeps its profile, talks with 通�
     await place(page, '我的 Agent').click()
     await page.locator('.topbar .agent-frame').waitFor()
 
-    // Native tasks can be saved closed; the profile must not offer a background grant above the Host's ceiling.
+    // Native tasks can be saved closed; enabled by default under the L3 ceiling, and disabled once tightened to L1.
     const automation = await owner.json<{ id: string }>('automations', {
       method: 'POST',
       body: {
@@ -375,7 +375,9 @@ it('creates an Agent, continues its one chat, keeps its profile, talks with 通�
     const panel = page.getByRole('region', { name: '资料助手 的资料', exact: true })
     const toggle = panel.getByRole('switch', { name: '每周汇率 开启' })
     await expect.poll(() => toggle.getAttribute('aria-checked')).toBe('false')
-    expect(await toggle.isDisabled()).toBe(true)
+    expect(await toggle.isDisabled()).toBe(false)
+    await owner.json('policy', { method: 'PATCH', body: { unattended: { maxLevel: 'L1' } } })
+    await expect.poll(() => toggle.isDisabled()).toBe(true)
     expect((await owner.json<AppSnapshot>('snapshot')).automations?.find(item => item.id === automation.id)?.enabled).toBe(false)
     await panel.getByRole('tab', { name: '记忆', exact: true }).click()
     await panel.getByText('还没有记忆').waitFor()

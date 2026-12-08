@@ -128,7 +128,7 @@ sources:
 | 标记 | 含义 | 用在哪里 |
 | --- | --- | --- |
 | `data-secure` | 安全界面：令牌锁，加 security 层逐项钉住的样式；背景层避开它；有它时插件页面 `inert` | 审批卡、权限漂移与「权限没确认」的停止行、本机确认的行内进度与结果、登记与配对、连接横幅、设备设置里的开关组、设置里「恢复默认」「应用」的一行、终端面板、分拣台里的审批；原语的 `secure` 变体。以源码的 `data-secure` 为准 |
-| `data-lock` | 只取令牌锁：在任何自定义下都要长得一样、但不该变成安全界面的标记与页面（否则一个琥珀色的词就会让所有插件页面失效） | 设置 › 设备整个分区、权限菜单与琥珀色的权限 chip、提问卡、各处的「结果未知」、「不先问你」「权限没确认」、安全模式横幅；`StatusWord` 的 `waiting`、`warn`、`failed` 与 `InlineNotice` 的 `warn`、`error` 自动带 |
+| `data-lock` | 只取令牌锁：在任何自定义下都要长得一样、但不该变成安全界面的标记与页面（否则一个琥珀色的词就会让所有插件页面失效） | 设置 › 设备整个分区、插件工具权限组（`PluginToolTrustGroup`，避免把同页插件设置框设 `inert`）、权限菜单与琥珀色的权限 chip、提问卡、各处的「结果未知」、「不先问你」「权限没确认」、安全模式横幅；`StatusWord` 的 `waiting`、`warn`、`failed` 与 `InlineNotice` 的 `warn`、`error` 自动带 |
 
 - 逐个位置以源码为准：`data-lock` 的位置列在 `apps/web/test/locked-marks.test.ts` 的 `LOCKED_SOURCES`，缺一个测试就失败。新增一处用自己的话说「结果未知」「等你处理」或权限警告的地方时，带上锁并加进 `LOCKED_SOURCES`。
 - 安全模式横幅是 `data-lock` 而不是 `data-secure`：安全模式下「应用」页仍要可用。
