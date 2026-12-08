@@ -8003,6 +8003,17 @@ S4 -->|是\n继续| End["保留\\n"]`
       fromFilesMov: true,
       fromFilesWebm: true,
     })
+    expect(result.pickerGate).toEqual({
+      cancelDismissesWhenUnready: true,
+      repeatCancelStillDismisses: true,
+      cancelMidPrepCancelsTask: true,
+      lateAfterCancelDropsStaged: true,
+      unreadyDeliveryStillDismissesAndDrops: true,
+      swipeCancelsExport: true,
+      filePickerContinuesAfterSelfDismiss: true,
+      vanishedReportsLostOnce: true,
+      presentationIsolation: [true, false, false],
+    })
   })
   it('uploads in bounded chunks and in parts, resumes and aborts by requestId, sends with a message and reads back from the actual Swift workspace', async () => {
     const host = await startTestHost({ native: { host: '127.0.0.1', port: 0 } })

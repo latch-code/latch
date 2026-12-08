@@ -567,6 +567,57 @@ func phoneAttachmentsFixture(_ input: [String: Any]) async throws -> [String: An
         "fromFilesMov": fromFilesMovOk,
         "fromFilesWebm": fromFilesWebmOk,
     ]
+
+    // Picker dismissal must never depend on session/connection readiness, and repeat × taps must stay active.
+    var cancelGate = PhoneAttachPickerGate()
+    let firstCancel = cancelGate.deliver(nil).action
+    let secondCancel = cancelGate.deliver(nil).action
+    let rejectedCancel = PhoneAttachments.takePicked([], window: firstWindow, currentWindow: firstWindow, sameTarget: false) == nil
+
+    var midPrepGate = PhoneAttachPickerGate()
+    let prepStarted = midPrepGate.begin(cancelOnDisappear: true)
+    let cancelMidPrep = midPrepGate.deliver(nil).action
+    let lateStaged = try PhoneAttachStage.write(Data("late-video".utf8), temporary: fixtureTemporary)
+    let lateAfterCancel = midPrepGate.deliver([PhonePicked(name: "late.mov", kind: .file, file: lateStaged, size: lateStaged.size)])
+    let lateStagedRemoved = !FileManager.default.fileExists(atPath: lateStaged.url.path)
+
+    var unreadyPickGate = PhoneAttachPickerGate()
+    let unreadyStaged = try PhoneAttachStage.write(Data("offline-video".utf8), temporary: fixtureTemporary)
+    let unreadyDelivered = unreadyPickGate.deliver([PhonePicked(name: "offline.mov", kind: .file, file: unreadyStaged, size: unreadyStaged.size)])
+    let unreadyIntakeRejected = PhoneAttachments.takePicked(unreadyDelivered.files, window: firstWindow, currentWindow: firstWindow, sameTarget: false) == nil
+    let unreadyStagedRemoved = !FileManager.default.fileExists(atPath: unreadyStaged.url.path)
+
+    var swipeGate = PhoneAttachPickerGate()
+    _ = swipeGate.begin(cancelOnDisappear: true)
+    let swipeDisappear = swipeGate.disappear()
+    let swipeLostAfterCancel = swipeGate.expireLost()
+
+    var filePickerGate = PhoneAttachPickerGate()
+    let fileDisappear = filePickerGate.disappear()
+    let fileBeginsAfterDisappear = filePickerGate.begin(cancelOnDisappear: false)
+    let fileLostWhileLoading = filePickerGate.expireLost()
+
+    var vanishedGate = PhoneAttachPickerGate()
+    let vanishedDisappear = vanishedGate.disappear()
+    let vanishedLostFirst = vanishedGate.expireLost()
+    let vanishedLostSecond = vanishedGate.expireLost()
+
+    let sheetA = UUID(), sheetB = UUID()
+    result["pickerGate"] = [
+        "cancelDismissesWhenUnready": firstCancel == .init(cancelTask: false, report: .cancelled, dismiss: true) && rejectedCancel,
+        "repeatCancelStillDismisses": secondCancel == .init(cancelTask: false, report: nil, dismiss: true),
+        "cancelMidPrepCancelsTask": prepStarted && cancelMidPrep == .init(cancelTask: true, report: .cancelled, dismiss: true),
+        "lateAfterCancelDropsStaged": lateAfterCancel.files.isEmpty && lateAfterCancel.action.report == nil && lateStagedRemoved,
+        "unreadyDeliveryStillDismissesAndDrops": unreadyDelivered.action == .init(report: .files(1), dismiss: true) && unreadyIntakeRejected && unreadyStagedRemoved,
+        "swipeCancelsExport": swipeDisappear.cancelTask && !swipeDisappear.checkLost && !swipeLostAfterCancel,
+        "filePickerContinuesAfterSelfDismiss": !fileDisappear.cancelTask && fileDisappear.checkLost && fileBeginsAfterDisappear && !fileLostWhileLoading,
+        "vanishedReportsLostOnce": !vanishedDisappear.cancelTask && vanishedDisappear.checkLost && vanishedLostFirst && !vanishedLostSecond,
+        "presentationIsolation": [
+            PhoneAttachPickerGate.dismisses(presentation: sheetA, active: sheetA),
+            PhoneAttachPickerGate.dismisses(presentation: sheetA, active: sheetB),
+            PhoneAttachPickerGate.dismisses(presentation: sheetA, active: nil),
+        ],
+    ]
     return result
 }
 

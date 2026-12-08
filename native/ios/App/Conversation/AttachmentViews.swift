@@ -292,6 +292,7 @@ struct AttachmentRows: View {
 
 /** The pickers. Photos and videos need no library permission; files come as this App's own copy, moved into the stage and read once. */
 struct AttachPicker: View {
+    @Environment(\.dismiss) private var dismiss
     let source: AttachSource
     /** Images are re-encoded under this; other files above `largest` are not read. */
     let imageLimit: Int
@@ -299,97 +300,144 @@ struct AttachPicker: View {
     /** The Host takes any file for this Harness; otherwise the pickers offer images (and text in Files) only. */
     let files: Bool
     let remaining: Int
-    let done: @MainActor (PhoneAttachPick, [PhonePicked]) -> Void
+    let onPresent: @MainActor @Sendable () -> Void
+    let onEnd: @MainActor @Sendable () -> Void
+    let onClose: @MainActor @Sendable () -> Void
+    let done: @MainActor @Sendable (PhoneAttachPick, [PhonePicked]) -> Void
     @State private var delivery = PickDelivery()
     @State private var showPreparing = false
     var body: some View {
-        ZStack {
-            Group {
-                switch source {
-                case .photos:
-                    PhotoPicker(limit: imageLimit, largest: largest, allowsVideos: files, remaining: remaining, onStart: track(cancelOnDisappear: true), done: deliver)
-                        .ignoresSafeArea()
-                case .camera:
-                    CameraPicker(limit: imageLimit, largest: largest, allowsVideos: files, onStart: track(cancelOnDisappear: true), done: deliver)
-                        .ignoresSafeArea()
-                case .files:
-                    FilePicker(imageLimit: imageLimit, largest: largest, files: files, remaining: remaining, onStart: track(cancelOnDisappear: false), done: deliver)
-                        .ignoresSafeArea()
-                }
+        Group {
+            switch source {
+            case .photos:
+                PhotoPicker(limit: imageLimit, largest: largest, allowsVideos: files, remaining: remaining, onStart: track(cancelOnDisappear: true), done: deliver)
+                    .ignoresSafeArea()
+            case .camera:
+                CameraPicker(limit: imageLimit, largest: largest, allowsVideos: files, onStart: track(cancelOnDisappear: true), done: deliver)
+                    .ignoresSafeArea()
+            case .files:
+                FilePicker(imageLimit: imageLimit, largest: largest, files: files, remaining: remaining, onStart: track(cancelOnDisappear: false), done: deliver)
+                    .ignoresSafeArea()
             }
+        }
+        .overlay {
             if showPreparing {
-                Color.black.opacity(0.28).ignoresSafeArea()
-                VStack(spacing: 10) {
-                    ProgressView()
-                    Text("正在准备附件…").font(PhoneTheme.caption).foregroundStyle(PhoneTheme.ink)
-                    if source != .files {
-                        Button("取消") {
-                            showPreparing = false
-                            delivery.cancel()
-                            done(.cancelled, [])
+                ZStack {
+                    Rectangle().fill(.ultraThinMaterial).ignoresSafeArea()
+                    VStack(spacing: 12) {
+                        ProgressView()
+                        Text("正在准备附件…").font(PhoneTheme.caption).foregroundStyle(PhoneTheme.ink)
+                        if source != .files {
+                            Button("取消") { cancelPicker() }
+                                .font(.footnote.weight(.medium)).foregroundStyle(PhoneTheme.ink2)
+                                .frame(minWidth: 64, minHeight: 44).contentShape(Rectangle())
                         }
-                        .font(.footnote.weight(.medium)).foregroundStyle(PhoneTheme.muted)
-                        .padding(.top, 2)
+                    }
+                    .padding(.horizontal, 24).padding(.vertical, 16)
+                    .background(PhoneTheme.raised, in: RoundedRectangle(cornerRadius: 14))
+                    .overlay(RoundedRectangle(cornerRadius: 14).stroke(PhoneTheme.line))
+                }
+                .overlay(alignment: .topLeading) {
+                    if source != .files {
+                        Button { cancelPicker() } label: {
+                            Image(systemName: "xmark")
+                                .font(.body.weight(.semibold))
+                                .foregroundStyle(PhoneTheme.ink)
+                                .frame(width: 44, height: 44)
+                                .background(.regularMaterial, in: Circle())
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel("取消")
+                        .padding(.top, 14).padding(.leading, 16)
                     }
                 }
-                .padding(.horizontal, 22).padding(.vertical, 16)
-                .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 14))
             }
+        }
+        .onAppear {
+            delivery.mounted = true
+            onPresent()
         }
         // A picker that went away without answering (the document picker dismisses itself first) still says so;
         // dismissing Photos or Camera mid-export cancels any in-flight iCloud transfer or remux immediately.
         .onDisappear {
-            if delivery.cancelOnDisappear && delivery.loading && !delivery.answered {
-                showPreparing = false
-                delivery.cancel()
-                return
-            }
+            delivery.mounted = false
+            onEnd()
+            let outcome = delivery.disappear()
+            if outcome.cancelTask { showPreparing = false }
+            guard outcome.checkLost else { return }
             let delivery = delivery, done = done
             Task { @MainActor in
                 try? await Task.sleep(for: .seconds(2))
-                if !delivery.answered && !delivery.loading { done(.lost, []) }
+                if delivery.expireLost() { done(.lost, []) }
             }
+        }
+    }
+    private func cancelPicker() {
+        showPreparing = false
+        let action = delivery.cancel()
+        if let report = action.report { done(report, []) }
+        if action.dismiss {
+            onClose()
+            if delivery.mounted { dismiss() }
         }
     }
     private func track(cancelOnDisappear: Bool) -> @MainActor @Sendable (Task<Void, Never>) -> Void {
         let delivery = delivery
         return { task in
-            delivery.begin(task, cancelOnDisappear: cancelOnDisappear)
+            guard delivery.begin(task, cancelOnDisappear: cancelOnDisappear) else { return }
             Task { @MainActor in
                 try? await Task.sleep(for: .milliseconds(150))
-                if delivery.loading && !delivery.answered { showPreparing = true }
+                if delivery.isLoading { showPreparing = true }
             }
         }
     }
     private var deliver: @MainActor @Sendable ([PhonePicked]?) -> Void {
-        let delivery = delivery, done = done
+        let delivery = delivery, done = done, onClose = onClose, dismiss = dismiss
         return { picked in
             showPreparing = false
-            // A second answer adds nothing: what it staged goes at once.
-            guard delivery.take() else { for item in picked ?? [] { PhoneAttachStage.remove(item.file) }; return }
-            if let picked { done(.files(picked.count), picked) } else { done(.cancelled, []) }
+            let (action, files) = delivery.deliver(picked)
+            if let report = action.report { done(report, files) }
+            if action.dismiss {
+                onClose()
+                if delivery.mounted { dismiss() }
+            }
         }
     }
 }
 
-/** One answer per picker. Tracks in-flight preparation so dismissing Photos/Camera cancels downloads and exports. */
+/** Main-actor holder combining `PhoneAttachPickerGate` with the active preparation `Task` handle. */
 @MainActor final class PickDelivery {
-    private(set) var answered = false
-    private(set) var loading = false
-    private(set) var cancelOnDisappear = false
+    private var gate = PhoneAttachPickerGate()
     private var task: Task<Void, Never>?
-    func begin(_ task: Task<Void, Never>, cancelOnDisappear: Bool) {
-        if answered { task.cancel(); return }
-        self.task = task; loading = true; self.cancelOnDisappear = cancelOnDisappear
-    }
-    func cancel() {
-        answered = true; loading = false
-        task?.cancel(); task = nil
-    }
-    func take() -> Bool {
-        if answered { return false }
-        answered = true; loading = false; task = nil
+    var mounted = true
+    var isLoading: Bool { gate.loading && !gate.answered }
+    func begin(_ task: Task<Void, Never>, cancelOnDisappear: Bool) -> Bool {
+        guard gate.begin(cancelOnDisappear: cancelOnDisappear) else { task.cancel(); return false }
+        self.task = task
         return true
+    }
+    func cancel() -> PhoneAttachPickerGate.Action {
+        let action = gate.cancel()
+        if action.cancelTask { task?.cancel() }
+        task = nil
+        return action
+    }
+    func deliver(_ picked: [PhonePicked]?) -> (action: PhoneAttachPickerGate.Action, files: [PhonePicked]) {
+        let outcome = gate.deliver(picked)
+        if outcome.action.cancelTask { task?.cancel() }
+        if outcome.action.dismiss { task = nil }
+        return outcome
+    }
+    func disappear() -> (cancelTask: Bool, checkLost: Bool) {
+        let outcome = gate.disappear()
+        if outcome.cancelTask {
+            task?.cancel()
+            task = nil
+        }
+        return outcome
+    }
+    func expireLost() -> Bool {
+        gate.expireLost()
     }
 }
 
@@ -441,12 +489,18 @@ private struct PhotoPicker: UIViewControllerRepresentable {
         let controller = PHPickerViewController(configuration: configuration); controller.delegate = context.coordinator
         return controller
     }
-    func updateUIViewController(_ controller: PHPickerViewController, context: Context) {}
+    func updateUIViewController(_ controller: PHPickerViewController, context: Context) {
+        context.coordinator.parent = self
+    }
+    static func dismantleUIViewController(_ controller: PHPickerViewController, coordinator: Coordinator) {
+        coordinator.release()
+    }
     final class Coordinator: NSObject, PHPickerViewControllerDelegate {
-        let parent: PhotoPicker
-        /** Held until it answers: SwiftUI may drop the representable before a self-dismissing picker calls back. */
+        var parent: PhotoPicker
+        /** Kept alive while the picker is mounted so delegate callbacks (including repeated × taps) never drop. */
         private var hold: Coordinator?
         init(_ parent: PhotoPicker) { self.parent = parent; super.init(); hold = self }
+        func release() { hold = nil }
         private static func prepare(_ entry: PickerItem, limit: Int, largest: Int) async -> (Int, PhonePicked) {
             let picked = await prepareOnMain(entry, limit: limit, largest: largest)
             return (entry.index, picked)
@@ -461,7 +515,6 @@ private struct PhotoPicker: UIViewControllerRepresentable {
         }
         func picker(_ picker: PHPickerViewController, didFinishPicking results: [PHPickerResult]) {
             let limit = parent.limit, largest = parent.largest, onStart = parent.onStart, done = parent.done
-            hold = nil
             if results.isEmpty { done(nil); return }
             let items = results.prefix(PhoneAttachments.perMessage).enumerated().map { PickerItem(index: $0.offset, provider: $0.element.itemProvider) }
             let task = Task { @MainActor in
@@ -624,15 +677,30 @@ private struct FilePicker: UIViewControllerRepresentable {
         controller.allowsMultipleSelection = remaining > 1; controller.delegate = context.coordinator
         return controller
     }
-    func updateUIViewController(_ controller: UIDocumentPickerViewController, context: Context) {}
+    func updateUIViewController(_ controller: UIDocumentPickerViewController, context: Context) {
+        context.coordinator.parent = self
+    }
+    static func dismantleUIViewController(_ controller: UIDocumentPickerViewController, coordinator: Coordinator) {
+        coordinator.scheduleRelease()
+    }
     final class Coordinator: NSObject, UIDocumentPickerDelegate {
-        let parent: FilePicker
+        var parent: FilePicker
         /** Held until it answers: SwiftUI may drop the representable before a self-dismissing picker calls back. */
         private var hold: Coordinator?
+        private var releaseTask: Task<Void, Never>?
         init(_ parent: FilePicker) { self.parent = parent; super.init(); hold = self }
+        private func release() { releaseTask?.cancel(); releaseTask = nil; hold = nil }
+        func scheduleRelease() {
+            releaseTask?.cancel()
+            releaseTask = Task { @MainActor [weak self] in
+                try? await Task.sleep(for: .seconds(5))
+                self?.hold = nil
+                self?.releaseTask = nil
+            }
+        }
         func documentPicker(_ controller: UIDocumentPickerViewController, didPickDocumentsAt urls: [URL]) {
             let imageLimit = parent.imageLimit, largest = parent.largest, onStart = parent.onStart, done = parent.done
-            hold = nil
+            release()
             let kept = Array(urls.prefix(PhoneAttachments.perMessage))
             for extra in urls.dropFirst(PhoneAttachments.perMessage) { try? FileManager.default.removeItem(at: extra) }
             let task = Task.detached {
@@ -655,7 +723,7 @@ private struct FilePicker: UIViewControllerRepresentable {
             }
             onStart(task)
         }
-        func documentPickerWasCancelled(_ controller: UIDocumentPickerViewController) { parent.done(nil); hold = nil }
+        func documentPickerWasCancelled(_ controller: UIDocumentPickerViewController) { parent.done(nil); release() }
     }
 }
 
@@ -676,15 +744,20 @@ private struct CameraPicker: UIViewControllerRepresentable {
         controller.delegate = context.coordinator
         return controller
     }
-    func updateUIViewController(_ controller: UIImagePickerController, context: Context) {}
+    func updateUIViewController(_ controller: UIImagePickerController, context: Context) {
+        context.coordinator.parent = self
+    }
+    static func dismantleUIViewController(_ controller: UIImagePickerController, coordinator: Coordinator) {
+        coordinator.release()
+    }
     final class Coordinator: NSObject, UIImagePickerControllerDelegate, UINavigationControllerDelegate {
-        let parent: CameraPicker
-        /** Held until it answers: SwiftUI may drop the representable before a self-dismissing picker calls back. */
+        var parent: CameraPicker
+        /** Kept alive while the picker is mounted so delegate callbacks (including cancel) never drop. */
         private var hold: Coordinator?
         init(_ parent: CameraPicker) { self.parent = parent; super.init(); hold = self }
+        func release() { hold = nil }
         func imagePickerController(_ picker: UIImagePickerController, didFinishPickingMediaWithInfo info: [UIImagePickerController.InfoKey: Any]) {
             let limit = parent.limit, largest = parent.largest, onStart = parent.onStart, done = parent.done
-            hold = nil
             if let mediaType = info[.mediaType] as? String, UTType(mediaType)?.conforms(to: .movie) == true,
                let mediaURL = info[.mediaURL] as? URL {
                 let task = Task.detached {
@@ -704,7 +777,58 @@ private struct CameraPicker: UIViewControllerRepresentable {
             }
             onStart(task)
         }
-        func imagePickerControllerDidCancel(_ picker: UIImagePickerController) { parent.done(nil); hold = nil }
+        func imagePickerControllerDidCancel(_ picker: UIImagePickerController) { parent.done(nil) }
+    }
+}
+
+/** Origin captured once when a picker sheet opens, so later model refreshes cannot shift its security window or target. */
+private struct AttachPickerOrigin: Sendable {
+    let presentation: UUID
+    let key: String?
+    let selection: NativeJSON?
+    let host: UUID
+    let reading: UUID
+    let window: UUID
+}
+
+private struct AttachPickerSheet: View {
+    @EnvironmentObject private var model: PhoneModel
+    let source: AttachSource
+    let imageLimit: Int
+    let largest: Int
+    let files: Bool
+    let remaining: Int
+    let onPresent: @MainActor @Sendable (UUID) -> Void
+    let onEnd: @MainActor @Sendable (UUID) -> Void
+    let onClose: @MainActor @Sendable (UUID) -> Void
+    @State private var origin: AttachPickerOrigin
+
+    init(source: AttachSource, origin: AttachPickerOrigin, imageLimit: Int, largest: Int, files: Bool, remaining: Int,
+         onPresent: @escaping @MainActor @Sendable (UUID) -> Void,
+         onEnd: @escaping @MainActor @Sendable (UUID) -> Void,
+         onClose: @escaping @MainActor @Sendable (UUID) -> Void) {
+        self.source = source
+        self.imageLimit = imageLimit
+        self.largest = largest
+        self.files = files
+        self.remaining = remaining
+        self.onPresent = onPresent
+        self.onEnd = onEnd
+        self.onClose = onClose
+        _origin = State(initialValue: origin)
+    }
+
+    var body: some View {
+        let origin = origin, model = model, onPresent = onPresent, onEnd = onEnd, onClose = onClose
+        AttachPicker(source: source, imageLimit: imageLimit, largest: largest, files: files, remaining: remaining,
+            onPresent: { onPresent(origin.presentation) },
+            onEnd: { onEnd(origin.presentation) },
+            onClose: { onClose(origin.presentation) }) { pick, picked in
+            // Intake still enforces host/window/target binding (and deletes rejected staged files),
+            // while dismissal runs unconditionally via `onClose` + `dismiss()` so × never depends on session readiness.
+            _ = model.finishAttachmentIntake(origin.key, selection: origin.selection, host: origin.host,
+                reading: origin.reading, window: origin.window, pick: pick, picked: picked)
+        }
     }
 }
 
@@ -716,6 +840,7 @@ struct AttachSupport: ViewModifier {
     let selection: NativeJSON?
     let harness: NativeJSON
     @Binding var source: AttachSource?
+    @State private var activePresentation: UUID?
     func body(content: Content) -> some View {
         content
             // Read again when the selection changes, or the Harness starts or reports what it takes, as the web does.
@@ -724,16 +849,22 @@ struct AttachSupport: ViewModifier {
             .onChange(of: model.contentGeneration) { _, _ in source = nil }
             .onChange(of: model.privateSnapshot.epoch) { _, _ in source = nil }
             .sheet(item: $source) { source in
-                let host = model.generation, reading = model.contentGeneration, window = model.privateSnapshot.epoch
                 let caps = key.flatMap { model.attachState($0).caps }, count = key.map { model.tray($0).items.count } ?? 0
-                AttachPicker(source: source, imageLimit: caps.map { PhoneAttachments.limit(.image, $0) } ?? PhoneAttachments.streamBytes,
-                    largest: caps.map { PhoneAttachments.limit($0.files ? .file : .text, $0) } ?? 0, files: caps?.files == true,
-                    remaining: PhoneAttachments.perMessage - count) { pick, picked in
-                    // The rows first, then the sheet goes: a pick never depends on the sheet still being there.
-                    if model.finishAttachmentIntake(key, selection: selection, host: host, reading: reading, window: window, pick: pick, picked: picked) {
-                        self.source = nil
-                    }
-                }
+                let opening = AttachPickerOrigin(presentation: UUID(), key: key, selection: selection,
+                    host: model.generation, reading: model.contentGeneration, window: model.privateSnapshot.epoch)
+                AttachPickerSheet(source: source, origin: opening,
+                    imageLimit: caps.map { PhoneAttachments.limit(.image, $0) } ?? PhoneAttachments.streamBytes,
+                    largest: caps.map { PhoneAttachments.limit($0.files ? .file : .text, $0) } ?? 0,
+                    files: caps?.files == true, remaining: PhoneAttachments.perMessage - count,
+                    onPresent: { id in activePresentation = id },
+                    onEnd: { id in if PhoneAttachPickerGate.dismisses(presentation: id, active: activePresentation) { activePresentation = nil } },
+                    onClose: { id in
+                        if PhoneAttachPickerGate.dismisses(presentation: id, active: activePresentation) {
+                            activePresentation = nil
+                            self.source = nil
+                        }
+                    })
+                    .id(source)
             }
     }
     private var revision: String {

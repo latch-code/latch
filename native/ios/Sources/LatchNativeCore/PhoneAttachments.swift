@@ -874,3 +874,79 @@ public struct PhoneAttachSend: Equatable, Sendable {
         return tray.sendable(caps)
     }
 }
+
+/**
+ * Lifecycle state for one presented attachment picker (`Photos`, `Camera`, or `Files`).
+ *
+ * Dismissal is decoupled from session readiness: tapping × (or completing a pick after the session/connection moved)
+ * always dismisses this sheet presentation, while intake still enforces window/target binding and deletes rejected
+ * staged files. Repeating a cancel tap after an earlier answer still requests dismissal without double-reporting.
+ */
+public struct PhoneAttachPickerGate: Equatable, Sendable {
+    public struct Action: Equatable, Sendable {
+        public let cancelTask: Bool
+        public let report: PhoneAttachPick?
+        public let dismiss: Bool
+        public init(cancelTask: Bool = false, report: PhoneAttachPick? = nil, dismiss: Bool = false) {
+            self.cancelTask = cancelTask
+            self.report = report
+            self.dismiss = dismiss
+        }
+    }
+
+    public private(set) var answered = false
+    public private(set) var loading = false
+    public private(set) var cancelOnDisappear = false
+    public init() {}
+
+    /** Starts an asynchronous preparation task; returns false when the picker was already cancelled or answered. */
+    public mutating func begin(cancelOnDisappear: Bool) -> Bool {
+        guard !answered else { return false }
+        loading = true
+        self.cancelOnDisappear = cancelOnDisappear
+        return true
+    }
+
+    /** Explicit cancel (picker × or preparing-overlay 取消): idempotent dismissal plus in-flight task cancellation. */
+    public mutating func cancel() -> Action {
+        let shouldCancelTask = loading
+        let first = !answered
+        answered = true
+        loading = false
+        return Action(cancelTask: shouldCancelTask, report: first ? .cancelled : nil, dismiss: true)
+    }
+
+    /** Picker finished with prepared files, or nil when cancelled. Late duplicate answers drop staged files at once. */
+    public mutating func deliver(_ picked: [PhonePicked]?) -> (action: Action, files: [PhonePicked]) {
+        guard let picked else { return (cancel(), []) }
+        guard !answered else {
+            for item in picked { PhoneAttachStage.remove(item.file) }
+            return (Action(dismiss: true), [])
+        }
+        answered = true
+        loading = false
+        return (Action(report: .files(picked.count), dismiss: true), picked)
+    }
+
+    /** Sheet disappeared: cancels in-flight Photos/Camera export, or asks the caller to wait before reporting `.lost`. */
+    public mutating func disappear() -> (cancelTask: Bool, checkLost: Bool) {
+        if cancelOnDisappear && loading && !answered {
+            answered = true
+            loading = false
+            return (true, false)
+        }
+        return (false, !answered && !loading)
+    }
+
+    /** After the disappearance grace period, report `.lost` only if nothing answered or started loading meanwhile. */
+    public mutating func expireLost() -> Bool {
+        guard !answered && !loading else { return false }
+        answered = true
+        return true
+    }
+
+    /** Only the currently active sheet presentation clears `source`, so a late callback never closes a newer picker. */
+    public static func dismisses(presentation: UUID, active: UUID?) -> Bool {
+        active == presentation
+    }
+}
