@@ -117,7 +117,6 @@ const {
   writeLifecyclePreferences,
 } = require('./lifecycle.cjs')
 const {
-  HTML_CSP,
   createDialogGate,
   OPEN_IN_BROWSER,
   COPY_COMPUTER_LINK,
@@ -128,7 +127,6 @@ const {
   createExternalOpener,
   createShellProxy,
   debugFlagProblems,
-  htmlErrorPage,
   isAllowedRendererDetails,
   isPreviewFrameUrl,
   isAppFrameUrl,
@@ -141,6 +139,7 @@ const {
   unexpectedArguments,
 } = require('./proxy.cjs')
 const { handleOnboardingRequests } = require('./onboarding.cjs')
+const { STARTUP_CSP, STARTUP_SIZE, startupAction, startupDiagnostics, startupPage } = require('./startup-page.cjs')
 
 const APP_URL = 'latch://app/link/'
 /** A development run is Electron's own bundle, whose version is Electron's; the desktop package says this app's. */
@@ -210,17 +209,6 @@ const NATIVE_COPY = defineCopy(
     dismissRecovery: 'Later',
   },
 )
-const STARTUP_EN = {
-  secureStorage: 'Secure storage is unavailable on this system. Latch cannot store device credentials.',
-  missingFlag: 'The --latch-host-state option is missing. Run pnpm desktop directly from your terminal.',
-  notRunning: 'The Latch service is not running, or its host.json file is invalid.',
-  unverified: 'Couldn’t verify the Latch service.',
-  packagedBoot: 'Latch could not start. Check the Node.js installation and reopen Latch.',
-  reopen: 'Reopen the Latch app.',
-  devStart: 'Run pnpm desktop directly from your terminal.',
-  deviceStorage: 'Couldn’t open device credential storage.',
-  failed: 'Latch couldn’t start. Check the application log for details.',
-}
 let hostStatePath = argument('latch-host-state')
 
 protocol.registerSchemesAsPrivileged([
@@ -246,6 +234,8 @@ protocol.registerSchemesAsPrivileged([
       corsEnabled: false,
       allowServiceWorkers: false,
       bypassCSP: false,
+      // V8 keeps the compiled page scripts in each session's own Code Cache, which goes with a removed computer's partition.
+      codeCache: true,
     },
   },
 ])
@@ -622,20 +612,73 @@ function openLocalSession(sessionId, targetId) {
   whenLoaded(contents, () => contents.send('latch:notifications:open', sessionId, targetId))
 }
 
-/** Shows a local error page served by the latch scheme (the renderer may load nothing else), then quits on close. */
-function fatal(message, english) {
-  log(message)
-  const display = currentLocale() === 'en' ? english : message
+/** The Dock's icon, the page's (a development run would show Electron's); setting it takes a while, so not first. */
+function showDockIcon() {
+  if (process.platform === 'darwin') app.dock?.setIcon(icon)
+}
+
+/**
+ * Shows the local error page served by the latch scheme (the renderer may load nothing else), then quits on close.
+ * `code` names the step that failed (startup-page.cjs); `detail` is the raw reason, shown behind 详情 and never copied.
+ * 重试 starts the app afresh: handlers registered before the failure cannot be registered twice in this process.
+ */
+function fatal(code, detail) {
+  log(`启动失败（${code}）${detail ? `：${detail}` : ''}`)
+  showDockIcon()
+  const logPath = hostStatePath ? join(dirname(hostStatePath), 'host.log') : undefined
+  let copied = false
   if (protocol.isProtocolHandled('latch')) protocol.unhandle('latch')
   protocol.handle(
     'latch',
     () =>
-      new Response(htmlErrorPage(display), {
-        status: 200,
-        headers: { 'content-type': 'text/html; charset=utf-8', 'content-security-policy': HTML_CSP, 'cache-control': 'no-store' },
-      }),
+      new Response(
+        startupPage({ code, detail, packaged: app.isPackaged, platform: process.platform, log: logPath !== undefined, copied }),
+        {
+          status: 200,
+          headers: { 'content-type': 'text/html; charset=utf-8', 'content-security-policy': STARTUP_CSP, 'cache-control': 'no-store' },
+        },
+      ),
   )
-  void createWindow({ width: 560, height: 280, preload: false }).loadURL(APP_URL)
+  const window = createWindow({ ...STARTUP_SIZE, preload: false })
+  const contents = window.webContents
+  // The page's own record of its last click or key: the shared one is cleared when navigation starts, which a link's
+  // click does before `will-navigate`.
+  const pressed = createExternalGesture()
+  contents.on('before-mouse-event', (_event, input) => pressed.mouse(input))
+  contents.on('before-input-event', (_event, input) => pressed.key(input))
+  contents.on('will-navigate', event => {
+    const action = startupAction(event.url)
+    if (!action) return
+    event.preventDefault()
+    if (!pressed.take()) return
+    if (action === 'retry') {
+      app.relaunch()
+      app.quit()
+    } else if (action === 'log' && logPath) {
+      void lstat(logPath).then(
+        info => shell.showItemInFolder(info.isFile() ? logPath : dirname(logPath)),
+        () => shell.showItemInFolder(dirname(logPath)),
+      )
+    } else if (action === 'copy') {
+      const text = startupDiagnostics({
+        code,
+        version: app.isPackaged ? app.getVersion() : DESKTOP_VERSION,
+        packaged: app.isPackaged,
+        platform: process.platform,
+        arch: process.arch,
+        electron: process.versions.electron,
+      })
+      void clipboard.writeText(text).then(
+        () => {
+          copied = true
+          if (!contents.isDestroyed()) contents.reload()
+        },
+        () => {},
+      )
+    }
+  })
+  void window.loadURL(APP_URL)
+  return window
 }
 
 async function hardenSession(target, home = LOCAL_HOME) {
@@ -875,9 +918,11 @@ const systemQuit = createSystemQuit()
 /**
  * Starts the Host again after a crash, keeps the Mac awake while it has work, tells it about sleep and shutdown, and
  * answers the page's lifecycle requests (Settings › 通用). On macOS all of this goes on with no window open: the app
- * keeps running until it is quit. Resolves whether macOS opened the app at login.
+ * keeps running until it is quit. Returns whether macOS opened the app at login, and `watch`, which checks the Host
+ * once and then keeps checking it (run after the window opens).
+ * @param {{ supervisor: ReturnType<typeof hostSupervisor>, hooks: any, preferences: { keepAwake: boolean } }} input
  */
-async function startLifecycle({ supervisor, hooks }) {
+function startLifecycle({ supervisor, hooks, preferences }) {
   const cli = createCliLink({ target: PACKAGED_CLI, available: app.isPackaged })
   ipcMain.handle('latch:cli:get', event => (trusted(event) ? cli.view() : undefined))
   ipcMain.handle('latch:cli:install', async event => {
@@ -889,7 +934,6 @@ async function startLifecycle({ supervisor, hooks }) {
     }
   })
   const userData = app.getPath('userData')
-  const preferences = await readLifecyclePreferences(userData)
   let started = false
   const lifecycleView = () => ({ loginItem: loginItem.view(), keepAwake: keepAwake.view(), host: supervisor.view() })
   const broadcast = () => {
@@ -1012,9 +1056,13 @@ async function startLifecycle({ supervisor, hooks }) {
   })
   // The device credentials are encrypted with a key in this Mac's keychain; a backup copy is of no use and stays out.
   void excludeFromBackup([join(userData, 'latch-devices')], { log })
-  await supervisor.check()
-  scheduleCheck()
-  return loginItem.openedAtLogin()
+  return {
+    atLogin: loginItem.openedAtLogin(),
+    async watch() {
+      await supervisor.check()
+      scheduleCheck()
+    },
+  }
 }
 
 /**
@@ -1025,7 +1073,8 @@ async function startLifecycle({ supervisor, hooks }) {
 /** @type {(accelerators?: { code: string | null, agents: string | null }) => void} */
 let buildMenu = () => {}
 
-async function startUpdates({ proxy, supervisor }) {
+/** @param {{ proxy: ReturnType<typeof createShellProxy>, supervisor: ReturnType<typeof hostSupervisor>, preferences: { autoDownload: boolean } }} input */
+function startUpdates({ proxy, supervisor, preferences }) {
   const userData = app.getPath('userData')
   const config = updates.configuration()
   const unsupported = updates.unsupportedReason({ packaged: app.isPackaged, platform: process.platform, source: config })
@@ -1067,7 +1116,7 @@ async function startUpdates({ proxy, supervisor }) {
       serve: file => updates.serveVerifiedFile(file),
     }),
     gate,
-    preferences: await updates.readUpdatePreferences(userData),
+    preferences,
     savePreferences: value => updates.writeUpdatePreferences(userData, value),
     unsupported,
     log,
@@ -1347,9 +1396,10 @@ const CODE_FILE_LIMIT = 4096
 /**
  * Other computers (computers.cjs, remote-proxy.cjs), each in a partition of its own whose `latch:` and `latch-frame:`
  * schemes reach only that computer's Host. The main window changes its visible view when switching computers.
- * Explicit opens keep using a separate window. Main alone reads the link from the clipboard or a code file.
+ * Explicit opens keep using a separate window. Main alone reads the link from the clipboard or a code file. The handlers
+ * are registered at once; `load` reads the saved list and starts looking at each computer.
  */
-async function startComputers({ localHostId, localState, localSnapshot, localRequest, onSnapshot, onChange, onForget }) {
+function startComputers({ localHostId, localState, localSnapshot, localRequest, onSnapshot, onChange, onForget }) {
   const userData = app.getPath('userData')
   /** Each partition is hardened and given its handlers once, however many opens race for it. */
   const prepared = new Map()
@@ -1842,22 +1892,33 @@ async function startComputers({ localHostId, localState, localSnapshot, localReq
     computers.refocus()
     syncSpaceMenu()
   })
-  await computers.start()
-  // The page storage of a computer that is no longer listed (removed while Chromium still wrote to it).
-  const partitions = await readdir(join(userData, 'Partitions')).catch(() => [])
-  for (const name of partitions) {
-    const match = /^latch-host-([a-z2-7]{52})$/u.exec(name)
-    if (match && !computers.known(match[1])) await rm(join(userData, 'Partitions', name), { recursive: true, force: true }).catch(() => {})
+  async function load() {
+    await computers.start()
+    // The page storage of a computer that is no longer listed (removed while Chromium still wrote to it).
+    const partitions = await readdir(join(userData, 'Partitions')).catch(() => [])
+    for (const name of partitions) {
+      const match = /^latch-host-([a-z2-7]{52})$/u.exec(name)
+      if (match && !computers.known(match[1]))
+        await rm(join(userData, 'Partitions', name), { recursive: true, force: true }).catch(() => {})
+    }
   }
-  return { computers, openComputer }
+  return { computers, openComputer, load }
 }
 
 async function start() {
+  // Small local files the window's handlers start from, read while the Host is checked; awaited before the window.
+  const userData = app.getPath('userData')
+  const preferences = Promise.all([
+    readNotificationPreferences(userData),
+    readLifecyclePreferences(userData),
+    updates.readUpdatePreferences(userData),
+  ])
+  // A start that ends on its error page before then leaves them unread, not an unhandled rejection.
+  preferences.catch(() => {})
   await desktopLocale.load()
   await hardenSession(session.defaultSession)
-  if (process.platform === 'darwin') app.dock?.setIcon(icon)
   const storageProblem = secureStorageProblem(safeStorage)
-  if (storageProblem) return fatal(storageProblem, STARTUP_EN.secureStorage)
+  if (storageProblem) return fatal('secure-storage')
   if (app.isPackaged && !hostStatePath) {
     try {
       const appData = app.getPath('appData')
@@ -1867,10 +1928,10 @@ async function start() {
         legacyDataDir: packagedLegacyHostDataDir({ appData }),
       })
     } catch (error) {
-      return fatal(error instanceof Error ? error.message : '无法启动 Latch。', STARTUP_EN.packagedBoot)
+      return fatal('packaged-boot', error instanceof Error ? error.message : undefined)
     }
   }
-  if (!hostStatePath) return fatal('缺少 --latch-host-state 参数。请在终端中直接运行 pnpm desktop。', STARTUP_EN.missingFlag)
+  if (!hostStatePath) return fatal('missing-host-state')
   let state = await readHostStateFile(hostStatePath)
   let checked = state ? await inspectHostState(state) : undefined
   /** @type {{ onChange: (view: { status?: string }) => void, onActivity: (activity: { running: number, waiting: number }) => void, onVerified?: (state: { socketPath: string, instanceId?: string }) => void, onResume?: () => void }} */
@@ -1891,14 +1952,7 @@ async function start() {
       }
     }
   }
-  if (!state || !checked?.ok) {
-    const english = state ? STARTUP_EN.unverified : STARTUP_EN.notRunning
-    const next = app.isPackaged ? STARTUP_EN.reopen : STARTUP_EN.devStart
-    return fatal(
-      `${state ? `无法验证 Latch Host：${checked?.reason ?? '未知原因'}。` : '找不到正在运行的 Latch Host（host.json 缺失或格式不正确）。'}${app.isPackaged ? '请重新打开 Latch 应用。' : '请在终端中直接运行 pnpm desktop。'}`,
-      `${english} ${next}`,
-    )
-  }
+  if (!state || !checked?.ok) return state ? fatal('host-unverified', checked?.reason) : fatal('host-not-running')
   previewBrowser.blockHost(state)
   if (!supervisor || supervisedId !== state.hostId) supervisor = hostSupervisor(state.hostId, hostStatePath, hooks)
 
@@ -1906,7 +1960,7 @@ async function start() {
   try {
     store = await openCredentialStore({ directory: join(app.getPath('userData'), 'latch-devices'), hostId: state.hostId, safeStorage, log })
   } catch (error) {
-    return fatal(`无法打开设备凭据目录：${error instanceof Error ? error.message : '未知错误'}`, STARTUP_EN.deviceStorage)
+    return fatal('device-storage', error instanceof Error ? error.message : undefined)
   }
 
   let socketPath = state.socketPath
@@ -2045,7 +2099,7 @@ async function start() {
   if (mainWindow && !mainWindow.isDestroyed()) browserProvider.start()
   // The Dock counts what waits on this Mac and on every other computer that answers now.
   let localWaiting = 0
-  /** @type {Awaited<ReturnType<typeof startComputers>> | undefined} */
+  /** @type {ReturnType<typeof startComputers> | undefined} */
   let reach
   const updateBadge = () => {
     const total = localWaiting + (reach?.computers.waitingTotal() ?? 0)
@@ -2140,8 +2194,7 @@ async function start() {
       void reach?.openComputer(hostId, sessionId)
     },
   })
-  tray.start()
-  reach = await startComputers({
+  reach = startComputers({
     localHostId: state.hostId,
     localRequest: (method, path, body) => proxy.shellRequest(method, path, body),
     localSnapshot: async () => (await hostRequest(proxy, 'GET', '/link/api/snapshot')).json,
@@ -2153,7 +2206,8 @@ async function start() {
       notifications.forgetRemote(hostId)
     },
   })
-  notifications.configure(await readNotificationPreferences(app.getPath('userData')))
+  const [notificationPreferences, lifecyclePreferences, updatePreferences] = await preferences
+  notifications.configure(notificationPreferences)
   handleNotificationRequests({
     ipcMain,
     trusted,
@@ -2207,13 +2261,31 @@ async function start() {
     tray.close()
     void notifications.close()
   })
-  if (store.current()) await proxy.renew()
-  proxy.startRenewalTimer()
-  const atLogin = await startLifecycle({ supervisor, hooks })
-  await startUpdates({ proxy, supervisor })
+  const lifecycle = startLifecycle({ supervisor, hooks, preferences: lifecyclePreferences })
+  startUpdates({ proxy, supervisor, preferences: updatePreferences })
   ready = true
   // Opened at login, Latch keeps running in the background; the Dock icon opens the window.
-  if (!atLogin) openWindow()
+  if (!lifecycle.atLogin) openWindow()
+  // Every handler the page calls is registered; what is left does not hold up the window. A renewal the page's requests
+  // meet is joined by them (proxy.cjs). The Host is checked before the list of computers is read, whose first view
+  // says whether this Mac is online.
+  try {
+    showDockIcon()
+    tray.start()
+    await Promise.all([
+      (store.current() ? proxy.renew() : Promise.resolve(false)).then(() => proxy.startRenewalTimer()),
+      lifecycle.watch().then(() => reach?.load()),
+    ])
+  } catch (error) {
+    // As before the window opened: the error page, and the app ends with it.
+    ready = false
+    const page = startupFailed(error)
+    for (const window of BrowserWindow.getAllWindows()) if (window !== page && !window.isDestroyed()) window.destroy()
+  }
+}
+
+function startupFailed(error) {
+  return fatal('startup-failed', error instanceof Error ? error.message : undefined)
 }
 
 if (!app.requestSingleInstanceLock()) {
@@ -2224,10 +2296,7 @@ if (!app.requestSingleInstanceLock()) {
     if (mainWindow && !mainWindow.isDestroyed()) focusWindow(mainWindow)
     else if (ready) openWindow()
   })
-  app
-    .whenReady()
-    .then(start)
-    .catch(error => fatal(`启动失败：${error instanceof Error ? error.message : '未知错误'}`, STARTUP_EN.failed))
+  app.whenReady().then(start).catch(startupFailed)
   // The Dock brings back this Mac's window, also while only other computers' windows are open.
   app.on('activate', () => {
     if (ready && (!mainWindow || mainWindow.isDestroyed())) openWindow()

@@ -472,6 +472,16 @@ function createComputers(options) {
   const unavailable = new Set()
   const readOnly = () => unavailable.size > 0
   const READ_ONLY = '无法打开其他电脑的设备凭据，电脑列表暂时只读。请检查后重新打开 Latch。'
+  /**
+   * Whether `start` has read the saved list, and a promise that settles when it has. The window opens before that, so
+   * additions and removals made earlier wait for it: they would save a list without the computers still to be read.
+   */
+  let listed = false
+  /** @type {(value?: unknown) => void} */
+  let markListed = () => {}
+  const whenListed = new Promise(done => {
+    markListed = done
+  })
 
   function records() {
     return [...entries.values()].map(entry => entry.record)
@@ -652,18 +662,23 @@ function createComputers(options) {
 
   /** Loads the saved list and starts looking at each computer. */
   async function start() {
-    const saved = await readComputers(directory)
-    damaged = saved.damaged
-    if (damaged) log('电脑列表文件无法读取，已按空列表处理')
-    for (const record of saved.computers) {
-      if (record.kind !== 'https' || record.hostId === localHostId) continue
-      try {
-        const entry = await attach(record, await openStore(record.hostId))
-        void probe(entry.record.hostId)
-      } catch (error) {
-        unavailable.add(record.hostId)
-        log(`无法打开另一台电脑的设备凭据：${error instanceof Error ? error.message : '未知错误'}`)
+    try {
+      const saved = await readComputers(directory)
+      damaged = saved.damaged
+      if (damaged) log('电脑列表文件无法读取，已按空列表处理')
+      for (const record of saved.computers) {
+        if (record.kind !== 'https' || record.hostId === localHostId) continue
+        try {
+          const entry = await attach(record, await openStore(record.hostId))
+          void probe(entry.record.hostId)
+        } catch (error) {
+          unavailable.add(record.hostId)
+          log(`无法打开另一台电脑的设备凭据：${error instanceof Error ? error.message : '未知错误'}`)
+        }
       }
+    } finally {
+      listed = true
+      markListed()
     }
     changed()
   }
@@ -725,6 +740,7 @@ function createComputers(options) {
    * @param {{ alias: string, read: (signal: AbortSignal) => Promise<string> }} [ssh]
    */
   async function add(text, ssh) {
+    if (!listed) await whenListed
     if (readOnly()) return refusal(409, 'computers-read-only', READ_ONLY)
     if (adding) return refusal(409, 'add-busy', '正在添加另一台电脑。')
     const given = ssh ? undefined : parseLink(text ?? '')
@@ -818,6 +834,7 @@ function createComputers(options) {
    * credential, the record and the computer's page storage. `revokedThere` says whether that Host confirmed it.
    */
   async function remove(hostId) {
+    if (!listed) await whenListed
     if (readOnly()) return refusal(409, 'computers-read-only', READ_ONLY)
     const entry = typeof hostId === 'string' ? entries.get(hostId) : undefined
     if (!entry) return refusal(404, 'computer-not-found', '找不到这台电脑。')
@@ -834,6 +851,7 @@ function createComputers(options) {
    * proves it serves that certificate with its identity key (remote-proxy.cjs).
    */
   async function trustCertificate(hostId) {
+    if (!listed) await whenListed
     if (readOnly()) return refusal(409, 'computers-read-only', READ_ONLY)
     const entry = typeof hostId === 'string' ? entries.get(hostId) : undefined
     if (!entry || entry.status.state !== 'cert-changed') return refusal(404, 'computer-not-found', '找不到这台电脑。')

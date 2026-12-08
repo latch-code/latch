@@ -283,10 +283,10 @@ describe('desktop Host launch', () => {
     const options = desktopLaunchOptions(['--data-dir', dataDir], root, cleanEnvironment())
     const first = await ensureDesktopHost(options, { script, timeoutMs: 10_000 })
     stopLater(first.pid)
-    // The same build: reused as before.
+    // The same build: reused as before, and with no flags of this launch's own there is nothing to say.
     const same = await ensureDesktopHost(options, { script })
     expect(same).toMatchObject({ pid: first.pid, reused: true })
-    expect(same.notice).not.toContain('检测到新的构建')
+    expect(same.notice).toBeUndefined()
 
     // A rebuild while a session waits for an approval: kept, and said so.
     const rebuild = (mark: string) => writeFile(script, `${FAKE_HOST}\n// ${mark}\n`)
@@ -403,6 +403,51 @@ describe('desktop Host launch', () => {
     await expect(
       ensureDesktopHost(desktopLaunchOptions(['--data-dir', otherData], root, cleanEnvironment()), { script: crashing, timeoutMs: 10_000 }),
     ).rejects.toThrow(join(otherData, 'host.log'))
+  })
+
+  it('says it is starting a Host, and on failure shows the last lines that launch wrote, redacted', async () => {
+    const root = await directory()
+    const dataDir = join(root, 'data')
+    await mkdir(dataDir, { mode: 0o700 })
+    await writeFile(join(dataDir, 'host.log'), 'an earlier launch\n', { mode: 0o600 })
+    const credential = `ldc1.dev_${'A'.repeat(22)}.${'B'.repeat(43)}`
+    const crashing = join(root, 'crash.mjs')
+    await writeFile(
+      crashing,
+      `for (let line = 1; line <= 30; line++) console.error('line ' + line)
+console.error('credential ${credential} \\u202e\\u0007end')
+process.exit(3)`,
+    )
+    const progress: number[] = []
+    const failure = await ensureDesktopHost(desktopLaunchOptions(['--data-dir', dataDir], root, cleanEnvironment()), {
+      script: crashing,
+      timeoutMs: 10_000,
+      onProgress: elapsed => progress.push(elapsed),
+    }).then(
+      () => undefined,
+      (error: unknown) => (error instanceof Error ? error.message : ''),
+    )
+    expect(progress[0]).toBe(0)
+    const lines = failure!.split('\n')
+    expect(lines[0]).toBe(`节点启动失败，请查看 ${join(dataDir, 'host.log')}`)
+    expect(lines[1]).toBe('host.log 最后 20 行：')
+    expect(lines.slice(2)).toHaveLength(20)
+    expect(lines[2]).toBe('  line 12')
+    expect(lines.at(-1)).toBe('  credential [redacted]   end')
+    expect(failure).not.toContain('an earlier launch')
+    expect(failure).not.toContain('ldc1.')
+  })
+
+  it('refuses to start a Host from a checkout that has not been built, before anything runs', async () => {
+    const root = await directory()
+    const dataDir = join(root, 'data')
+    const options = desktopLaunchOptions(['--data-dir', dataDir], root, cleanEnvironment())
+    await expect(ensureDesktopHost(options)).rejects.toThrow(`找不到 ${join(root, 'dist', 'start.js')}，请先运行 pnpm build。`)
+    // The script alone is not a build: the page it serves is missing.
+    await mkdir(join(root, 'dist'))
+    await writeFile(join(root, 'dist', 'start.js'), 'process.exit(3)')
+    await expect(ensureDesktopHost(options)).rejects.toThrow(`找不到 ${join(root, 'dist', 'web', 'index.html')}，请先运行 pnpm build。`)
+    await expect(stat(join(dataDir, 'host.log'))).rejects.toMatchObject({ code: 'ENOENT' })
   })
 
   it('resolves the data directory once, like the Host, and rejects ambiguous values', async () => {

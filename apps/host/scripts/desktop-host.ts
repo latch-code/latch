@@ -1,10 +1,10 @@
 import { spawn } from 'node:child_process'
 import { once } from 'node:events'
 import { constants } from 'node:fs'
-import { chmod, mkdir, open, readFile } from 'node:fs/promises'
+import { chmod, mkdir, open, readFile, stat } from 'node:fs/promises'
 import { dirname, join, resolve } from 'node:path'
 import { setTimeout as delay } from 'node:timers/promises'
-import { writeFileAtomic } from '@latch-code/core/node-kit'
+import { redactSecrets, writeFileAtomic } from '@latch-code/core/node-kit'
 import { z } from 'zod'
 import { HOST_ENV_NAMES, latchEnv } from '../src/env.ts'
 import { processAlive, readHostState, unixRequest, verifyHostState, type HostInfo, type HostState } from '../src/host-state.ts'
@@ -108,6 +108,60 @@ async function openHostLog(path: string) {
   return handle
 }
 
+/** How much of host.log a failed start reads back, and how many of its last lines it shows. */
+const LOG_TAIL_BYTES = 16 * 1024
+const LOG_TAIL_LINES = 20
+const LOG_LINE_LIMIT = 300
+
+/**
+ * The last lines this launch's Host wrote to host.log (from `offset`, the file's size before it started): the Host wrote
+ * them through its redaction, and they are redacted again here, without control or format characters.
+ */
+async function hostLogTail(path: string, offset: number): Promise<string[]> {
+  let handle
+  try {
+    handle = await open(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK)
+    const { size } = await handle.stat()
+    const start = Math.max(offset, size - LOG_TAIL_BYTES)
+    const bytes = Buffer.alloc(Math.max(0, size - start))
+    const { bytesRead } = await handle.read(bytes, 0, bytes.length, start)
+    const lines = bytes.subarray(0, bytesRead).toString('utf8').split('\n')
+    // A read that starts inside a line drops that part line.
+    if (start > offset) lines.shift()
+    return lines
+      .map(line =>
+        redactSecrets(line)
+          .replace(/[\p{Cc}\p{Cf}\u2028\u2029]/gu, ' ')
+          .trimEnd()
+          .slice(0, LOG_LINE_LIMIT),
+      )
+      .filter(line => line.trim() !== '')
+      .slice(-LOG_TAIL_LINES)
+  } catch {
+    return []
+  } finally {
+    await handle?.close()
+  }
+}
+
+/**
+ * The built files a Host is started from: the start script, and beside the checkout's own `dist/start.js` the page it
+ * serves. Returns the first one missing.
+ */
+async function missingBuild(script: string, withPage: boolean): Promise<string | undefined> {
+  for (const path of [script, ...(withPage ? [join(dirname(script), 'web', 'index.html')] : [])]) {
+    const found = await stat(path).then(
+      info => info.isFile(),
+      () => false,
+    )
+    if (!found) return path
+  }
+  return undefined
+}
+
+/** How often a start that is still waiting for its Host says so. */
+const PROGRESS_EVERY_MS = 5_000
+
 const launchRecordSchema = z
   .object({
     version: z.literal(1),
@@ -189,7 +243,15 @@ function atDataDir(options: DesktopLaunchOptions, dataDir: string): DesktopLaunc
 
 export async function ensureDesktopHost(
   requested: DesktopLaunchOptions,
-  startup: { script?: string; nodeArgs?: string[]; timeoutMs?: number; stopTimeoutMs?: number; home?: string } = {},
+  startup: {
+    script?: string
+    nodeArgs?: string[]
+    timeoutMs?: number
+    stopTimeoutMs?: number
+    home?: string
+    /** Called when a Host starts (0) and every few seconds while it has not answered yet, with the time waited. */
+    onProgress?: (elapsedMs: number) => void
+  } = {},
 ): Promise<DesktopHost & { reused: boolean; hostStatePath: string; notice?: string }> {
   let options = requested
   let existing = await probeDesktopHost(options.dataDir)
@@ -216,14 +278,19 @@ export async function ensureDesktopHost(
   if (existing) {
     const decision = await rebuildDecision(existing, options, script)
     if (decision.action !== 'stop') {
-      const reuse = `复用已有节点（${options.dataDir}）。本次 --demo、--harness、--provider、--plugin、--workspace、网络参数和模型环境变量不会重新应用；要更改启动配置，请先停止该目录的节点，或使用其他 --data-dir。`
-      return {
-        ...existing,
-        reused: true,
-        hostStatePath: options.hostStatePath,
-        notice: [movedNote, decision.action === 'keep' ? `${decision.reason}\n${reuse}` : reuse].filter(Boolean).join('\n'),
-      }
+      // Only a launch that brought flags or Host settings of its own hears that they do not apply to this Host.
+      const ignored = options.args.length > 2 || !options.repeatable
+      const reuse = ignored
+        ? `复用已有节点（${options.dataDir}）。本次 --demo、--harness、--provider、--plugin、--workspace、网络参数和模型环境变量不会重新应用；要更改启动配置，请先停止该目录的节点，或使用其他 --data-dir。`
+        : undefined
+      const notice = [movedNote, decision.action === 'keep' ? decision.reason : undefined, reuse].filter(Boolean).join('\n')
+      return { ...existing, reused: true, hostStatePath: options.hostStatePath, ...(notice ? { notice } : {}) }
     }
+  }
+  // Before a Host is stopped for a rebuild or one is started: a checkout that has not been built cannot start one.
+  const missing = await missingBuild(script, startup.script === undefined)
+  if (missing) throw new Error(`找不到 ${missing}，请先运行 pnpm build。`)
+  if (existing) {
     await stopForRebuild(existing, startup.stopTimeoutMs)
     restarted = true
     // The Host that was running from the old place has stopped: this is the start that moves it.
@@ -232,6 +299,11 @@ export async function ensureDesktopHost(
   await mkdir(options.dataDir, { recursive: true, mode: 0o700 })
   const logPath = join(options.dataDir, 'host.log')
   const log = await openHostLog(logPath)
+  // What this launch's Host writes starts here: earlier launches' lines are not its own.
+  const logStart = await log.stat().then(
+    info => info.size,
+    () => undefined,
+  )
   const child = spawn(process.execPath, [...HOST_NODE_ARGS, ...(startup.nodeArgs ?? []), script, ...options.args], {
     cwd: options.cwd,
     detached: true,
@@ -245,8 +317,15 @@ export async function ensureDesktopHost(
     await log.close()
   }
   // Startup may build the macOS confirmation helper on first run, so allow more than a plain boot.
-  const deadline = Date.now() + (startup.timeoutMs ?? 60_000)
+  const began = Date.now()
+  const deadline = began + (startup.timeoutMs ?? 60_000)
+  let toldAt = began
+  startup.onProgress?.(0)
   while (Date.now() < deadline && child.exitCode === null && child.signalCode === null) {
+    if (Date.now() - toldAt >= PROGRESS_EVERY_MS) {
+      toldAt = Date.now()
+      startup.onProgress?.(toldAt - began)
+    }
     const state = await probeDesktopHost(options.dataDir, Math.max(1, Math.min(2_000, deadline - Date.now())), child.pid)
     if (state) {
       const record: DesktopLaunchRecord = {
@@ -266,7 +345,13 @@ export async function ensureDesktopHost(
   }
   // Only the process created by this launch may be stopped on startup failure.
   if (child.exitCode === null && child.signalCode === null) child.kill('SIGTERM')
-  throw new Error(`节点启动失败，请查看 ${logPath}`)
+  const tail = logStart === undefined ? [] : await hostLogTail(logPath, logStart)
+  throw new Error(
+    [
+      `节点启动失败，请查看 ${logPath}`,
+      ...(tail.length > 0 ? [`host.log 最后 ${tail.length} 行：`, ...tail.map(line => `  ${line}`)] : []),
+    ].join('\n'),
+  )
 }
 
 /** The shell's environment: no Host settings (`LATCH_*`), model keys or debugging hooks. */

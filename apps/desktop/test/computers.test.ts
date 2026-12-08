@@ -829,6 +829,67 @@ describe('names, opening windows and a list that cannot be saved', () => {
     expect(await readFile(join(userData, 'computers.json'), 'utf8')).toBe(before)
     registry.stop()
   })
+
+  it('adds and removes computers only once the saved list is read, so nothing saved is written over', async () => {
+    const userData = await directory()
+    const HOST_D = 'd'.repeat(52)
+    await computers.writeComputers(userData, [record(HOST_B)])
+    let unlock!: () => void
+    const keychain = new Promise<void>(done => (unlock = done))
+    const store = (hostId: string) => ({
+      hostId,
+      current: () => ({ deviceId: 'device', credential: 'ldc1.test' }),
+      binding: () => undefined,
+      commit: async () => {},
+      clear: async () => {},
+    })
+    const registry = computers.createComputers({
+      directory: userData,
+      localHostId: HOST_A,
+      local: () => ({ state: 'online' }),
+      // The saved computer's credential opens slowly, as a keychain may at the first start.
+      openStore: async (hostId: string) => {
+        if (hostId === HOST_B) await keychain
+        return store(hostId)
+      },
+      makeProxy: () => ({ probe: async () => ({ state: 'offline' }), revokeSelf: async () => true }),
+      enroll: async () => ({ hostId: HOST_D, key: {}, deviceId: 'device', credential: 'ldc1.test' }),
+      parseLink: (text: string) => remote.parseComputerLink(text),
+    })
+    cleanups.push(async () => {
+      registry.stop()
+      await registry.settled()
+    })
+    // The window is open and a person adds a computer before the list has been read.
+    const adding = registry.add(`https://mini.example.ts.net/link/#pair=lpi1-${'A'.repeat(26)}`)
+    const starting = registry.start()
+    unlock()
+    await starting
+    expect(await adding).toEqual({ ok: true, hostId: HOST_D })
+    await registry.settled()
+    const saved = JSON.parse(await readFile(join(userData, 'computers.json'), 'utf8')) as { computers: Array<{ hostId: string }> }
+    expect(saved.computers.map(item => item.hostId).sort()).toEqual([HOST_B, HOST_D])
+
+    const later = computers.createComputers({
+      directory: userData,
+      localHostId: HOST_A,
+      local: () => ({ state: 'online' }),
+      openStore: async (hostId: string) => store(hostId),
+      makeProxy: () => ({ probe: async () => ({ state: 'offline' }), revokeSelf: async () => true }),
+      enroll: () => Promise.reject(new Error('not reached')),
+      parseLink: () => undefined,
+    })
+    cleanups.push(async () => {
+      later.stop()
+      await later.settled()
+    })
+    const removing = later.remove(HOST_B)
+    await later.start()
+    expect(await removing).toMatchObject({ ok: true })
+    await later.settled()
+    const left = JSON.parse(await readFile(join(userData, 'computers.json'), 'utf8')) as { computers: Array<{ hostId: string }> }
+    expect(left.computers.map(item => item.hostId)).toEqual([HOST_D])
+  })
 })
 
 async function freePort(): Promise<number> {

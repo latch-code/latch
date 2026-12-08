@@ -14,6 +14,7 @@ electron-main：CommonJS，禁 TS；只依赖 `@latch-code/protocol`。
 - 本机真实点击直开网页、邮件、本地网络与通知设置；远程页与脚本外链只开 https 且先确认；其他协议拒绝。`latch://app/about` 禁脚本。
 - preload 只暴露 `latchShell`，IPC 限顶层。配对链接不进页面或日志。听写限本机前台真实点按，音频在本机识别。
 - 通知只读 Host，取消或中断不报完成；首次后台事件开通知，已解即撤；串行写偏好，标题默认藏。
+- 窗口前只做加固、Host 核对、凭据、协议与全部 IPC 注册，其余在窗口后。
 - 主进程只按 `desktop-launch.json` 启动 `dist/start.js`，`--disable-sigusr1` 在首位、环境白名单；睡眠与停止只由主进程报（页面 403）。[包内](../../docs/ARCHITECTURE.md#应用包与命令行)重启核对并记录实际 Node，打包关三个 Node 入口，包内 CLI 路径只给本机顶层页。
 - 设备密钥与凭据只在主进程，safeStorage 加密存 0600 文件，无安全存储不存。
 - `folders.protocolVersion: 1`。主窗口顶层有焦点才弹窗。项目路径取自面板、确认拖入或会话，主进程签 nonce，页面写 403。访达用 `showItemInFolder`；Agent 家凭 ID 核对 owner、可用性和真实路径。选账号目录需本机 admin 与真实手势，只回填表单。

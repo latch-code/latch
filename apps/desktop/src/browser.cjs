@@ -624,27 +624,38 @@ function pngSize(data) {
 }
 
 /**
- * A NativeImage as PNG with at most `edge` pixels a side and `bytes` bytes, made smaller until it fits (four tries);
- * undefined when it is empty or will not fit.
+ * The scale of the representation `toPNG` encodes, the one nearest 1x: a capture has one, at the display's scale.
+ * @param {Electron.NativeImage} image
+ */
+function pixelScale(image) {
+  const scales = typeof image.getScaleFactors === 'function' ? image.getScaleFactors() : []
+  return scales.reduce((best, scale) => (Math.abs(scale - 1) < Math.abs(best - 1) ? scale : best), scales[0] ?? 1)
+}
+
+/**
+ * A NativeImage as PNG with at most `edge` pixels a side and `bytes` bytes; undefined when it is empty or will not fit
+ * in three tries. It is resized for the edge before the first encode, and a PNG over the byte limit is made again from
+ * the original at the size that should fit (PNG bytes grow with the area), not shrunk a step at a time. The resize is
+ * in points and gives a 1x image, as it always has: a Retina capture over a limit comes out at its size in points.
  * @param {Electron.NativeImage | undefined} image
  * @param {{ edge: number, bytes: number }} limits
  */
 function encodeImage(image, { edge, bytes }) {
   if (!image || image.isEmpty()) return undefined
-  let current = image
-  for (let attempt = 0; attempt < 4; attempt++) {
+  const { width, height } = image.getSize()
+  let scale = Math.min(1, edge / (Math.max(width, height) * pixelScale(image)))
+  for (let attempt = 0; attempt < 3; attempt++) {
+    const current =
+      scale < 1
+        ? image.resize({ width: Math.max(1, Math.floor(width * scale)), height: Math.max(1, Math.floor(height * scale)), quality: 'good' })
+        : image
+    if (current.isEmpty()) return undefined
     const data = current.toPNG()
     const size = pngSize(data)
     if (!size || size.width === 0 || size.height === 0) return undefined
-    const scale = Math.min(edge / Math.max(size.width, size.height), data.length > bytes ? 0.7 : 1)
-    if (scale >= 1) return { type: 'image/png', width: size.width, height: size.height, data: new Uint8Array(data) }
-    const { width, height } = current.getSize()
-    current = current.resize({
-      width: Math.max(1, Math.floor(width * scale)),
-      height: Math.max(1, Math.floor(height * scale)),
-      quality: 'good',
-    })
-    if (current.isEmpty()) return undefined
+    const over = Math.max(size.width, size.height) / edge
+    if (over <= 1 && data.length <= bytes) return { type: 'image/png', width: size.width, height: size.height, data: new Uint8Array(data) }
+    scale *= Math.min(over > 1 ? 1 / over : 1, data.length > bytes ? Math.sqrt(bytes / data.length) * 0.9 : 1)
   }
   return undefined
 }

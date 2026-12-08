@@ -135,22 +135,30 @@ function png(width: number, height: number, bytes = 64): Buffer {
   return data
 }
 
+/** Width and height in pixels; `scale` pixels to a point, as a capture on a Retina display. Counts its encodes. */
 class FakeImage {
   constructor(
     readonly width: number,
     readonly height: number,
     readonly bytes = 64,
+    readonly scale = 1,
+    readonly encodes = { count: 0 },
   ) {}
   isEmpty() {
     return this.width === 0 || this.height === 0
   }
   getSize() {
-    return { width: this.width, height: this.height }
+    return { width: this.width / this.scale, height: this.height / this.scale }
   }
+  getScaleFactors() {
+    return [this.scale]
+  }
+  /** As Electron's: the resized image is 1x, the size asked for in pixels. */
   resize({ width, height }: { width: number; height: number }) {
-    return new FakeImage(width, height, Math.ceil((this.bytes * width * height) / (this.width * this.height)))
+    return new FakeImage(width, height, Math.ceil((this.bytes * width * height) / (this.width * this.height)), 1, this.encodes)
   }
   toPNG() {
+    this.encodes.count++
     return png(this.width, this.height, this.bytes)
   }
 }
@@ -793,6 +801,22 @@ describe('preview browser inputs', () => {
     expect(heavy!.width).toBeLessThan(1000)
     expect(browser.encodeImage(new FakeImage(0, 0), browser.CAPTURE_LIMITS)).toBeUndefined()
     expect(browser.encodeImage(new FakeImage(100, 100, 1e9), { edge: 4096, bytes: 10 })).toBeUndefined()
+  })
+
+  it('sizes a capture before encoding it: a large Retina frame is encoded once, a heavy one once more', () => {
+    const fits = new FakeImage(2800, 1800, 3 * 1024 * 1024, 2)
+    expect(browser.encodeImage(fits, browser.CAPTURE_LIMITS)).toMatchObject({ width: 2800, height: 1800 })
+    expect(fits.encodes.count).toBe(1)
+    // 2560 × 1600 points at 2x: 5120 pixels wide, resized before it is encoded (to 1x, as Electron does).
+    const wide = new FakeImage(5120, 3200, 4 * 1024 * 1024, 2)
+    expect(browser.encodeImage(wide, browser.CAPTURE_LIMITS)).toMatchObject({ width: 2048, height: 1280 })
+    expect(wide.encodes.count).toBe(1)
+    // Over the byte limit at the edge: the next size is chosen from how much too large it was.
+    const heavy = new FakeImage(5120, 3200, 40 * 1024 * 1024, 2)
+    const fitted = browser.encodeImage(heavy, browser.CAPTURE_LIMITS)
+    expect(fitted!.data.length).toBeLessThanOrEqual(browser.CAPTURE_LIMITS.bytes)
+    expect(fitted!.width).toBeGreaterThan(1000)
+    expect(heavy.encodes.count).toBe(2)
   })
 
   it('takes from the isolated world only a bounded, printable descriptor', () => {

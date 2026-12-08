@@ -8,7 +8,9 @@ const require = createRequire(import.meta.url)
 const electron = require('electron') as string
 const options = desktopLaunchOptions(process.argv.slice(2))
 for (const warning of options.warnings) console.warn(warning)
-const host = await ensureDesktopHost(options).catch((error: unknown) => {
+const host = await ensureDesktopHost(options, {
+  onProgress: elapsed => console.warn(elapsed === 0 ? '正在启动 Host…' : `仍在等待 Host 启动（${Math.round(elapsed / 1000)} 秒）…`),
+}).catch((error: unknown) => {
   // A refusal (a Host still running, the data directory not movable) is said in one line, not as a stack trace.
   console.error(error instanceof Error ? error.message : String(error))
   process.exit(1)
