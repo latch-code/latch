@@ -1,0 +1,352 @@
+import { useState } from 'react'
+import { AlertTriangle, Bell, CheckCheck, CheckCircle2, CircleAlert, Clock, GitPullRequest, Hand, HelpCircle, Users } from 'lucide-react'
+import {
+  Button,
+  CloseGlyph,
+  Count,
+  EmptyState,
+  FilterPills,
+  Icon,
+  IconButton,
+  Popover,
+  SettingsGlyph,
+  StatusDot,
+  useLayerClose,
+  useLivePrevious,
+  type IconComponent,
+} from '@latch-code/ui'
+import { defineCopy, useLocale } from '../core/i18n.ts'
+import {
+  filterNotificationEntries,
+  notificationDescription,
+  notificationRelativeTime,
+  type NotificationCenterEntry,
+  type NotificationFilter,
+} from '../core/notificationCenter.ts'
+import { effectiveSwitches, useNotificationPreferences } from '../settings/NotificationSettings.tsx'
+import type { ShellState } from './useShellLayout.tsx'
+
+const COPY = defineCopy(
+  {
+    title: '通知',
+    notifications: '通知中心',
+    markAllRead: '全部已读',
+    settings: '通知设置',
+    all: '全部',
+    decisions: '待处理',
+    problems: '异常',
+    ready: '已完成',
+    untitled: '未命名会话',
+    dismiss: '移除这条通知',
+    emptyAllTitle: '暂无新通知',
+    emptyAllDetail: '会话完成、出错或需要你确认时会在这里提醒。',
+    emptyDecisionTitle: '没有待处理项',
+    emptyDecisionDetail: '审批、方案确认与提问都会显示在这里。',
+    emptyProblemTitle: '没有异常记录',
+    emptyProblemDetail: '会话失败、意外中断或结果未知时会显示在这里。',
+    emptyReadyTitle: '没有已完成提醒',
+    emptyReadyDetail: '后台完成的会话、团队汇总与定时任务会显示在这里。',
+    browserEnableHint: '开启浏览器通知，切走标签页也能收到完成与异常提醒',
+    browserEnableButton: '允许',
+    browserBlockedHint: '浏览器通知已被拦截',
+    desktopDisabledHint: '桌面系统通知已关闭',
+    openSettings: '去设置',
+    tooltipIdle: '通知 · 暂无未读',
+    tooltipDecision: (n: number) => `${n} 项待处理`,
+    tooltipProblem: (n: number) => `${n} 项异常`,
+    tooltipReady: (n: number) => `${n} 个已完成`,
+  },
+  {
+    title: 'Notifications',
+    notifications: 'Notification center',
+    markAllRead: 'Mark all read',
+    settings: 'Notification settings',
+    all: 'All',
+    decisions: 'Needs you',
+    problems: 'Errors',
+    ready: 'Finished',
+    untitled: 'Untitled session',
+    dismiss: 'Dismiss notification',
+    emptyAllTitle: 'All caught up',
+    emptyAllDetail: 'Finished sessions, errors and pending decisions will appear here.',
+    emptyDecisionTitle: 'Nothing waiting on you',
+    emptyDecisionDetail: 'Approvals, plan reviews and questions will appear here.',
+    emptyProblemTitle: 'No errors',
+    emptyProblemDetail: 'Failed sessions, unexpected exits and unverified outcomes appear here.',
+    emptyReadyTitle: 'No completed updates',
+    emptyReadyDetail: 'Finished sessions, team rounds and scheduled runs appear here.',
+    browserEnableHint: 'Allow browser notifications for background finish & error alerts',
+    browserEnableButton: 'Allow',
+    browserBlockedHint: 'Browser notifications are blocked',
+    desktopDisabledHint: 'Desktop notifications are turned off',
+    openSettings: 'Settings',
+    tooltipIdle: 'Notifications · All caught up',
+    tooltipDecision: (n: number) => `${n} waiting`,
+    tooltipProblem: (n: number) => `${n} errors`,
+    tooltipReady: (n: number) => `${n} finished`,
+  },
+)
+
+function entryIcon(entry: Pick<NotificationCenterEntry, 'kind' | 'category'>): IconComponent {
+  switch (entry.kind) {
+    case 'approval':
+    case 'plan-approval':
+    case 'proposal-ready':
+      return Hand
+    case 'question':
+      return HelpCircle
+    case 'stuck':
+      return AlertTriangle
+    case 'failed':
+    case 'unknown-outcome':
+    case 'schedule-paused':
+      return CircleAlert
+    case 'schedule-result':
+      return Clock
+    case 'team-ready':
+      return Users
+    case 'pr-feedback':
+      return GitPullRequest
+    case 'completed':
+      return CheckCircle2
+  }
+}
+
+function NotificationCenterBody({ shell }: { shell: ShellState }) {
+  useLocale()
+  const close = useLayerClose()
+  const [filter, setFilter] = useState<NotificationFilter>('all')
+  const { notificationCenter, openNotification, dismissNotification, markAllNotificationsRead, openSettings, entries, snapshot } = shell
+  const prefs = useNotificationPreferences(snapshot.device.id)
+  const shownPrefs = prefs.value ? effectiveSwitches(prefs.value, prefs.desktop) : undefined
+  const desktopAllOff =
+    prefs.desktop
+    && prefs.value?.supported === true
+    && prefs.value.consent === 'accepted'
+    && shownPrefs !== undefined
+    && !shownPrefs.approval
+    && !shownPrefs.completion
+    && !shownPrefs.failure
+
+  const filtered = filterNotificationEntries(notificationCenter.entries, filter)
+  const canOpenSettings = entries.includes('settings')
+  const nowMs = Date.now()
+
+  const filterOptions = [
+    { value: 'all' as const, label: COPY.all },
+    {
+      value: 'decision' as const,
+      label: notificationCenter.decisionCount > 0 ? `${COPY.decisions} ${notificationCenter.decisionCount}` : COPY.decisions,
+    },
+    {
+      value: 'problem' as const,
+      label: notificationCenter.problemCount > 0 ? `${COPY.problems} ${notificationCenter.problemCount}` : COPY.problems,
+    },
+    {
+      value: 'ready' as const,
+      label: notificationCenter.readyUnreadCount > 0 ? `${COPY.ready} ${notificationCenter.readyUnreadCount}` : COPY.ready,
+    },
+  ]
+
+  const emptyCopy =
+    filter === 'decision'
+      ? { title: COPY.emptyDecisionTitle, detail: COPY.emptyDecisionDetail }
+      : filter === 'problem'
+        ? { title: COPY.emptyProblemTitle, detail: COPY.emptyProblemDetail }
+        : filter === 'ready'
+          ? { title: COPY.emptyReadyTitle, detail: COPY.emptyReadyDetail }
+          : { title: COPY.emptyAllTitle, detail: COPY.emptyAllDetail }
+
+  const handleOpen = (entry: NotificationCenterEntry) => {
+    close()
+    if (entry.sessionId) {
+      openNotification(entry)
+      return
+    }
+    shell.markNotificationRead(entry.eventId)
+    if (entry.automationId && shell.entries.includes('agents')) {
+      shell.setRoute({ entry: 'agents', schedules: true })
+    }
+  }
+
+  return (
+    <div className="notif-center" data-testid="notification-center">
+      {(!shell.phone || notificationCenter.unreadCount > 0 || canOpenSettings) && (
+        <div className="notif-center-head">
+          {!shell.phone && (
+            <div className="notif-center-title-group">
+              <h2 className="notif-center-title">{COPY.title}</h2>
+              {notificationCenter.badgeCount > 0 && (
+                <Count
+                  tone={notificationCenter.decisionCount > 0 || notificationCenter.problemCount > 0 ? 'warn' : 'strong'}
+                  value={notificationCenter.badgeCount}
+                />
+              )}
+            </div>
+          )}
+          <div className="notif-center-actions">
+            {notificationCenter.unreadCount > 0 && (
+              <Button size="xs" variant="ghost" icon={CheckCheck} onClick={markAllNotificationsRead}>
+                {COPY.markAllRead}
+              </Button>
+            )}
+            {canOpenSettings && (
+              <IconButton
+                size="xs"
+                label={COPY.settings}
+                icon={SettingsGlyph}
+                onClick={() => {
+                  close()
+                  openSettings('general')
+                }}
+              />
+            )}
+          </div>
+        </div>
+      )}
+
+      <div className="notif-center-filters">
+        <FilterPills<NotificationFilter> label={COPY.notifications} value={filter} options={filterOptions} onValueChange={setFilter} />
+      </div>
+
+      <div className="notif-center-list" role="list">
+        {filtered.length === 0 ? (
+          <div className="notif-center-empty">
+            <EmptyState title={emptyCopy.title} description={emptyCopy.detail} />
+          </div>
+        ) : (
+          filtered.map(entry => {
+            const Glyph = entryIcon(entry)
+            const timeLabel = notificationRelativeTime(entry.at, nowMs)
+            const contextParts = [entry.projectName, entry.agentName].filter(Boolean)
+            const canDismiss = entry.category !== 'decision' || !entry.active
+            return (
+              <div
+                key={entry.eventId}
+                role="listitem"
+                className="notif-row"
+                data-category={entry.category}
+                data-unread={entry.unread ? '' : undefined}>
+                <button type="button" className="notif-row-main" onClick={() => handleOpen(entry)}>
+                  <span className="notif-row-icon" data-category={entry.category} aria-hidden="true">
+                    <Icon icon={Glyph} size={14} />
+                  </span>
+                  <span className="notif-row-body">
+                    <span className="notif-row-top">
+                      <span className="notif-row-title">{entry.sessionTitle || COPY.untitled}</span>
+                      <span className="notif-row-trail">
+                        {entry.unread && (
+                          <StatusDot tone={entry.category === 'problem' ? 'err' : entry.category === 'decision' ? 'warn' : 'unread'} />
+                        )}
+                        {timeLabel && <span className="notif-row-time">{timeLabel}</span>}
+                      </span>
+                    </span>
+                    <span className="notif-row-detail">
+                      <span className="notif-row-desc" data-category={entry.category}>
+                        {notificationDescription(entry)}
+                      </span>
+                      {contextParts.length > 0 && <span className="notif-row-meta">{contextParts.join(' · ')}</span>}
+                    </span>
+                  </span>
+                </button>
+                {canDismiss && (
+                  <IconButton
+                    size="xs"
+                    className="notif-row-dismiss"
+                    label={COPY.dismiss}
+                    icon={CloseGlyph}
+                    onClick={() => dismissNotification(entry.eventId)}
+                  />
+                )}
+              </div>
+            )
+          })
+        )}
+      </div>
+
+      {prefs.browserNeedsPermission && shownPrefs && (
+        <div className="notif-center-foot">
+          <span className="notif-center-foot-text">{COPY.browserEnableHint}</span>
+          <Button
+            size="xs"
+            variant="primary"
+            onClick={() => {
+              void prefs.save({ ...shownPrefs, approval: true, completion: true, failure: true })
+            }}>
+            {COPY.browserEnableButton}
+          </Button>
+        </div>
+      )}
+      {!prefs.browserNeedsPermission && (prefs.browserDenied || desktopAllOff) && canOpenSettings && (
+        <div className="notif-center-foot">
+          <span className="notif-center-foot-text">{prefs.browserDenied ? COPY.browserBlockedHint : COPY.desktopDisabledHint}</span>
+          <Button
+            size="xs"
+            variant="ghost"
+            onClick={() => {
+              close()
+              openSettings('general')
+            }}>
+            {COPY.openSettings}
+          </Button>
+        </div>
+      )}
+    </div>
+  )
+}
+
+/** Bell button in the title bar / phone header that opens the unified Notification Center popover. */
+export function NotificationCenter({ shell, size }: { shell: ShellState; size?: 'lg' }) {
+  useLocale()
+  const { notificationCenter, setNotificationsOpen } = shell
+  const count = notificationCenter.badgeCount
+  const previousCount = useLivePrevious(count)
+  const parts: string[] = []
+  if (notificationCenter.decisionCount > 0) parts.push(COPY.tooltipDecision(notificationCenter.decisionCount))
+  if (notificationCenter.problemCount > 0) parts.push(COPY.tooltipProblem(notificationCenter.problemCount))
+  if (notificationCenter.readyUnreadCount > 0) parts.push(COPY.tooltipReady(notificationCenter.readyUnreadCount))
+  const tooltip = parts.length > 0 ? `${COPY.title} · ${parts.join(' · ')}` : COPY.tooltipIdle
+  const badgeTone = notificationCenter.decisionCount > 0 || notificationCenter.problemCount > 0 ? 'warn' : 'strong'
+  const sheetTitle =
+    count > 0 ? (
+      <span className="notif-sheet-title">
+        {COPY.title}
+        <Count tone={badgeTone} value={count} />
+      </span>
+    ) : (
+      COPY.title
+    )
+
+  return (
+    <Popover
+      label={COPY.notifications}
+      title={sheetTitle}
+      size="lg"
+      align="end"
+      side="bottom"
+      maxHeight={540}
+      onOpenChange={setNotificationsOpen}
+      trigger={props => (
+        <IconButton
+          {...props}
+          {...(size ? { size } : {})}
+          data-notification-bell=""
+          data-testid="notification-center-trigger"
+          data-has-problems={notificationCenter.problemCount > 0 ? '' : undefined}
+          label={COPY.notifications}
+          tooltip={tooltip}
+          icon={Bell}
+          badge={count > 0 ? <Count tone={badgeTone} value={count} from={previousCount} /> : undefined}
+        />
+      )}>
+      <NotificationCenterBody shell={shell} />
+    </Popover>
+  )
+}
+
+/** Programmatically opens the mounted Notification Center bell trigger (used by floating toast "+N" overflow action). */
+export function triggerNotificationCenter(): void {
+  const buttons = [...document.querySelectorAll<HTMLButtonElement>('[data-notification-bell]')]
+  const visible = buttons.find(button => button.checkVisibility() && !button.closest('[inert]'))
+  ;(visible ?? buttons[0])?.click()
+}

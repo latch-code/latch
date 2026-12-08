@@ -14,12 +14,19 @@ const NOTIFY_COPY = defineCopy(
     saveFailed: '无法保存通知设置。',
     unsupported: '当前系统不支持通知。',
     browserBlocked: '浏览器已关闭此站点的通知权限，请在浏览器地址栏中允许后再开启。',
+    browserUnasked: '尚未授予浏览器通知权限，授权后切到后台标签页或最小化窗口也能收到提醒。',
     browserScope: '标签页保持打开时，切到后台标签或最小化窗口可收到浏览器通知。',
+    enableBrowser: '允许浏览器通知',
     decision: '需要我决策时通知',
     decisionDetail: '审批、方案确认、提问与阻塞',
-    completion: '会话完成或异常时通知',
-    completionDetail: '会话完成、团队汇总、失败与结果未知',
-    showTitle: '通知中显示会话标题',
+    completion: '会话完成时通知',
+    completionDetail: '会话完成、团队汇总、定时结果与 PR 反馈',
+    failure: '会话异常或失败时通知',
+    failureDetail: '执行失败、意外中断、结果未知与定时暂停',
+    sound: '提醒提示音',
+    soundDetail: '系统通知与前台提醒播放提示音',
+    showTitle: '系统通知中显示会话标题',
+    showTitleDetail: '关闭时系统横幅仅显示「Latch」，避免共享屏幕泄露内容',
     test: '发送测试通知',
     sent: '已发送',
     notSent: '未发送',
@@ -31,12 +38,19 @@ const NOTIFY_COPY = defineCopy(
     saveFailed: 'Couldn’t save notification settings.',
     unsupported: 'This system doesn’t support notifications.',
     browserBlocked: 'Browser notifications are blocked for this site. Allow them in the address bar to turn them on.',
+    browserUnasked: 'Browser permission hasn’t been granted yet. Allow it to receive alerts in background tabs or minimized windows.',
     browserScope: 'Works while this tab stays open, including in background tabs or minimized windows.',
+    enableBrowser: 'Allow browser notifications',
     decision: 'Notify when my decision is needed',
     decisionDetail: 'Approvals, plan reviews, questions and blockers',
-    completion: 'Notify when a session finishes or fails',
-    completionDetail: 'Completions, team rounds, failures and unverified outcomes',
-    showTitle: 'Show session titles',
+    completion: 'Notify when a session finishes',
+    completionDetail: 'Completions, team rounds, scheduled results and PR feedback',
+    failure: 'Notify when a session fails or stops abnormally',
+    failureDetail: 'Failures, unexpected exits, unverified outcomes and paused schedules',
+    sound: 'Notification sound',
+    soundDetail: 'Play a sound for system and in-app reminders',
+    showTitle: 'Show session titles in system alerts',
+    showTitleDetail: 'When off, system banners show only “Latch” to protect shared screens',
     test: 'Send test notification',
     sent: 'Sent',
     notSent: 'Not sent',
@@ -44,19 +58,28 @@ const NOTIFY_COPY = defineCopy(
   },
 )
 
-type Switches = Pick<NotificationPreferences, 'completion' | 'approval' | 'title'>
+export type NotificationSwitchesValue = {
+  completion: boolean
+  failure: boolean
+  approval: boolean
+  title: boolean
+  sound: boolean
+}
 
 /**
- * The switches as they will act. Nobody has chosen yet (`unasked`) and the first background event turns both kinds on
- * by itself (the desktop app's main process when the system supports notifications; a browser that already has the
- * site's permission), so they show on: what the person sees is what will happen.
+ * The switches as they will act. Nobody has chosen yet (`unasked`) and the first background event turns all three event
+ * switches on by itself (the desktop app's main process when the system supports notifications; a browser that already
+ * has the site's permission), so they show on: what the person sees is what will happen.
  */
-export function effectiveSwitches(value: BrowserNotificationView, desktop: boolean): Switches {
+export function effectiveSwitches(value: BrowserNotificationView, desktop: boolean): NotificationSwitchesValue {
   const automatic = value.consent === 'unasked' && (desktop ? value.supported : value.permission === 'granted')
+  const failure = value.failure ?? value.completion
   return {
     completion: automatic || value.completion,
+    failure: automatic || failure,
     approval: automatic || value.approval,
     title: value.title,
+    sound: value.sound ?? true,
   }
 }
 
@@ -87,11 +110,11 @@ export function useNotificationPreferences(deviceId?: string) {
     }
   }, [api])
   const desktop = Boolean(shellNotifications)
-  const save = async (next: Switches): Promise<boolean> => {
+  const save = async (next: NotificationSwitchesValue): Promise<boolean> => {
     if (!api) return false
     setError('')
     try {
-      const result = await api.set(next)
+      const result = await api.set(next as Pick<NotificationPreferences, 'completion' | 'failure' | 'approval' | 'title' | 'sound'>)
       if (result) setValue(result)
       else setError(NOTIFY_COPY.saveFailed)
       return result !== undefined
@@ -101,25 +124,34 @@ export function useNotificationPreferences(deviceId?: string) {
     }
   }
   const browserDenied = !desktop && value?.permission === 'denied'
+  const browserNeedsPermission = !desktop && value?.supported === true && value.permission === 'default'
   const disabled = !value?.supported || browserDenied
   // What stops them, with what to do: a line on the page. Where browser notifications reach is the switches' tooltip.
-  const caption = !value ? undefined : !value.supported ? NOTIFY_COPY.unsupported : browserDenied ? NOTIFY_COPY.browserBlocked : undefined
+  const caption = !value
+    ? undefined
+    : !value.supported
+      ? NOTIFY_COPY.unsupported
+      : browserDenied
+        ? NOTIFY_COPY.browserBlocked
+        : browserNeedsPermission
+          ? NOTIFY_COPY.browserUnasked
+          : undefined
   const scope = value && !desktop && !caption ? NOTIFY_COPY.browserScope : undefined
-  return { api, value, desktop, error, save, disabled, browserDenied, caption, scope }
+  return { api, value, desktop, error, save, disabled, browserDenied, browserNeedsPermission, caption, scope }
 }
 
-/** The three switches; each change goes to `onChange` with all three, as they are shown. */
+/** The switches; each change goes to `onChange` with all five, as they are shown. */
 export function NotificationSwitches({
   value,
   disabled,
   tooltip,
   onChange,
 }: {
-  value: Switches
+  value: NotificationSwitchesValue
   disabled: boolean
   /** Where they act (a browser's open tab), on each switch's hover. */
   tooltip?: string | undefined
-  onChange: (next: Switches) => void
+  onChange: (next: NotificationSwitchesValue) => void
 }) {
   useLocale()
   return (
@@ -144,7 +176,26 @@ export function NotificationSwitches({
       />
       <SwitchRow
         className="settings-row"
+        title={NOTIFY_COPY.failure}
+        description={NOTIFY_COPY.failureDetail}
+        checked={value.failure}
+        disabled={disabled}
+        {...(tooltip ? { tooltip } : {})}
+        onCheckedChange={checked => onChange({ ...value, failure: checked })}
+      />
+      <SwitchRow
+        className="settings-row"
+        title={NOTIFY_COPY.sound}
+        description={NOTIFY_COPY.soundDetail}
+        checked={value.sound}
+        disabled={disabled}
+        {...(tooltip ? { tooltip } : {})}
+        onCheckedChange={checked => onChange({ ...value, sound: checked })}
+      />
+      <SwitchRow
+        className="settings-row"
         title={NOTIFY_COPY.showTitle}
+        description={NOTIFY_COPY.showTitleDetail}
         checked={value.title}
         disabled={disabled}
         {...(tooltip ? { tooltip } : {})}
@@ -155,19 +206,35 @@ export function NotificationSwitches({
 }
 
 /**
- * 「发送测试通知」 and 「打开系统设置」, in the desktop app only. Main shows the test with its own words; Latch cannot read
- * whether macOS allows or shows it, so the line after it says only that it was sent.
+ * 「发送测试通知」, 「允许浏览器通知」 (when unasked in browser) and 「打开系统设置」 (macOS desktop).
  */
-export function NotificationTools() {
+export function NotificationTools({
+  deviceId,
+  browserNeedsPermission,
+  onEnableBrowser,
+}: {
+  deviceId?: string
+  browserNeedsPermission?: boolean
+  onEnableBrowser?: () => void
+} = {}) {
   useLocale()
-  const notifications = currentShell()?.notifications
+  const shellNotifications = currentShell()?.notifications
+  const browserNotifications = useMemo(
+    () => (shellNotifications ? undefined : browserNotificationsFor(deviceId)),
+    [shellNotifications, deviceId],
+  )
+  const test = shellNotifications?.test ?? (browserNotifications ? () => browserNotifications.test() : undefined)
+  const open = shellNotifications?.openSettings
   const [state, setState] = useState<'idle' | 'sending' | 'sent' | 'refused'>('idle')
-  if (!notifications?.test && !notifications?.openSettings) return null
-  const test = notifications.test
-  const open = notifications.openSettings
+  if (!test && !open && !browserNeedsPermission) return null
   return (
     <div className="notification-tools">
-      {test && (
+      {browserNeedsPermission && onEnableBrowser && (
+        <Button size="sm" variant="primary" icon={Bell} onClick={onEnableBrowser}>
+          {NOTIFY_COPY.enableBrowser}
+        </Button>
+      )}
+      {test && !browserNeedsPermission && (
         <Button
           size="sm"
           icon={Bell}
@@ -199,9 +266,11 @@ export function NotificationTools() {
 }
 
 export function NotificationSettings({ deviceId }: { deviceId?: string }) {
-  const { api, value, desktop, error, save, disabled, browserDenied, caption, scope } = useNotificationPreferences(deviceId)
+  const { api, value, desktop, error, save, disabled, browserDenied, browserNeedsPermission, caption, scope } =
+    useNotificationPreferences(deviceId)
   if (!api || !value) return error ? <InlineNotice tone="error">{error}</InlineNotice> : null
   if (!desktop && !value.supported) return null
+  const shown = effectiveSwitches(value, desktop)
   return (
     <>
       <SettingsGroup
@@ -209,14 +278,15 @@ export function NotificationSettings({ deviceId }: { deviceId?: string }) {
         anchor="notifications"
         meta={SETTINGS_COPY.onlyHere}
         caption={caption}
-        captionIcon={browserDenied ? 'info' : null}>
-        <NotificationSwitches
-          value={effectiveSwitches(value, desktop)}
-          disabled={disabled}
-          tooltip={scope}
-          onChange={next => void save(next)}
+        captionIcon={browserDenied || browserNeedsPermission ? 'info' : null}>
+        <NotificationSwitches value={shown} disabled={disabled} tooltip={scope} onChange={next => void save(next)} />
+        <NotificationTools
+          {...(deviceId ? { deviceId } : {})}
+          browserNeedsPermission={browserNeedsPermission}
+          onEnableBrowser={() => {
+            void save({ ...shown, approval: true, completion: true, failure: true })
+          }}
         />
-        {desktop && <NotificationTools />}
       </SettingsGroup>
       {error && <InlineNotice tone="error">{error}</InlineNotice>}
     </>

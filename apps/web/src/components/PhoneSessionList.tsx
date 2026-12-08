@@ -407,6 +407,7 @@ export function PhoneSessionList({
   now,
   banners,
   host,
+  notifications,
   reviews,
   onReview,
 }: ProjectNavigationActions & {
@@ -442,6 +443,8 @@ export function PhoneSessionList({
   banners?: ReactNode
   /** The computer's name heading the page, as the computer popover's trigger (`PhoneComputer`). */
   host?: ReactNode
+  /** Notification Center trigger rendered in the phone header. */
+  notifications?: ReactNode
   /** Code's tab where the Host has 我的 Agent: its own sessions, though a search finds delegations too. */
   space?: Space | undefined
 }) {
@@ -489,6 +492,7 @@ export function PhoneSessionList({
         {onMarketplace && (
           <IconButton size="lg" label={SHELL_COPY.marketplace} icon={Store} data-marketplace-nav="" onClick={onMarketplace} />
         )}
+        {notifications}
         <IconButton size="lg" label={COPY.create} icon={NewSessionGlyph} onClick={onNew} />
       </header>
       <div className="phone-search" data-searching={searching ? '' : undefined}>

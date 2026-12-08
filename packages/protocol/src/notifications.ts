@@ -1,8 +1,14 @@
+import type { RunEnd } from './sessions.ts'
+
 /** Local desktop preferences; no notification text, session identifier or OS authorization claim crosses this interface. */
 export interface DesktopNotificationPreferences {
   completion: boolean
+  /** Separate toggle for session failures, abnormal interruptions, unknown outcomes and paused schedules; falls back to `completion` when absent. */
+  failure?: boolean
   approval: boolean
   title: boolean
+  /** Whether to play a notification sound; defaults to true when absent. */
+  sound?: boolean
 }
 export type DesktopNotificationConsent = 'unasked' | 'accepted' | 'declined'
 export interface DesktopNotificationState extends DesktopNotificationPreferences {
@@ -77,9 +83,21 @@ export function notificationCategoryOf(kind: NotificationKind): NotificationCate
   }
 }
 
-/** Maps a notification category to the user preference switch that governs it (`approval`: decisions; `completion`: ready & problem). */
-export function notificationPreferenceKey(category: NotificationCategory): 'approval' | 'completion' {
-  return category === 'decision' ? 'approval' : 'completion'
+/** Maps a notification category to the user preference switch that governs it (`approval`: decisions; `completion`: ready; `failure`: problems). */
+export function notificationPreferenceKey(category: NotificationCategory): 'approval' | 'completion' | 'failure' {
+  if (category === 'decision') return 'approval'
+  if (category === 'problem') return 'failure'
+  return 'completion'
+}
+
+/** Whether a notification category is enabled under the given preferences (falling back to `completion` when `failure` is absent). */
+export function notificationEnabledFor(
+  category: NotificationCategory,
+  preferences: Pick<DesktopNotificationPreferences, 'approval' | 'completion' | 'failure'>,
+): boolean {
+  if (category === 'decision') return preferences.approval
+  if (category === 'problem') return preferences.failure ?? preferences.completion
+  return preferences.completion
 }
 
 /** One Host-derived notification signal, already filtered to what the caller may read and stripped of paths, arguments and secrets. */
@@ -102,6 +120,16 @@ export interface HostNotificationItem {
   risk?: 'elevated'
   /** Sanitized, secret-redacted, one-line session or schedule title (at most 80 code points). */
   sessionTitle?: string
+  /** Sanitized, secret-redacted project name when the session belongs to a named project (at most 60 code points). */
+  projectName?: string
+  /** Sanitized, secret-redacted Agent or Harness display name (at most 60 code points). */
+  agentName?: string
+  /** Structured abnormal run-end reason when a session failed or terminated unexpectedly. */
+  endReason?: RunEnd['reason']
+  /** Number of unverified tool/command outcomes for `unknown-outcome` notifications. */
+  unknownCount?: number
+  /** Number of pending questions when notifying on `question`. */
+  questionCount?: number
 }
 
 /** Bounded notification feed included in an authenticated `AppSnapshot`. */
@@ -184,11 +212,10 @@ export interface ClientFocusContext {
 export function decideNotificationPresentation(
   item: Pick<HostNotificationItem, 'category' | 'sessionId'>,
   focus: ClientFocusContext,
-  preferences: Pick<DesktopNotificationPreferences, 'approval' | 'completion'>,
+  preferences: Pick<DesktopNotificationPreferences, 'approval' | 'completion' | 'failure'>,
 ): AttentionPresentation {
   if (!focus.appFocused) {
-    const key = notificationPreferenceKey(item.category)
-    return preferences[key] ? 'system' : 'none'
+    return notificationEnabledFor(item.category, preferences) ? 'system' : 'none'
   }
   if (focus.workspaceActive && item.sessionId !== undefined && focus.visibleSessionId === item.sessionId) {
     return 'none'

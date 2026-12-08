@@ -15,6 +15,7 @@ import {
   pushTicket,
   pushToken,
   readPushFile,
+  type AlertDetail,
   type AppleSend,
   type ApprovalPreview,
 } from './apple-push.ts'
@@ -32,6 +33,7 @@ const enable = z.strictObject({
   start: pushToken.optional(),
   previewKey: previewKey.optional(),
   completions: z.boolean().optional(),
+  failures: z.boolean().optional(),
 })
 const activity = z.strictObject({ route: pushRoute, ticket: pushTicket, update: pushToken })
 const lookup = z.strictObject({ route: pushRoute, ticket: pushTicket })
@@ -63,6 +65,7 @@ export interface PendingPush {
   kind: 'approval' | 'question'
   private: boolean
   scope: DeviceScope
+  detail?: AlertDetail
   approvalPreview?: ApprovalPreview
   sessionPreview?: { title: string; fileName?: string | undefined }
 }
@@ -73,6 +76,8 @@ export interface SettlementPush {
   kind: 'completed' | 'failed'
   private: boolean
   scope: DeviceScope
+  active?: boolean
+  detail?: AlertDetail
 }
 export interface ResolvedPushTarget {
   sessionId: string
@@ -389,6 +394,19 @@ export class NativePush {
     const priv = item.private || this.options.privateNow?.(item.sessionId) === true
     return access.scopes.includes(item.scope) && (access.private || !priv)
   }
+  private wantsSettlement(sub: Subscription, kind: 'completed' | 'failed'): boolean {
+    if (kind === 'completed') return sub.completions === true
+    return sub.failures !== undefined ? sub.failures : sub.completions === true
+  }
+  private badgeCount(deviceId: string, visiblePendingCount: number, feed?: { items: SettlementPush[] }): number {
+    let problems = 0
+    if (feed) {
+      for (const item of feed.items) {
+        if (item.kind === 'failed' && item.active !== false && this.visibleSettlement(deviceId, item)) problems += 1
+      }
+    }
+    return Math.min(999, visiblePendingCount + problems)
+  }
   private isPrivate(item: PendingPush): boolean {
     return item.private || this.options.privateNow?.(item.sessionId) === true
   }
@@ -421,10 +439,11 @@ export class NativePush {
       const same = old?.route === input.route
       if (old && (!same || old.previewKey !== input.previewKey)) this.sending.get(deviceId)?.abort.abort()
       const preservedSlots = same && old ? this.getSlots(old) : {}
+      const wantsAnySettlement = Boolean(input.completions || input.failures)
       const initialWatermark =
         same && old?.settlementWatermark !== undefined
           ? old.settlementWatermark
-          : input.completions
+          : wantsAnySettlement
             ? (this.options.settlements?.().sequence ?? 0)
             : undefined
       const next: Subscription = {
@@ -572,8 +591,10 @@ export class NativePush {
             sub.previewKey && publicApproval?.sessionPreview
               ? sealSessionPreview(sub.previewKey, sub.route, ticket, publicApproval.sessionPreview)
               : undefined
+          const safeDetail = !this.isPrivate(candidate) ? candidate.detail : undefined
+          const badge = kind === 'alert' ? this.badgeCount(id, visible.length, this.options.settlements?.()) : undefined
           const abort = new AbortController()
-          this.sending.set(id, { abort, item: candidate, publicPreview: !!(preview || session) })
+          this.sending.set(id, { abort, item: candidate, publicPreview: !!(preview || session || safeDetail) })
           try {
             const outcome = await this.send(
               {
@@ -582,6 +603,8 @@ export class NativePush {
                 route: sub.route,
                 ticket,
                 attention: candidate.kind,
+                ...(safeDetail ? { detail: safeDetail } : {}),
+                ...(badge !== undefined ? { badge } : {}),
                 approvalPreview: preview,
                 approvalSession: session,
               },
@@ -609,8 +632,9 @@ export class NativePush {
           continue
         }
 
-        // 3. Deliver edge-triggered `Session Ready` and failure APNs alerts when the phone opted into `completions`.
-        if (sub.completions && this.options.settlements) {
+        // 3. Deliver edge-triggered `Session Ready` and failure APNs alerts when the phone opted into `completions` or `failures`.
+        const wantsAnySettlement = Boolean(sub.completions || sub.failures)
+        if (wantsAnySettlement && this.options.settlements) {
           const feed = this.options.settlements()
           const now = Date.now()
           if (sub.settledTickets?.some(entry => now - entry.at > SETTLED_TICKET_TTL_MS)) {
@@ -627,7 +651,7 @@ export class NativePush {
           let nextSettlement: SettlementPush | undefined
           for (const item of feed.items) {
             if (item.seq <= watermark) continue
-            if (this.visibleSettlement(id, item)) {
+            if (this.wantsSettlement(sub, item.kind) && this.visibleSettlement(id, item)) {
               nextSettlement = item
               break
             }
@@ -640,8 +664,11 @@ export class NativePush {
               kind: nextSettlement.kind,
               id: nextSettlement.eventId,
             })
+            const isPriv = nextSettlement.private || this.options.privateNow?.(nextSettlement.sessionId) === true
+            const safeDetail = !isPriv ? nextSettlement.detail : undefined
+            const badge = this.badgeCount(id, visible.length, feed)
             const abort = new AbortController()
-            this.sending.set(id, { abort, publicPreview: false })
+            this.sending.set(id, { abort, publicPreview: Boolean(safeDetail) })
             try {
               const outcome = await this.send(
                 {
@@ -650,6 +677,8 @@ export class NativePush {
                   route: sub.route,
                   ticket,
                   attention: nextSettlement.kind,
+                  ...(safeDetail ? { detail: safeDetail } : {}),
+                  badge,
                 },
                 abort.signal,
               )

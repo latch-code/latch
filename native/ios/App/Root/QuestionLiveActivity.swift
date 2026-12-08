@@ -10,9 +10,12 @@ import SwiftUI
     private var updating: String?
     /** Avoids re-sealing the same title with a fresh random nonce on every reconcile. */
     private var cachedSealedTitle: (plain: String, sealed: String)?
+    /** Last running sessions seen on this computer so we can show a 45s terminal summary when a run finishes or fails. */
+    private var lastRunningDetails: [PhoneRunningSession] = []
 
     func reconcile(
         _ attention: PhoneQuestionAttention?,
+        snapshot: NativeJSON,
         detailPlan: PhonePlanProgress?,
         enabled: Bool,
         allowUpdate: Bool,
@@ -21,6 +24,7 @@ import SwiftUI
         let permitted = enabled && ActivityAuthorizationInfo().areActivitiesEnabled
         if !enabled {
             cachedSealedTitle = nil
+            lastRunningDetails = []
             ApprovalSessionPreview.removeCompanionKey()
         }
         // The model withdraws its data while suspended. The last reminder goes stale on its own.
@@ -34,9 +38,29 @@ import SwiftUI
             if !attention.runningSessions.isEmpty { return "running" }
             return nil
         }()
+        if let attention, !attention.runningDetails.isEmpty {
+            lastRunningDetails = attention.runningDetails
+        }
         guard let attention, let phase else {
             guard allowEnd || !permitted else { return }
+            let terminal = permitted && !hasRemotePushActivity && !activities.isEmpty
+                ? PhoneQuestionAttention.terminalOutcome(for: lastRunningDetails, in: snapshot)
+                : nil
+            lastRunningDetails = []
             requestedKey = nil
+            if let terminal, let primary = activities.first {
+                for extra in activities.dropFirst() { end(extra) }
+                var finalState = LatchQuestionAttributes.ContentState(companionPhase: terminal.kind.rawValue)
+                finalState.runningAgent = terminal.presetAgent
+                finalState.terminalReason = terminal.reason
+                if !terminal.isPrivate, let title = terminal.publicTitle {
+                    finalState.companionSession = sealedTitle(for: title)
+                }
+                // Let SpringBoard show the finish/failure summary for 45 seconds and auto-dismiss with zero app wakeups.
+                endWithSummary(primary, state: finalState, lingerSeconds: 45)
+                cachedSealedTitle = nil
+                return
+            }
             cachedSealedTitle = nil
             for activity in activities { end(activity) }
             return
@@ -140,11 +164,26 @@ import SwiftUI
             ending.remove(id)
         }
     }
+    private func endWithSummary(_ activity: Live, state: LatchQuestionAttributes.ContentState, lingerSeconds: TimeInterval) {
+        let id = activity.id
+        ending.insert(id)
+        let content = ActivityContent(state: state, staleDate: nil)
+        let dismissal = Date().addingTimeInterval(lingerSeconds)
+        Task {
+            await Self.finishWithContent(id: id, content: content, dismissAt: dismissal)
+            ending.remove(id)
+        }
+    }
     private nonisolated static func refresh(id: String, content: ActivityContent<LatchQuestionAttributes.ContentState>) async {
         await Live.activities.first { $0.id == id }?.update(content)
     }
     private nonisolated static func finish(id: String) async {
         await Live.activities.first { $0.id == id }?.end(nil, dismissalPolicy: .immediate)
+    }
+    private nonisolated static func finishWithContent(
+        id: String, content: ActivityContent<LatchQuestionAttributes.ContentState>, dismissAt: Date
+    ) async {
+        await Live.activities.first { $0.id == id }?.end(content, dismissalPolicy: .after(dismissAt))
     }
 }
 
@@ -180,6 +219,7 @@ struct QuestionLiveActivityObserver: ViewModifier {
         #endif
         activity.reconcile(
             model.questionAttention,
+            snapshot: model.snapshot,
             detailPlan: singleRunningPlan,
             enabled: enabled,
             allowUpdate: allowUpdate ?? (phase == .active),

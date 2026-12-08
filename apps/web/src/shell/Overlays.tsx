@@ -2,15 +2,17 @@ import { SHELL_COPY } from './copy.ts'
 import { delegatedAttention } from '../agents/DelegatedAttention.tsx'
 import { agentsOverview, OVERVIEW_ROWS } from '../agents/roster.ts'
 import { useLayoutEffect, useRef, useState } from 'react'
+import { CheckCircle2, CircleAlert, Hand } from 'lucide-react'
 import { readsProjectFiles } from '@latch-code/protocol'
 import { api, errorMessage, MessageError } from '../core/api.ts'
+import { notificationActionLabel, notificationDescription } from '../core/notificationCenter.ts'
 import { ShellPalette } from '../palette/ShellPalette.tsx'
 import { PromptDialog } from '../components/overlays.tsx'
 import { toolRowId } from '../conversation.ts'
 import { DeleteSessionDialog } from '../components/DeleteSessionDialog.tsx'
 import { ProjectWork } from '../agents/ProjectWork.tsx'
 import { PROJECT_WORK_COPY } from '../agents/projectWork.ts'
-import { Button, Dialog, MOTION, Toast, usePresence } from '@latch-code/ui'
+import { Button, CloseGlyph, Dialog, Icon, IconButton, MOTION, Toast, usePresence } from '@latch-code/ui'
 import { settingsSections } from '../settings/SettingsPage.tsx'
 import { ShortcutsOverlay } from './ShortcutsOverlay.tsx'
 import { UsageSurface } from '../usage/UsageSurface.tsx'
@@ -22,9 +24,22 @@ import { EditProjectDialog } from '../components/EditProjectDialog.tsx'
 import { RemoveWorktreeDialog, removalWords } from '../components/RemoveWorktreeDialog.tsx'
 import { knownTags, SessionTagsDialog } from '../components/SessionTagsDialog.tsx'
 import { ItemJoinDialog } from '../board/ItemPageJoin.tsx'
+import { triggerNotificationCenter } from './NotificationCenter.tsx'
 import type { ShellState } from './useShellLayout.tsx'
 import { spaceOf } from '../sessions.ts'
 import { canDelegate } from '../agents/model.ts'
+import { defineCopy } from '../core/i18n.ts'
+
+const TOAST_COPY = defineCopy(
+  {
+    dismiss: '关闭提醒',
+    more: (count: number) => `+${count} 条`,
+  },
+  {
+    dismiss: 'Dismiss notification',
+    more: (count: number) => `+${count} more`,
+  },
+)
 
 /**
  * Whether changes to the document can change what covers the composer. Those inside a conversation's transcript (a
@@ -161,7 +176,10 @@ export function Overlays({ shell }: { shell: ShellState }) {
     reading,
     choose,
     approvalToast,
-    setApprovalToast,
+    attentionQueueCount,
+    dismissApprovalToast,
+    markNotificationRead,
+    notificationsOpen,
     commandOpen,
     snapshot,
     selectedId,
@@ -194,7 +212,7 @@ export function Overlays({ shell }: { shell: ShellState }) {
   const onAppsNonDecision = route.entry === 'apps' && approvalToast?.category !== 'decision'
   const maskedByActionToast = toast !== null && approvalToast?.category !== 'decision'
   const shownApprovalToast =
-    approvalToast && !shell.board && !onAgentsHome && !onAppsNonDecision && !maskedByActionToast ? approvalToast : null
+    approvalToast && !notificationsOpen && !onAgentsHome && !onAppsNonDecision && !maskedByActionToast ? approvalToast : null
   // Each keeps its words while it fades out, an ordinary one also while a decision takes its place.
   const approval = useLeavingToast(shownApprovalToast)
   const ordinary = useLeavingToast(!shownApprovalToast && toast ? toast : null)
@@ -212,6 +230,16 @@ export function Overlays({ shell }: { shell: ShellState }) {
         : approvalSpace === 'agents'
           ? SHELL_COPY.otherTopic
           : SHELL_COPY.otherSession
+  const toastTitle = approval.toast?.sessionTitle || approvalTask?.title
+  const toastDetail = approval.toast ? notificationDescription(approval.toast) : ''
+  const toastSubParts = [
+    toastTitle,
+    approval.toast && (approval.toast.endReason || approval.toast.kind !== 'completed') && toastDetail !== toastWords ? toastDetail : '',
+    approval.toast?.projectName,
+  ].filter(Boolean)
+  const toastSubtitle = toastSubParts.join(' · ')
+  const toastGlyph = approval.toast?.category === 'problem' ? CircleAlert : approval.toast?.category === 'ready' ? CheckCircle2 : Hand
+  const extraQueued = Math.max(0, attentionQueueCount - 1)
   const deletionListed = snapshot.tasks.some(task => task.id === deleting?.id)
   return (
     <>
@@ -369,19 +397,62 @@ export function Overlays({ shell }: { shell: ShellState }) {
         </Toast>
       )}
       {approval.toast && (
-        <Toast className="toast" duration={null} leaving={approval.leaving}>
-          <span>{toastWords}</span>
-          <Button
-            variant="ghost"
-            onClick={() => {
-              if (!approval.toast) return
-              choose(approval.toast.sessionId)
-              const target = approval.toast.approvalId ? snapshot.approvals.find(item => item.id === approval.toast?.approvalId) : undefined
-              if (target) reading.show(target.sessionId, toolRowId(target))
-              setApprovalToast(null)
-            }}>
-            {SHELL_COPY.view}
-          </Button>
+        <Toast
+          key={approval.toast.eventId}
+          className="toast"
+          tone={approval.toast.category === 'problem' ? 'error' : 'neutral'}
+          duration={approval.toast.category === 'ready' ? 7000 : 10_000}
+          leaving={approval.leaving}
+          onDismiss={() => {
+            if (approval.toast) dismissApprovalToast(approval.toast.eventId)
+          }}>
+          <div className="attention-toast-content" data-attention-category={approval.toast.category}>
+            <span className="attention-toast-icon" data-category={approval.toast.category} aria-hidden="true">
+              <Icon icon={toastGlyph} size={14} />
+            </span>
+            <span className="attention-toast-text">
+              <span className="attention-toast-headline">{toastWords}</span>
+              {toastSubtitle && <span className="attention-toast-sub">{toastSubtitle}</span>}
+            </span>
+            <span className="attention-toast-actions">
+              {extraQueued > 0 && (
+                <Button
+                  size="xs"
+                  variant="ghost"
+                  onClick={() => {
+                    dismissApprovalToast()
+                    triggerNotificationCenter()
+                  }}>
+                  {TOAST_COPY.more(extraQueued)}
+                </Button>
+              )}
+              <Button
+                size="xs"
+                variant="ghost"
+                onClick={() => {
+                  if (!approval.toast) return
+                  markNotificationRead(approval.toast.eventId)
+                  choose(approval.toast.sessionId)
+                  const target = approval.toast.approvalId
+                    ? snapshot.approvals.find(item => item.id === approval.toast?.approvalId)
+                    : undefined
+                  if (target) reading.show(target.sessionId, toolRowId(target))
+                  dismissApprovalToast(approval.toast.eventId)
+                }}>
+                {notificationActionLabel(approval.toast.category)}
+              </Button>
+              {approval.toast.category !== 'problem' && (
+                <IconButton
+                  size="xs"
+                  label={TOAST_COPY.dismiss}
+                  icon={CloseGlyph}
+                  onClick={() => {
+                    if (approval.toast) dismissApprovalToast(approval.toast.eventId)
+                  }}
+                />
+              )}
+            </span>
+          </div>
         </Toast>
       )}
     </>

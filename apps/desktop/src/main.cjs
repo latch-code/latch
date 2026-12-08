@@ -28,6 +28,7 @@ const {
   screen,
   session,
   shell,
+  Tray,
   autoUpdater,
   WebContentsView,
   webContents,
@@ -67,6 +68,7 @@ const {
   writePreferences: writeNotificationPreferences,
   handleNotificationRequests,
 } = require('./notifications.cjs')
+const { createTrayController } = require('./tray.cjs')
 const { createFileActions } = require('./files.cjs')
 const { createEditors, readEditorChoice, writeEditorChoice } = require('./editors.cjs')
 const { execFile } = require('node:child_process')
@@ -614,10 +616,10 @@ const SESSION_ID = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,255}$/u
  * Brings forward this Mac's window (opening it when closed) on a session of this Mac's Host: the page's notification
  * subscription opens it, and a message that arrives before the page subscribes waits in the preload.
  */
-function openLocalSession(sessionId) {
+function openLocalSession(sessionId, targetId) {
   revealLocalWorkbench()
   const contents = mainWindow.webContents
-  whenLoaded(contents, () => contents.send('latch:notifications:open', sessionId))
+  whenLoaded(contents, () => contents.send('latch:notifications:open', sessionId, targetId))
 }
 
 /** Shows a local error page served by the latch scheme (the renderer may load nothing else), then quits on close. */
@@ -2047,6 +2049,30 @@ async function start() {
     const total = localWaiting + (reach?.computers.waitingTotal() ?? 0)
     if (app.dock) app.dock.setBadge(total ? String(total) : '')
   }
+  const tray = createTrayController({
+    createTray: () => {
+      if (process.platform !== 'darwin' || process.env.LATCH_ELECTRON_E2E === '1') return null
+      const trayIcon = icon.isEmpty() ? icon : icon.resize({ width: 18, height: 18 })
+      if (!trayIcon.isEmpty()) trayIcon.setTemplateImage(true)
+      return new Tray(trayIcon)
+    },
+    buildMenu: template => Menu.buildFromTemplate(template),
+    onOpenSession: (id, targetId) => {
+      notifications.retractSession('local', id)
+      openLocalSession(id, targetId)
+    },
+    onOpenRemote: (hostId, sessionId) => {
+      notifications.retractSession(`h-${hostId}`, sessionId)
+      void reach?.openComputer(hostId, sessionId)
+    },
+    onShowWindow: () => revealLocalWorkbench(),
+    onOpenSettings: () => {
+      revealLocalWorkbench()
+      const contents = mainWindow.webContents
+      whenLoaded(contents, () => contents.send('latch:settings:show'))
+    },
+    onTestNotification: () => notifications.test(),
+  })
   const notifications = createNotifications({
     save: value => writeNotificationPreferences(app.getPath('userData'), value),
     changed: value => {
@@ -2056,24 +2082,63 @@ async function start() {
       const response = await hostRequest(proxy, 'GET', '/link/api/snapshot')
       return response.status === 200 ? response.json : undefined
     },
-    focused: () => BrowserWindow.getAllWindows().some(window => !window.isDestroyed() && window.isFocused()),
+    onSnapshot: (source, snapshot) => tray.observe(source, snapshot),
+    focused: sourceKey => {
+      if (!sourceKey) return BrowserWindow.getAllWindows().some(window => !window.isDestroyed() && window.isFocused())
+      if (sourceKey === 'local') {
+        return Boolean(mainWindow && !mainWindow.isDestroyed() && mainWindow.isFocused() && !workbenchView)
+      }
+      if (sourceKey.startsWith('h-')) {
+        const hostId = sourceKey.slice(2)
+        if (
+          mainWindow
+          && !mainWindow.isDestroyed()
+          && mainWindow.isFocused()
+          && workbenchView
+          && homeOf(workbenchView.contents) === sourceKey
+        )
+          return true
+        const remote = remoteWindows.get(hostId)
+        return Boolean(remote && !remote.isDestroyed() && remote.isFocused())
+      }
+      return false
+    },
     supported: () => Notification.isSupported(),
     badge: count => {
       localWaiting = count
       updateBadge()
     },
-    show: ({ title, body, onClick }) => {
+    bounce: () => {
+      if (process.platform === 'darwin') app.dock?.bounce('informational')
+    },
+    show: ({ title, subtitle, body, silent, actionText, closeText, onClick }) => {
       if (Notification.isSupported()) {
-        const item = new Notification({ title, body })
+        const darwin = process.platform === 'darwin'
+        const item = new Notification({
+          title,
+          ...(subtitle ? { subtitle } : {}),
+          body,
+          ...(silent ? { silent: true } : {}),
+          ...(darwin && actionText ? { actions: [{ type: 'button', text: actionText }] } : {}),
+          ...(darwin && closeText ? { closeButtonText: closeText } : {}),
+        })
         item.on('click', onClick)
+        item.on('action', onClick)
         item.show()
         return { close: () => item.close?.() }
       }
       return undefined
     },
-    open: openLocalSession,
-    openRemote: (hostId, sessionId) => void reach?.openComputer(hostId, sessionId),
+    open: (id, targetId) => {
+      notifications.retractSession('local', id)
+      openLocalSession(id, targetId)
+    },
+    openRemote: (hostId, sessionId) => {
+      notifications.retractSession(`h-${hostId}`, sessionId)
+      void reach?.openComputer(hostId, sessionId)
+    },
   })
+  tray.start()
   reach = await startComputers({
     localHostId: state.hostId,
     localRequest: (method, path, body) => proxy.shellRequest(method, path, body),
@@ -2081,7 +2146,10 @@ async function start() {
     localState: () => (['running', 'unresponsive'].includes(supervisor.view().status) ? 'online' : 'offline'),
     onSnapshot: (hostId, name, snapshot) => void notifications.observeRemote(hostId, name, snapshot),
     onChange: updateBadge,
-    onForget: hostId => notifications.forgetRemote(hostId),
+    onForget: hostId => {
+      tray.forget(`h-${hostId}`)
+      notifications.forgetRemote(hostId)
+    },
   })
   notifications.configure(await readNotificationPreferences(app.getPath('userData')))
   handleNotificationRequests({
@@ -2118,18 +2186,23 @@ async function start() {
   })
   hooks.onResume = () => {
     proxy.resetRenewalBackoff()
+    notifications.noteResume()
     notificationEvents.reconnect()
     pollNotifications()
     browserProvider?.reconnect()
     reach?.computers.resume()
   }
+  const onWindowFocus = () => pollNotifications()
+  app.on('browser-window-focus', onWindowFocus)
   const notificationTimer = setInterval(() => {
     if (notificationEvents.open && Date.now() - lastNotificationPollAt < NOTIFICATION_SAFETY_POLL_MS) return
     pollNotifications()
   }, CHECK_INTERVAL_MS)
   app.on('will-quit', () => {
+    app.removeListener('browser-window-focus', onWindowFocus)
     notificationEvents.close()
     clearInterval(notificationTimer)
+    tray.close()
     void notifications.close()
   })
   if (store.current()) await proxy.renew()

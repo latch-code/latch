@@ -3524,6 +3524,7 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
     startupCleanup.push(() => workThreads.flush())
     let agentMentions: AgentMentions
     let sideQuestions: SideQuestions
+    let notificationHub: HostNotificationHub | undefined
     const harnessHub = await HarnessHub.open({
       withNextPrompt: (id, requestId, submit) => {
         const owner = sessionOwner(id)
@@ -3540,6 +3541,9 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
       log,
       now,
       lifecycle: sessionLifecycle,
+      onSessionActive: sessionId => {
+        notificationHub?.noteRunStarted(sessionId)
+      },
       service: id => {
         const record = effectiveProvider(id)
         return record && { name: record.name, enabled: record.enabled }
@@ -13593,7 +13597,7 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
         for (const [sessionId] of tasks)
           void promptQueues.changed(sessionId).catch(() => logNoted('queue-update-failed', {}, '排队状态未能更新，请手动检查队列'))
         // Decouple notification reconciliation from the 40 ms streaming loop and skip it on text-only deltas.
-        if (global || anySummaryChanged || (tasks.length > 0 && !notificationHub.isSeeded())) scheduleNotificationReconcile()
+        if (global || anySummaryChanged || (tasks.length > 0 && !notificationHub?.isSeeded())) scheduleNotificationReconcile()
         if (fallback && !global) {
           const event = nativeReplay.publish({
             type: 'refresh',
@@ -13651,7 +13655,8 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
       // A private 待办's change touches no visible session: those are not refreshed, so their streams hear nothing of it.
       for (const id of sessionIds) if (!isPrivate || hub!.agentPrivate(id)) refresh(id)
     }
-    const notificationHub = new HostNotificationHub(id => harnessHub.agentPrivate(id))
+    const notifications = new HostNotificationHub(id => harnessHub.agentPrivate(id))
+    notificationHub = notifications
     let notificationReconciling = false
     let notificationReconcileAgain = false
     function scheduleNotificationReconcile(): void {
@@ -13701,7 +13706,7 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
             },
           ]
         })
-        return notificationHub.reconcile({
+        return notifications.reconcile({
           tasks: listedTasks,
           approvals,
           questions: id => questions.view(id),
@@ -13718,6 +13723,8 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
           },
           automations: automations.hasPending() ? [] : automations.list().map(automationSummary),
           customAgents: customAgents.hasPending() ? [] : customAgents.list().map(agent => agentPlans.summary(agent, listedTasks)),
+          workspaces: config.settings().workspaces.map(item => ({ id: item.id, name: item.name })),
+          harnesses: harnessHub.drivers().map(item => ({ id: item.id, name: item.capabilities.display.label })),
           prNotices,
           isPrivateSession: task => privateSession(task) || harnessHub.agentPrivate(task.id),
           settledApproval: id => harnessHub.receipts.approval(id) !== undefined,
@@ -13728,10 +13735,10 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
       }
     }
     lifecycleListeners.on('runStarted', ({ sessionId, runId }) => {
-      notificationHub.noteRunStarted(sessionId, runId)
+      notifications.noteRunStarted(sessionId, runId)
     })
     lifecycleListeners.on('sessionDeleted', ({ sessionId }) => {
-      notificationHub.sessionDeleted(sessionId)
+      notifications.sessionDeleted(sessionId)
     })
     nativePush = await NativePush.open(dataDir, {
       active(id) {
@@ -13785,11 +13792,19 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
             const presentation = owner.private
               ? undefined
               : approvalPresentation(a, preset, task.harnessId === STANDARD && isBuiltinWrite(a.toolName))
+            const detail = owner.private
+              ? undefined
+              : a.plan || a.tool?.plan
+                ? ('plan-approval' as const)
+                : a.risk === 'R2' && !a.advisory
+                  ? ('elevated' as const)
+                  : undefined
             items.push({
               ...owner,
               id: a.id,
               kind: 'approval',
               scope: a.advisory ? 'run' : a.risk === 'R2' ? 'approve:elevated' : 'approve:standard',
+              ...(detail ? { detail } : {}),
               approvalPreview: presentation?.preview,
               ...(presentation ? { sessionPreview: { title: task.title, fileName: presentation.fileName } } : {}),
             })
@@ -13801,9 +13816,28 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
       },
       settlements() {
         return {
-          sequence: notificationHub.currentSequence(),
-          items: notificationHub.settlementItems().flatMap(item => {
+          sequence: notifications.currentSequence(),
+          items: notifications.settlementItems().flatMap(item => {
             if (!item.sessionId) return []
+            const detail = item.private
+              ? undefined
+              : item.kind === 'schedule-result'
+                ? ('schedule-result' as const)
+                : item.kind === 'team-ready'
+                  ? ('team-ready' as const)
+                  : item.kind === 'pr-feedback'
+                    ? ('pr-feedback' as const)
+                    : item.kind === 'unknown-outcome'
+                      ? ('unknown-outcome' as const)
+                      : item.kind === 'schedule-paused'
+                        ? ('schedule-paused' as const)
+                        : item.endReason === 'login-required'
+                          ? ('login-required' as const)
+                          : item.endReason === 'process-exited'
+                            ? ('process-exited' as const)
+                            : item.endReason === 'turn-ended'
+                              ? ('turn-ended' as const)
+                              : undefined
             return [
               {
                 seq: item.seq,
@@ -13812,6 +13846,8 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
                 kind: item.category === 'problem' ? ('failed' as const) : ('completed' as const),
                 private: item.private,
                 scope: item.requiredScope,
+                active: item.active,
+                ...(detail ? { detail } : {}),
               },
             ]
           }),
@@ -18877,7 +18913,7 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
           || current.scopes.some(scope => !caller.device.scopes.includes(scope))
         )
           throw new AppError(403, 'device-scope-changed', '设备权限已变化，请重新读取。')
-        snapshot.notifications = notificationHub.viewFor({ dataScope: scope, nativeWithoutWindow: !hasBodyWindow() })
+        snapshot.notifications = notifications.viewFor({ dataScope: scope, nativeWithoutWindow: !hasBodyWindow() })
         traffic.response(
           'snapshot',
           await jsonTextAsync(res, JSON.stringify(snapshot), 200, {

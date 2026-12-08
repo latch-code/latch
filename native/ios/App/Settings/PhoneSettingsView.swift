@@ -75,8 +75,12 @@ struct PhoneSettingsView: View {
                             Task { await push.toggle(next, model: model) }
                         })).disabled(push.changing || !model.connected)
                         if push.route(model.selectedHost) != nil {
-                            Toggle("会话完成或异常时锁屏提醒", isOn: Binding(get: { push.completions }, set: { next in
+                            Toggle("会话完成时锁屏提醒", isOn: Binding(get: { push.completions }, set: { next in
                                 push.setCompletions(next)
+                                Task { await push.sync(model) }
+                            })).tint(PhoneTheme.accent).disabled(push.changing || !model.connected)
+                            Toggle("会话异常或失败时锁屏提醒", isOn: Binding(get: { push.failures }, set: { next in
+                                push.setFailures(next)
                                 Task { await push.sync(model) }
                             })).tint(PhoneTheme.accent).disabled(push.changing || !model.connected)
                         }

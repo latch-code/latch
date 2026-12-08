@@ -342,7 +342,7 @@ export function GeneralSettings({ snapshot, admin, onChanged }: { snapshot: AppS
           />
         )}
       </SettingsGroup>
-      {(usage || Boolean(currentShell()?.notifications)) && <NotificationSettings deviceId={snapshot.device.id} />}
+      <NotificationSettings deviceId={snapshot.device.id} />
       <ThisMac hostName={snapshot.hostName} local={deviceAccess(snapshot, currentShell()).local} />
       {admin && snapshot.catalog?.features?.promptTemplates && <PromptTemplatesSettings snapshot={snapshot} onChanged={onChanged} />}
     </>

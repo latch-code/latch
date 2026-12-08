@@ -70,9 +70,19 @@ describe('first-run flow shortcut', () => {
 describe('notification switches as they will act', () => {
   const view = { completion: false, approval: false, title: false, supported: true }
 
-  it('shows both kinds on while unasked where the first background event turns them on', () => {
-    expect(effectiveSwitches({ ...view, consent: 'unasked' }, true)).toEqual({ completion: true, approval: true, title: false })
-    expect(effectiveSwitches({ ...view, consent: 'unasked', permission: 'granted' }, false)).toMatchObject({ completion: true })
+  it('shows all event switches on while unasked where the first background event turns them on', () => {
+    expect(effectiveSwitches({ ...view, consent: 'unasked' }, true)).toEqual({
+      completion: true,
+      failure: true,
+      approval: true,
+      title: false,
+      sound: true,
+    })
+    expect(effectiveSwitches({ ...view, consent: 'unasked', permission: 'granted' }, false)).toMatchObject({
+      completion: true,
+      failure: true,
+      approval: true,
+    })
   })
 
   it('shows what is stored once chosen, without permission, or where nothing is supported', () => {

@@ -375,4 +375,124 @@ describe('HostNotificationHub and notification protocol helpers', () => {
     const view = hub.viewFor({ dataScope: 'all' })
     expect(view.items.map(item => [item.sessionId, item.kind])).toEqual([['fresh-fast', 'completed']])
   })
+
+  it('emits abnormal interruption notifications with endReason, enriches project/agent context, and strips labels on windowless native reads', () => {
+    const hub = new HostNotificationHub(() => false)
+    const sessionA = makeTask({
+      id: 'sess-crash',
+      title: 'Deploy service',
+      status: 'running',
+      runId: 'run-c1',
+      workspaceId: 'ws-latch',
+      harnessId: 'codex',
+    })
+    const sessionB = makeTask({
+      id: 'sess-auth',
+      title: 'Run tests',
+      status: 'running',
+      runId: 'run-a1',
+      workspaceId: 'ws-latch',
+      harnessId: 'claude-agent',
+    })
+    const sessionC = makeTask({
+      id: 'sess-stop',
+      title: 'Manual stop',
+      status: 'running',
+      runId: 'run-s1',
+      workspaceId: 'ws-latch',
+      harnessId: 'codex',
+    })
+    const workspaces = [{ id: 'ws-latch', name: 'Latch Core' }]
+    const harnesses = [
+      { id: 'codex', name: 'Codex' },
+      { id: 'claude-agent', name: 'Claude Code' },
+    ]
+    hub.reconcile(makeInput({ tasks: [sessionA, sessionB, sessionC], workspaces, harnesses }))
+
+    // Crash (`process-exited`) and auth expiry (`login-required`) notify as problem; manual cancel stays silent.
+    expect(
+      hub.reconcile(
+        makeInput({
+          tasks: [
+            {
+              ...sessionA,
+              status: 'interrupted',
+              runOutcome: 'interrupted',
+              runEnd: { reason: 'process-exited', at: '2026-12-01T12:01:00.000Z' },
+            },
+            {
+              ...sessionB,
+              status: 'interrupted',
+              runOutcome: 'interrupted',
+              runEnd: { reason: 'login-required', at: '2026-12-01T12:01:05.000Z' },
+            },
+            {
+              ...sessionC,
+              status: 'cancelled',
+              runOutcome: 'cancelled',
+              runEnd: { reason: 'forced-stop', at: '2026-12-01T12:01:10.000Z' },
+            },
+          ],
+          workspaces,
+          harnesses,
+        }),
+      ),
+    ).toBe(true)
+
+    const fullView = hub.viewFor({ dataScope: 'all' })
+    expect(fullView.items).toHaveLength(2)
+    expect(fullView.items[0]).toMatchObject({
+      kind: 'failed',
+      category: 'problem',
+      sessionId: 'sess-crash',
+      endReason: 'process-exited',
+      projectName: 'Latch Core',
+      agentName: 'Codex',
+      active: true,
+    })
+    expect(fullView.items[1]).toMatchObject({
+      kind: 'failed',
+      category: 'problem',
+      sessionId: 'sess-auth',
+      endReason: 'login-required',
+      projectName: 'Latch Core',
+      agentName: 'Claude Code',
+      active: true,
+    })
+
+    // Windowless native reads never receive project/agent context labels.
+    const nativeView = hub.viewFor({ dataScope: 'all', nativeWithoutWindow: true })
+    expect(nativeView.items[0]?.projectName).toBeUndefined()
+    expect(nativeView.items[0]?.agentName).toBeUndefined()
+    expect(nativeView.items[0]?.endReason).toBe('process-exited')
+  })
+
+  it('catches fast-failing chat-mode runs without runId once noteRunStarted recorded the session active', () => {
+    const hub = new HostNotificationHub(() => false)
+    const chat = makeTask({
+      id: 'chat-1',
+      title: 'Quick question',
+      status: 'idle',
+      runId: undefined,
+      updatedAt: '2026-12-01T12:00:00.000Z',
+    })
+    hub.reconcile(makeInput({ tasks: [chat] }))
+    // Follow-up starts and fails immediately before any reconcile observed `running`.
+    hub.noteRunStarted('chat-1')
+    expect(
+      hub.reconcile(
+        makeInput({
+          tasks: [
+            {
+              ...chat,
+              status: 'failed',
+              runOutcome: 'failed',
+              updatedAt: '2026-12-01T12:00:02.000Z',
+            },
+          ],
+        }),
+      ),
+    ).toBe(true)
+    expect(hub.viewFor({ dataScope: 'all' }).items.map(i => `${i.kind}:${i.sessionId}`)).toEqual(['failed:chat-1'])
+  })
 })

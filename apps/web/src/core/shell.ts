@@ -181,8 +181,10 @@ export interface ShellEditors {
 
 export interface NotificationPreferences {
   completion: boolean
+  failure?: boolean
   approval: boolean
   title: boolean
+  sound?: boolean
   supported: boolean
   consent?: 'unasked' | 'accepted' | 'declined'
 }
@@ -477,9 +479,11 @@ export interface LatchShell {
   previews?: { protocolVersion: 1; htmlScripts: true }
   notifications?: {
     get(): Promise<NotificationPreferences | undefined>
-    set(value: Pick<NotificationPreferences, 'completion' | 'approval' | 'title'>): Promise<NotificationPreferences | undefined>
+    set(
+      value: Pick<NotificationPreferences, 'completion' | 'failure' | 'approval' | 'title' | 'sound'>,
+    ): Promise<NotificationPreferences | undefined>
     subscribeState?(callback: (state: NotificationPreferences) => void): () => void
-    subscribe(callback: (sessionId: string) => void): () => void
+    subscribe(callback: (sessionId: string, approvalId?: string) => void): () => void
     /** 「发送测试通知」: main's own fixed words, after a real press; true only says it was handed to the system. */
     test?(): Promise<boolean>
     /** 「打开系统设置」 for notifications, macOS only, after a real press; resolves whether it opened. */

@@ -10,10 +10,15 @@ const COPY = defineCopy(
     approvalElevated: '有一个高风险操作等你确认。',
     planApproval: '实现方案已就绪，等你确认。',
     question: '有一个问题等你回答。',
+    questions: count => `有 ${count} 个问题等你回答。`,
     proposalReady: '团队分工草案已就绪，等你确认。',
     stuck: '一个会话遇到阻塞，等你处理。',
     failure: '一个会话失败了。',
+    loginRequired: '一个会话需要重新登录后才能继续。',
+    processExited: '一个会话的进程意外退出，点击查看。',
+    turnEnded: '一个会话的回合意外中断，点击查看。',
     unknownOutcome: '一个会话中断，有结果未知待核对。',
+    unknownOutcomeCount: count => `一个会话中断，有 ${count} 条结果未知待核对。`,
     schedulePaused: '一个定时任务已暂停，需要你检查。',
     completion: '一个会话已完成。',
     teamReady: '团队本轮工作已完成汇总。',
@@ -22,16 +27,29 @@ const COPY = defineCopy(
     untitled: '未命名会话',
     otherComputer: '另一台电脑',
     test: '这是一条测试通知。',
+    actionHandle: '去处理',
+    actionInspect: '去查看',
+    actionView: '查看结果',
+    dismissAction: '忽略',
+    batchSummary: parts => `${parts.join(' · ')}，点击查看。`,
+    batchDecisions: count => `${count} 个待处理`,
+    batchProblems: count => `${count} 个异常`,
+    batchReady: count => `${count} 个已完成`,
   },
   {
     approval: 'A request needs your attention.',
     approvalElevated: 'A high-risk request needs your confirmation.',
     planApproval: 'A plan is ready for your review.',
     question: 'A question needs an answer.',
+    questions: count => `${count} questions need your answers.`,
     proposalReady: 'A team proposal is ready for your review.',
     stuck: 'A session is blocked and needs you.',
     failure: 'A session failed.',
+    loginRequired: 'A session needs you to sign in again.',
+    processExited: 'A session process exited unexpectedly.',
+    turnEnded: 'A session turn ended unexpectedly.',
     unknownOutcome: 'A session ended with unverified actions.',
+    unknownOutcomeCount: count => `A session ended with ${count} unverified actions.`,
     schedulePaused: 'A scheduled run paused and needs attention.',
     completion: 'A session finished.',
     teamReady: 'A team round finished.',
@@ -40,9 +58,19 @@ const COPY = defineCopy(
     untitled: 'Untitled session',
     otherComputer: 'Another computer',
     test: 'This is a test notification.',
+    actionHandle: 'Review',
+    actionInspect: 'Inspect',
+    actionView: 'View',
+    dismissAction: 'Dismiss',
+    batchSummary: parts => `${parts.join(' · ')}. Click to view.`,
+    batchDecisions: count => `${count} waiting`,
+    batchProblems: count => `${count} issues`,
+    batchReady: count => `${count} finished`,
   },
 )
-const DEFAULTS = Object.freeze({ completion: false, approval: false, title: false })
+const DEFAULTS = Object.freeze({ completion: false, failure: false, approval: false, title: false, sound: true })
+const REQUIRED_PREFERENCE_KEYS = ['completion', 'approval', 'title']
+const ALLOWED_PREFERENCE_KEYS = new Set(['completion', 'failure', 'approval', 'title', 'sound'])
 const CONSENTS = new Set(['unasked', 'accepted', 'declined'])
 const FEED_KINDS = new Set([
   'approval',
@@ -72,16 +100,29 @@ const FEED_CATEGORIES = new Set(['decision', 'ready', 'problem'])
 const BURST_WINDOW_MS = 2_000
 const fresh = () => ({ version: 1, preferences: { ...DEFAULTS }, consent: 'unasked' })
 function validPreferences(value) {
-  return (
-    value !== null
-    && typeof value === 'object'
-    && Object.keys(value).length === 3
-    && ['completion', 'approval', 'title'].every(key => Object.hasOwn(value, key) && typeof value[key] === 'boolean')
-  )
+  if (value === null || typeof value !== 'object' || Array.isArray(value)) return false
+  const keys = Object.keys(value)
+  if (!keys.every(key => ALLOWED_PREFERENCE_KEYS.has(key) && typeof value[key] === 'boolean')) return false
+  return REQUIRED_PREFERENCE_KEYS.every(key => Object.hasOwn(value, key) && typeof value[key] === 'boolean')
+}
+function normalizePreferences(value) {
+  return {
+    completion: value.completion,
+    failure: Object.hasOwn(value, 'failure') ? value.failure : value.completion,
+    approval: value.approval,
+    title: value.title,
+    sound: Object.hasOwn(value, 'sound') ? value.sound : true,
+  }
 }
 function record(value) {
-  if (validPreferences(value))
-    return { version: 1, preferences: { ...value }, consent: value.completion || value.approval ? 'accepted' : 'unasked' }
+  if (validPreferences(value)) {
+    const preferences = normalizePreferences(value)
+    return {
+      version: 1,
+      preferences,
+      consent: preferences.completion || preferences.failure || preferences.approval ? 'accepted' : 'unasked',
+    }
+  }
   if (
     !value
     || typeof value !== 'object'
@@ -92,7 +133,7 @@ function record(value) {
     || !CONSENTS.has(value.consent)
   )
     return undefined
-  return { version: 1, preferences: { ...value.preferences }, consent: value.consent }
+  return { version: 1, preferences: normalizePreferences(value.preferences), consent: value.consent }
 }
 async function readPreferences(directory) {
   let fd
@@ -284,19 +325,34 @@ function agentSilenced(snapshot) {
 function sameName(value) {
   return String(value).normalize('NFKC').replace(INVISIBLE, '').toLowerCase()
 }
-/** How many sessions 等你处理 lists (attentionOf); the Dock counts these. */
+/** How many sessions 等你处理 lists (attentionOf); the Dock also adds unhandled failed/unknown board attention items. */
 function waitingCount(snapshot) {
   return attentionOf(snapshot, { limit: 0 }).count
+}
+
+function dockBadgeCount(snapshot) {
+  const live = attentionOf(snapshot, { limit: ATTENTION_LIMIT })
+  const seen = new Set(live.items.map(item => item.taskId))
+  let extra = 0
+  for (const task of Array.isArray(snapshot?.tasks) ? snapshot.tasks : []) {
+    if (!task || typeof task !== 'object' || typeof task.id !== 'string' || !SESSION_ID.test(task.id)) continue
+    if (task.archived === true || seen.has(task.id)) continue
+    if (task.board?.group === 'attention' && (task.board.reason === 'failed' || task.board.reason === 'unknown')) {
+      seen.add(task.id)
+      extra += 1
+    }
+  }
+  return live.count + extra
 }
 
 function feedBody(item) {
   switch (item.kind) {
     case 'approval':
-      return COPY.approval
+      return item.risk === 'elevated' ? COPY.approvalElevated : COPY.approval
     case 'plan-approval':
       return COPY.planApproval
     case 'question':
-      return COPY.question
+      return Number.isSafeInteger(item.questionCount) && item.questionCount > 1 ? COPY.questions(item.questionCount) : COPY.question
     case 'proposal-ready':
       return COPY.proposalReady
     case 'stuck':
@@ -308,14 +364,28 @@ function feedBody(item) {
     case 'pr-feedback':
       return COPY.prFeedback
     case 'unknown-outcome':
-      return COPY.unknownOutcome
+      return Number.isSafeInteger(item.unknownCount) && item.unknownCount > 0
+        ? COPY.unknownOutcomeCount(item.unknownCount)
+        : COPY.unknownOutcome
     case 'failed':
+      if (item.endReason === 'login-required') return COPY.loginRequired
+      if (item.endReason === 'process-exited') return COPY.processExited
+      if (item.endReason === 'turn-ended') return COPY.turnEnded
       return COPY.failure
     case 'schedule-paused':
       return COPY.schedulePaused
     default:
       return COPY.completion
   }
+}
+
+function feedSubtitle(item) {
+  const parts = []
+  const project = attentionTitle(item.projectName, 60)
+  const agent = attentionTitle(item.agentName, 60)
+  if (project) parts.push(project)
+  if (agent && agent !== project) parts.push(agent)
+  return parts.length ? parts.join(' · ') : undefined
 }
 
 function validFeed(feed) {
@@ -345,10 +415,11 @@ function createNotifications(options) {
   const previous = new Map()
   /** Per-source `HostNotificationsView` sequence watermark when the Host supplies `snapshot.notifications`. */
   const watermarks = new Map()
-  /** Open OS notification handles by `${sourceKey}\0${eventId}`, retracted when the Host resolves or removes them. */
+  /** Open OS notification handles by `${sourceKey}\0${eventId}`, retracted when the Host resolves or removes them or the session is opened. */
   const activeHandles = new Map()
   const last = new Map(),
     now = options.now ?? Date.now
+  const isSourceFocused = sourceKey => options.focused(sourceKey) === true
   const view = () => ({
     ...state.preferences,
     supported: options.supported(),
@@ -377,21 +448,25 @@ function createNotifications(options) {
     )
     return pending
   }
-  // Turns both switches on at the first background event (decision or ending) while consent is unasked.
-  const ensureOptIn = async () => {
-    if (!options.focused() && options.supported() && state.consent === 'unasked') {
+  // Turns all event switches on at the first background event (decision, completion or failure) while consent is unasked.
+  const ensureOptIn = async sourceKey => {
+    if (!isSourceFocused(sourceKey) && options.supported() && state.consent === 'unasked') {
       await change(value =>
         value.consent === 'unasked'
-          ? { ...value, preferences: { ...value.preferences, completion: true, approval: true }, consent: 'accepted' }
+          ? {
+              ...value,
+              preferences: { ...value.preferences, completion: true, failure: true, approval: true },
+              consent: 'accepted',
+            }
           : value,
       )
     }
   }
-  const storeHandle = (sourceKey, eventId, handle) => {
+  const storeHandle = (sourceKey, eventId, handle, { sessionId, stateful }) => {
     if (!handle || typeof handle.close !== 'function') return
     const key = `${sourceKey}\u0000${eventId}`
-    activeHandles.get(key)?.close()
-    activeHandles.set(key, handle)
+    activeHandles.get(key)?.handle.close()
+    activeHandles.set(key, { sessionId, stateful, handle })
     if (activeHandles.size > 256) {
       const first = activeHandles.keys().next().value
       if (first !== undefined) activeHandles.delete(first)
@@ -399,41 +474,75 @@ function createNotifications(options) {
   }
   const retractMissing = (sourceKey, keepIds) => {
     const prefix = `${sourceKey}\u0000`
-    for (const [key, handle] of activeHandles) {
-      if (!key.startsWith(prefix)) continue
+    for (const [key, entry] of activeHandles) {
+      if (!key.startsWith(prefix) || !entry.stateful) continue
       if (!keepIds.has(key.slice(prefix.length))) {
         activeHandles.delete(key)
         try {
-          handle.close()
+          entry.handle.close()
         } catch {
           /* Closing an already-dismissed OS notification is a no-op. */
         }
       }
     }
   }
-  const showFormatted = (source, sessionTitle, body, sessionId, eventId) => {
+  const retractSession = (sourceKey, sessionId) => {
+    if (typeof sessionId !== 'string' || !SESSION_ID.test(sessionId)) return
+    const prefix = `${sourceKey}\u0000`
+    for (const [key, entry] of activeHandles) {
+      if (!key.startsWith(prefix) || entry.sessionId !== sessionId) continue
+      activeHandles.delete(key)
+      try {
+        entry.handle.close()
+      } catch {
+        /* Closing an already-dismissed OS notification is a no-op. */
+      }
+    }
+  }
+  const actionTextFor = category =>
+    category === 'decision' ? COPY.actionHandle : category === 'problem' ? COPY.actionInspect : COPY.actionView
+  const showFormatted = (source, sessionTitle, body, sessionId, eventId, meta = {}) => {
     const named = state.preferences.title ? attentionTitle(sessionTitle, 120) || COPY.untitled : 'Latch'
     const title = source.name ? `${source.name} · ${named}` : named
+    const subtitle = state.preferences.title ? meta.subtitle : undefined
     const validSession = typeof sessionId === 'string' && SESSION_ID.test(sessionId) ? sessionId : undefined
-    const handle = options.show({
+    const validTarget = typeof meta.targetId === 'string' && SESSION_ID.test(meta.targetId) ? meta.targetId : undefined
+    const payload = {
       title,
+      ...(subtitle ? { subtitle } : {}),
       body,
+      ...(meta.category ? { actionText: actionTextFor(meta.category), closeText: COPY.dismissAction } : {}),
+      ...(!state.preferences.sound ? { silent: true } : {}),
       onClick: () => {
-        if (validSession) source.open(validSession)
+        if (validSession) {
+          retractSession(source.key, validSession)
+          if (validTarget) source.open(validSession, validTarget)
+          else source.open(validSession)
+        }
       },
-    })
-    if (eventId) storeHandle(source.key, eventId, handle)
+    }
+    const handle = options.show(payload)
+    if (meta.category === 'decision' || meta.category === 'problem') options.bounce?.()
+    if (eventId) storeHandle(source.key, eventId, handle, { sessionId: validSession, stateful: meta.stateful === true })
   }
   const notifyLegacy = (source, task, kind, silenced, eventId) => {
     if (silenced(task, kind)) return
-    const setting = kind === 'failure' ? 'completion' : kind === 'question' ? 'approval' : kind
+    const setting = kind === 'failure' ? 'failure' : kind === 'question' ? 'approval' : kind
     const key = `${source.key}\u0000${task.id}`
-    if (closed || options.focused() || !options.supported() || !state.preferences[setting] || now() - (last.get(key) ?? -Infinity) < 10_000)
+    if (
+      closed
+      || isSourceFocused(source.key)
+      || !options.supported()
+      || !state.preferences[setting]
+      || now() - (last.get(key) ?? -Infinity) < 10_000
+    )
       return
     last.set(key, now())
     const body = kind === 'approval' || kind === 'question' || kind === 'failure' ? COPY[kind] : COPY.completion
-    const retractableId = kind === 'approval' || kind === 'question' ? eventId : undefined
-    showFormatted(source, task.title, body, task.id, retractableId)
+    const stateful = kind === 'approval' || kind === 'question'
+    const category = kind === 'failure' ? 'problem' : stateful ? 'decision' : 'ready'
+    const targetId = kind === 'approval' && typeof eventId === 'string' && eventId.startsWith('apr:') ? eventId.slice(4) : undefined
+    showFormatted(source, task.title, body, task.id, eventId, { stateful, category, targetId })
   }
   async function observeFeed(source, snapshot) {
     const feed = snapshot.notifications
@@ -445,6 +554,7 @@ function createNotifications(options) {
       return
     }
     watermarks.set(source.key, Math.max(prevWatermark, feed.sequence))
+    const eligible = []
     for (const item of feed.items) {
       if (
         !item
@@ -458,19 +568,55 @@ function createNotifications(options) {
         continue
       const stateful = STATEFUL_FEED_KINDS.has(item.kind)
       if (!item.active && stateful) continue
-      await ensureOptIn()
-      const setting = item.category === 'decision' ? 'approval' : 'completion'
+      await ensureOptIn(source.key)
+      const setting = item.category === 'decision' ? 'approval' : item.category === 'problem' ? 'failure' : 'completion'
       const burstKey = `${source.key}\u0000${item.sessionId ?? item.eventId}\u0000${item.category}`
       if (
         closed
-        || options.focused()
+        || isSourceFocused(source.key)
         || !options.supported()
         || !state.preferences[setting]
         || now() - (last.get(burstKey) ?? -Infinity) < BURST_WINDOW_MS
       )
         continue
+      eligible.push({ item, stateful, burstKey })
+    }
+    if (eligible.length === 0) return
+    if (eligible.length > 2) {
+      let decisions = 0
+      let problems = 0
+      let ready = 0
+      const rank = category => (category === 'decision' ? 3 : category === 'problem' ? 2 : 1)
+      let primary = eligible[0]
+      for (const entry of eligible) {
+        last.set(entry.burstKey, now())
+        if (entry.item.category === 'decision') decisions += 1
+        else if (entry.item.category === 'problem') problems += 1
+        else ready += 1
+        if (rank(entry.item.category) > rank(primary.item.category)) primary = entry
+      }
+      const parts = []
+      if (decisions > 0) parts.push(COPY.batchDecisions(decisions))
+      if (problems > 0) parts.push(COPY.batchProblems(problems))
+      if (ready > 0) parts.push(COPY.batchReady(ready))
+      const top = primary.item
+      const targetId = top.kind === 'approval' || top.kind === 'plan-approval' ? top.targetId : undefined
+      showFormatted(source, undefined, COPY.batchSummary(parts), top.sessionId, `batch:${source.key}:${feed.sequence}`, {
+        stateful: false,
+        category: top.category,
+        targetId,
+      })
+      return
+    }
+    for (const { item, stateful, burstKey } of eligible) {
       last.set(burstKey, now())
-      showFormatted(source, item.sessionTitle, feedBody(item), item.sessionId, stateful ? item.eventId : undefined)
+      const targetId = item.kind === 'approval' || item.kind === 'plan-approval' ? item.targetId : undefined
+      showFormatted(source, item.sessionTitle, feedBody(item), item.sessionId, item.eventId, {
+        stateful,
+        category: item.category,
+        subtitle: feedSubtitle(item),
+        targetId,
+      })
     }
   }
   /** Compares a source's snapshot with its previous one; the first only sets the baseline. */
@@ -500,14 +646,14 @@ function createNotifications(options) {
               ? 'completion'
               : undefined
         if (!outcome || silenced(task, outcome)) continue
-        await ensureOptIn()
+        await ensureOptIn(source.key)
         notifyLegacy(source, task, outcome, silenced, `end:${task.id}`)
       }
       for (const approval of snapshot.approvals)
         if (!before.approvals.has(approval.id)) {
           const task = current.get(approval.sessionId)
           if (task && !silenced(task, 'approval')) {
-            await ensureOptIn()
+            await ensureOptIn(source.key)
             notifyLegacy(source, task, 'approval', silenced, typeof approval.id === 'string' ? `apr:${approval.id}` : undefined)
           }
         }
@@ -516,7 +662,7 @@ function createNotifications(options) {
         const asked = Number.isSafeInteger(task.pendingQuestions) ? task.pendingQuestions : 0
         const earlier = before.tasks.get(task.id)?.pendingQuestions
         if (asked > (Number.isSafeInteger(earlier) ? earlier : 0) && !silenced(task, 'question')) {
-          await ensureOptIn()
+          await ensureOptIn(source.key)
           notifyLegacy(source, task, 'question', silenced, `qst:${task.id}`)
         }
       }
@@ -546,12 +692,20 @@ function createNotifications(options) {
     view,
     set(value) {
       if (!validPreferences(value)) return Promise.resolve(undefined)
-      const preferences = { ...value }
-      return change(current => ({
-        ...current,
-        preferences,
-        consent: 'accepted',
-      }))
+      return change(current => {
+        const preferences = {
+          completion: value.completion,
+          failure: Object.hasOwn(value, 'failure') ? value.failure : value.completion,
+          approval: value.approval,
+          title: value.title,
+          sound: Object.hasOwn(value, 'sound') ? value.sound : current.preferences.sound,
+        }
+        return {
+          ...current,
+          preferences,
+          consent: 'accepted',
+        }
+      })
     },
     /**
      * 「发送测试通知」: one notification with fixed words, whatever the switches say, so the system's own prompt and
@@ -560,7 +714,14 @@ function createNotifications(options) {
      */
     test() {
       if (closed || !options.supported()) return false
-      return options.show({ title: 'Latch', body: COPY.test, onClick: () => {} }) !== undefined
+      return (
+        options.show({ title: 'Latch', body: COPY.test, ...(!state.preferences.sound ? { silent: true } : {}), onClick: () => {} })
+        !== undefined
+      )
+    },
+    retractSession,
+    noteResume() {
+      last.clear()
     },
     async poll() {
       if (closed) return
@@ -574,8 +735,13 @@ function createNotifications(options) {
           pollAgain = false
           const snapshot = await options.snapshot()
           if (closed || !valid(snapshot)) break
-          options.badge?.(waitingCount(snapshot))
-          await observe({ key: 'local', open: id => options.open(id) }, snapshot)
+          const localSource = {
+            key: 'local',
+            open: (id, targetId) => (targetId ? options.open(id, targetId) : options.open(id)),
+          }
+          options.badge?.(dockBadgeCount(snapshot))
+          options.onSnapshot?.(localSource, snapshot)
+          await observe(localSource, snapshot)
         } while (pollAgain && !closed)
       } catch {
         /* A disconnected Host or failed preference write cannot authorize a new notification. */
@@ -591,7 +757,14 @@ function createNotifications(options) {
       if (closed || typeof hostId !== 'string' || !valid(snapshot)) return
       try {
         const shown = attentionTitle(name) || COPY.otherComputer
-        await observe({ key: `h-${hostId}`, name: shown, open: id => options.openRemote?.(hostId, id) }, snapshot)
+        const remoteSource = {
+          key: `h-${hostId}`,
+          hostId,
+          name: shown,
+          open: id => options.openRemote?.(hostId, id),
+        }
+        options.onSnapshot?.(remoteSource, snapshot)
+        await observe(remoteSource, snapshot)
       } catch {
         /* A failed preference write cannot authorize a new notification. */
       }
@@ -601,14 +774,22 @@ function createNotifications(options) {
       const key = `h-${hostId}`
       previous.delete(key)
       watermarks.delete(key)
-      retractMissing(key, new Set())
+      for (const [id, entry] of activeHandles) {
+        if (!id.startsWith(`${key}\u0000`)) continue
+        activeHandles.delete(id)
+        try {
+          entry.handle.close()
+        } catch {
+          /* Ignore already-closed OS notification handles. */
+        }
+      }
       for (const id of last.keys()) if (id.startsWith(`${key}\u0000`)) last.delete(id)
     },
     async close() {
       closed = true
-      for (const handle of activeHandles.values()) {
+      for (const entry of activeHandles.values()) {
         try {
-          handle.close()
+          entry.handle.close()
         } catch {
           /* Ignore already-closed OS notification handles. */
         }
@@ -815,5 +996,6 @@ module.exports = {
   attentionTitle,
   sameName,
   waitingCount,
+  dockBadgeCount,
   ATTENTION_LIMIT,
 }

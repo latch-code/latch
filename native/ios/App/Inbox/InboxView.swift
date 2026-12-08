@@ -183,6 +183,9 @@ struct InboxView: View {
                     }
                 }
                 ToolbarItem(placement: .topBarTrailing) {
+                    PhoneNotificationBellButton()
+                }
+                ToolbarItem(placement: .topBarTrailing) {
                     Button("分栏列表", systemImage: "sidebar.left") { ipadBoardColumns = false }
                         .labelStyle(.iconOnly)
                         .accessibilityLabel("切换为分栏列表视图")
@@ -247,6 +250,7 @@ struct InboxView: View {
             if !model.workItemsShown && !model.snapshot["catalog"]["harnesses"].array.isEmpty {
                 ToolbarItem(placement: .topBarTrailing) { UsageToolbarButton() }
             }
+            ToolbarItem(placement: .topBarTrailing) { PhoneNotificationBellButton() }
             ToolbarItem(placement: .topBarTrailing) {
                 if !model.workItemsShown {
                     Button("新会话", systemImage: "square.and.pencil") { model.openNewSession() }.labelStyle(.iconOnly).disabled(!model.connected)

@@ -32,6 +32,8 @@ struct LatchQuestionAttributes: ActivityAttributes {
         var runningQueuedCount: Int? = nil
         var runningSilentCount: Int? = nil
         var companionSession: String? = nil
+        /** Closed-vocabulary terminal reason when companionPhase is "failed" (e.g. "login-required", "process-exited"). */
+        var terminalReason: String? = nil
 
         private static let manifests: Set<String> = ["package.json", "Package.swift", "pyproject.toml", "Cargo.toml", "go.mod"]
         private static let commands: Set<String> = [
@@ -90,6 +92,17 @@ struct LatchQuestionAttributes: ActivityAttributes {
 
         var hasSilentRunning: Bool {
             (Self.boundedCount(runningSilentCount) ?? 0) > 0 || (validRunningCount == 1 && runningPhase == .silent)
+        }
+
+        var terminalHeadline: String {
+            if companionPhase == "completed" { return "会话已完成" }
+            switch terminalReason {
+            case "login-required": return "需要重新登录"
+            case "process-exited": return "进程意外退出"
+            case "turn-ended": return "回合意外中断"
+            case "unknown-outcome": return "有结果未知待核对"
+            default: return "会话执行失败"
+            }
         }
 
         var operation: String? {

@@ -137,6 +137,8 @@ export interface HubOptions {
   now?: () => number
   /** Told when an announced run settles and when a session is archived or deleted. */
   lifecycle?: SessionLifecycle
+  /** Called as soon as any session starts a new turn via `createTask` or `prompt` (including chat mode and fast failures). */
+  onSessionActive?: (sessionId: string) => void
   /** Silence thresholds other than the defaults, for tests. */
   silenceThresholds?: typeof SILENCE_THRESHOLDS
   /** A saved model service as 设置 › 模型 has it, turned on or off; undefined once it is deleted. */
@@ -1026,6 +1028,7 @@ export class HarnessHub implements Bridge {
       settleReportSource?.()
       throw new AppError(502, 'session-id-collision', `Harness ${id} 返回的会话标识已属于另一个 Harness`)
     }
+    this.options.onSessionActive?.(result.sessionId)
     // Mark security-relevant flags in memory before any disk write so a failed write or early turn never widens visibility.
     const agentOwner = input.agentContext?.agent
     const agentPrivate = Boolean(input.agentContext && !agentOwner)
@@ -1536,6 +1539,7 @@ export class HarnessHub implements Bridge {
             this.options.assertAgentWorksHere?.(this.agentOf(sessionId)?.customAgentId)
             const authorize = authorizeMention ?? options?.authorizeConsultation
             authorize?.()
+            this.options.onSessionActive?.(sessionId)
             return options ? bridge.prompt(sessionId, text, requestId, options) : bridge.prompt(sessionId, text, requestId)
           })
         return this.options.withNextPrompt ? this.options.withNextPrompt(sessionId, requestId, submit) : submit()

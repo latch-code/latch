@@ -69,7 +69,7 @@ function scenario(deliver?: AppleSend, persist: () => Promise<void> = async () =
   instances.push(push)
   const token = randomBytes(32).toString('hex'),
     start = randomBytes(32).toString('hex')
-  const register = (previewKey?: string, completions?: boolean) =>
+  const register = (previewKey?: string, completions?: boolean, failures?: boolean) =>
     push.change(
       'phone',
       {
@@ -78,6 +78,7 @@ function scenario(deliver?: AppleSend, persist: () => Promise<void> = async () =
         start,
         ...(previewKey ? { previewKey } : {}),
         ...(completions !== undefined ? { completions } : {}),
+        ...(failures !== undefined ? { failures } : {}),
       },
       () => {},
     )
@@ -665,12 +666,24 @@ it('delivers privacy-preserving Session Ready and failure alerts when completion
   expect(s.messages[0]).toMatchObject({ kind: 'alert', token: s.token, attention: 'completed' })
   expect(s.messages[1]).toMatchObject({ kind: 'alert', token: s.token, attention: 'failed' })
   expect(applePayload(s.messages[0]!, 100)).toEqual({
-    aps: { alert: { title: 'Latch', body: '一个会话已完成，点按查看结果。' }, sound: 'default' },
+    aps: {
+      alert: { title: 'Latch', body: '一个会话已完成，点按查看结果。' },
+      sound: 'default',
+      'thread-id': `latch.${s.route}.ready`,
+      'interruption-level': 'active',
+      badge: 1,
+    },
     route: s.route,
     ticket: s.messages[0]!.ticket,
   })
   expect(applePayload(s.messages[1]!, 100)).toEqual({
-    aps: { alert: { title: 'Latch', body: '一个会话需要你查看。' }, sound: 'default' },
+    aps: {
+      alert: { title: 'Latch', body: '一个会话需要你查看。' },
+      sound: 'default',
+      'thread-id': `latch.${s.route}.problem`,
+      'interruption-level': 'time-sensitive',
+      badge: 1,
+    },
     route: s.route,
     ticket: s.messages[1]!.ticket,
   })
@@ -684,4 +697,53 @@ it('delivers privacy-preserving Session Ready and failure alerts when completion
   // If the session turns private and the phone lacks private dataScope, resolving the ticket refuses to disclose it.
   s.privateNow.add('ready-session')
   expect(await s.push.resolve('phone', { route: s.route, ticket: s.messages[0]!.ticket }, () => {})).toBeUndefined()
+})
+
+it('supports independent completion vs failure switches, closed-vocabulary detail, and strips detail for private sessions', async () => {
+  const s = scenario()
+  s.access.get('phone')!.private = true
+  await s.register(undefined, false, true)
+  s.pending.length = 0
+
+  // Completed session should be skipped because completions=false.
+  s.addSettlement({
+    eventId: 'cmp:skip:r1',
+    sessionId: 'done-session',
+    kind: 'completed',
+    private: false,
+    scope: 'view',
+    detail: 'schedule-result',
+  })
+  // Public failure keeps closed-vocabulary detail.
+  s.addSettlement({
+    eventId: 'fld:login:r1',
+    sessionId: 'login-session',
+    kind: 'failed',
+    private: false,
+    scope: 'view',
+    detail: 'login-required',
+  })
+  // Private failure strips detail back to generic wording.
+  s.addSettlement({
+    eventId: 'fld:priv:r1',
+    sessionId: 'priv-session',
+    kind: 'failed',
+    private: true,
+    scope: 'view',
+    detail: 'process-exited',
+  })
+  await s.push.flush()
+  await s.push.flush()
+
+  expect(s.messages).toHaveLength(2)
+  expect(applePayload(s.messages[0]!, 100).aps).toMatchObject({
+    alert: { title: 'Latch', body: '一个会话需要重新登录才能继续。' },
+    'interruption-level': 'time-sensitive',
+    badge: 2,
+  })
+  expect(applePayload(s.messages[1]!, 100).aps).toMatchObject({
+    alert: { title: 'Latch', body: '一个会话需要你查看。' },
+    'interruption-level': 'time-sensitive',
+    badge: 2,
+  })
 })

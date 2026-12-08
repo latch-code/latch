@@ -1,0 +1,328 @@
+/*
+ * Notification Center popover & enhanced in-app attention capsule.
+ * Uses only @latch-code/ui tokens so light, dark, custom accents and reduced motion stay consistent.
+ */
+
+.notif-center {
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-8);
+}
+
+.notif-center-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--sp-8);
+  padding: var(--sp-4) var(--sp-4) 0;
+}
+
+.notif-center-title-group {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-8);
+}
+
+.notif-center-title {
+  margin: 0;
+  font-size: var(--fs-ui);
+  line-height: var(--lh-ui);
+  font-weight: 600;
+  color: var(--ink);
+}
+
+.notif-sheet-title {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--sp-8);
+}
+
+.notif-center-actions {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-4);
+  margin-inline-start: auto;
+}
+
+.notif-center-filters {
+  padding-inline: var(--sp-4);
+}
+
+.notif-center-list {
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-2);
+  max-height: 360px;
+  overflow-y: auto;
+}
+
+.notif-center-empty {
+  padding: var(--sp-24) var(--sp-12);
+}
+
+.notif-row {
+  position: relative;
+  display: flex;
+  align-items: stretch;
+  gap: var(--sp-4);
+  border-radius: var(--r-8);
+  transition: background var(--m-micro) var(--e-micro);
+}
+
+.notif-row:hover {
+  background: var(--hover);
+}
+
+.notif-row[data-unread] {
+  background: var(--band);
+}
+
+.notif-row[data-unread]:hover {
+  background: var(--hover);
+}
+
+.notif-row-main {
+  flex: 1 1 auto;
+  min-width: 0;
+  display: flex;
+  align-items: flex-start;
+  gap: var(--sp-8);
+  padding: var(--sp-8);
+  border: 0;
+  border-radius: var(--r-8);
+  background: transparent;
+  color: var(--ink);
+  font: inherit;
+  text-align: start;
+  cursor: pointer;
+}
+
+.notif-row-main:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: -2px;
+}
+
+.notif-row-icon {
+  flex-shrink: 0;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 24px;
+  height: 24px;
+  margin-top: 1px;
+  border-radius: var(--r-6);
+  background: var(--sunken);
+  color: var(--muted);
+}
+
+.notif-row-icon[data-category='decision'] {
+  background: var(--amber-soft);
+  color: var(--amber-icon);
+}
+
+.notif-row-icon[data-category='problem'] {
+  background: var(--red-soft);
+  color: var(--red);
+}
+
+.notif-row-icon[data-category='ready'] {
+  background: var(--diff-add);
+  color: var(--green);
+}
+
+.notif-row-body {
+  flex: 1 1 auto;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-2);
+}
+
+.notif-row-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--sp-8);
+  min-width: 0;
+}
+
+.notif-row-trail {
+  flex-shrink: 0;
+  display: inline-flex;
+  align-items: center;
+  gap: var(--sp-6);
+}
+
+.notif-row-title {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: var(--fs-ui);
+  line-height: var(--lh-ui);
+  font-weight: 500;
+  color: var(--ink);
+}
+
+.notif-row[data-unread] .notif-row-title {
+  font-weight: 600;
+}
+
+.notif-row-time {
+  flex-shrink: 0;
+  font-family: var(--mono);
+  font-size: var(--fs-fact);
+  line-height: var(--lh-fact);
+  letter-spacing: var(--ls-fact);
+  color: var(--faint);
+}
+
+.notif-row-detail {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: var(--sp-6);
+  font-size: var(--fs-caption);
+  line-height: var(--lh-caption);
+}
+
+.notif-row-desc {
+  color: var(--muted);
+}
+
+.notif-row-desc[data-category='decision'] {
+  color: var(--amber);
+}
+
+.notif-row-desc[data-category='problem'] {
+  color: var(--red);
+}
+
+.notif-row-meta {
+  color: var(--faint);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  max-width: 180px;
+}
+
+.notif-row-dismiss {
+  position: absolute;
+  inset-inline-end: var(--sp-6);
+  inset-block-start: var(--sp-6);
+  background: var(--pop);
+  opacity: 0;
+  transition: opacity var(--m-micro) var(--e-micro);
+}
+
+.notif-row:hover .notif-row-dismiss,
+.notif-row:focus-within .notif-row-dismiss {
+  opacity: 1;
+}
+
+.notif-row:has(.notif-row-dismiss):hover .notif-row-trail,
+.notif-row:has(.notif-row-dismiss):focus-within .notif-row-trail {
+  opacity: 0;
+}
+
+.notif-center-foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--sp-8);
+  padding: var(--sp-8);
+  border-top: 1px solid var(--hairline);
+}
+
+.notif-center-foot-text {
+  font-size: var(--fs-caption);
+  line-height: var(--lh-caption);
+  color: var(--muted);
+}
+
+/* Enhanced in-app floating attention toast */
+.attention-toast-content {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--sp-8);
+  min-width: 0;
+}
+
+.attention-toast-icon {
+  flex-shrink: 0;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.attention-toast-icon[data-category='decision'] {
+  color: var(--amber-icon);
+}
+
+.attention-toast-icon[data-category='problem'] {
+  color: var(--red);
+}
+
+.attention-toast-icon[data-category='ready'] {
+  color: var(--green);
+}
+
+.attention-toast-text {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+
+.attention-toast-headline {
+  font-size: var(--fs-ui);
+  line-height: var(--lh-ui);
+  font-weight: 500;
+  color: var(--ink);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.attention-toast-sub {
+  font-size: var(--fs-caption);
+  line-height: var(--lh-caption);
+  color: var(--muted);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  max-width: 280px;
+}
+
+.attention-toast-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--sp-4);
+  flex-shrink: 0;
+}
+
+.toast:has(.attention-toast-content) > .ui-toast-glyph {
+  display: none;
+}
+
+.toast:has(.attention-toast-content[data-attention-category='decision']) {
+  box-shadow:
+    var(--sh-pop),
+    inset 0 0 0 1px var(--amber-line);
+}
+
+.toast:has(.attention-toast-content[data-attention-category='problem']) {
+  box-shadow:
+    var(--sh-pop),
+    inset 0 0 0 1px var(--red-line);
+}
+
+@media (hover: none) {
+  .notif-row-dismiss {
+    position: static;
+    align-self: center;
+    margin-inline-end: var(--sp-4);
+    background: transparent;
+    opacity: 1;
+  }
+}

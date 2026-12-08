@@ -2,12 +2,13 @@ import {
   advanceNotificationFeed,
   cleanNotificationTitle,
   isStatefulNotificationKind,
-  notificationPreferenceKey,
+  notificationEnabledFor,
   type AppSnapshot,
   type DesktopNotificationConsent,
   type HostNotificationItem,
 } from '@latch-code/protocol'
 import { defineCopy } from './i18n.ts'
+import { playNotificationSound } from './notificationSound.ts'
 import { currentShell, type NotificationPreferences } from './shell.ts'
 import { readStorage } from './storageKeys.ts'
 
@@ -17,32 +18,44 @@ const COPY = defineCopy(
     approvalElevated: '有一个高风险操作等你确认。',
     planApproval: '实现方案已就绪，等你确认。',
     question: '有一个问题等你回答。',
+    questions: (count: number) => `有 ${count} 个问题等你回答。`,
     proposalReady: '团队分工草案已就绪，等你确认。',
     stuck: '一个会话遇到阻塞，等你处理。',
     failure: '一个会话失败了。',
+    loginRequired: '一个会话需要重新登录后才能继续。',
+    processExited: '一个会话的进程意外退出，点击查看。',
+    turnEnded: '一个会话的回合意外中断，点击查看。',
     unknownOutcome: '一个会话中断，有结果未知待核对。',
+    unknownOutcomeCount: (count: number) => `一个会话中断，有 ${count} 条结果未知待核对。`,
     schedulePaused: '一个定时任务已暂停，需要你检查。',
     completion: '一个会话已完成。',
     teamReady: '团队本轮工作已完成汇总。',
     scheduleResult: '一个定时任务已完成。',
     prFeedback: '跟进的 PR 有新评审或检查反馈。',
     untitled: '未命名会话',
+    test: '这是一条测试通知。',
   },
   {
     approval: 'A request needs your attention.',
     approvalElevated: 'A high-risk request needs your confirmation.',
     planApproval: 'A plan is ready for your review.',
     question: 'A question needs an answer.',
+    questions: (count: number) => `${count} questions need your answers.`,
     proposalReady: 'A team proposal is ready for your review.',
     stuck: 'A session is blocked and needs you.',
     failure: 'A session failed.',
+    loginRequired: 'A session needs you to sign in again.',
+    processExited: 'A session process exited unexpectedly.',
+    turnEnded: 'A session turn ended unexpectedly.',
     unknownOutcome: 'A session ended with unverified actions.',
+    unknownOutcomeCount: (count: number) => `A session ended with ${count} unverified actions.`,
     schedulePaused: 'A scheduled run paused and needs attention.',
     completion: 'A session finished.',
     teamReady: 'A team round finished.',
     scheduleResult: 'A scheduled run finished.',
     prFeedback: 'A followed PR has new feedback.',
     untitled: 'Untitled session',
+    test: 'This is a test notification.',
   },
 )
 
@@ -52,7 +65,7 @@ export interface BrowserNotificationView extends NotificationPreferences {
 
 interface StoredBrowserPreferences {
   version: 1
-  preferences: { completion: boolean; approval: boolean; title: boolean }
+  preferences: { completion: boolean; failure: boolean; approval: boolean; title: boolean; sound: boolean }
   consent: DesktopNotificationConsent
 }
 
@@ -60,7 +73,8 @@ export interface BrowserNotificationEnv {
   supported: () => boolean
   permission: () => NotificationPermission
   requestPermission: () => Promise<NotificationPermission>
-  show: (options: { id: string; title: string; body: string; onClick: () => void }) => { close: () => void } | undefined
+  show: (options: { id: string; title: string; body: string; silent?: boolean; onClick: () => void }) => { close: () => void } | undefined
+  playSound?: (category: HostNotificationItem['category']) => void
   read: (key: string) => string | null
   write: (key: string, value: string) => void
   now?: () => number
@@ -69,58 +83,96 @@ export interface BrowserNotificationEnv {
 const SESSION_ID = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,255}$/u
 const BURST_WINDOW_MS = 2_000
 
-function bodyFor(item: Pick<HostNotificationItem, 'kind' | 'risk'>): string {
+function bodyFor(
+  item: Pick<HostNotificationItem, 'kind' | 'risk' | 'endReason' | 'unknownCount' | 'questionCount' | 'projectName' | 'agentName'>,
+  includeContext: boolean,
+): string {
+  let base: string
   switch (item.kind) {
     case 'approval':
-      return item.risk === 'elevated' ? COPY.approvalElevated : COPY.approval
+      base = item.risk === 'elevated' ? COPY.approvalElevated : COPY.approval
+      break
     case 'plan-approval':
-      return COPY.planApproval
+      base = COPY.planApproval
+      break
     case 'question':
-      return COPY.question
+      base = item.questionCount && item.questionCount > 1 ? COPY.questions(item.questionCount) : COPY.question
+      break
     case 'proposal-ready':
-      return COPY.proposalReady
+      base = COPY.proposalReady
+      break
     case 'stuck':
-      return COPY.stuck
+      base = COPY.stuck
+      break
     case 'team-ready':
-      return COPY.teamReady
+      base = COPY.teamReady
+      break
     case 'schedule-result':
-      return COPY.scheduleResult
+      base = COPY.scheduleResult
+      break
     case 'pr-feedback':
-      return COPY.prFeedback
+      base = COPY.prFeedback
+      break
     case 'unknown-outcome':
-      return COPY.unknownOutcome
+      base = item.unknownCount && item.unknownCount > 0 ? COPY.unknownOutcomeCount(item.unknownCount) : COPY.unknownOutcome
+      break
     case 'failed':
-      return COPY.failure
+      base =
+        item.endReason === 'login-required'
+          ? COPY.loginRequired
+          : item.endReason === 'process-exited'
+            ? COPY.processExited
+            : item.endReason === 'turn-ended'
+              ? COPY.turnEnded
+              : COPY.failure
+      break
     case 'schedule-paused':
-      return COPY.schedulePaused
+      base = COPY.schedulePaused
+      break
     default:
-      return COPY.completion
+      base = COPY.completion
+      break
   }
+  if (!includeContext) return base
+  const contextParts: string[] = []
+  const project = cleanNotificationTitle(item.projectName, 60)
+  const agent = cleanNotificationTitle(item.agentName, 60)
+  if (project) contextParts.push(project)
+  if (agent && agent !== project) contextParts.push(agent)
+  return contextParts.length ? `${contextParts.join(' · ')} — ${base}` : base
 }
 
 function parseStored(raw: string | null): StoredBrowserPreferences {
   const fallback: StoredBrowserPreferences = {
     version: 1,
-    preferences: { completion: false, approval: false, title: false },
+    preferences: { completion: false, failure: false, approval: false, title: false, sound: true },
     consent: 'unasked',
   }
   if (!raw) return fallback
   try {
     const value = JSON.parse(raw) as Partial<StoredBrowserPreferences>
-    const prefs = value?.preferences
+    const prefs = value?.preferences as Partial<StoredBrowserPreferences['preferences']> | undefined
     if (
       value?.version !== 1
       || !prefs
       || typeof prefs.completion !== 'boolean'
       || typeof prefs.approval !== 'boolean'
       || typeof prefs.title !== 'boolean'
+      || (prefs.failure !== undefined && typeof prefs.failure !== 'boolean')
+      || (prefs.sound !== undefined && typeof prefs.sound !== 'boolean')
       || (value.consent !== 'unasked' && value.consent !== 'accepted' && value.consent !== 'declined')
     ) {
       return fallback
     }
     return {
       version: 1,
-      preferences: { completion: prefs.completion, approval: prefs.approval, title: prefs.title },
+      preferences: {
+        completion: prefs.completion,
+        failure: prefs.failure ?? prefs.completion,
+        approval: prefs.approval,
+        title: prefs.title,
+        sound: prefs.sound ?? true,
+      },
       consent: value.consent,
     }
   } catch {
@@ -134,9 +186,9 @@ function defaultEnv(): BrowserNotificationEnv {
     permission: () => (typeof window !== 'undefined' && 'Notification' in window ? window.Notification.permission : 'denied'),
     requestPermission: async () =>
       typeof window !== 'undefined' && 'Notification' in window ? window.Notification.requestPermission() : 'denied',
-    show: ({ id, title, body, onClick }) => {
+    show: ({ id, title, body, silent, onClick }) => {
       if (typeof window === 'undefined' || !('Notification' in window) || window.Notification.permission !== 'granted') return undefined
-      const instance = new window.Notification(title, { body, tag: id })
+      const instance = new window.Notification(title, { body, tag: id, ...(silent ? { silent: true } : {}) })
       instance.onclick = () => {
         try {
           window.focus()
@@ -147,6 +199,9 @@ function defaultEnv(): BrowserNotificationEnv {
         instance.close()
       }
       return { close: () => instance.close() }
+    },
+    playSound: category => {
+      playNotificationSound(category)
     },
     read: key => readStorage('localStorage', key),
     write: (key, value) => {
@@ -165,7 +220,7 @@ export function createBrowserNotifications(storageKey: string, env: BrowserNotif
   const activeHandles = new Map<string, { sessionId?: string; stateful: boolean; close: () => void }>()
   const burst = new Map<string, number>()
   const stateListeners = new Set<(view: BrowserNotificationView) => void>()
-  const openListeners = new Set<(sessionId: string) => void>()
+  const openListeners = new Set<(sessionId: string, approvalId?: string) => void>()
   const now = env.now ?? Date.now
 
   const view = (): BrowserNotificationView => {
@@ -174,8 +229,10 @@ export function createBrowserNotifications(storageKey: string, env: BrowserNotif
     const denied = permission === 'denied'
     return {
       completion: denied ? false : state.preferences.completion,
+      failure: denied ? false : state.preferences.failure,
       approval: denied ? false : state.preferences.approval,
       title: state.preferences.title,
+      sound: state.preferences.sound,
       supported,
       consent: denied ? 'declined' : state.consent,
       ...(permission ? { permission } : {}),
@@ -206,18 +263,28 @@ export function createBrowserNotifications(storageKey: string, env: BrowserNotif
     get(): Promise<BrowserNotificationView> {
       return Promise.resolve(view())
     },
-    async set(patch: Pick<NotificationPreferences, 'completion' | 'approval' | 'title'>): Promise<BrowserNotificationView | undefined> {
-      if (typeof patch.completion !== 'boolean' || typeof patch.approval !== 'boolean' || typeof patch.title !== 'boolean') {
+    async set(
+      patch: Pick<NotificationPreferences, 'completion' | 'failure' | 'approval' | 'title' | 'sound'>,
+    ): Promise<BrowserNotificationView | undefined> {
+      if (
+        typeof patch.completion !== 'boolean'
+        || typeof patch.approval !== 'boolean'
+        || typeof patch.title !== 'boolean'
+        || (patch.failure !== undefined && typeof patch.failure !== 'boolean')
+        || (patch.sound !== undefined && typeof patch.sound !== 'boolean')
+      ) {
         return undefined
       }
       if (!env.supported()) return view()
-      const enabling = patch.completion || patch.approval
+      const nextFailure = patch.failure ?? patch.completion
+      const nextSound = patch.sound ?? state.preferences.sound
+      const enabling = patch.completion || nextFailure || patch.approval
       if (enabling && env.permission() === 'default') {
         const result = await env.requestPermission()
         if (result !== 'granted') {
           return persistAndPublish({
             version: 1,
-            preferences: { completion: false, approval: false, title: patch.title },
+            preferences: { completion: false, failure: false, approval: false, title: patch.title, sound: nextSound },
             consent: result === 'denied' ? 'declined' : state.consent,
           })
         }
@@ -225,15 +292,41 @@ export function createBrowserNotifications(storageKey: string, env: BrowserNotif
       if (enabling && env.permission() === 'denied') {
         return persistAndPublish({
           version: 1,
-          preferences: { completion: false, approval: false, title: patch.title },
+          preferences: { completion: false, failure: false, approval: false, title: patch.title, sound: nextSound },
           consent: 'declined',
         })
       }
       return persistAndPublish({
         version: 1,
-        preferences: { completion: patch.completion, approval: patch.approval, title: patch.title },
+        preferences: { completion: patch.completion, failure: nextFailure, approval: patch.approval, title: patch.title, sound: nextSound },
         consent: 'accepted',
       })
+    },
+    async test(): Promise<boolean> {
+      if (!env.supported()) return false
+      if (env.permission() === 'default') {
+        const granted = await env.requestPermission()
+        if (granted !== 'granted') {
+          if (granted === 'denied') {
+            persistAndPublish({
+              version: 1,
+              preferences: { ...state.preferences, completion: false, failure: false, approval: false },
+              consent: 'declined',
+            })
+          }
+          return false
+        }
+      }
+      if (env.permission() !== 'granted') return false
+      const handle = env.show({
+        id: `test:${now()}`,
+        title: 'Latch',
+        body: COPY.test,
+        silent: !state.preferences.sound,
+        onClick: () => {},
+      })
+      if (handle && state.preferences.sound) env.playSound?.('ready')
+      return handle !== undefined
     },
     subscribeState(listener: (state: BrowserNotificationView) => void): () => void {
       stateListeners.add(listener)
@@ -241,7 +334,7 @@ export function createBrowserNotifications(storageKey: string, env: BrowserNotif
         stateListeners.delete(listener)
       }
     },
-    subscribe(listener: (sessionId: string) => void): () => void {
+    subscribe(listener: (sessionId: string, approvalId?: string) => void): () => void {
       openListeners.add(listener)
       return () => {
         openListeners.delete(listener)
@@ -262,26 +355,31 @@ export function createBrowserNotifications(storageKey: string, env: BrowserNotif
         if (state.consent === 'unasked') {
           persistAndPublish({
             version: 1,
-            preferences: { ...state.preferences, completion: true, approval: true },
+            preferences: { ...state.preferences, completion: true, failure: true, approval: true },
             consent: 'accepted',
           })
         }
-        const key = notificationPreferenceKey(item.category)
-        if (!state.preferences[key]) continue
+        if (!notificationEnabledFor(item.category, state.preferences)) continue
         const burstKey = `${item.sessionId ?? item.eventId}\u0000${item.category}`
         if (now() - (burst.get(burstKey) ?? -Infinity) < BURST_WINDOW_MS) continue
         burst.set(burstKey, now())
         const title = state.preferences.title ? cleanNotificationTitle(item.sessionTitle, 120) || COPY.untitled : 'Latch'
         const validSession = item.sessionId && SESSION_ID.test(item.sessionId) ? item.sessionId : undefined
+        const validApproval =
+          (item.kind === 'approval' || item.kind === 'plan-approval') && item.targetId && SESSION_ID.test(item.targetId)
+            ? item.targetId
+            : undefined
         const handle = env.show({
           id: item.eventId,
           title,
-          body: bodyFor(item),
+          body: bodyFor(item, state.preferences.title),
+          silent: !state.preferences.sound,
           onClick: () => {
-            if (validSession) for (const listener of openListeners) listener(validSession)
+            if (validSession) for (const listener of openListeners) listener(validSession, validApproval)
           },
         })
         if (handle) {
+          if (state.preferences.sound) env.playSound?.(item.category)
           activeHandles.get(item.eventId)?.close()
           activeHandles.set(item.eventId, {
             ...(validSession ? { sessionId: validSession } : {}),

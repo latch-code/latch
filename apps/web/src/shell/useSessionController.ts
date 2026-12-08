@@ -11,7 +11,19 @@ import {
   type HostNotificationItem,
   type NotificationCategory,
   type NotificationKind,
+  type RunEnd,
 } from '@latch-code/protocol'
+import {
+  addLedgerIds,
+  buildNotificationCenter,
+  notificationLedgerKey,
+  readNotificationLedger,
+  writeNotificationLedger,
+  type NotificationCenterEntry,
+  type NotificationLedgerState,
+} from '../core/notificationCenter.ts'
+import { browserNotificationsFor } from '../core/browserNotifications.ts'
+import { playNotificationSound } from '../core/notificationSound.ts'
 import { snapshotAuthority, type useHarness } from '../core/useHarness.ts'
 import { forgetSessionMedia } from '../preview/mediaCache.ts'
 import { forgetTurnChanges } from '../conversation/useTurnChanges.ts'
@@ -226,14 +238,19 @@ const COPY = defineCopy(
 )
 
 /** A row can keep its unread callback after the conversation it was rendered beside has closed. */
-function useReadMarkers(deviceId: string, tasks: TaskSummary[], selected: Pick<TaskSummary, 'id' | 'updatedAt'> | undefined) {
+function useReadMarkers(
+  deviceId: string,
+  tasks: TaskSummary[],
+  selected: Pick<TaskSummary, 'id' | 'updatedAt'> | undefined,
+  activelyViewing: boolean,
+) {
   const seenKey = `latch.seen.${location.origin}.${deviceId}`
   const [seen, setSeen] = useState<SeenState>(() => readSeen(seenKey) ?? emptySeen())
   const id = selected?.id
   const updatedAt = selected?.updatedAt
   useEffect(() => {
-    if (id !== undefined && updatedAt !== undefined) setSeen(previous => markSeen(previous, id, updatedAt))
-  }, [id, updatedAt])
+    if (activelyViewing && id !== undefined && updatedAt !== undefined) setSeen(previous => markSeen(previous, id, updatedAt))
+  }, [activelyViewing, id, updatedAt])
   useEffect(() => {
     setSeen(previous => (Object.keys(previous.seen).length > tasks.length + 50 ? pruneSeen(previous, tasks) : previous))
   }, [tasks])
@@ -268,6 +285,13 @@ export interface AttentionToast {
   category: NotificationCategory
   kind: NotificationKind
   approvalId?: string
+  sessionTitle?: string
+  projectName?: string
+  agentName?: string
+  endReason?: RunEnd['reason']
+  unknownCount?: number
+  questionCount?: number
+  risk?: 'elevated'
 }
 
 const CATEGORY_RANK: Record<NotificationCategory, number> = {
@@ -276,15 +300,41 @@ const CATEGORY_RANK: Record<NotificationCategory, number> = {
   ready: 1,
 }
 
-function pickFreshAttention(items: readonly HostNotificationItem[], visibleSessionId: string | null): HostNotificationItem | undefined {
-  let chosen: HostNotificationItem | undefined
-  for (const item of items) {
-    if (!item.sessionId || item.sessionId === visibleSessionId) continue
-    if (!chosen || CATEGORY_RANK[item.category] >= CATEGORY_RANK[chosen.category]) {
-      chosen = item
-    }
+const MAX_ATTENTION_QUEUE = 6
+
+function toAttentionToast(item: HostNotificationItem): AttentionToast | undefined {
+  if (!item.sessionId) return undefined
+  return {
+    sessionId: item.sessionId,
+    eventId: item.eventId,
+    category: item.category,
+    kind: item.kind,
+    ...((item.kind === 'approval' || item.kind === 'plan-approval') && item.targetId ? { approvalId: item.targetId } : {}),
+    ...(item.sessionTitle ? { sessionTitle: item.sessionTitle } : {}),
+    ...(item.projectName ? { projectName: item.projectName } : {}),
+    ...(item.agentName ? { agentName: item.agentName } : {}),
+    ...(item.endReason ? { endReason: item.endReason } : {}),
+    ...(item.unknownCount !== undefined ? { unknownCount: item.unknownCount } : {}),
+    ...(item.questionCount !== undefined ? { questionCount: item.questionCount } : {}),
+    ...(item.risk ? { risk: item.risk } : {}),
   }
-  return chosen
+}
+
+function mergeAttentionQueue(
+  existing: readonly AttentionToast[],
+  fresh: readonly HostNotificationItem[],
+  visibleSessionId: string | null,
+): AttentionToast[] {
+  const byId = new Map<string, AttentionToast>()
+  for (const item of existing) {
+    if (item.sessionId !== visibleSessionId) byId.set(item.eventId, item)
+  }
+  for (const item of fresh) {
+    if (!item.sessionId || item.sessionId === visibleSessionId) continue
+    const toast = toAttentionToast(item)
+    if (toast) byId.set(toast.eventId, toast)
+  }
+  return [...byId.values()].toSorted((a, b) => CATEGORY_RANK[b.category] - CATEGORY_RANK[a.category]).slice(0, MAX_ATTENTION_QUEUE)
 }
 
 const without = <T>(set: ReadonlySet<T>, value: T): ReadonlySet<T> => {
@@ -302,6 +352,7 @@ export function useSessionController({
   snapshot,
   inputTarget = 'session',
   inFront = true,
+  appFocused = true,
   board,
   atStart,
   onBeforeSelect,
@@ -313,6 +364,8 @@ export function useSessionController({
   inputTarget?: 'session' | 'new'
   /** Whether `selectedId` is actually shown in front (not covered by 新会话, 应用, 我的 Agent, 看板 or 设置). */
   inFront?: boolean
+  /** Whether this window/tab is currently focused by the user. */
+  appFocused?: boolean
   board: boolean
   atStart: () => boolean
   /** Runs as the selection changes, for what the shell keeps per open session. */
@@ -1172,13 +1225,61 @@ export function useSessionController({
     }
   }, [harness.removed])
 
-  // Per-device read markers; the selected session is read while it is open.
-  const { seen, seenKey, setSeen, unread } = useReadMarkers(snapshot.device.id, snapshot.tasks, current?.summary)
-  const hasUnreadReady = useMemo(
-    () => snapshot.tasks.some(task => !task.archived && task.status === 'idle' && unread(task)),
-    [snapshot.tasks, unread],
+  const [pageVisible, setPageVisible] = useState(() => typeof document === 'undefined' || document.visibilityState === 'visible')
+  useEffect(() => {
+    if (typeof document === 'undefined') return
+    const sync = () => setPageVisible(document.visibilityState === 'visible')
+    document.addEventListener('visibilitychange', sync)
+    return () => document.removeEventListener('visibilitychange', sync)
+  }, [])
+  // Per-device read markers; the selected session is marked read only while actively shown in a visible tab.
+  const { seen, seenKey, setSeen, unread } = useReadMarkers(snapshot.device.id, snapshot.tasks, current?.summary, inFront && pageVisible)
+  const ledgerKey = notificationLedgerKey(snapshot.device.id)
+  const [notificationLedger, setNotificationLedger] = useState<NotificationLedgerState>(() => readNotificationLedger(ledgerKey))
+  const ledgerLoadedKey = useRef(ledgerKey)
+  const ledgerDirty = useRef(false)
+  useEffect(() => {
+    if (ledgerLoadedKey.current === ledgerKey) return
+    ledgerLoadedKey.current = ledgerKey
+    ledgerDirty.current = false
+    setNotificationLedger(readNotificationLedger(ledgerKey))
+  }, [ledgerKey])
+  useEffect(() => {
+    if (!ledgerDirty.current) return
+    ledgerDirty.current = false
+    writeNotificationLedger(ledgerKey, notificationLedger)
+  }, [ledgerKey, notificationLedger])
+  const updateNotificationLedger = useStableCallback((updater: (previous: NotificationLedgerState) => NotificationLedgerState) => {
+    setNotificationLedger(previous => {
+      const next = updater(previous)
+      if (next !== previous) ledgerDirty.current = true
+      return next
+    })
+  })
+  const notificationCenter = useMemo(
+    () =>
+      buildNotificationCenter(
+        {
+          tasks: snapshot.tasks,
+          approvals: snapshot.approvals,
+          notifications: snapshot.notifications,
+          catalog: snapshot.catalog,
+          customAgents: snapshot.customAgents,
+        },
+        { ledger: notificationLedger, isSessionUnread: unread },
+      ),
+    [snapshot.tasks, snapshot.approvals, snapshot.notifications, snapshot.catalog, snapshot.customAgents, notificationLedger, unread],
   )
-  const title = windowTitle(inFront ? summary : undefined, SHELL_COPY.untitled, waiting, hasUnreadReady)
+  const hasUnreadReady = useMemo(
+    () => notificationCenter.readyUnreadCount > 0 || snapshot.tasks.some(task => !task.archived && task.status === 'idle' && unread(task)),
+    [notificationCenter.readyUnreadCount, snapshot.tasks, unread],
+  )
+  const title = windowTitle(
+    inFront ? summary : undefined,
+    SHELL_COPY.untitled,
+    Math.max(waiting, notificationCenter.decisionCount + notificationCenter.problemCount),
+    hasUnreadReady,
+  )
   useEffect(() => {
     document.title = title
   }, [title])
@@ -1337,64 +1438,131 @@ export function useSessionController({
   }
 
   const visibleSessionId = inFront ? selectedId : null
+  const soundEnabledRef = useRef(true)
+  useEffect(() => {
+    const api = currentShell()?.notifications ?? browserNotificationsFor(snapshot.device.id)
+    if (!api) return
+    let alive = true
+    const apply = (value: { sound?: boolean } | undefined) => {
+      if (alive && value) soundEnabledRef.current = value.sound ?? true
+    }
+    void api
+      .get()
+      .then(apply)
+      .catch(() => {})
+    const stop = api.subscribeState?.(apply)
+    return () => {
+      alive = false
+      stop?.()
+    }
+  }, [snapshot.device.id])
+  // Auto-mark ready/problem notifications read when the user actively views that session in front.
+  useEffect(() => {
+    if (!visibleSessionId || !pageVisible) return
+    const toRead = notificationCenter.entries
+      .filter(entry => entry.sessionId === visibleSessionId && entry.unread && entry.category !== 'decision')
+      .map(entry => entry.eventId)
+    if (!toRead.length) return
+    updateNotificationLedger(previous => {
+      const nextRead = addLedgerIds(previous.readIds, toRead)
+      return nextRead.length === previous.readIds.length ? previous : { ...previous, readIds: nextRead }
+    })
+  }, [visibleSessionId, pageVisible, notificationCenter.entries, updateNotificationLedger])
+  const markNotificationRead = useStableCallback((eventId: string) => {
+    updateNotificationLedger(previous => {
+      const nextRead = addLedgerIds(previous.readIds, [eventId])
+      return nextRead.length === previous.readIds.length ? previous : { ...previous, readIds: nextRead }
+    })
+  })
+  const dismissNotification = useStableCallback((eventId: string) => {
+    updateNotificationLedger(previous => ({
+      readIds: addLedgerIds(previous.readIds, [eventId]),
+      dismissedIds: addLedgerIds(previous.dismissedIds, [eventId]),
+    }))
+  })
+  const markAllNotificationsRead = useStableCallback(() => {
+    const ids = notificationCenter.entries.filter(entry => entry.category !== 'decision').map(entry => entry.eventId)
+    if (ids.length) {
+      updateNotificationLedger(previous => ({
+        ...previous,
+        readIds: addLedgerIds(previous.readIds, ids),
+      }))
+    }
+    setSeen(previous => {
+      let next = previous
+      for (const task of snapshot.tasks) {
+        if (!task.archived && task.status === 'idle' && isUnread(task, next)) {
+          next = markSeen(next, task.id, task.updatedAt)
+        }
+      }
+      return next
+    })
+  })
   const previousApprovals = useRef(new Set(snapshot.approvals.map(item => item.id)))
   const feedWatermark = useRef<number | undefined>(snapshot.notifications?.sequence)
-  const [approvalToast, setApprovalToast] = useState<AttentionToast | null>(null)
+  const [attentionQueue, setAttentionQueue] = useState<AttentionToast[]>([])
+  const approvalToast = attentionQueue[0] ?? null
+  const setApprovalToast = useStableCallback((next: AttentionToast | null) => {
+    if (next === null) setAttentionQueue([])
+    else setAttentionQueue([next])
+  })
+  const dismissApprovalToast = useStableCallback((eventId?: string) => {
+    setAttentionQueue(previous => (eventId ? previous.filter(item => item.eventId !== eventId) : previous.slice(1)))
+  })
   useEffect(() => {
-    const pageVisible = typeof document === 'undefined' || document.visibilityState === 'visible'
+    const isVisible = typeof document === 'undefined' || document.visibilityState === 'visible'
     if (snapshot.notifications) {
       const step = advanceNotificationFeed(feedWatermark.current, snapshot.notifications)
       feedWatermark.current = step.watermark
       previousApprovals.current = new Set(snapshot.approvals.map(item => item.id))
-      if (!pageVisible) return
-      const chosen = pickFreshAttention(step.fresh, visibleSessionId)
-      if (chosen?.sessionId) {
-        setApprovalToast(previous => {
-          if (previous && CATEGORY_RANK[previous.category] > CATEGORY_RANK[chosen.category]) return previous
-          return {
-            sessionId: chosen.sessionId!,
-            eventId: chosen.eventId,
-            category: chosen.category,
-            kind: chosen.kind,
-            ...((chosen.kind === 'approval' || chosen.kind === 'plan-approval') && chosen.targetId ? { approvalId: chosen.targetId } : {}),
-          }
-        })
+      if (!isVisible) return
+      const candidates = step.fresh.filter(item => item.sessionId && item.sessionId !== visibleSessionId)
+      if (candidates.length > 0) {
+        setAttentionQueue(previous => mergeAttentionQueue(previous, candidates, visibleSessionId))
+        if (appFocused && soundEnabledRef.current) {
+          const top = candidates.toSorted((a, b) => CATEGORY_RANK[b.category] - CATEGORY_RANK[a.category])[0]
+          if (top) playNotificationSound(top.category)
+        }
       }
       return
     }
     const other = snapshot.approvals.find(item => !previousApprovals.current.has(item.id) && item.sessionId !== visibleSessionId)
     previousApprovals.current = new Set(snapshot.approvals.map(item => item.id))
-    if (other && pageVisible) {
-      setApprovalToast({
+    if (other && isVisible) {
+      const task = snapshot.tasks.find(item => item.id === other.sessionId)
+      const fallbackToast: AttentionToast = {
         sessionId: other.sessionId,
         eventId: `apr:${other.id}`,
         category: 'decision',
         kind: 'approval',
         approvalId: other.id,
+        ...(task?.title ? { sessionTitle: task.title } : {}),
+      }
+      setAttentionQueue(previous => {
+        const filtered = previous.filter(item => item.eventId !== fallbackToast.eventId)
+        return [fallbackToast, ...filtered].slice(0, MAX_ATTENTION_QUEUE)
       })
+      if (appFocused && soundEnabledRef.current) playNotificationSound('decision')
     }
-  }, [snapshot.notifications, snapshot.approvals, visibleSessionId])
-  // Opened by any way, or decided anywhere: it is no longer another session waiting, and the toast must not hide what
-  // this one says.
+  }, [snapshot.notifications, snapshot.approvals, snapshot.tasks, visibleSessionId, appFocused])
+  // Opened by any way, or decided anywhere: retract resolved/opened items from the floating queue immediately.
   const activeFeedIds = useMemo(
     () => (snapshot.notifications ? new Set(snapshot.notifications.activeIds) : undefined),
     [snapshot.notifications],
   )
-  const toastAnswered =
-    approvalToast !== null
-    && (!snapshot.tasks.some(item => item.id === approvalToast.sessionId)
-      || (approvalToast.approvalId !== undefined && !snapshot.approvals.some(item => item.id === approvalToast.approvalId))
-      || (activeFeedIds !== undefined && isStatefulNotificationKind(approvalToast.kind) && !activeFeedIds.has(approvalToast.eventId)))
   useEffect(() => {
-    if (approvalToast && (approvalToast.sessionId === visibleSessionId || toastAnswered)) setApprovalToast(null)
-  }, [approvalToast, visibleSessionId, toastAnswered])
-  // Its six seconds run from when that event appeared; moving between sessions does not start them again.
-  const toastEventId = approvalToast?.eventId
-  useEffect(() => {
-    if (!toastEventId) return
-    const timer = setTimeout(() => setApprovalToast(null), 6000)
-    return () => clearTimeout(timer)
-  }, [toastEventId])
+    setAttentionQueue(previous => {
+      if (!previous.length) return previous
+      const next = previous.filter(item => {
+        if (item.sessionId === visibleSessionId) return false
+        if (!snapshot.tasks.some(task => task.id === item.sessionId)) return false
+        if (item.approvalId !== undefined && !snapshot.approvals.some(approval => approval.id === item.approvalId)) return false
+        if (activeFeedIds !== undefined && isStatefulNotificationKind(item.kind) && !activeFeedIds.has(item.eventId)) return false
+        return true
+      })
+      return next.length === previous.length ? previous : next
+    })
+  }, [visibleSessionId, snapshot.tasks, snapshot.approvals, activeFeedIds])
   const approvalCursor = useRef<string | null>(null)
   const [approvalFocus, setApprovalFocus] = useState<string | null>(null)
   const [approvalTarget, setApprovalTarget] = useState<{ sessionId: string; approvalId: string }>()
@@ -1434,6 +1602,16 @@ export function useSessionController({
     setApprovalFocus(target.id)
     reading.show(id, toolRowId(target))
     return true
+  })
+  const openNotification = useStableCallback((entry: NotificationCenterEntry) => {
+    markNotificationRead(entry.eventId)
+    dismissApprovalToast(entry.eventId)
+    if (!entry.sessionId) return
+    if ((entry.kind === 'approval' || entry.kind === 'plan-approval') && entry.targetId) {
+      openApproval(entry.sessionId, entry.targetId)
+      return
+    }
+    openNotified(entry.sessionId, true)
   })
   const focusedApproval = snapshot.approvals.find(item => item.id === approvalFocus)
   const approvalFocusRow = focusedApproval && toolRowId(focusedApproval)
@@ -2483,7 +2661,14 @@ export function useSessionController({
     openApproval,
     previousApprovals,
     approvalToast,
+    attentionQueueCount: attentionQueue.length,
     setApprovalToast,
+    dismissApprovalToast,
+    notificationCenter,
+    markNotificationRead,
+    dismissNotification,
+    markAllNotificationsRead,
+    openNotification,
     approvalCursor,
     approvalFocus,
     setApprovalFocus,

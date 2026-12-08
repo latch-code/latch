@@ -360,6 +360,23 @@ export function useShellLayout({ harness, snapshot }: { harness: Harness; snapsh
     },
     [hasStart, closeMarketplace],
   )
+  const [appFocused, setAppFocused] = useState(
+    () => typeof document !== 'undefined' && document.visibilityState === 'visible' && document.hasFocus(),
+  )
+  useEffect(() => {
+    const syncFocus = () => {
+      setAppFocused(document.visibilityState === 'visible' && document.hasFocus())
+    }
+    window.addEventListener('focus', syncFocus)
+    window.addEventListener('blur', syncFocus)
+    document.addEventListener('visibilitychange', syncFocus)
+    return () => {
+      window.removeEventListener('focus', syncFocus)
+      window.removeEventListener('blur', syncFocus)
+      document.removeEventListener('visibilitychange', syncFocus)
+    }
+  }, [])
+  const [notificationsOpen, setNotificationsOpen] = useState(false)
   const sessionInFront = route.entry === 'sessions' && !hasStart && !board && settings === null && !infoPage
   const session = useSessionController({
     board: keepBoard,
@@ -367,6 +384,7 @@ export function useShellLayout({ harness, snapshot }: { harness: Harness; snapsh
     snapshot,
     inputTarget: hasStart ? 'new' : 'session',
     inFront: sessionInFront,
+    appFocused,
     atStart: () => {
       const place = routeRef.current
       return place.entry === 'sessions' && place.start === true
@@ -1656,53 +1674,46 @@ export function useShellLayout({ harness, snapshot }: { harness: Harness; snapsh
   // The desktop app reads the Host itself, so its notification can be ahead of this page, even about a session the page
   // already lists: go as soon as the session is known, and keep looking for its request until the page has read again.
   const [computerTurn, setComputerTurn] = useState<{ id: string; messageId: string; afterPass: number } | null>(null)
-  const [notified, setNotified] = useState<{ id: string; read: boolean; arrived: boolean; messageId?: string } | null>(null)
+  const [notified, setNotified] = useState<{ id: string; read: boolean; arrived: boolean; messageId?: string; approvalId?: string } | null>(
+    null,
+  )
   useEffect(() => {
-    const open = (id: string, messageId?: string) => {
-      setNotified({ id, read: false, arrived: false, ...(messageId ? { messageId } : {}) })
+    const open = (id: string, messageId?: string, approvalId?: string) => {
+      setNotified({ id, read: false, arrived: false, ...(messageId ? { messageId } : {}), ...(approvalId ? { approvalId } : {}) })
       void refresh().finally(() => {
-        setNotified(previous => (previous?.id === id && previous.messageId === messageId ? { ...previous, read: true } : previous))
+        setNotified(previous =>
+          previous?.id === id && previous.messageId === messageId && previous.approvalId === approvalId
+            ? { ...previous, read: true }
+            : previous,
+        )
       })
     }
     const shell = currentShell()
     const browserNotifications = browserNotificationsFor(snapshot.device.id)
     // Another computer's window: main asks it to open a session of its own Host (from this Mac's 等你处理 or a notification).
     const stops = [
-      shell?.notifications?.subscribe(open),
-      browserNotifications?.subscribe(open),
+      shell?.notifications?.subscribe((id, approvalId) => open(id, undefined, approvalId)),
+      browserNotifications?.subscribe((id, approvalId) => open(id, undefined, approvalId)),
       shell?.computers?.subscribeSession?.((id, messageId) => open(id, shell.remote ? messageId : undefined)),
     ]
     return () => {
       for (const stop of stops) stop?.()
     }
   }, [refresh, snapshot.device.id])
-  const [appFocused, setAppFocused] = useState(
-    () => typeof document !== 'undefined' && document.visibilityState === 'visible' && document.hasFocus(),
-  )
   useEffect(() => {
-    const syncFocus = () => {
-      setAppFocused(document.visibilityState === 'visible' && document.hasFocus())
-    }
-    window.addEventListener('focus', syncFocus)
-    window.addEventListener('blur', syncFocus)
-    document.addEventListener('visibilitychange', syncFocus)
-    return () => {
-      window.removeEventListener('focus', syncFocus)
-      window.removeEventListener('blur', syncFocus)
-      document.removeEventListener('visibilitychange', syncFocus)
-    }
-  }, [])
-  useEffect(() => {
-    browserNotificationsFor(snapshot.device.id)?.observe(snapshot, {
-      appFocused,
-      visibleSessionId: sessionInFront ? selectedId : null,
-    })
-  }, [snapshot, appFocused, sessionInFront, selectedId])
-  // The ?sessionId= stream updates `current` directly without fetching a full snapshot; pull one snapshot when a hidden or
-  // covered selected session settles or asks for input so the Host notification feed catches up at once.
+    browserNotificationsFor(snapshot.device.id)?.observe(
+      { notifications: snapshot.notifications },
+      {
+        appFocused,
+        visibleSessionId: sessionInFront ? selectedId : null,
+      },
+    )
+  }, [snapshot.device.id, snapshot.notifications, appFocused, sessionInFront, selectedId])
+  // The ?sessionId= stream updates `current` directly without fetching a full snapshot; pull one snapshot when a hidden,
+  // unfocused or covered selected session settles or asks for input so the Host notification feed catches up at once.
   const selectedFeedKey =
     current?.summary.id === selectedId
-      ? `${current.summary.id}:${current.summary.status}:${current.summary.runOutcome ?? ''}:${current.approvals.length}:${current.summary.pendingQuestions ?? 0}`
+      ? `${current.summary.id}:${current.summary.status}:${current.summary.runOutcome ?? ''}:${current.summary.runEnd?.reason ?? ''}:${current.approvals.length}:${current.summary.pendingQuestions ?? 0}`
       : ''
   const previousSelectedFeedKey = useRef(selectedFeedKey)
   useEffect(() => {
@@ -1714,16 +1725,12 @@ export function useShellLayout({ harness, snapshot }: { harness: Harness; snapsh
     const settledOrWaiting =
       current.summary.status === 'idle'
       || current.summary.status === 'failed'
+      || current.summary.status === 'interrupted'
       || current.summary.status === 'waiting-approval'
       || current.approvals.length > 0
       || (current.summary.pendingQuestions ?? 0) > 0
     if (!settledOrWaiting) return
-    const browserGranted =
-      !currentShell()?.notifications
-      && typeof window !== 'undefined'
-      && 'Notification' in window
-      && window.Notification.permission === 'granted'
-    if (!sessionInFront || (!appFocused && browserGranted)) {
+    if (!sessionInFront || !appFocused) {
       void refresh()
     }
   }, [selectedFeedKey, current, selectedId, sessionInFront, appFocused, refresh])
@@ -1739,12 +1746,20 @@ export function useShellLayout({ harness, snapshot }: { harness: Harness; snapsh
       setNotified(null)
       return
     }
+    if (
+      notified.approvalId
+      && snapshot.approvals.some(approval => approval.id === notified.approvalId && approval.sessionId === notified.id)
+    ) {
+      session.openApproval(notified.id, notified.approvalId)
+      setNotified(null)
+      return
+    }
     const done = openNotified(notified.id, !notified.arrived)
     // Unchanged once it has arrived: a new object here would run this again at once, for as long as the page's read takes,
     // and each run would put this session back over a newer click.
     if (done || notified.read) setNotified(null)
     else if (!notified.arrived) setNotified({ ...notified, arrived: true })
-  }, [notified, snapshot.tasks, snapshot.approvals, openNotified, choose, currentSyncPass])
+  }, [notified, snapshot.tasks, snapshot.approvals, openNotified, session.openApproval, choose, currentSyncPass])
   useEffect(() => {
     if (!computerTurn) return
     if (!conversationVisible || selectedId !== computerTurn.id) {
@@ -3158,6 +3173,9 @@ export function useShellLayout({ harness, snapshot }: { harness: Harness; snapsh
     panelAvailable,
     choosePanel,
     closePanelTabKey,
+    appFocused,
+    notificationsOpen,
+    setNotificationsOpen,
     panelAdd,
     terminalInPanel,
     terminalRequest,

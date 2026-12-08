@@ -12,7 +12,7 @@ struct LatchQuestionWidget: Widget {
             let state = context.state
             let preview = status == .approval ? state : .init()
             let details = ApprovalSessionPreview.open(preview.approvalSession, attributes: context.attributes)
-            let companionTitle = status == .running && !state.isMultiRunning
+            let companionTitle = (status == .running && !state.isMultiRunning) || status == .completed || status == .failed
                 ? ApprovalSessionPreview.openCompanionTitle(state.companionSession, attributes: context.attributes)
                 : nil
             return DynamicIsland {
@@ -53,6 +53,8 @@ struct LatchQuestionWidget: Widget {
                             }
                         } else if status == .running {
                             runningBody(state: state, title: companionTitle, compact: true)
+                        } else if status == .completed || status == .failed {
+                            terminalBody(status: status, state: state, title: companionTitle)
                         }
                         let hasFile = details?.fileName != nil && preview.approvalOperation.flatMap(FileApprovalAction.init(rawValue:)) != nil
                         let hasDetails = hasFile || preview.technicalTarget != nil || preview.fileSummary != nil
@@ -79,7 +81,7 @@ struct LatchQuestionWidget: Widget {
         let state = context.state
         let preview = status == .approval ? state : .init()
         let details = ApprovalSessionPreview.open(preview.approvalSession, attributes: context.attributes)
-        let companionTitle = status == .running && !state.isMultiRunning
+        let companionTitle = (status == .running && !state.isMultiRunning) || status == .completed || status == .failed
             ? ApprovalSessionPreview.openCompanionTitle(state.companionSession, attributes: context.attributes)
             : nil
         let hasFile = details?.fileName != nil && preview.approvalOperation.flatMap(FileApprovalAction.init(rawValue:)) != nil
@@ -107,7 +109,7 @@ struct LatchQuestionWidget: Widget {
                         HStack(spacing: 5) {
                             Text("Latch")
                                 .font(.caption.weight(.semibold)).foregroundStyle(.secondary)
-                            if status == .running && !state.isMultiRunning, let agentName = state.runningAgentName {
+                            if (status == .running && !state.isMultiRunning) || status == .completed || status == .failed, let agentName = state.runningAgentName {
                                 Text("·").font(.caption).foregroundStyle(.tertiary)
                                 Text(verbatim: agentName)
                                     .font(.caption.weight(.medium)).foregroundStyle(.secondary)
@@ -125,6 +127,8 @@ struct LatchQuestionWidget: Widget {
 
                     if status == .running {
                         runningBody(state: state, title: companionTitle, compact: false)
+                    } else if status == .completed || status == .failed {
+                        terminalBody(status: status, state: state, title: companionTitle)
                     } else if status == .approval {
                         VStack(alignment: .leading, spacing: 5) {
                             if let details {
@@ -287,6 +291,27 @@ struct LatchQuestionWidget: Widget {
         }
     }
 
+    @ViewBuilder private func terminalBody(
+        status: QuestionActivityStatus,
+        state: LatchQuestionAttributes.ContentState,
+        title: String?
+    ) -> some View {
+        VStack(alignment: .leading, spacing: 4) {
+            if let title {
+                SessionActivityTitle(title: title, agent: state.runningAgent, agentName: state.runningAgentName)
+                    .privacySensitive()
+            }
+            Label {
+                Text(state.terminalHeadline)
+                    .font(title == nil ? .headline : .subheadline.weight(.medium))
+                    .foregroundStyle(status == .failed ? PhoneTheme.red : .primary)
+                    .lineLimit(1)
+            } icon: {
+                status.icon
+            }
+        }
+    }
+
     // MARK: - Pills & Dynamic Island Compact/Minimal
 
     @ViewBuilder private func statusPill(
@@ -319,6 +344,10 @@ struct LatchQuestionWidget: Widget {
         case .question:
             let label = state.validQuestionCount > 1 ? "\(state.validQuestionCount) 待回答" : "待回答"
             pillBadge(text: label, symbol: "questionmark.bubble.fill", tint: PhoneTheme.amber)
+        case .completed:
+            pillBadge(text: "已完成", symbol: "checkmark.circle.fill", tint: PhoneTheme.accent)
+        case .failed:
+            pillBadge(text: "执行失败", symbol: "exclamationmark.circle.fill", tint: PhoneTheme.red)
         case .stale:
             pillBadge(text: "待更新", symbol: "clock", tint: .secondary)
         }
@@ -410,6 +439,18 @@ struct LatchQuestionWidget: Widget {
                 }
                 .accessibilityLabel(Text("Latch，\(phase.headline)"))
             }
+        case .completed:
+            HStack(spacing: 3) {
+                Image(systemName: "checkmark.circle.fill").font(.caption2).foregroundStyle(PhoneTheme.accent)
+                Text("已完成").font(.caption2.weight(.semibold)).lineLimit(1)
+            }
+            .accessibilityLabel(Text("Latch，会话已完成"))
+        case .failed:
+            HStack(spacing: 3) {
+                Image(systemName: "exclamationmark.circle.fill").font(.caption2).foregroundStyle(PhoneTheme.red)
+                Text("失败").font(.caption2.weight(.semibold)).foregroundStyle(PhoneTheme.red).lineLimit(1)
+            }
+            .accessibilityLabel(Text("Latch，\(state.terminalHeadline)"))
         case .stale:
             Text(status.shortTitle).font(.caption2).lineLimit(1).minimumScaleFactor(0.8)
                 .accessibilityLabel(Text("Latch，\(status.shortTitle)"))
@@ -443,6 +484,8 @@ struct LatchQuestionWidget: Widget {
         case .approval: state.validApprovalCount > 1 ? "\(state.validApprovalCount) 待审批" : "待审批"
         case .question: state.validQuestionCount > 1 ? "\(state.validQuestionCount) 待回答" : "待回答"
         case .running: state.isMultiRunning ? "\(state.validRunningCount) 个运行中" : state.runningPhase.shortLabel
+        case .completed: "已完成"
+        case .failed: "异常"
         case .stale: "待更新"
         }
     }
@@ -475,6 +518,7 @@ struct LatchQuestionWidget: Widget {
         switch status {
         case .running: return state.isMultiRunning ? LatchQuestionAttributes.listLink : LatchQuestionAttributes.runningLink
         case .approval, .question: return LatchQuestionAttributes.decisionLink
+        case .completed, .failed: return LatchQuestionAttributes.listLink
         case .stale: return LatchQuestionAttributes.link
         }
     }
@@ -589,6 +633,10 @@ struct LatchQuestionWidget: Widget {
                 activityLink("查看列表", icon: "list.bullet", destination: LatchQuestionAttributes.listLink, compactHeight: compactHeight)
                 activityLink("打开会话", icon: "arrow.up.forward.app", destination: LatchQuestionAttributes.runningLink, primary: true, compactHeight: compactHeight)
             }
+        case .completed:
+            activityLink("查看结果", icon: "checkmark.circle", destination: LatchQuestionAttributes.listLink, primary: true, compactHeight: compactHeight)
+        case .failed:
+            activityLink("去查看", icon: "exclamationmark.circle", destination: LatchQuestionAttributes.listLink, primary: true, compactHeight: compactHeight)
         case .stale:
             activityLink("打开 Latch 查看最新状态", icon: "arrow.up.forward.app", destination: attributes.link(), compactHeight: compactHeight)
         }
@@ -673,10 +721,12 @@ private struct ApprovalReviewKind {
 }
 
 private enum QuestionActivityStatus {
-    case approval, question, running, stale
+    case approval, question, running, completed, failed, stale
 
     init(stale: Bool, approval: Bool?, companionPhase: String? = nil) {
         if stale { self = .stale }
+        else if companionPhase == "completed" { self = .completed }
+        else if companionPhase == "failed" { self = .failed }
         else if companionPhase == "running" { self = .running }
         else if companionPhase == "approval" || approval == true { self = .approval }
         else { self = .question }
@@ -687,6 +737,8 @@ private enum QuestionActivityStatus {
         case .approval: "有审批等你处理"
         case .question: "Agent 有问题等你回答"
         case .running: "会话正在运行"
+        case .completed: "会话已完成"
+        case .failed: "会话执行失败"
         case .stale: "打开 Latch 查看最新状态"
         }
     }
@@ -696,13 +748,20 @@ private enum QuestionActivityStatus {
         case .approval: "待审批"
         case .question: "待回答"
         case .running: "运行中"
+        case .completed: "已完成"
+        case .failed: "异常"
         case .stale: "待更新"
         }
     }
 
     var icon: some View {
         Image(systemName: symbol)
-            .foregroundStyle(self == .stale ? Color.secondary : self == .running ? PhoneTheme.accent : PhoneTheme.amber)
+            .foregroundStyle(
+                self == .stale ? Color.secondary
+                    : self == .running || self == .completed ? PhoneTheme.accent
+                    : self == .failed ? PhoneTheme.red
+                    : PhoneTheme.amber
+            )
             .accessibilityHidden(true)
     }
 
@@ -711,6 +770,8 @@ private enum QuestionActivityStatus {
         case .approval: "hand.raised.fill"
         case .question: "questionmark.bubble.fill"
         case .running: "bolt.horizontal.circle.fill"
+        case .completed: "checkmark.circle.fill"
+        case .failed: "exclamationmark.circle.fill"
         case .stale: "clock"
         }
     }

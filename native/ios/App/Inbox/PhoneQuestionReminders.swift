@@ -13,12 +13,15 @@ struct VisibleQuestionSession: PreferenceKey {
 struct PhoneQuestionReminders: ViewModifier {
     static let enabledKey = "LatchQuestionReminders"
     @EnvironmentObject private var model: PhoneModel
+    @ObservedObject private var ledger = PhoneNotificationLedger.shared
     @Environment(\.scenePhase) private var phase
     @Environment(\.accessibilityVoiceOverEnabled) private var voiceOver
     @AppStorage(Self.enabledKey) private var enabled = true
     @State private var drawerSession: String?
     @State private var feed = PhoneForegroundFeed()
-    @State private var reminder: PhoneForegroundFeed.Banner?
+    @State private var bannerQueue: [PhoneForegroundFeed.Banner] = []
+
+    private var reminder: PhoneForegroundFeed.Banner? { bannerQueue.first }
 
     private var activeVisibleSession: String? {
         if let drawerSession { return drawerSession }
@@ -29,17 +32,45 @@ struct PhoneQuestionReminders: ViewModifier {
         return nil
     }
 
+    private func dismissBanner(_ eventId: String) {
+        bannerQueue.removeAll { $0.eventId == eventId }
+    }
+
     private func reconcile() {
-        guard enabled, phase == .active, model.connected else {
-            reminder = nil
-            if !model.connected { feed.reset() }
+        let computerId = model.selectedHost?.id
+        let summary = ledger.summary(computer: computerId, snapshot: model.snapshot)
+        PhonePush.shared.syncBadge(count: summary.urgentBadgeCount)
+        if phase == .active {
+            PhonePush.shared.retractDeliveredIfNeeded(activeCount: summary.urgentBadgeCount, host: model.selectedHost)
+            if let visible = activeVisibleSession {
+                ledger.markSessionRead(visible, in: summary)
+            }
+        }
+        guard model.connected else {
+            bannerQueue = []
+            feed.reset()
             return
         }
-        reminder = feed.observe(
-            computer: model.selectedHost?.id,
+        // During the app's existing 30s background connection window, post a local fallback alert if APNs is not active.
+        if phase != .active {
+            bannerQueue = []
+            if enabled, !PhonePush.shared.confirmed(model.selectedHost) {
+                let backgroundFresh = feed.observeBackground(computer: computerId, snapshot: model.snapshot)
+                for item in backgroundFresh {
+                    PhonePush.shared.postLocalGraceAlert(for: item)
+                }
+            }
+            return
+        }
+        guard enabled else {
+            bannerQueue = []
+            return
+        }
+        bannerQueue = feed.observeQueue(
+            computer: computerId,
             snapshot: model.snapshot,
             visibleSession: activeVisibleSession,
-            currentBanner: reminder
+            currentQueue: bannerQueue
         )
     }
 
@@ -47,31 +78,32 @@ struct PhoneQuestionReminders: ViewModifier {
         content
             .onPreferenceChange(VisibleQuestionSession.self) { next in
                 drawerSession = next
-                if let next, reminder?.session == next { reminder = nil }
+                if let next { bannerQueue.removeAll { $0.session == next } }
             }
             .onChange(of: model.lastConfirmed, initial: true) { _, _ in reconcile() }
             .onChange(of: model.questionAttention) { _, _ in reconcile() }
             .onChange(of: model.sessionId) { _, _ in reconcile() }
             .onChange(of: model.tab) { _, _ in reconcile() }
             .onChange(of: model.hasContentWindow) { _, _ in reconcile() }
-            .onChange(of: phase) { _, next in
-                if next != .active { reminder = nil }
-                else { reconcile() }
+            .onChange(of: ledger.revision) { _, _ in
+                let summary = ledger.summary(computer: model.selectedHost?.id, snapshot: model.snapshot)
+                PhonePush.shared.syncBadge(count: summary.urgentBadgeCount)
             }
+            .onChange(of: phase) { _, _ in reconcile() }
             .onChange(of: enabled) { _, on in
-                if !on { reminder = nil }
+                if !on { bannerQueue = [] }
                 else { reconcile() }
             }
             .overlay(alignment: .top) {
                 if enabled, phase == .active, let reminder, reminder.session != activeVisibleSession {
-                    banner(reminder)
+                    banner(reminder, remainingCount: max(0, bannerQueue.count - 1))
                         .task(id: reminder.eventId) {
                             if voiceOver {
                                 UIAccessibility.post(notification: .announcement, argument: copy(for: reminder).title)
                                 return
                             }
                             do { try await Task.sleep(for: .seconds(8)) } catch { return }
-                            if self.reminder?.eventId == reminder.eventId { self.reminder = nil }
+                            dismissBanner(reminder.eventId)
                         }
                 }
             }
@@ -85,31 +117,69 @@ struct PhoneQuestionReminders: ViewModifier {
         let sessionTitle = rawTitle.flatMap { !$0.isEmpty && $0 != "会话" && $0 != "新会话" ? $0 : nil }
         let running = attention?.runningSessions.count ?? 0
         func subtitle(_ action: String) -> String {
-            if let sessionTitle { return "\(sessionTitle) · \(action)" }
+            let context = [sessionTitle, isPrivate ? nil : target.projectName].compactMap { $0 }.joined(separator: " · ")
+            if !context.isEmpty { return "\(context) · \(action)" }
             if running > 1 { return "\(running) 个运行中 · \(action)" }
             return action
         }
         switch target.kind {
         case .approval:
             let count = attention?.approvalSessions.count ?? 0
-            let title = count > 1 ? "有 \(count) 个审批等你处理" : "有审批等你处理"
+            let title: String
+            if target.risk == "elevated" && count <= 1 {
+                title = "高风险审批等你确认"
+            } else if target.feedKind == "plan-approval" && count <= 1 {
+                title = "实现方案已就绪，等你确认"
+            } else if target.feedKind == "proposal-ready" && count <= 1 {
+                title = "团队分工草案待确认"
+            } else {
+                title = count > 1 ? "有 \(count) 个审批等你处理" : "有审批等你处理"
+            }
             return ("hand.raised.fill", PhoneTheme.amberIcon, title, subtitle("去处理"), "关闭审批提醒")
         case .question:
             let count = attention?.entries.count ?? 0
-            let title = count > 1 ? "有 \(count) 个问题等你回答" : "有问题等你回答"
+            let title = target.feedKind == "stuck" && count == 0
+                ? "会话遇到阻塞，等你处理"
+                : count > 1 ? "有 \(count) 个问题等你回答" : "有问题等你回答"
             return ("questionmark.bubble.fill", PhoneTheme.amberIcon, title, subtitle("去回答"), "关闭提问提醒")
         case .completed:
-            return ("checkmark.circle.fill", PhoneTheme.accent, "会话已完成", subtitle("查看"), "关闭完成提醒")
+            let title: String
+            switch target.feedKind {
+            case "schedule-result": title = "定时任务已完成"
+            case "team-ready": title = "团队本轮已完成汇总"
+            case "pr-feedback": title = "PR 有新反馈"
+            default: title = "会话已完成"
+            }
+            return ("checkmark.circle.fill", PhoneTheme.accent, title, subtitle("查看"), "关闭完成提醒")
         case .failed:
-            return ("exclamationmark.circle.fill", PhoneTheme.red, "会话需要你查看", subtitle("查看"), "关闭异常提醒")
+            let title: String
+            if target.feedKind == "unknown-outcome" {
+                if let count = target.unknownCount, count > 0 {
+                    title = "会话有 \(count) 条结果未知待核对"
+                } else {
+                    title = "会话有结果未知待核对"
+                }
+            } else if target.feedKind == "schedule-paused" {
+                title = "定时任务已暂停"
+            } else if target.endReason == "login-required" {
+                title = "会话需要重新登录"
+            } else if target.endReason == "process-exited" {
+                title = "Agent 进程意外退出"
+            } else if target.endReason == "turn-ended" {
+                title = "会话回合意外中断"
+            } else {
+                title = "会话执行失败"
+            }
+            return ("exclamationmark.circle.fill", PhoneTheme.red, title, subtitle("去查看"), "关闭异常提醒")
         }
     }
 
-    private func banner(_ target: PhoneForegroundFeed.Banner) -> some View {
+    private func banner(_ target: PhoneForegroundFeed.Banner, remainingCount: Int) -> some View {
         let words = copy(for: target)
-        return HStack(spacing: 0) {
+        return HStack(spacing: 4) {
             Button {
-                reminder = nil
+                dismissBanner(target.eventId)
+                ledger.markRead([target.eventId])
                 Task { await model.openNotifiedSession(computer: target.computer, session: target.session) }
             } label: {
                 PhoneNavigationLabel {
@@ -124,7 +194,20 @@ struct PhoneQuestionReminders: ViewModifier {
                 .padding(.leading, 14).padding(.vertical, 8).frame(minHeight: 44).contentShape(Rectangle())
             }
             .accessibilityLabel("\(words.title)，\(words.action)")
-            Button { reminder = nil } label: {
+            if remainingCount > 0 {
+                Button {
+                    ledger.sheetPresented = true
+                } label: {
+                    Text("+\(remainingCount)")
+                        .font(.caption.weight(.semibold).monospacedDigit())
+                        .foregroundStyle(PhoneTheme.ink)
+                        .padding(.horizontal, 8)
+                        .padding(.vertical, 4)
+                        .background(PhoneTheme.bubble, in: Capsule())
+                }
+                .accessibilityLabel("还有 \(remainingCount) 条通知，打开通知中心")
+            }
+            Button { dismissBanner(target.eventId) } label: {
                 PhoneActionLabel(words.closeLabel, systemImage: "xmark", iconOnly: true)
                     .font(.caption.weight(.semibold)).foregroundStyle(PhoneTheme.muted)
             }

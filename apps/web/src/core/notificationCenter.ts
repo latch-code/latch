@@ -1,0 +1,507 @@
+import {
+  cleanNotificationTitle,
+  waitKindOf,
+  type AppSnapshot,
+  type HostNotificationItem,
+  type NotificationCategory,
+  type NotificationKind,
+  type RunEnd,
+  type TaskSummary,
+} from '@latch-code/protocol'
+import { harnessName } from './harnessName.ts'
+import { defineCopy, plural } from './i18n.ts'
+import { readStorage } from './storageKeys.ts'
+
+export type NotificationFilter = 'all' | 'decision' | 'problem' | 'ready'
+
+export interface NotificationCenterEntry {
+  eventId: string
+  category: NotificationCategory
+  kind: NotificationKind
+  at: string
+  /** True while the underlying decision/problem is still live on the Host. */
+  active: boolean
+  /** True when the user has not yet seen/acknowledged this item on this device. */
+  unread: boolean
+  sessionId?: string
+  itemId?: string
+  teamId?: string
+  automationId?: string
+  targetId?: string
+  risk?: 'elevated'
+  sessionTitle?: string
+  projectName?: string
+  agentName?: string
+  endReason?: RunEnd['reason']
+  unknownCount?: number
+  questionCount?: number
+  /** Whether the target session is a My Agents chat/topic (for accurate wording). */
+  isAgentSpace?: boolean
+}
+
+export interface NotificationLedgerState {
+  readIds: string[]
+  dismissedIds: string[]
+}
+
+export interface NotificationCenterSummary {
+  entries: NotificationCenterEntry[]
+  /** Unresolved decisions waiting for user action (approvals, plans, questions, proposals, stuck). */
+  decisionCount: number
+  /** Unresolved or unread session problems (failures, abnormal interruptions, unknown outcomes, paused schedules). */
+  problemCount: number
+  /** Unread completed/ready items. */
+  readyUnreadCount: number
+  /** Total actionable/unread items shown on the bell badge. */
+  badgeCount: number
+  /** Total unread count eligible for "Mark all read". */
+  unreadCount: number
+}
+
+const MAX_STORED_IDS = 256
+const MAX_CENTER_ITEMS = 50
+
+const COPY = defineCopy(
+  {
+    approval: '审批等你确认',
+    approvalElevated: '高风险审批等你确认',
+    planApproval: '实现方案已就绪，等你确认',
+    question: '有问题等你回答',
+    questions: (count: number) => `有 ${count} 个问题等你回答`,
+    proposalReady: '团队分工草案已就绪，等你确认',
+    stuck: '会话遇到阻塞，等你处理',
+    failed: '会话执行失败',
+    loginRequired: '需要重新登录后才能继续',
+    processExited: 'Agent 进程意外退出',
+    turnEnded: '回合提前中断',
+    unknownOutcome: '会话中断，有结果未知待核对',
+    unknownOutcomeCount: (count: number) => `有 ${count} 条操作结果未知，待核对`,
+    schedulePaused: '定时任务已暂停，需要你检查',
+    completed: '会话已完成',
+    teamReady: '团队本轮工作已完成汇总',
+    scheduleResult: '定时任务已完成',
+    prFeedback: '跟进的 PR 有新反馈',
+    untitled: '未命名会话',
+    actionDecision: '去处理',
+    actionProblem: '去查看',
+    actionReady: '查看',
+    justNow: '刚刚',
+    minutesAgo: (n: number) => `${n} 分钟前`,
+    hoursAgo: (n: number) => `${n} 小时前`,
+    daysAgo: (n: number) => `${n} 天前`,
+  },
+  {
+    approval: 'Approval needed',
+    approvalElevated: 'High-risk approval needed',
+    planApproval: 'Plan ready for review',
+    question: 'Question waiting for answer',
+    questions: (count: number) => plural(count, { one: '{n} question waiting', other: '{n} questions waiting' }),
+    proposalReady: 'Team proposal ready for review',
+    stuck: 'Session blocked',
+    failed: 'Session failed',
+    loginRequired: 'Sign-in required to continue',
+    processExited: 'Agent process exited unexpectedly',
+    turnEnded: 'Turn ended unexpectedly',
+    unknownOutcome: 'Unverified outcomes need checking',
+    unknownOutcomeCount: (count: number) => plural(count, { one: '{n} unverified outcome', other: '{n} unverified outcomes' }),
+    schedulePaused: 'Scheduled task paused',
+    completed: 'Session finished',
+    teamReady: 'Team round finished',
+    scheduleResult: 'Scheduled run finished',
+    prFeedback: 'New PR feedback',
+    untitled: 'Untitled session',
+    actionDecision: 'Review',
+    actionProblem: 'Inspect',
+    actionReady: 'View',
+    justNow: 'Just now',
+    minutesAgo: (n: number) => `${n}m ago`,
+    hoursAgo: (n: number) => `${n}h ago`,
+    daysAgo: (n: number) => `${n}d ago`,
+  },
+)
+
+export function notificationDescription(
+  item: Pick<HostNotificationItem, 'kind' | 'risk' | 'endReason' | 'unknownCount' | 'questionCount'>,
+): string {
+  switch (item.kind) {
+    case 'approval':
+      return item.risk === 'elevated' ? COPY.approvalElevated : COPY.approval
+    case 'plan-approval':
+      return COPY.planApproval
+    case 'question':
+      return item.questionCount && item.questionCount > 1 ? COPY.questions(item.questionCount) : COPY.question
+    case 'proposal-ready':
+      return COPY.proposalReady
+    case 'stuck':
+      return COPY.stuck
+    case 'team-ready':
+      return COPY.teamReady
+    case 'schedule-result':
+      return COPY.scheduleResult
+    case 'pr-feedback':
+      return COPY.prFeedback
+    case 'unknown-outcome':
+      return item.unknownCount && item.unknownCount > 0 ? COPY.unknownOutcomeCount(item.unknownCount) : COPY.unknownOutcome
+    case 'failed':
+      if (item.endReason === 'login-required') return COPY.loginRequired
+      if (item.endReason === 'process-exited') return COPY.processExited
+      if (item.endReason === 'turn-ended') return COPY.turnEnded
+      return COPY.failed
+    case 'schedule-paused':
+      return COPY.schedulePaused
+    case 'completed':
+      return COPY.completed
+  }
+}
+
+export function notificationActionLabel(category: NotificationCategory): string {
+  if (category === 'decision') return COPY.actionDecision
+  if (category === 'problem') return COPY.actionProblem
+  return COPY.actionReady
+}
+
+export function notificationRelativeTime(iso: string, nowMs: number): string {
+  const at = Date.parse(iso)
+  if (!Number.isFinite(at)) return ''
+  const diffSec = Math.max(0, Math.floor((nowMs - at) / 1000))
+  if (diffSec < 45) return COPY.justNow
+  const diffMin = Math.floor(diffSec / 60)
+  if (diffMin < 60) return COPY.minutesAgo(diffMin)
+  const diffHr = Math.floor(diffMin / 60)
+  if (diffHr < 24) return COPY.hoursAgo(diffHr)
+  const diffDays = Math.floor(diffHr / 24)
+  return COPY.daysAgo(diffDays)
+}
+
+export function notificationLedgerKey(deviceId: string): string {
+  const origin = typeof location !== 'undefined' ? location.origin : 'browser'
+  return `latch.notif-ledger.${origin}.${deviceId}`
+}
+
+export function emptyNotificationLedger(): NotificationLedgerState {
+  return { readIds: [], dismissedIds: [] }
+}
+
+export function readNotificationLedger(key: string): NotificationLedgerState {
+  const raw = readStorage('localStorage', key)
+  if (!raw) return emptyNotificationLedger()
+  try {
+    const parsed = JSON.parse(raw) as Partial<NotificationLedgerState>
+    const readIds = Array.isArray(parsed?.readIds)
+      ? parsed.readIds.filter((id): id is string => typeof id === 'string' && id.length > 0 && id.length <= 320).slice(-MAX_STORED_IDS)
+      : []
+    const dismissedIds = Array.isArray(parsed?.dismissedIds)
+      ? parsed.dismissedIds.filter((id): id is string => typeof id === 'string' && id.length > 0 && id.length <= 320).slice(-MAX_STORED_IDS)
+      : []
+    return { readIds, dismissedIds }
+  } catch {
+    return emptyNotificationLedger()
+  }
+}
+
+export function writeNotificationLedger(key: string, ledger: NotificationLedgerState): void {
+  try {
+    globalThis.localStorage?.setItem(
+      key,
+      JSON.stringify({
+        readIds: ledger.readIds.slice(-MAX_STORED_IDS),
+        dismissedIds: ledger.dismissedIds.slice(-MAX_STORED_IDS),
+      }),
+    )
+  } catch {
+    /* Storage unavailable or full: keep in-memory state working. */
+  }
+}
+
+export function addLedgerIds(existing: readonly string[], additions: readonly string[]): string[] {
+  if (!additions.length) return [...existing]
+  const set = new Set(existing)
+  let changed = false
+  for (const id of additions) {
+    if (!id || set.has(id)) continue
+    set.add(id)
+    changed = true
+  }
+  if (!changed) return [...existing]
+  return [...set].slice(-MAX_STORED_IDS)
+}
+
+const CATEGORY_PRIORITY: Record<NotificationCategory, number> = {
+  decision: 3,
+  problem: 2,
+  ready: 1,
+}
+
+const isAgentTask = (task: Pick<TaskSummary, 'agent' | 'generalChat'> | undefined): boolean =>
+  Boolean(task && (task.agent || task.generalChat))
+
+/**
+ * Builds the Notification Center list & badge counts from the Host's authoritative `snapshot.notifications` feed
+ * hydrated with any currently live pending decisions, unhandled failures/unknown outcomes, and unread finished sessions
+ * so the inbox is immediately helpful even right after a cold reload.
+ */
+export function buildNotificationCenter(
+  snapshot: Pick<AppSnapshot, 'tasks' | 'approvals' | 'notifications' | 'catalog' | 'customAgents'>,
+  options: {
+    ledger: NotificationLedgerState
+    isSessionUnread: (task: TaskSummary) => boolean
+  },
+): NotificationCenterSummary {
+  const readSet = new Set(options.ledger.readIds)
+  const dismissedSet = new Set(options.ledger.dismissedIds)
+  const tasksById = new Map(snapshot.tasks.map(task => [task.id, task]))
+  const workspaceNames = new Map((snapshot.catalog?.workspaces ?? []).map(item => [item.id, item.name]))
+  const harnessNames = new Map(
+    (snapshot.catalog?.harnesses ?? []).map(item => [item.id, item.capabilities?.display?.label ? harnessName(item) : item.id]),
+  )
+  const agentNames = new Map((snapshot.customAgents ?? []).map(item => [item.id, item.name]))
+
+  const resolveContext = (task: TaskSummary | undefined) => {
+    const projectRaw = task?.workspaceId && task.workspaceId !== 'default' ? workspaceNames.get(task.workspaceId) : undefined
+    const ownerId = task?.agent?.customAgentId
+    const agentRaw = ownerId ? agentNames.get(ownerId) : task?.harnessId ? harnessNames.get(task.harnessId) : undefined
+    const projectName = cleanNotificationTitle(projectRaw, 60) || undefined
+    const agentName = cleanNotificationTitle(agentRaw, 60) || undefined
+    return {
+      ...(projectName ? { projectName } : {}),
+      ...(agentName ? { agentName } : {}),
+    }
+  }
+
+  const byEventId = new Map<string, NotificationCenterEntry>()
+  const coveredSessionCategories = new Set<string>()
+  const activeFeedIds = snapshot.notifications ? new Set(snapshot.notifications.activeIds) : undefined
+
+  // 1. Ingest authoritative Host notification items (decisions, problems, completions, schedules, teams, PRs).
+  for (const item of snapshot.notifications?.items ?? []) {
+    const task = item.sessionId ? tasksById.get(item.sessionId) : undefined
+    // Skip items belonging to sessions that have been archived or deleted.
+    if (item.sessionId && task?.archived) continue
+    const active = activeFeedIds ? activeFeedIds.has(item.eventId) : item.active
+    // Hide already-resolved decisions from the feed once they are no longer active.
+    if (item.category === 'decision' && !active) continue
+    if (item.sessionId) coveredSessionCategories.add(`${item.sessionId}\u0000${item.category}`)
+    if (dismissedSet.has(item.eventId) && !(item.category === 'decision' && active)) continue
+    const ctx = resolveContext(task)
+    const sessionTitle = item.sessionTitle || (task ? cleanNotificationTitle(task.title, 80) || undefined : undefined)
+    const unread =
+      item.category === 'decision'
+        ? active
+        : item.category === 'problem'
+          ? active && !readSet.has(item.eventId)
+          : !readSet.has(item.eventId) && (task === undefined || options.isSessionUnread(task))
+    byEventId.set(item.eventId, {
+      eventId: item.eventId,
+      category: item.category,
+      kind: item.kind,
+      at: item.at,
+      active,
+      unread,
+      ...(item.sessionId ? { sessionId: item.sessionId } : {}),
+      ...(item.itemId ? { itemId: item.itemId } : {}),
+      ...(item.teamId ? { teamId: item.teamId } : {}),
+      ...(item.automationId ? { automationId: item.automationId } : {}),
+      ...(item.targetId ? { targetId: item.targetId } : {}),
+      ...(item.risk ? { risk: item.risk } : {}),
+      ...(sessionTitle ? { sessionTitle } : {}),
+      ...(item.projectName || ctx.projectName ? { projectName: item.projectName ?? ctx.projectName } : {}),
+      ...(item.agentName || ctx.agentName ? { agentName: item.agentName ?? ctx.agentName } : {}),
+      ...(item.endReason ? { endReason: item.endReason } : {}),
+      ...(item.unknownCount !== undefined ? { unknownCount: item.unknownCount } : {}),
+      ...(item.questionCount !== undefined ? { questionCount: item.questionCount } : {}),
+      ...(isAgentTask(task) ? { isAgentSpace: true } : {}),
+    })
+  }
+
+  // 2. Hydrate currently live pending approvals that were seeded before this client observed them.
+  for (const approval of snapshot.approvals) {
+    const eventId = `apr:${approval.id}`
+    if (byEventId.has(eventId)) continue
+    const task = tasksById.get(approval.sessionId)
+    if (!task || task.archived || task.live?.activity === 'cancelling') continue
+    const kind: NotificationKind = approval.plan || approval.tool?.plan ? 'plan-approval' : 'approval'
+    const ctx = resolveContext(task)
+    const sessionTitle = cleanNotificationTitle(task.title, 80) || undefined
+    byEventId.set(eventId, {
+      eventId,
+      category: 'decision',
+      kind,
+      at: approval.requestedAt || task.updatedAt,
+      active: true,
+      unread: true,
+      sessionId: task.id,
+      targetId: approval.id,
+      ...(approval.risk === 'R2' && !approval.advisory ? { risk: 'elevated' as const } : {}),
+      ...(sessionTitle ? { sessionTitle } : {}),
+      ...ctx,
+      ...(isAgentTask(task) ? { isAgentSpace: true } : {}),
+    })
+  }
+
+  // 3. Hydrate live questions, stuck runs, unhandled failures/unknown outcomes, and unread finished sessions.
+  const hasEntryForSessionCategory = (sessionId: string, category: NotificationCategory) => {
+    if (coveredSessionCategories.has(`${sessionId}\u0000${category}`)) return true
+    for (const entry of byEventId.values()) {
+      if (entry.sessionId === sessionId && entry.category === category) return true
+    }
+    return false
+  }
+
+  for (const task of snapshot.tasks) {
+    if (task.archived || task.teamOf !== undefined) continue
+    const ctx = resolveContext(task)
+    const sessionTitle = cleanNotificationTitle(task.title, 80) || undefined
+    const wait = waitKindOf(task)
+
+    if (wait === 'question' && !hasEntryForSessionCategory(task.id, 'decision')) {
+      const eventId = `qst:live:${task.id}`
+      byEventId.set(eventId, {
+        eventId,
+        category: 'decision',
+        kind: 'question',
+        at: task.live?.lastEventAt || task.updatedAt,
+        active: true,
+        unread: true,
+        sessionId: task.id,
+        questionCount: task.pendingQuestions ?? 1,
+        ...(sessionTitle ? { sessionTitle } : {}),
+        ...ctx,
+        ...(isAgentTask(task) ? { isAgentSpace: true } : {}),
+      })
+      continue
+    }
+
+    if (wait === 'unrecognized' && !hasEntryForSessionCategory(task.id, 'decision')) {
+      const askedAt = task.live?.unrecognized?.at ?? task.updatedAt
+      const eventId = `stk:${task.id}:${askedAt}`
+      if (!byEventId.has(eventId)) {
+        byEventId.set(eventId, {
+          eventId,
+          category: 'decision',
+          kind: 'stuck',
+          at: askedAt,
+          active: true,
+          unread: true,
+          sessionId: task.id,
+          ...(sessionTitle ? { sessionTitle } : {}),
+          ...ctx,
+          ...(isAgentTask(task) ? { isAgentSpace: true } : {}),
+        })
+      }
+      continue
+    }
+
+    if (task.status === 'running' || task.status === 'waiting-approval') continue
+
+    const unknownCount = task.runEnd?.unknownResultCount ?? task.runEnd?.unknownResults?.length ?? 0
+    if (unknownCount > 0 && task.board?.reason === 'unknown' && !hasEntryForSessionCategory(task.id, 'problem')) {
+      const settle = task.board.settle ?? task.runId ?? task.updatedAt
+      const eventId = `unk:${task.id}:${settle}`
+      if (!dismissedSet.has(eventId)) {
+        byEventId.set(eventId, {
+          eventId,
+          category: 'problem',
+          kind: 'unknown-outcome',
+          at: task.runEnd?.at ?? task.updatedAt,
+          active: true,
+          unread: !readSet.has(eventId),
+          sessionId: task.id,
+          ...(sessionTitle ? { sessionTitle } : {}),
+          ...ctx,
+          ...(task.runEnd?.reason ? { endReason: task.runEnd.reason } : {}),
+          unknownCount,
+          ...(isAgentTask(task) ? { isAgentSpace: true } : {}),
+        })
+      }
+      continue
+    }
+
+    const isFailed = task.status === 'failed' || (task.status === 'idle' && task.runOutcome === 'failed')
+    if (isFailed && task.board?.group === 'attention' && !hasEntryForSessionCategory(task.id, 'problem')) {
+      const settle = task.board.settle ?? task.runId ?? task.updatedAt
+      const eventId = `err:${task.id}:${settle}`
+      if (!dismissedSet.has(eventId)) {
+        byEventId.set(eventId, {
+          eventId,
+          category: 'problem',
+          kind: 'failed',
+          at: task.runEnd?.at ?? task.updatedAt,
+          active: true,
+          unread: !readSet.has(eventId),
+          sessionId: task.id,
+          ...(sessionTitle ? { sessionTitle } : {}),
+          ...ctx,
+          ...(task.runEnd?.reason ? { endReason: task.runEnd.reason } : {}),
+          ...(isAgentTask(task) ? { isAgentSpace: true } : {}),
+        })
+      }
+      continue
+    }
+
+    if (
+      task.status === 'idle'
+      && (task.runOutcome === undefined || task.runOutcome === 'completed')
+      && options.isSessionUnread(task)
+      && !hasEntryForSessionCategory(task.id, 'ready')
+    ) {
+      const settle = task.board?.settle ?? task.runId ?? task.updatedAt
+      const eventId = `rdy:${task.id}:${settle}`
+      if (!dismissedSet.has(eventId) && !readSet.has(eventId)) {
+        byEventId.set(eventId, {
+          eventId,
+          category: 'ready',
+          kind: task.automationId ? 'schedule-result' : 'completed',
+          at: task.updatedAt,
+          active: true,
+          unread: true,
+          sessionId: task.id,
+          ...(task.automationId ? { automationId: task.automationId } : {}),
+          ...(sessionTitle ? { sessionTitle } : {}),
+          ...ctx,
+          ...(isAgentTask(task) ? { isAgentSpace: true } : {}),
+        })
+      }
+    }
+  }
+
+  // Sort: live unresolved decisions first, then active/unread problems, then unread ready, then newest timestamp.
+  const entries = [...byEventId.values()]
+    .toSorted((a, b) => {
+      const aUrgent = a.category === 'decision' && a.active ? 2 : a.unread ? 1 : 0
+      const bUrgent = b.category === 'decision' && b.active ? 2 : b.unread ? 1 : 0
+      if (aUrgent !== bUrgent) return bUrgent - aUrgent
+      if (aUrgent > 0 && CATEGORY_PRIORITY[a.category] !== CATEGORY_PRIORITY[b.category]) {
+        return CATEGORY_PRIORITY[b.category] - CATEGORY_PRIORITY[a.category]
+      }
+      return (Date.parse(b.at) || 0) - (Date.parse(a.at) || 0)
+    })
+    .slice(0, MAX_CENTER_ITEMS)
+
+  let decisionCount = 0
+  let problemCount = 0
+  let readyUnreadCount = 0
+  let unreadCount = 0
+  for (const entry of entries) {
+    if (entry.category === 'decision' && entry.active) decisionCount += 1
+    else if (entry.category === 'problem' && entry.unread) problemCount += 1
+    else if (entry.category === 'ready' && entry.unread) readyUnreadCount += 1
+    if (entry.unread && entry.category !== 'decision') unreadCount += 1
+  }
+
+  return {
+    entries,
+    decisionCount,
+    problemCount,
+    readyUnreadCount,
+    badgeCount: decisionCount + problemCount + readyUnreadCount,
+    unreadCount,
+  }
+}
+
+export function filterNotificationEntries(
+  entries: readonly NotificationCenterEntry[],
+  filter: NotificationFilter,
+): NotificationCenterEntry[] {
+  if (filter === 'all') return [...entries]
+  return entries.filter(entry => entry.category === filter)
+}

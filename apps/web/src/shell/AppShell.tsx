@@ -32,6 +32,7 @@ import {
 import { ConnectionBanners } from './ConnectionBanners.tsx'
 import { PhoneTabBar } from './PhoneTabBar.tsx'
 import { PhoneReview } from '../phone-review/PhoneReview.tsx'
+import { NotificationCenter } from './NotificationCenter.tsx'
 import { TitleBar } from './TitleBar.tsx'
 import { RIGHT_PANEL_MIN } from './panelLayout.ts'
 import { SettingsPage } from '../settings/SettingsPage.tsx'
@@ -349,6 +350,7 @@ export function AppShell({ harness, snapshot }: { harness: Harness; snapshot: Ap
                   </div>
                   <PhoneSessionList
                     host={<PhoneComputer shell={shell} />}
+                    notifications={<NotificationCenter shell={shell} size="lg" />}
                     space={entries.includes('agents') ? 'code' : undefined}
                     snapshot={listed}
                     searchResults={searchResults}
@@ -685,6 +687,7 @@ export function AppShell({ harness, snapshot }: { harness: Harness; snapshot: Ap
                       <IconButton size="lg" label={SHELL_COPY.backToSessions} icon={ChevronLeftGlyph} onClick={toPhoneList} />
                       <h1>{SHELL_COPY.newSession}</h1>
                       {draftSummary}
+                      <NotificationCenter shell={shell} size="lg" />
                       <IconButton size="lg" label={SHELL_COPY.search} icon={SearchGlyph} onClick={openSearch} />
                       {access.scopes.has('view') && <UsageEntry />}
                       <ShellUpdateCheck shell={shell} />

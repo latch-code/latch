@@ -857,4 +857,208 @@ describe('what waits, from Host snapshots', () => {
     await controller.poll()
     expect(badge).toHaveBeenCalledWith(4)
   })
+
+  it('supports independent failure & sound preferences, macOS subtitle only when titles are enabled, per-workspace focus, dock badge on failed board items, and dock bounce', async () => {
+    const closed: string[] = []
+    const show = vi.fn((options: { title: string; subtitle?: string; body: string; silent?: boolean }) => ({
+      close: () => closed.push(options.body),
+    }))
+    const badge = vi.fn()
+    const bounce = vi.fn()
+    let activeWorkspace = 'local'
+    let feed = { sequence: 0, activeIds: [] as string[], items: [] as Array<Record<string, unknown>> }
+    const snapshot = {
+      tasks: [{ id: 's-fail', title: 'Build API', status: 'failed', board: { group: 'attention', reason: 'failed', settle: 'r1' } }],
+      approvals: [],
+      get notifications() {
+        return feed
+      },
+    }
+    const controller = createNotifications({
+      snapshot: async () => snapshot,
+      focused: (sourceKey?: string) => sourceKey === activeWorkspace,
+      supported: () => true,
+      show,
+      open: vi.fn(),
+      openRemote: vi.fn(),
+      badge,
+      bounce,
+    })
+    cleanup.push(() => controller.close())
+
+    // Completion OFF, failure ON, title ON, sound OFF.
+    await controller.set({ completion: false, failure: true, approval: true, title: true, sound: false })
+    await controller.poll()
+    // Dock badge includes unhandled failed board attention item!
+    expect(badge).toHaveBeenLastCalledWith(1)
+
+    // Switch active workspace to a remote computer -> local Mac is now unfocused and MUST notify!
+    activeWorkspace = 'h-' + 'b'.repeat(52)
+    feed = {
+      sequence: 2,
+      activeIds: ['err:s-fail:r1'],
+      items: [
+        {
+          seq: 1,
+          eventId: 'rdy:s-ok:r1',
+          category: 'ready',
+          kind: 'completed',
+          at: '2026-12-01T12:00:01.000Z',
+          active: true,
+          sessionId: 's-ok',
+          sessionTitle: 'Done task',
+          projectName: 'Latch',
+          agentName: 'Codex',
+        },
+        {
+          seq: 2,
+          eventId: 'err:s-fail:r1',
+          category: 'problem',
+          kind: 'failed',
+          endReason: 'login-required',
+          at: '2026-12-01T12:00:02.000Z',
+          active: true,
+          sessionId: 's-fail',
+          sessionTitle: 'Build API',
+          projectName: 'Latch',
+          agentName: 'Codex',
+        },
+      ],
+    }
+    await controller.poll()
+    // Completion muted, failure delivered with subtitle, silent: true, specific endReason body, and gentle dock bounce!
+    expect(show).toHaveBeenCalledTimes(1)
+    expect(show.mock.calls[0]![0]).toMatchObject({
+      title: 'Build API',
+      subtitle: 'Latch · Codex',
+      body: '一个会话需要重新登录后才能继续。',
+      silent: true,
+    })
+    expect(bounce).toHaveBeenCalledTimes(1)
+
+    // With title OFF, subtitle is stripped for lock-screen privacy.
+    await controller.set({ completion: true, failure: true, approval: true, title: false, sound: true })
+    feed = {
+      sequence: 3,
+      activeIds: ['apr:elev-1'],
+      items: [
+        {
+          seq: 3,
+          eventId: 'apr:elev-1',
+          category: 'decision',
+          kind: 'approval',
+          risk: 'elevated',
+          at: '2026-12-01T12:00:05.000Z',
+          active: true,
+          sessionId: 's-fail',
+          sessionTitle: 'Secret Title',
+          projectName: 'Secret Repo',
+        },
+      ],
+    }
+    await controller.poll()
+    expect(show).toHaveBeenCalledTimes(2)
+    expect(show.mock.calls[1]![0].title).toBe('Latch')
+    expect(show.mock.calls[1]![0].subtitle).toBeUndefined()
+    expect(show.mock.calls[1]![0].body).toBe('有一个高风险操作等你确认。')
+    expect(show.mock.calls[1]![0].silent).toBeUndefined()
+    // Retracting session closes open OS notification for that session.
+    controller.retractSession('local', 's-fail')
+    expect(closed).toContain('有一个高风险操作等你确认。')
+  })
+
+  it('forwards approval targetId on click, provides native action labels, and coalesces >2 background items into one summary', async () => {
+    const shown: Array<Record<string, unknown>> = []
+    const open = vi.fn()
+    const bounce = vi.fn()
+    let feed = {
+      sequence: 0,
+      activeIds: [] as string[],
+      items: [] as Array<Record<string, unknown>>,
+    }
+    const controller = createNotifications({
+      snapshot: async () => ({ tasks: [], approvals: [], notifications: feed }),
+      focused: () => false,
+      supported: () => true,
+      bounce,
+      show: (payload: Record<string, unknown>) => {
+        shown.push(payload)
+        return { close: () => {} }
+      },
+      open,
+    })
+    cleanup.push(() => controller.close())
+    await controller.set({ completion: true, failure: true, approval: true, title: false, sound: true })
+    await controller.poll()
+
+    // Single approval forwards targetId + actionText on click.
+    feed = {
+      sequence: 1,
+      activeIds: ['apr:ap-42'],
+      items: [
+        {
+          seq: 1,
+          eventId: 'apr:ap-42',
+          category: 'decision',
+          kind: 'approval',
+          targetId: 'ap-42',
+          at: '2026-12-01T12:00:01.000Z',
+          active: true,
+          sessionId: 'sess-1',
+        },
+      ],
+    }
+    await controller.poll()
+    expect(shown).toHaveLength(1)
+    expect(shown[0]).toMatchObject({ actionText: '去处理', closeText: '忽略' })
+    ;(shown[0]!.onClick as () => void)()
+    expect(open).toHaveBeenCalledWith('sess-1', 'ap-42')
+
+    // Returning from sleep with 3 fresh background settlements coalesces into ONE summary banner (zero flood).
+    controller.noteResume()
+    feed = {
+      sequence: 4,
+      activeIds: ['apr:ap-99', 'err:s2:r1', 'rdy:s3:r1'],
+      items: [
+        {
+          seq: 2,
+          eventId: 'rdy:s3:r1',
+          category: 'ready',
+          kind: 'completed',
+          at: '2026-12-01T12:01:00.000Z',
+          active: true,
+          sessionId: 's3',
+        },
+        {
+          seq: 3,
+          eventId: 'err:s2:r1',
+          category: 'problem',
+          kind: 'failed',
+          at: '2026-12-01T12:01:05.000Z',
+          active: true,
+          sessionId: 's2',
+        },
+        {
+          seq: 4,
+          eventId: 'apr:ap-99',
+          category: 'decision',
+          kind: 'approval',
+          targetId: 'ap-99',
+          at: '2026-12-01T12:01:10.000Z',
+          active: true,
+          sessionId: 's4',
+        },
+      ],
+    }
+    await controller.poll()
+    expect(shown).toHaveLength(2)
+    expect(shown[1]).toMatchObject({
+      title: 'Latch',
+      body: '1 个待处理 · 1 个异常 · 1 个已完成，点击查看。',
+      actionText: '去处理',
+    })
+    ;(shown[1]!.onClick as () => void)()
+    expect(open).toHaveBeenLastCalledWith('s4', 'ap-99')
+    expect(bounce).toHaveBeenCalledTimes(2)
+  })
 })

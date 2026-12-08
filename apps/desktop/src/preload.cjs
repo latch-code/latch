@@ -12,8 +12,13 @@ const SESSION_ID = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,255}$/
 const FOLDER_LIMIT = 8
 // A click can reopen the window: its message then arrives before the page has subscribed, and waits for the first subscriber.
 let earlySession
-const holdEarlySession = (_event, sessionId) => {
-  if (typeof sessionId === 'string' && SESSION_ID.test(sessionId)) earlySession = sessionId
+const holdEarlySession = (_event, sessionId, targetId) => {
+  if (typeof sessionId === 'string' && SESSION_ID.test(sessionId)) {
+    earlySession = {
+      sessionId,
+      targetId: typeof targetId === 'string' && SESSION_ID.test(targetId) ? targetId : undefined,
+    }
+  }
 }
 ipcRenderer.on('latch:notifications:open', holdEarlySession)
 let earlyRemoteSession
@@ -34,22 +39,43 @@ ipcRenderer.on('latch:computers:start-here', holdEarlyStart)
 const INVALID = Object.freeze({ status: 'failed', code: 'invalid' })
 const CANCELED = Object.freeze({ status: 'canceled' })
 const NOTIFICATION_CONSENT = new Set(['unasked', 'accepted', 'declined'])
+const NOTIFICATION_REQUIRED_BOOLS = ['completion', 'approval', 'title', 'supported']
+const NOTIFICATION_OPTIONAL_BOOLS = ['failure', 'sound']
+const NOTIFICATION_ALLOWED_KEYS = new Set([...NOTIFICATION_REQUIRED_BOOLS, ...NOTIFICATION_OPTIONAL_BOOLS, 'consent'])
 function notificationState(value) {
-  const bools = ['completion', 'approval', 'title', 'supported']
   if (
     !value
     || typeof value !== 'object'
-    || !Object.keys(value).every(key => bools.includes(key) || key === 'consent')
-    || !bools.every(key => Object.hasOwn(value, key) && typeof value[key] === 'boolean')
+    || Array.isArray(value)
+    || !Object.keys(value).every(key => NOTIFICATION_ALLOWED_KEYS.has(key))
+    || !NOTIFICATION_REQUIRED_BOOLS.every(key => Object.hasOwn(value, key) && typeof value[key] === 'boolean')
+    || !NOTIFICATION_OPTIONAL_BOOLS.every(key => !Object.hasOwn(value, key) || typeof value[key] === 'boolean')
     || (Object.hasOwn(value, 'consent') && !NOTIFICATION_CONSENT.has(value.consent))
   )
     return undefined
   return {
     completion: value.completion,
+    ...(Object.hasOwn(value, 'failure') ? { failure: value.failure } : {}),
     approval: value.approval,
     title: value.title,
+    ...(Object.hasOwn(value, 'sound') ? { sound: value.sound } : {}),
     supported: value.supported,
     ...(Object.hasOwn(value, 'consent') ? { consent: value.consent } : {}),
+  }
+}
+const NOTIFICATION_SET_REQUIRED = ['completion', 'approval', 'title']
+const NOTIFICATION_SET_ALLOWED = new Set([...NOTIFICATION_SET_REQUIRED, ...NOTIFICATION_OPTIONAL_BOOLS])
+function notificationPreferenceInput(value) {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return undefined
+  const keys = Object.keys(value)
+  if (!keys.every(key => NOTIFICATION_SET_ALLOWED.has(key) && typeof value[key] === 'boolean')) return undefined
+  if (!NOTIFICATION_SET_REQUIRED.every(key => Object.hasOwn(value, key) && typeof value[key] === 'boolean')) return undefined
+  return {
+    completion: value.completion,
+    ...(Object.hasOwn(value, 'failure') ? { failure: value.failure } : {}),
+    approval: value.approval,
+    title: value.title,
+    ...(Object.hasOwn(value, 'sound') ? { sound: value.sound } : {}),
   }
 }
 
@@ -870,14 +896,10 @@ if (!REMOTE)
       }),
       notifications: Object.freeze({
         get: () => ipcRenderer.invoke('latch:notifications:get').then(notificationState),
-        set: value =>
-          value
-          && Object.keys(value).length === 3
-          && ['completion', 'approval', 'title'].every(key => Object.hasOwn(value, key) && typeof value[key] === 'boolean')
-            ? ipcRenderer
-                .invoke('latch:notifications:set', { completion: value.completion, approval: value.approval, title: value.title })
-                .then(notificationState)
-            : Promise.resolve(undefined),
+        set: value => {
+          const checked = notificationPreferenceInput(value)
+          return checked ? ipcRenderer.invoke('latch:notifications:set', checked).then(notificationState) : Promise.resolve(undefined)
+        },
         /** 「发送测试通知」: main shows one with its own fixed words after a real press; true only means it was handed over. */
         test: () => ipcRenderer.invoke('latch:notifications:test').then(value => value === true),
         // 「打开系统设置」: macOS's Notifications settings, opened by main after a real press; nothing goes in.
@@ -894,14 +916,20 @@ if (!REMOTE)
           return () => ipcRenderer.removeListener('latch:notifications:state', listener)
         },
         subscribe: callback => {
-          const listener = (_event, sessionId) => {
-            if (typeof sessionId === 'string' && SESSION_ID.test(sessionId)) callback(sessionId)
+          const listener = (_event, sessionId, targetId) => {
+            if (typeof sessionId === 'string' && SESSION_ID.test(sessionId)) {
+              if (typeof targetId === 'string' && SESSION_ID.test(targetId)) callback(sessionId, targetId)
+              else callback(sessionId)
+            }
           }
           ipcRenderer.removeListener('latch:notifications:open', holdEarlySession)
           ipcRenderer.on('latch:notifications:open', listener)
           const early = earlySession
           earlySession = undefined
-          if (early !== undefined) callback(early)
+          if (early !== undefined) {
+            if (early.targetId) callback(early.sessionId, early.targetId)
+            else callback(early.sessionId)
+          }
           return () => ipcRenderer.removeListener('latch:notifications:open', listener)
         },
       }),

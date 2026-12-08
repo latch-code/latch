@@ -23,6 +23,7 @@ import { VisibleText } from '../components/VisibleText.tsx'
 import { ShellNewAgent, SpaceButtons, shellSpaces } from './SpaceNav.tsx'
 import { UsageEntry } from '../usage/UsageEntry.tsx'
 import { shortcutKeys } from '../workbenchShortcuts.ts'
+import { NotificationCenter } from './NotificationCenter.tsx'
 import { ShellUpdateCheck } from './UpdateCheck.tsx'
 import { WorkbenchPanes, workbenchPanes } from './WorkbenchPanes.tsx'
 import { WorkbenchComputer } from './WorkbenchNav.tsx'
@@ -169,6 +170,7 @@ export function TitleBar({ shell, draftSummary, boardWaiting }: { shell: ShellSt
             <WorkbenchComputer shell={shell} />
           </div>
           <div className="titlebar-views">
+            <NotificationCenter shell={shell} />
             {shell.canBrowseMarketplace && <IconButton label={SHELL_COPY.marketplace} icon={Store} onClick={shell.openMarketplace} />}
             {shell.entries.includes('settings') && (
               <IconButton
@@ -233,6 +235,7 @@ export function TitleBar({ shell, draftSummary, boardWaiting }: { shell: ShellSt
           )}
           <div className="titlebar-views">
             {draftSummary}
+            <NotificationCenter shell={shell} />
             <WorkbenchPanes shell={shell} />
           </div>
         </>

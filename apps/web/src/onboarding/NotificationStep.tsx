@@ -1,19 +1,18 @@
 import { useEffect, useState, type RefObject } from 'react'
 import { InlineNotice } from '@latch-code/ui'
 import { defineCopy, useLocale } from '../core/i18n.ts'
-import type { NotificationPreferences } from '../core/shell.ts'
 import {
   effectiveSwitches,
   NotificationSwitches,
   NotificationTools,
   useNotificationPreferences,
+  type NotificationSwitchesValue,
 } from '../settings/NotificationSettings.tsx'
 
 const COPY = defineCopy({ title: '需要你时提醒你' }, { title: 'Get notified when you’re needed' })
 
 /** What 「继续」 does on this step before it moves on; false keeps the flow here. */
 export type StepCommit = () => Promise<boolean>
-type Switches = Pick<NotificationPreferences, 'completion' | 'approval' | 'title'>
 
 /**
  * Step 3: the notification switches from 设置 › 通用, shown as they will act. Changing them here only changes what
@@ -22,7 +21,7 @@ type Switches = Pick<NotificationPreferences, 'completion' | 'approval' | 'title
 export function NotificationStep({ deviceId, commit }: { deviceId: string; commit: RefObject<StepCommit | null> }) {
   useLocale()
   const { api, value, desktop, error, save, disabled, caption, scope } = useNotificationPreferences(deviceId)
-  const [draft, setDraft] = useState<Switches | null>(null)
+  const [draft, setDraft] = useState<NotificationSwitchesValue | null>(null)
   const shown = draft ?? (value ? effectiveSwitches(value, desktop) : null)
   useEffect(() => {
     commit.current = async () => {

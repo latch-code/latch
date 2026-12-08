@@ -160,7 +160,7 @@ extension PhoneModel {
     private static var targets = PhoneNoticeTargets()
     static func change(to next: Bool) async -> Bool {
         guard next else { UserDefaults.standard.set(false, forKey: key); return true }
-        let granted = (try? await UNUserNotificationCenter.current().requestAuthorization(options: [.alert, .sound])) ?? false
+        let granted = (try? await UNUserNotificationCenter.current().requestAuthorization(options: [.alert, .sound, .badge])) ?? false
         UserDefaults.standard.set(granted, forKey: key)
         return granted
     }
@@ -191,6 +191,13 @@ final class PhoneNoticeDelegate: NSObject, UNUserNotificationCenterDelegate {
             let info = response.notification.request.content.userInfo
             if let route = info["route"] as? String, let ticket = info["ticket"] as? String, let hint = PhonePushHint(route: route, ticket: ticket, reject: response.actionIdentifier == "latch.review-rejection") {
                 await PhonePush.shared.visit(hint)
+            }
+            return
+        }
+        let info = response.notification.request.content.userInfo
+        if let computer = info["localComputer"] as? String, let session = info["localSession"] as? String {
+            await MainActor.run {
+                NotificationCenter.default.post(name: .latchOpenOther, object: nil, userInfo: ["computer": computer, "session": session])
             }
             return
         }
