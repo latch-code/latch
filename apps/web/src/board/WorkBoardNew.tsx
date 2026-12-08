@@ -215,7 +215,7 @@ export function WorkBoardNew({
   }
   const keep = async () => {
     if (held) return
-    const prompt = submission.draft.trim()
+    const prompt = submission.readDraft().trim()
     if (!prompt) return
     if (shell.attachmentDraft.items.length > 0 || shell.mentionChoice.refs.length > 0) {
       setError(COPY.attachments)
@@ -322,7 +322,7 @@ function usePrefill(shell: ShellState, item: WorkItemSummary | undefined): boole
     if (!id) return undefined
     const { submission } = latest.current
     const before = {
-      draft: submission.draft,
+      draft: submission.readDraft(),
       worktree: submission.worktree,
       choice: {
         workspaceId: submission.choice.workspaceId,

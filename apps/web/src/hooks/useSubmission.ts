@@ -22,6 +22,7 @@ import {
   type PendingSubmission,
   type SubmissionTargetKey,
 } from '../core/api.ts'
+import { createDraftStore } from './draftStore.ts'
 import {
   cliStartMode,
   draftStart,
@@ -194,7 +195,8 @@ export function useSubmission({
   const catalog = snapshot.catalog
   const pendingKey = `latch.pending.${location.origin}.${deviceId}`
   const currentTarget = targetKeyFor(selectedId, creating)
-  const [draft, setDraft] = useState('')
+  const [draftStore] = useState(createDraftStore)
+  const setDraft = draftStore.set
   const [fork, setFork] = useState<ForkDraft | null>(null)
   const seedFork = useCallback(
     (next: ForkDraft | null) => {
@@ -594,7 +596,7 @@ export function useSubmission({
     originTarget?: SubmitOriginTarget,
   ): Promise<boolean> => {
     const targetSessionId = retry ? (retry.sessionId ?? null) : (originTarget?.selectedId ?? selectedId)
-    const targetPrompt = originTarget ? originTarget.prompt : draft
+    const targetPrompt = originTarget ? originTarget.prompt : draftStore.get()
     const target: SubmissionTargetKey = retry ? submissionTargetKey(retry) : targetKeyFor(targetSessionId, pluginCreation)
     if (sendingTargetsRef.current.has(target) || (!retry && resend === undefined && !targetPrompt.trim() && !attachmentIds?.length))
       return false
@@ -995,7 +997,10 @@ export function useSubmission({
   const homeOutgoing = visibleOutgoing(homeTarget, null)
 
   return {
-    draft,
+    /** The input's text; components that draw from it subscribe (`useDraft`). */
+    draftStore,
+    /** The input's text now, for handlers and effects. */
+    readDraft: draftStore.get,
     setDraft,
     fork,
     setFork: seedFork,

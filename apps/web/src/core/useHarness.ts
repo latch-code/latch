@@ -10,7 +10,14 @@ import { bodyOnlyChange, LiveDetail } from './liveDetail.ts'
 import { connectionFailure, noticeOf, parseHostState, type ConnectionFailure, type HostNotice } from './hostState.ts'
 import { hostView } from './permissions.ts'
 import { observeHostTime } from './hostClock.ts'
-import { detailOwnsSummary, mergeTaskSnapshot, ProjectionGuard, type AheadTicket, type ProjectionTicket } from './projection.ts'
+import {
+  detailOwnsSummary,
+  mergeTaskSnapshot,
+  ProjectionGuard,
+  shareSnapshot,
+  type AheadTicket,
+  type ProjectionTicket,
+} from './projection.ts'
 import { TaskStreamProjection } from './taskStream.ts'
 import type { EnrollmentReason } from './securityCopy.ts'
 import { currentShell } from './shell.ts'
@@ -224,8 +231,9 @@ export function useHarness(startAtHome = false) {
     [liveDetail, drawRoot],
   )
   const publishSnapshot = useCallback((next: AppSnapshot | null, resync: boolean) => {
-    latestSnapshot.current = next
-    setSnapshot(next)
+    const shared = next === null ? null : shareSnapshot(latestSnapshot.current, next)
+    latestSnapshot.current = shared
+    setSnapshot(shared)
     if (resync) setResyncs(count => count + 1)
   }, [])
   /**

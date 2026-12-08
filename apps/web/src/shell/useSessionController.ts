@@ -122,8 +122,9 @@ import { useReadingPosition } from '../core/useReadingPosition.ts'
 import { currentShell, shellFolders } from '../core/shell.ts'
 import { useEarlierDraft } from '../composer/useEarlierDraft.ts'
 import { useRejectionNote } from '../composer/useRejectionNote.ts'
+import { useDraftSelect } from '../hooks/draftStore.ts'
 import { useStableCallback } from '../hooks/useStableCallback.ts'
-import { useRunClock } from '../hooks/useRunClock.ts'
+import { useRunStart } from '../hooks/useRunStart.ts'
 import { useSubmission, type StartDisplay } from '../hooks/useSubmission.ts'
 import { useSwitchFade } from '../hooks/useSwitchFade.ts'
 import { type RunState } from '../composer/Composer.tsx'
@@ -264,6 +265,9 @@ function useReadMarkers(
 
 /** Session IDs are never empty. */
 const NEW_SESSION_DRAFT = ''
+/** A reference to another conversation travels with a new turn only: such a draft cannot steer a running one. */
+const refersToConversation = (draft: string) => draft.includes('[conversation-ref:')
+const written = (draft: string) => draft.trim() !== ''
 const draftKeyToTarget = (key: string | null): SubmissionTargetKey =>
   key === null || key === NEW_SESSION_DRAFT ? 'new' : key === PLUGIN_CREATION_DRAFT ? 'creator' : `session:${key}`
 
@@ -676,6 +680,7 @@ export function useSessionController({
   })
   // Before anything else writes: below the data scope `all`, private text and excerpts never reach storage.
   sessionDrafts.current.allowPrivate(privateVisible)
+  const { draftStore } = submission
   // What was being written before the page loaded: the composer's own text (an unconfirmed submission's) comes first.
   useLayoutEffect(() => {
     const text = sessionDrafts.current.read(inputKey, privateVisible)
@@ -688,18 +693,25 @@ export function useSessionController({
     return text.trim() === held.prompt.trim()
   }
   // The open composer's text is kept for the next load, as it changes; a private session's only where it may be seen.
-  useEffect(() => {
+  const keepDraft = () => {
+    const draft = draftStore.get()
+    // The text belongs to `draftSessionId`; until a render shows that input, nothing here describes it.
     if (draftSessionId.current !== inputKey) return
-    if (restoringDraft.current !== undefined && submission.draft !== restoringDraft.current) return
+    if (restoringDraft.current !== undefined && draft !== restoringDraft.current) return
     restoringDraft.current = undefined
-    if (isInFlightDraftForKey(inputKey, submission.draft)) {
+    if (isInFlightDraftForKey(inputKey, draft)) {
       sessionDrafts.current.remove(inputKey)
       return
     }
     const hidden = inputId !== null && (summary === undefined || privateSession(summary) || privateDraftId.current === inputId)
     if (hidden && !privateVisible) return
-    sessionDrafts.current.keep(inputKey, submission.draft, hidden || inputKey === PLUGIN_CREATION_DRAFT)
-  }, [submission.draft, inputKey, submission.pending])
+    sessionDrafts.current.keep(inputKey, draft, hidden || inputKey === PLUGIN_CREATION_DRAFT)
+  }
+  // Typing does not render this hook: a write is judged by the newest render's input, privacy and pending submission.
+  const keepDraftNow = useRef(keepDraft)
+  keepDraftNow.current = keepDraft
+  useLayoutEffect(() => draftStore.subscribe(() => keepDraftNow.current()), [draftStore])
+  useEffect(() => keepDraft(), [inputKey, submission.pending])
   useEffect(() => {
     const drafts = sessionDrafts.current
     const leave = () => drafts.flush()
@@ -726,7 +738,8 @@ export function useSessionController({
       || (previous === PLUGIN_CREATION_DRAFT && creatorAllowed && draftDevice.current === snapshot.device.id)
       || task
     ) {
-      const text = isInFlightDraftForKey(previous, submission.draft) ? '' : submission.draft
+      const draft = draftStore.get()
+      const text = isInFlightDraftForKey(previous, draft) ? '' : draft
       sessionDrafts.current.save(previous, text, previous === PLUGIN_CREATION_DRAFT || privateSession(task))
     } else sessionDrafts.current.remove(previous)
     draftSessionId.current = inputKey
@@ -787,14 +800,24 @@ export function useSessionController({
   const effectiveModel = submission.override ?? personalChatModel(snapshot, summary) ?? sessionModel(summary)
   const attachmentModel = selectedId === null ? choice.model : effectiveModel
   const connectionReported = harness.connection === 'offline' || harness.connection === 'reconnecting'
-  const canSteerDraft = (draft: string, hasAttachments: boolean) =>
+  const steerable = (refersToConversation: boolean, hasAttachments: boolean) =>
     steer
     && !current?.questions?.length
     && !submission.override
-    && !draft.includes('[conversation-ref:')
+    && !refersToConversation
     && (!hasAttachments || current?.steerAttachments === true)
-  const attachmentFollowUp = queueAttachments || canSteerDraft(submission.draft, true)
-  const heldFileRefs = fileMentions.some(ref => hasFileMention(submission.draft, ref))
+  const canSteerDraft = (draft: string, hasAttachments: boolean) => steerable(refersToConversation(draft), hasAttachments)
+  const draftRefersToConversation = useDraftSelect(draftStore, refersToConversation)
+  const attachmentFollowUp = queueAttachments || steerable(draftRefersToConversation, true)
+  // Which of the file references are still in the text, by position: a key that changes only when one comes or goes.
+  const heldMentions = useDraftSelect(draftStore, draft =>
+    fileMentions.flatMap((ref, index) => (hasFileMention(draft, ref) ? [index] : [])).join(),
+  )
+  const heldFileRefs = heldMentions !== ''
+  const heldRefs = useMemo(
+    () => (heldMentions === '' ? [] : heldMentions.split(',').map(index => fileMentions[Number(index)]!)),
+    [heldMentions, fileMentions],
+  )
   const sessionAttachments = useAttachments({
     connectionReported,
     // A Harness that just started, or was just tested, may take files now: read again without a reload.
@@ -832,9 +855,12 @@ export function useSessionController({
   const homePending = submission.pendingFor(homeTarget)
   const homeSending = submission.sendingFor(homeTarget)
   const homePreparing = preparingTargets.has(homeTarget)
-  const newDraftText =
-    inputId === null || !newMentions.length ? submission.draft : sessionDrafts.current.read(NEW_SESSION_DRAFT, privateVisible)
-  const creatorInputsHeld = !creator && (newAttachments.items.length > 0 || newMentions.some(ref => hasFileMention(newDraftText, ref)))
+  const newMentionsHeld = useDraftSelect(draftStore, draft => {
+    if (!newMentions.length) return false
+    const newDraftText = inputId === null ? draft : sessionDrafts.current.read(NEW_SESSION_DRAFT, privateVisible)
+    return newMentions.some(ref => hasFileMention(newDraftText, ref))
+  })
+  const creatorInputsHeld = !creator && (newAttachments.items.length > 0 || newMentionsHeld)
   const creatorBlockedReason =
     homeSending || homePreparing
       ? COPY.creatorSending
@@ -849,14 +875,15 @@ export function useSessionController({
   const [teamMode, setTeamMode] = useState(false)
   const chooseCreator = (next: boolean, seed?: string): boolean => {
     if (homeSending || homePreparing || homePending || (next && (!creatorAvailable || creatorBlockedReason))) return false
-    if (inputId === null && !sessionDrafts.current.save(inputKey, submission.draft, creator)) {
+    const draft = draftStore.get()
+    if (inputId === null && !sessionDrafts.current.save(inputKey, draft, creator)) {
       setToast({ text: COPY.draftLimit, tone: 'error' })
       return false
     }
     if (next && !sessionDrafts.current.read(PLUGIN_CREATION_DRAFT, true)) {
-      const initial = seed ?? (inputId === null ? submission.draft : '')
+      const initial = seed ?? (inputId === null ? draft : '')
       sessionDrafts.current.save(PLUGIN_CREATION_DRAFT, initial, true)
-      if (creating && !submission.draft) submission.setDraft(initial)
+      if (creating && !draft) submission.setDraft(initial)
     }
     if (next) setTeamMode(false)
     setCreator(next)
@@ -931,7 +958,7 @@ export function useSessionController({
     ...(inputId ? { sessionId: inputId } : {}),
     ...(choice.workspaceId && choice.workspaceId !== 'default' ? { workspaceId: choice.workspaceId } : {}),
     harnessId: mentionHarness?.id ?? '',
-    refs: fileMentions.filter(ref => hasFileMention(submission.draft, ref)),
+    refs: heldRefs,
     onRefs: setFileMentions,
   }
   /** A folder refused by the Host is explained in the project list. */
@@ -955,7 +982,7 @@ export function useSessionController({
     const sendInputId = inputId
     const sendCreating = creating
     const sendTarget = targetKeyFor(sendInputId, sendCreating)
-    const sendDraftText = submission.draft
+    const sendDraftText = draftStore.get()
     const sendActive = sendInputId !== null && active
     const sendRefs = sendCreating ? [] : mentionChoice.refs
     const sendAttachmentDraft = attachmentDraft
@@ -1013,7 +1040,7 @@ export function useSessionController({
   ): Promise<boolean> => {
     const sendInputId = inputId
     const sendTarget = targetKeyFor(sendInputId, false)
-    const sendDraftText = submission.draft
+    const sendDraftText = draftStore.get()
     const sendRefs = mentionChoice.refs
     const sendActive = active
     const sendAttachmentDraft = attachmentDraft
@@ -1197,7 +1224,7 @@ export function useSessionController({
     }
   }
   // A Host that records no run times: the time since this page saw the run start, or nothing.
-  const fallbackElapsed = useRunClock(snapshot.tasks, current?.runStartedAt === undefined ? selectedId : null)
+  const fallbackStart = useRunStart(snapshot.tasks, current?.runStartedAt === undefined ? selectedId : null)
   const sendingView = sendingMessageFor(snapshot, submission.sendingMessage, selectedId, current)
   useEffect(() => {
     const timer = setInterval(() => {
@@ -1334,7 +1361,8 @@ export function useSessionController({
         || (sourceTarget !== null && (submission.isTargetBusy(sourceTarget) || preparingTargetsRef.current.has(sourceTarget))))
     )
       return
-    if (intent?.consumeDraft && (intent.consumeDraft.inputId !== inputId || intent.consumeDraft.text !== submission.draft)) {
+    const draft = draftStore.get()
+    if (intent?.consumeDraft && (intent.consumeDraft.inputId !== inputId || intent.consumeDraft.text !== draft)) {
       setToast({
         get text() {
           return COPY.changed
@@ -1346,7 +1374,7 @@ export function useSessionController({
     // An editor's unsaved text in this session: the guard asks first, and comes back here once it may go.
     if (id !== selectedId && selectedId !== null && requestLeave(selectedId, () => choose(id, afterSelect, intent))) return
     const targetDraftKey = id ?? (intent ? NEW_SESSION_DRAFT : newDraftKey)
-    const outgoing = intent?.consumeDraft || isInFlightDraftForKey(inputKey, submission.draft) ? '' : submission.draft
+    const outgoing = intent?.consumeDraft || isInFlightDraftForKey(inputKey, draft) ? '' : draft
     const addition = intent?.appendDraft
     const append = (previous: string) => (typeof addition === 'function' ? addition(previous) : joinDraft(previous, addition))
     const handed = id === null ? undefined : takeHandedDraft(id)
@@ -1381,8 +1409,9 @@ export function useSessionController({
         ?? (targetDraftKey === PLUGIN_CREATION_DRAFT ? pendingCreator()?.prompt : undefined)
         ?? append(joinDraft(sessionDrafts.current.read(targetDraftKey, privateVisible), handed))
       restoringDraft.current = restored
-      submission.setDraft(restored)
+      // The text is the target's from here on, before the write reaches its readers.
       draftSessionId.current = targetDraftKey
+      submission.setDraft(restored)
     } else if (intent?.consumeDraft || intent?.draft !== undefined) {
       const restored = intent.draft ?? ''
       restoringDraft.current = restored
@@ -2167,10 +2196,12 @@ export function useSessionController({
     stopCode === 'permission-unverified' && refusedInput?.from === 'config'
       ? NOTICE_COPY.configUnverified
       : stopCode && SESSION_STOP_LABEL[stopCode]
+  // Only whether there is text decides what 重试 sends.
+  const draftWritten = useDraftSelect(draftStore, written)
   const stopRetry =
     stopCode === undefined || stopLocksInput(stopCode)
       ? undefined
-      : retryOfRefused(refusedInput, { draft: submission.draft, attachments: attachmentDraft.items.length })
+      : retryOfRefused(refusedInput, { draft: draftWritten ? draftStore.get() : '', attachments: attachmentDraft.items.length })
   const resend = async (prompt: string, teamRequest?: true) => {
     if (selectedId === null || !(await settingsLanded(selectedId))) return
     clearUnverified(selectedId)
@@ -2185,7 +2216,7 @@ export function useSessionController({
   const homeStop = homeCode ? { reason: describeFailure(409, homeCode) } : undefined
   const retryHome = () => {
     if (selectedId === null) return
-    const again = retryOfRefused(refusedInput, { draft: submission.draft, attachments: attachmentDraft.items.length })
+    const again = retryOfRefused(refusedInput, { draft: draftStore.get(), attachments: attachmentDraft.items.length })
     clearHomeRefused(selectedId)
     if (again?.kind === 'draft') void sendDraft()
     else if (again?.kind === 'prompt') void resend(again.prompt, again.teamRequest)
@@ -2243,21 +2274,25 @@ export function useSessionController({
       () => (inputTarget === 'new' ? [] : [...approvals.map(item => item.id), ...(current?.questions ?? []).map(item => item.id)]),
       [approvals, current?.questions, inputTarget],
     ),
-    submission.draft,
+    draftWritten,
   )
   // While an approval waits, what is typed goes back with the rejection, where the Host takes a note.
+  const mayType =
+    inputId !== null
+    && gate.kind === 'open'
+    && sessionBlock === undefined
+    && submission.pending === null
+    && !earlierDraft.held
+    && !(shownApproval && approvalStatuses.get(shownApproval.id)?.uncertain)
+  const harnessTakesNote = harnessInfo?.capabilities.permission.rejectionNote === true
+  // Only while a rejection here can carry the text does each keystroke render this hook.
+  const noteDraft = useDraftSelect(draftStore, draft => (mayType && harnessTakesNote && approvals.length > 0 ? draft : ''))
   const rejection = useRejectionNote({
     selectedId,
     approval: shownApproval,
-    mayType:
-      inputId !== null
-      && gate.kind === 'open'
-      && sessionBlock === undefined
-      && submission.pending === null
-      && !earlierDraft.held
-      && !(shownApproval && approvalStatuses.get(shownApproval.id)?.uncertain),
-    harnessTakesNote: harnessInfo?.capabilities.permission.rejectionNote === true,
-    draft: submission.draft,
+    mayType,
+    harnessTakesNote,
+    draft: noteDraft,
     clearDraft: () => {
       submission.setDraft('')
     },
@@ -2365,19 +2400,18 @@ export function useSessionController({
       : undefined
   const providerName = useCallback((id: string) => findProvider(catalog, id)?.name, [catalog])
   // Resending the latest turn is the same as typing its prompt again: only where this device may send now.
-  const retry =
+  const mayResend =
     selectedId !== null
     && !active
     && gate.kind === 'open'
     && sessionBlock === undefined
     && submission.pending === null
     && !submission.sending
-      ? {
-          onResend: (prompt: string, teamRequest?: true) => {
-            void resend(prompt, teamRequest)
-          },
-        }
-      : undefined
+  const resendLatest = useStableCallback((prompt: string, teamRequest?: true) => {
+    void resend(prompt, teamRequest)
+  })
+  // The same object while nothing changes, so the transcript is not drawn again for another render of the shell.
+  const retry = useMemo(() => (mayResend ? { onResend: resendLatest } : undefined), [mayResend, resendLatest])
   const retryFromWorkbench = (detail: TaskDetail) => {
     const user = detail.messages.findLast(message => message.role === 'user' && !message.steered)
     const failure = detail.messages.findLast(message => message.role === 'system' && message.state === 'failed')
@@ -2461,7 +2495,8 @@ export function useSessionController({
         sessionDrafts.current.remove(inputId!)
         return true
       }
-      const text = isInFlightDraftForKey(inputKey, submission.draft) ? '' : submission.draft
+      const draft = draftStore.get()
+      const text = isInFlightDraftForKey(inputKey, draft) ? '' : draft
       if (sessionDrafts.current.save(inputKey, text, hidden || inputKey === PLUGIN_CREATION_DRAFT)) return true
       setToast({
         get text() {
@@ -2481,7 +2516,8 @@ export function useSessionController({
     teamMode,
     chooseTeamMode,
     sessionInput: {
-      draft: inputTarget === 'new' ? sessionDrafts.current.read(selectedId ?? NEW_SESSION_DRAFT, privateVisible) : submission.draft,
+      /** While the new-session input has the text, what waits as the open session's own draft. */
+      storedDraft: inputTarget === 'new' ? sessionDrafts.current.read(selectedId ?? NEW_SESSION_DRAFT, privateVisible) : '',
       attachments: sessionAttachments,
       pending: sessionPending,
       sending: sessionSending,
@@ -2710,7 +2746,7 @@ export function useSessionController({
     phase,
     cancelState,
     run,
-    fallbackElapsed,
+    fallbackStart,
     providerName,
     retry,
     retryFromWorkbench,

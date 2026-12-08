@@ -1,16 +1,5 @@
-import {
-  createContext,
-  Fragment,
-  memo,
-  useContext,
-  useEffect,
-  useId,
-  useMemo,
-  useRef,
-  useState,
-  type ReactNode,
-  type RefObject,
-} from 'react'
+import { Fragment, memo, useContext, useEffect, useId, useMemo, useRef, useState, type ReactNode, type RefObject } from 'react'
+import { TranscriptHydrationContext, type TranscriptHydration } from './transcriptHydration.ts'
 import { Eraser, RotateCcw } from 'lucide-react'
 import {
   type Approval,
@@ -197,13 +186,6 @@ function QuestionRow({ message, context }: { message: Message; context: RowConte
  */
 const DEFER_WORK_STEPS = 24
 const DEFER_REST_STEPS = 16
-
-interface TranscriptHydration {
-  forceMount: boolean
-  revealMessageId?: string | undefined
-}
-
-const TranscriptHydrationContext = createContext<TranscriptHydration>({ forceMount: false })
 
 function messageContainsId(message: Message, id: string): boolean {
   if (message.id === id) return true
@@ -1076,8 +1058,8 @@ interface TranscriptProps {
   /** Touch: no hover, so the newest turn's footer stays shown and a tap shows another's. */
   coarse?: boolean
   providerName?: (id: string) => string | undefined
-  /** An older Host's run: the time since this page saw it start. */
-  fallbackElapsed?: number
+  /** An older Host's run: when this page saw it start (`Date.now()`). */
+  fallbackStart?: number
   /** When the connection was last known to be up, while it is down. */
   frozenAt?: number
   /** The reply is exposed on the front conversation surface, even when the session is retained under another page. */
@@ -1141,7 +1123,7 @@ export const Transcript = memo(function Transcript({
     cancelling = false,
     coarse = false,
     providerName,
-    fallbackElapsed,
+    fallbackStart,
     frozenAt,
     observeStream,
     retry,
@@ -1277,7 +1259,7 @@ export const Transcript = memo(function Transcript({
     ...(speaker ? { person: true } : {}),
     cancelling,
     approvals: approvals.length,
-    ...(fallbackElapsed !== undefined ? { fallbackElapsed } : {}),
+    ...(fallbackStart !== undefined ? { fallbackStart } : {}),
     ...(frozenAt !== undefined ? { frozenAt } : {}),
     ...(onReveal ? { onView: revealSource } : {}),
   }
@@ -1394,7 +1376,7 @@ export const Transcript = memo(function Transcript({
     ...props,
     locale,
     detail: historyDetail(detail),
-    fallbackElapsed: undefined,
+    fallbackStart: undefined,
     placed: undefined,
     live: undefined,
     onFork: !!onFork,

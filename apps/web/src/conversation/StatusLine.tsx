@@ -57,7 +57,8 @@ export interface StatusLineProps {
   cancelling: boolean
   approvals: number
   messageFacts?: RunMessageFacts
-  fallbackElapsed?: number
+  /** An older Host's run: when this page saw it start (`Date.now()`); the line counts from it on its own tick. */
+  fallbackStart?: number
   /** The connection is down: nothing is known to move, so the line says when it last knew. */
   frozenAt?: number
   onView?: (messageId: string) => void
@@ -75,12 +76,13 @@ export function StatusLine({
   cancelling,
   approvals,
   messageFacts,
-  fallbackElapsed,
+  fallbackStart,
   frozenAt,
   onView,
 }: StatusLineProps) {
   useTicker(frozenAt === undefined ? 'second' : false)
   const now = hostNow()
+  const fallbackElapsed = fallbackStart === undefined ? undefined : Math.max(0, Date.now() - fallbackStart)
   const said = runStatus(detail, {
     cancelling,
     approvals,

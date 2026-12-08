@@ -55,6 +55,7 @@ import { projectOf } from '../sessions.ts'
 import { seedWaiting } from '../history/model.ts'
 import { basename, isActive } from '../format.ts'
 import { scopedTemplates } from '../hooks/usePromptTemplates.ts'
+import { useDraftSelect } from '../hooks/draftStore.ts'
 import { useHarnessCommandsState } from '../hooks/useHarnessCommands.ts'
 import { ApprovalDrawer } from '../composer/ApprovalDrawer.tsx'
 import { ConversationReferencePicker, REFERENCE_COPY } from '../conversation/ConversationReferencePicker.tsx'
@@ -396,7 +397,7 @@ export function SessionComposer({
           ...base,
           submission: {
             ...base.submission,
-            draft: base.sessionInput.draft,
+            readDraft: () => base.sessionInput.storedDraft,
             pending: base.sessionInput.pending,
             sending: base.sessionInput.sending,
             pendingReason: base.sessionInput.pendingReason,
@@ -476,6 +477,11 @@ export function SessionComposer({
     cancelling,
     choose,
   } = shell
+  // While the new-session input has the text, this one stands aside with the session's own draft, and typing there
+  // does not render it.
+  const parked = !home && base.inputTarget === 'new'
+  const liveText = useDraftSelect(base.submission.draftStore, text => (parked ? '' : text))
+  const draftText = parked ? base.sessionInput.storedDraft : liveText
   const sideQuestions = useCodeSideQuestions()
   const sideQuestionEditor = useCodeSideQuestionEditor('composer')
   const draftCommandsEnabled = visible && selectedId === null && (!home || shell.route.start === true)
@@ -496,15 +502,15 @@ export function SessionComposer({
       : undefined
   const choices = leadTeam ? memberChoices(leadTeam, shell.snapshot.tasks) : undefined
   const textOnly = (attachmentDraft?.items.length ?? 0) > 0 || (mentionChoice?.refs.length ?? 0) > 0
-  const named = choices ? draftRound(submission.draft, choices, mentionChoice.refs) : undefined
+  const named = choices ? draftRound(draftText, choices, mentionChoice.refs) : undefined
   const roundDraft = named && textOnly ? { ...named, ready: false, reason: TEAM_COPY.textOnly } : named
   const teamRound = useTeamRound(leadTeam?.id, refresh)
-  const roundFailure = teamRound.status.state === 'failed' && teamRound.status.key === submission.draft ? teamRound.status.reason : ''
+  const roundFailure = teamRound.status.state === 'failed' && teamRound.status.key === draftText ? teamRound.status.reason : ''
   const sendRound = async () => {
     if (!roundDraft?.ready) return
     const sent = await teamRound.send(
       roundDraft.itemIds.map(itemId => ({ itemId, prompt: roundDraft.prompt })),
-      submission.draft,
+      draftText,
     )
     if (sent) setSubmissionDraft('')
   }
@@ -524,7 +530,7 @@ export function SessionComposer({
       ? {
           ...(shell.active ? { blocked: forkBusy() } : {}),
           onFork: () => {
-            const draft = submission.draft.trim() ? submission.draft : FORK_CONTINUATION_PROMPT
+            const draft = draftText.trim() ? draftText : FORK_CONTINUATION_PROMPT
             shell.startNewDraft({ draft }, () => {
               submission.setFork({
                 taskId: current.summary.id,
@@ -546,7 +552,7 @@ export function SessionComposer({
             .map(item => ({
               harness: item,
               onMove: () => {
-                const draft = submission.draft
+                const draft = draftText
                 shell.startNewDraft({ draft }, () => {
                   submission.setFork({
                     taskId: current.summary.id,
@@ -765,7 +771,7 @@ export function SessionComposer({
         }
         phase={submission.pending ? 'unknown' : submission.sending || cancelling.has(current.summary.id) ? 'busy' : 'idle'}
         onFork={(taskId, upToMessageId, workspaceId) => {
-          const draft = submission.draft
+          const draft = draftText
           shell.startNewDraft({ draft }, () => {
             submission.setFork({
               taskId,
@@ -857,9 +863,9 @@ export function SessionComposer({
   const sideOffered =
     selectedId !== null && !!current && current.summary.id === selectedId && !!summary && !summary.personal && access.scopes.has('run')
   const sideRefusal = sideOffered ? sideQuestionRefusal(catalog, harnessInfo) : undefined
-  const sideQuestion = sideOffered && !sideRefusal ? sideQuestionOf(submission.draft) : undefined
+  const sideQuestion = sideOffered && !sideRefusal ? sideQuestionOf(draftText) : undefined
   // `/btw …` where it is not available stays in the input with the reason; it never goes to the Harness.
-  const sideBlocked = sideQuestionBlock(submission.draft, sideOffered, sideRefusal)
+  const sideBlocked = sideQuestionBlock(draftText, sideOffered, sideRefusal)
   // No network on this device: the text stays a draft, and Enter obeys the same gate as the button.
   const offline = shell.connection === 'offline'
   const mayAskSide =
@@ -877,7 +883,7 @@ export function SessionComposer({
       : undefined
   const [replaceSide, setReplaceSide] = useState<{ draft: string; question: string; requestId: string }>()
   const replacement =
-    mayAskSide && sidePanel && replaceSide?.requestId === sidePanel.body.requestId && replaceSide.draft === submission.draft
+    mayAskSide && sidePanel && replaceSide?.requestId === sidePanel.body.requestId && replaceSide.draft === draftText
       ? replaceSide
       : undefined
   if (replaceSide && !replacement) setReplaceSide(undefined)
@@ -885,8 +891,8 @@ export function SessionComposer({
     if (!mayAskSide || !question) return
     const previous = currentSideQuestion(mayAskSide.summary.id)
     if (previous) {
-      const draft = sideQuestion === question ? submission.draft : `/btw ${question}`
-      if (draft !== submission.draft) setSubmissionDraft(draft)
+      const draft = sideQuestion === question ? draftText : `/btw ${question}`
+      if (draft !== draftText) setSubmissionDraft(draft)
       setReplaceSide({ draft, question, requestId: previous.body.requestId })
       return
     }
@@ -898,7 +904,7 @@ export function SessionComposer({
       ? {
           kind: 'question' as const,
           onSubmit: () => {
-            const reply = removeAgentAnswers(submission.draft).trim()
+            const reply = removeAgentAnswers(draftText).trim()
             if (!reply) return
             asked.answerOther(reply)
             setSubmissionDraft('')
@@ -1259,7 +1265,7 @@ export function SessionComposer({
         variant={selectedId === null ? 'new' : 'session'}
         label={noteComposer ? APPROVAL_COPY.rejectPlaceholder : selectedId === null ? SHELL_COPY.message : SHELL_COPY.continueChat}
         placeholder={home && base.creator ? COMPOSER_COPY.creatorPrompt : inputHint}
-        draft={submission.draft}
+        draft={draftText}
         onDraft={setSubmissionDraft}
         pending={submission.pending}
         pendingInTranscript={pendingInTranscript}
@@ -1347,7 +1353,7 @@ export function SessionComposer({
           personalAutoTeam && current && catalog ? (
             <AutoTeamEntry
               key={current.summary.id}
-              draft={submission.draft}
+              draft={draftText}
               open={teamSend && teamPrepare}
               projectReady={canHostAutoTeam(catalog, current.summary.workspaceId)}
               editsOffered={supportsAutoTeamEdits(catalog, access.scopes)}
@@ -1392,7 +1398,7 @@ export function SessionComposer({
                   : undefined
               }
               prepare={{
-                draft: submission.draft,
+                draft: draftText,
                 hasAttachments: (attachmentDraft?.items.length ?? 0) > 0,
                 hasFileRefs: mentionChoice.refs.length > 0,
                 open: teamSend && teamPrepare,
@@ -1426,7 +1432,7 @@ export function SessionComposer({
           abandonConfig,
         )}
         queueable={canQueue && !answer && (!attachmentDraft?.items.length || catalog?.features?.queueAttachments === true)}
-        steerable={steer && !answer && shell.canSteerDraft(submission.draft, !!attachmentDraft?.items.length)}
+        steerable={steer && !answer && shell.canSteerDraft(draftText, !!attachmentDraft?.items.length)}
         inline={phone}
         meta={!showControls || phone ? undefined : <MoreMenu options={otherOptions} disabled={newChoicesLocked} onOption={chooseOption} />}
         // The limit arrives seconds after a turn starts and leaves with the Host's memory: last before send at every width,

@@ -11,6 +11,7 @@ import { hostNow, parseDuration, parseTime, useTicker } from '../core/hostClock.
 import { useLocale } from '../core/i18n.ts'
 import { absoluteTime, formatDuration, messageTime } from '../format.ts'
 import { useHeightTransition } from '../hooks/useHeightTransition.ts'
+import { observeSize } from '../hooks/sharedResize.ts'
 import { usePacedText } from '../hooks/usePacedText.ts'
 import { MarkTile } from './BrandTile.tsx'
 import { AgentAvatar } from '../agents/AgentAvatar.tsx'
@@ -343,12 +344,9 @@ function UserMessage({
     const element = bubble.current
     if (!element || alwaysFits) return
     setTall(element.scrollHeight > BUBBLE_CLAMP + 1)
-    const observer = new ResizeObserver(([entry]) => {
-      if (entry && entry.contentRect.height > 0)
-        setTall(entry.contentRect.height >= BUBBLE_CLAMP && element.scrollHeight > BUBBLE_CLAMP + 1)
+    return observeSize(element, entry => {
+      if (entry.contentRect.height > 0) setTall(entry.contentRect.height >= BUBBLE_CLAMP && element.scrollHeight > BUBBLE_CLAMP + 1)
     })
-    observer.observe(element)
-    return () => observer.disconnect()
   }, [alwaysFits, message.text])
   return (
     <article

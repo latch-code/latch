@@ -37,6 +37,32 @@ describe('event stream parser', () => {
     expect(feedAll([...text])).toEqual(expected)
   })
 
+  it('gives the same events wherever the stream is cut, empty chunks included', () => {
+    const text = '﻿event: a\r\ndata: 1\r\rdata: 2\n\r\nid: 9\rdata:  x\n: c\r\n\rdata\n\n'
+    const whole = feedAll([text])
+    expect(whole).toEqual([
+      { event: 'a', data: '1' },
+      { event: 'message', data: '2' },
+      { event: 'message', data: ' x', id: '9' },
+      { event: 'message', data: '', id: '9' },
+    ])
+    for (let first = 0; first <= text.length; first++) {
+      for (let second = first; second <= text.length; second++) {
+        const cuts = [text.slice(0, first), text.slice(first, second), text.slice(second)]
+        expect(feedAll(cuts), JSON.stringify(cuts)).toEqual(whole)
+      }
+    }
+  })
+
+  it('keeps a frame of many chunks whole', () => {
+    const data = `{"text":"${'中文 and text '.repeat(40_000)}"}`
+    const text = `event: task-state\r\ndata: ${data}\r\n\r\n`
+    const chunks: string[] = []
+    for (let at = 0; at < text.length; at += 65_536) chunks.push(text.slice(at, at + 65_536))
+    expect(chunks.length).toBeGreaterThan(5)
+    expect(feedAll(chunks)).toEqual([{ event: 'task-state', data }])
+  })
+
   it('joins multi-line data, skips comments and heartbeats, keeps ids and strips one leading space', () => {
     expect(feedAll([':heartbeat\n\n', 'id: 7\ndata:  two\ndata:lines\n', ': inside\n\n'])).toEqual([
       { event: 'message', data: ' two\nlines', id: '7' },
@@ -45,6 +71,8 @@ describe('event stream parser', () => {
 
   it('ignores a byte-order mark, events without data and a trailing partial frame', () => {
     expect(feedAll(['﻿event: refresh\n\nevent: refresh\ndata: 1\n\n', 'data: partial'])).toEqual([{ event: 'refresh', data: '1' }])
+    // Only at the very start of the stream.
+    expect(feedAll(['', '﻿data: 1\n', '﻿data: 2\n\n'])).toEqual([{ event: 'message', data: '1' }])
   })
 
   it('backs off from 1 s to 15 s', () => {

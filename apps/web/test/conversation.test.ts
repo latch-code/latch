@@ -998,6 +998,12 @@ describe('the live run', () => {
     expect(phase({ activity: { phase: 'starting', since: at(5000) } })).toBe('正在启动 Codex…')
     expect(phase({ activity: { phase: 'starting', since: at(0) } })).toBe('Codex 启动较慢…')
     expect(phase({ activity: { phase: 'model' } })).toBe('等待模型…')
+    // Recording the project's files before the prompt goes out is never a slow start, however long it takes.
+    const tracking = { activity: { phase: 'tracking', since: at(0) } } as unknown as Partial<TaskDetail>
+    expect(phase(tracking)).toBe('正在记录项目文件…')
+    expect(runStatus({ ...base, ...tracking }, { cancelling: false, approvals: 0, hostNow: T0 + 60_000, harness: 'Codex' }).text).toBe(
+      '正在记录项目文件…',
+    )
   })
 
   it('names what really runs, with one clock, and stays silent while the person is the one awaited', () => {

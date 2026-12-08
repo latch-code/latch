@@ -59,7 +59,7 @@ export function composerActions(
   const locked = blocked ?? (shell.newChoicesLocked ? COPY.locked : undefined)
   const focus = () => requestAnimationFrame(() => shell.composerRef.current?.focus())
   const intent = (draft: string): SessionSelectionIntent => ({
-    ...(origin === 'slash' ? { consumeDraft: { inputId: shell.inputId, text: submission.draft } } : {}),
+    ...(origin === 'slash' ? { consumeDraft: { inputId: shell.inputId, text: submission.readDraft() } } : {}),
     draft,
   })
   const consume = () => {
@@ -72,14 +72,14 @@ export function composerActions(
     btw: argument => {
       if (argument && sendSideQuestion) sendSideQuestion(argument)
       else {
-        if (!sideQuestionOf(submission.draft)) shell.setSubmissionDraft('/btw ')
+        if (!sideQuestionOf(submission.readDraft())) shell.setSubmissionDraft('/btw ')
         focus()
       }
     },
     fork: argument => {
       const last = current?.messages.at(-1)
       if (!current || !last) return
-      const first = argument || (origin === 'palette' ? submission.draft : '') || FORK_CONTINUATION_PROMPT
+      const first = argument || (origin === 'palette' ? submission.readDraft() : '') || FORK_CONTINUATION_PROMPT
       shell.startNewDraft(intent(first), () => {
         submission.setFork({
           taskId: current.summary.id,

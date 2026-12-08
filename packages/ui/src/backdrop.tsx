@@ -236,8 +236,11 @@ export function Backdrop({
     remeasure.current = schedule
     sizes.observe(element)
 
-    // A region that appears, leaves, or is marked later.
+    // A region that appears, leaves, or is marked later. With a measure already due there is nothing to look for; and
+    // a region that leaves is one the last measure found, so what was removed is not searched.
     const marks = new MutationObserver(records => {
+      if (frame !== 0) return
+      let removed = false
       for (const record of records) {
         if (record.type === 'attributes') {
           schedule()
@@ -249,11 +252,13 @@ export function Backdrop({
             return
           }
         }
-        for (let i = 0; i < record.removedNodes.length; i++) {
-          if (holdsHole(record.removedNodes[i]!)) {
-            schedule()
-            return
-          }
+        if (record.removedNodes.length > 0) removed = true
+      }
+      if (!removed) return
+      for (const region of regions) {
+        if (!region.isConnected) {
+          schedule()
+          return
         }
       }
     })

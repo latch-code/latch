@@ -145,7 +145,7 @@ it.each([false, true])(
         expect(servicePick(catalog, creator, submission!.choice.config)).toEqual(picked)
         expect(draftConfig(creator, submission!.choice.config)?.config[0]?.currentValue).toBe('high')
       }
-      expect(submission!.draft).toBe(pending.prompt)
+      expect(submission!.readDraft()).toBe(pending.prompt)
       const retryFromOldRender = submission!.submit
 
       render(false, false)

@@ -199,3 +199,60 @@ it('keeps a definitive refusal scoped to its originating session and honors orig
     act(() => root.unmount())
   }
 })
+
+it('puts a refused message back in an emptied input, and keeps what was typed while it was sending', async () => {
+  const snapshot = fixtureSnapshot()
+  const answers: Array<(response: Response) => void> = []
+  vi.stubGlobal(
+    'fetch',
+    vi.fn(
+      () =>
+        new Promise<Response>(resolve => {
+          answers.push(resolve)
+        }),
+    ),
+  )
+  let submission!: ReturnType<typeof useSubmission>
+  function Harness() {
+    submission = useSubmission({
+      snapshot,
+      access: { legacy: false, local: true },
+      selectedId: 'session-a',
+      atStart: () => false,
+      creating: false,
+      creatorAllowed: true,
+      select: vi.fn(),
+      refresh: vi.fn(async () => {}),
+      onSent: vi.fn(),
+    })
+    return null
+  }
+  const refused = () => Response.json({ error: 'agent-start-failed', message: 'start failed' }, { status: 503 })
+  const root = createRoot(document.createElement('div'))
+  act(() => root.render(createElement(Harness)))
+  try {
+    act(() => submission.setDraft('first message'))
+    let send!: Promise<boolean>
+    act(() => {
+      send = submission.submit()
+    })
+    act(() => submission.setDraft(''))
+    await act(async () => {
+      answers.shift()!(refused())
+      expect(await send).toBe(false)
+    })
+    expect(submission.readDraft()).toBe('first message')
+
+    act(() => {
+      send = submission.submit()
+    })
+    act(() => submission.setDraft('written meanwhile'))
+    await act(async () => {
+      answers.shift()!(refused())
+      expect(await send).toBe(false)
+    })
+    expect(submission.readDraft()).toBe('written meanwhile')
+  } finally {
+    act(() => root.unmount())
+  }
+})

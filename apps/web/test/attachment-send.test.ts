@@ -202,7 +202,7 @@ describe('clearing attachments synchronously when a submission is accepted', () 
       })
 
       // While refresh() is STILL pending, both draft and attachments are already cleared together (never attachment alone).
-      expect(submission.draft).toBe('')
+      expect(submission.readDraft()).toBe('')
       expect(submission.pending).toBeNull()
       expect(submission.sending).toBe(false)
       expect(attachments.items).toHaveLength(0)

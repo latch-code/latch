@@ -170,7 +170,7 @@ export function ConversationView({
     refusedInput,
     sessionBlock,
     cancelState,
-    fallbackElapsed,
+    fallbackStart,
     providerName,
     retry,
     coarse,
@@ -224,7 +224,14 @@ export function ConversationView({
   const projection = useTranscriptProjection(current)
   const handing = catalog?.features?.handoffs === true && current !== null && !current.summary.personal
   // A topic of 我的 Agent is a conversation with the helper: it answers, under its own face and name.
-  const speaker = current ? speakerOf(snapshot, current.summary) : undefined
+  const { customAgents, generalAgent } = snapshot
+  const agent = current?.summary.agent
+  const generalChat = current?.summary.generalChat
+  const speaker = useMemo(
+    () =>
+      agent === undefined && generalChat === undefined ? undefined : speakerOf({ customAgents, generalAgent }, { agent, generalChat }),
+    [customAgents, generalAgent, agent, generalChat],
+  )
   const projectOwner = current && isPersonalChat(snapshot, current.summary) ? topicOwner(current.summary) : undefined
   const projectIndex = projectOwner ? shell.projectWorkIndex : undefined
   const queryAvailable = !!projectOwner && projectQueryAvailable(snapshot, projectOwner, current?.summary, personalAgent)
@@ -327,13 +334,14 @@ export function ConversationView({
   const handoffNonce = useRef(0)
   // The text last selected in the conversation and the messages it lies in: a message action takes it along.
   const selected = useHandoffSelection(handing)
-  const handOff = (messageIds: string[]) => {
+  const takeHandoff = (messageIds: string[]) => {
     const last = selected.current
     const text = last && Date.now() - last.at < 60_000 && last.ids.every(id => messageIds.includes(id)) ? last.text : undefined
     selected.current = null
     handoffNonce.current += 1
     setHandoffRequest({ nonce: handoffNonce.current, sessionId: current!.summary.id, messageIds, ...(text ? { text } : {}) })
   }
+  const handOff = useStableCallback(takeHandoff)
   const returned = useMemo(
     () =>
       handing
@@ -570,7 +578,7 @@ export function ConversationView({
       return
     }
     // A prompt refused on its way back never sat in the input, so it goes along in place of the empty one.
-    const draft = submission.draft || (refusedInput?.from === 'send' ? (refusedInput.prompt ?? '') : '')
+    const draft = submission.readDraft() || (refusedInput?.from === 'send' ? (refusedInput.prompt ?? '') : '')
     choose(null)
     submission.setFork({
       taskId: current.summary.id,
@@ -733,7 +741,7 @@ export function ConversationView({
                                     cancelling={cancelState === 'cancelling'}
                                     coarse={coarse}
                                     providerName={providerName}
-                                    {...(fallbackElapsed !== undefined ? { fallbackElapsed } : {})}
+                                    {...(fallbackStart !== undefined ? { fallbackStart } : {})}
                                     {...(retry ? { retry } : {})}
                                   />
                                 </SentCatalogue.Provider>

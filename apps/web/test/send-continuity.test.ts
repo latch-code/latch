@@ -139,7 +139,7 @@ it('clears the sent draft even when the user switched away and returned while th
       await submitPromise
     })
     expect(sub.pending).toBeNull()
-    expect(sub.draft).toBe('')
+    expect(sub.readDraft()).toBe('')
   } finally {
     await act(async () => root.unmount())
     container.remove()
@@ -173,13 +173,13 @@ it('clears the matching draft when another window settles the pending submission
   }
   try {
     await act(async () => root.render(createElement(Probe)))
-    expect(sub.draft).toBe('另一窗口已发出')
+    expect(sub.readDraft()).toBe('另一窗口已发出')
     localStorage.removeItem(pendingKey)
     await act(async () => {
       window.dispatchEvent(new StorageEvent('storage', { key: pendingKey, newValue: null }))
     })
     expect(sub.pending).toBeNull()
-    expect(sub.draft).toBe('')
+    expect(sub.readDraft()).toBe('')
     expect(onSettledElsewhere).toHaveBeenCalledOnce()
   } finally {
     await act(async () => root.unmount())

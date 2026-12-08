@@ -53,7 +53,7 @@ export function ItemPageStart({
   // Once the input is the new-session one: its text becomes the 要求 (what was there is kept), its project the 待办's.
   useEffect(() => {
     if (!ready || kept.current !== null) return
-    kept.current = submission.draft
+    kept.current = submission.readDraft()
     submission.setDraft(item.prompt)
     if (item.projectId && submission.choice.workspaceId !== item.projectId) submission.updateChoice({ workspaceId: item.projectId })
     setFilled(true)

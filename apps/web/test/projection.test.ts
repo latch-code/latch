@@ -11,7 +11,9 @@ import {
   ProjectionGuard,
   RECENT_DETAIL_BUDGET,
   RECENT_DETAILS,
+  shareSnapshot,
 } from '../src/core/projection.ts'
+import { structuralShare } from '../src/core/structuralShare.ts'
 
 const device: CurrentDevice = {
   id: 'dev_owner',
@@ -292,6 +294,112 @@ describe('authoritative stream projection', () => {
     expect(merged.tasks.find(task => task.id === 'B')).toEqual(snapshot.tasks[1])
     expect(merged.approvals).toEqual(newest.approvals)
     expect(mergeTaskSnapshot({ ...snapshot, revision: 30 }, newest).approvals).toEqual([])
+  })
+
+  it('keeps the listed summary, approvals and lists that a detail does not change', () => {
+    const approval = { id: 'approval', sessionId: 'A', toolName: 'write', reason: 'write', requestedAt: 'today' }
+    const other = { id: 'other', sessionId: 'B', toolName: 'write', reason: 'write', requestedAt: 'today' }
+    const snapshot: AppSnapshot = {
+      instanceId: 'host',
+      revision: 10,
+      device,
+      host,
+      tasks: [{ ...detail('A', 10).summary, updatedAt: '2026-01-02' }, detail('B', 10).summary],
+      approvals: [approval, other],
+      demo: false,
+      hostName: 'node',
+    }
+    const same = { ...detail('A', 10), approvals: [{ ...approval }] }
+    same.summary = { ...same.summary, updatedAt: '2026-01-02' }
+    const merged = mergeTaskSnapshot(snapshot, same)
+    expect(merged).not.toBe(snapshot)
+    expect(merged.tasks).toBe(snapshot.tasks)
+    // The order of equal entities follows the merge, as before; only the objects are kept.
+    expect(merged.approvals).toEqual([other, approval])
+    expect(merged.approvals[0]).toBe(other)
+    expect(merged.approvals[1]).toBe(approval)
+    const moved = detail('A', 11)
+    moved.summary.status = 'idle'
+    const next = mergeTaskSnapshot(snapshot, moved)
+    expect(next.tasks).not.toBe(snapshot.tasks)
+    expect(next.tasks.find(task => task.id === 'A')?.status).toBe('idle')
+    expect(next.tasks.find(task => task.id === 'B')).toBe(snapshot.tasks[1])
+    expect(next.approvals).toEqual([other])
+    expect(next.approvals[0]).toBe(other)
+  })
+
+  it('keeps what an equal listing repeats, and still publishes a new listing', () => {
+    const previous: AppSnapshot = {
+      instanceId: 'host',
+      revision: 10,
+      device,
+      host,
+      tasks: [detail('A', 10).summary, detail('B', 10).summary],
+      approvals: [],
+      demo: false,
+      hostName: 'node',
+    }
+    const copy = structuredClone(previous)
+    const shared = shareSnapshot(previous, copy)
+    expect(shared).not.toBe(previous)
+    expect(shared).toEqual(copy)
+    expect(shared.tasks).toBe(previous.tasks)
+    expect(shared.device).toBe(previous.device)
+    // B moved to the top with a new time: A stays the same object, B and the list are new.
+    const moved = structuredClone(previous)
+    moved.tasks = [{ ...moved.tasks[1], updatedAt: '2026-02-01' }, moved.tasks[0]]
+    moved.revision = 11
+    const next = shareSnapshot(previous, moved)
+    expect(next).toEqual(moved)
+    expect(next.tasks).not.toBe(previous.tasks)
+    expect(next.tasks[1]).toBe(previous.tasks[0])
+    expect(next.tasks[0]).not.toBe(previous.tasks[1])
+    expect(next.host).toBe(previous.host)
+    expect(shareSnapshot(null, moved)).toBe(moved)
+  })
+
+  it('shares only parts that are equal, by id where every item has one', () => {
+    const before = {
+      list: [
+        { id: 'a', n: 1 },
+        { id: 'b', n: 2 },
+      ],
+      plain: [1, 2],
+      optional: undefined as number | undefined,
+    }
+    expect(structuralShare(before, structuredClone(before))).toBe(before)
+    const changed = structuralShare(before, {
+      list: [
+        { id: 'b', n: 3 },
+        { id: 'a', n: 1 },
+      ],
+      plain: [1, 2],
+      optional: 1,
+    })
+    expect(changed).toEqual({
+      list: [
+        { id: 'b', n: 3 },
+        { id: 'a', n: 1 },
+      ],
+      plain: [1, 2],
+      optional: 1,
+    })
+    expect(changed.list[1]).toBe(before.list[0])
+    expect(changed.plain).toBe(before.plain)
+    // A key that appears or goes away is a change.
+    expect(structuralShare<Record<string, unknown>>({ a: 1 }, { a: 1, b: undefined })).toEqual({ a: 1, b: undefined })
+    expect(structuralShare<Record<string, unknown>>({ a: 1, b: undefined }, { a: 1 })).toEqual({ a: 1 })
+    // Duplicate or missing ids fall back to positions.
+    const dup = [
+      { id: 'a', n: 1 },
+      { id: 'a', n: 2 },
+    ]
+    expect(
+      structuralShare(dup, [
+        { id: 'a', n: 1 },
+        { id: 'a', n: 3 },
+      ])[0],
+    ).toBe(dup[0])
   })
 
   it('never revives stale approval summaries when delayed SSE trails a newer HTTP snapshot', () => {

@@ -93,6 +93,7 @@ const COPY = defineCopy(
     model: '等待模型…',
     slowStart: (harness: string) => `${harness} 启动较慢…`,
     starting: (harness: string) => `正在启动 ${harness}…`,
+    tracking: '正在记录项目文件…',
     minutes: (count: number) => `${count} 分钟`,
     unsupportedMethod: (harness: string, method: string) => `${harness} 发来不支持的请求 ${method}`,
     unsupported: (harness: string) => `${harness} 发来不支持的请求`,
@@ -183,6 +184,7 @@ const COPY = defineCopy(
     model: 'Waiting for model…',
     slowStart: (harness: string) => `${harness} is taking longer to start…`,
     starting: (harness: string) => `Starting ${harness}…`,
+    tracking: 'Recording project files…',
     minutes: (count: number) => `${count} min`,
     unsupportedMethod: (harness: string, method: string) => `${harness} sent an unsupported request: ${method}`,
     unsupported: (harness: string) => `${harness} sent an unsupported request`,
@@ -1651,6 +1653,7 @@ export type LivePhase =
   | { kind: 'reply' }
   | { kind: 'thinking' }
   | { kind: 'starting'; slow: boolean }
+  | { kind: 'tracking' }
   | { kind: 'model' }
 
 export interface RunMessageFacts {
@@ -1688,6 +1691,8 @@ export function livePhase(detail: TaskDetail, opts: LivePhaseOptions): LivePhase
   if (activity?.phase === 'tool') return { kind: 'tool', text: activity.toolName ? COPY.executing(activity.toolName) : COPY.executingTool }
   if (detail.liveText) return { kind: 'reply' }
   if (detail.liveReasoning) return { kind: 'thinking' }
+  // Compared as a string: the Host records the project's files before the prompt goes out, a phase an older protocol lacks.
+  if ((activity?.phase as string | undefined) === 'tracking') return { kind: 'tracking' }
   if (activity?.phase === 'starting') {
     const since = parseTime(activity.since)
     return { kind: 'starting', slow: since !== undefined && opts.hostNow - since >= 10_000 }
@@ -1724,6 +1729,9 @@ const PHASE_WORDS: Record<Exclude<LivePhase['kind'], 'tool' | 'starting'>, strin
   },
   get model() {
     return COPY.model
+  },
+  get tracking() {
+    return COPY.tracking
   },
 }
 
@@ -1798,7 +1806,7 @@ export function runStatus(detail: TaskDetail, opts: LivePhaseOptions & { harness
     }
   }
   // The header writes the Host's own activity word, 正在启动 included; without one (an older Host) the line says it here.
-  if (phase.kind === 'starting')
+  if (phase.kind === 'starting' || phase.kind === 'tracking')
     return { tone: 'plain', text: phaseText(phase, opts.harness), ...(live ? { inHeader: true as const } : {}) }
   // An older Host says nothing about silence; the time since its last output is all there is to go on.
   if (quiet !== undefined) return { tone: 'plain', text: COPY.quiet(minutesText(quiet)), noOutput: true }

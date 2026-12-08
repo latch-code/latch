@@ -66,7 +66,9 @@ import {
 } from '@latch-code/ui'
 import { bypassesComputer } from '../conversation/computerBypass.ts'
 import { SyntaxLine, useHighlightedTokens } from '../preview/HighlightedCode.tsx'
+import { canHighlight } from '../preview/highlight-protocol.ts'
 import { useSeen } from '../preview/viewportGate.ts'
+import { TranscriptHydrationContext } from './transcriptHydration.ts'
 import { colouredRowCount, outputGrammar, readOutputLanguage, sourceView } from './toolOutputCode.ts'
 import { VisibleText } from './VisibleText.tsx'
 import { stripAnsi } from '../conversation/ansi.ts'
@@ -86,6 +88,7 @@ const COPY = defineCopy(
     copyOutput: '复制输出',
     less: '收起',
     allLines: (count: number) => `展开全部 ${formatNumber(count)} 行`,
+    hiddenLines: (count: number) => `${formatNumber(count)} 行已收起`,
     moreLines: (count: number) => `+${formatNumber(count)} 行`,
     copyRaw: (value1: string | number) => `复制原始命令：${value1}`,
     copiedRaw: '已复制原始命令',
@@ -116,6 +119,7 @@ const COPY = defineCopy(
     copyOutput: 'Copy output',
     less: 'Show less',
     allLines: (count: number) => `Show all ${plural(count, { one: '{n} line', other: '{n} lines' })}`,
+    hiddenLines: (count: number) => plural(count, { one: '{n} line collapsed', other: '{n} lines collapsed' }),
     moreLines: (count: number) => plural(count, { one: '+{n} line', other: '+{n} lines' }),
     copyRaw: (value1: string | number) => `Copy original command: ${value1}`,
     copiedRaw: 'Original command copied',
@@ -261,12 +265,43 @@ function ToolTime({ message, frozen }: { message: Message; frozen: boolean }) {
 
 /** The lines an output shows before 展开全部: about a dozen, so a long one never pushes the answer away. */
 const OUTPUT_LINES = 12
+/** Past this many lines a settled output's box draws only its first and last lines until it is opened whole. */
+const CUT_LINES = 400
+const CUT_HEAD_LINES = 200
+const CUT_TAIL_LINES = 100
+
+/**
+ * The first `headLines` and last `tailLines` lines of an output, and how many lie between, when any do. Cut at line
+ * ends, so no colour code is split; trailing blank lines are not counted, as the box's line count does not.
+ */
+export function outputCut(
+  text: string,
+  headLines = CUT_HEAD_LINES,
+  tailLines = CUT_TAIL_LINES,
+): { head: string; tail: string; hidden: number } | undefined {
+  let headEnd = -1
+  for (let line = 0; line < headLines; line++) {
+    headEnd = text.indexOf('\n', headEnd + 1)
+    if (headEnd === -1) return undefined
+  }
+  let end = text.length
+  while (end > 0 && text.charCodeAt(end - 1) === 0x0a) end--
+  let tailStart = end
+  for (let line = 0; line < tailLines; line++) {
+    tailStart = text.lastIndexOf('\n', tailStart - 1)
+    if (tailStart <= headEnd) return undefined
+  }
+  let hidden = 1
+  for (let at = text.indexOf('\n', headEnd + 1); at !== -1 && at < tailStart; at = text.indexOf('\n', at + 1)) hidden++
+  return { head: text.slice(0, headEnd), tail: text.slice(tailStart + 1), hidden }
+}
 
 /**
  * Live output keeps its newest lines in view while it streams without writing a scroll position: the box is laid out
  * from its end (column-reverse), so it stays at the bottom until the reader scrolls up inside it, and stays where the
  * reader left it after that. Settled, a long output shows its first dozen lines and opens whole; all of it stays in
- * the page, to be found and selected. A command's terminal colours are kept, and its copy is the text without them.
+ * the page, to be found and selected, except that a very long one draws only its first and last lines until it is
+ * opened or in-session find is open. A command's terminal colours are kept, and its copy is the whole text without them.
  */
 function ToolOutput({
   text,
@@ -287,14 +322,31 @@ function ToolOutput({
   const source = useRef<HTMLPreElement>(null)
   const id = useId()
   const [expanded, setExpanded] = useState(false)
+  const { forceMount } = useContext(TranscriptHydrationContext)
   const plain = useMemo(() => stripAnsi(text), [text])
   const lines = useMemo(() => plain.replace(/\n+$/u, '').split('\n').length, [plain])
   const long = !running && lines > OUTPUT_LINES
+  const cut = useMemo(
+    () => (long && !expanded && !forceMount && lines > CUT_LINES ? outputCut(text) : undefined),
+    [long, expanded, forceMount, lines, text],
+  )
+  // The ends of an output too large to colour stay plain, as the whole of it is once opened.
+  const colour = seen && (!cut || canHighlight(text))
+  const draw = (part: string) => (language ? <SourceOutput text={part} language={language} enabled={colour} /> : <AnsiText text={part} />)
   return (
     <div className={`tool-output-box${flush ? ' is-flush' : ''}`}>
       <div ref={box} id={id} className={`tool-output-scroll${running ? ' is-live' : ''}${long && !expanded ? ' is-capped' : ''}`}>
         <pre ref={source} className="tool-pre tool-output">
-          {language ? <SourceOutput text={text} language={language} enabled={seen} /> : <AnsiText text={text} />}
+          {cut ? (
+            <>
+              {draw(cut.head)}
+              {/* Its words are drawn by CSS, so the text that find, selection and copy read stays the output's own. */}
+              <span className="tool-output-gap" data-gap={COPY.hiddenLines(cut.hidden)} />
+              {draw(cut.tail)}
+            </>
+          ) : (
+            draw(text)
+          )}
         </pre>
         {!running && <CopyButton text={plain} label={COPY.copyOutput} size="xs" className="tool-output-copy" />}
       </div>

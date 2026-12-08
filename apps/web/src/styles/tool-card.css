@@ -237,6 +237,16 @@
 .tool-output-scroll.is-capped {
   max-height: calc(var(--lh-code) * 12 + var(--sp-8));
 }
+.tool-output-gap {
+  display: block;
+  color: var(--muted);
+  font-size: var(--fs-caption);
+  line-height: var(--lh-code);
+  user-select: none;
+}
+.tool-output-gap::before {
+  content: attr(data-gap);
+}
 .tool-output-more {
   display: inline-flex;
   align-items: center;

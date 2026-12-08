@@ -393,7 +393,7 @@ export function RightPanel({ shell, stagingWrites }: { shell: ShellState; stagin
         fileTabs.resolved(id, file)
         if (!fileContext) return
         const quote = quoteSnapshots.current.get(fileContextKey(fileContext) + '\n' + file.root + '\n' + file.path)
-        if (quote && quote.etag !== file.etag && submission.draft.includes(quote.marker)) {
+        if (quote && quote.etag !== file.etag && submission.readDraft().includes(quote.marker)) {
           setToast({ text: RIGHT_PANEL_COPY.quoteStale(file.name), tone: 'ok' })
           quote.etag = file.etag
         }

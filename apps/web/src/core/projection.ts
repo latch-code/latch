@@ -1,4 +1,5 @@
 import type { AppSnapshot, TaskDetail, TaskStateEvent } from '@latch-code/protocol'
+import { structuralShare } from './structuralShare.ts'
 
 export interface ProjectionTicket {
   generation: number
@@ -302,16 +303,36 @@ export function detailOwnsSummary(snapshot: Pick<AppSnapshot, 'instanceId' | 're
   return detail?.sync?.instanceId === snapshot.instanceId && detail.sync.revision >= (snapshot.revision ?? -1)
 }
 
+/** A summary or approval equal to the one already listed stays that object, and an unchanged list stays that list. */
 export function mergeTaskSnapshot(snapshot: AppSnapshot, detail: TaskDetail | null): AppSnapshot {
   if (!detail || !detailOwnsSummary(snapshot, detail)) return snapshot
-  const tasks = snapshot.tasks.filter(task => task.id !== detail.summary.id)
-  tasks.push(detail.summary)
+  const id = detail.summary.id
+  const listed = snapshot.tasks.find(task => task.id === id)
+  const tasks = snapshot.tasks.filter(task => task.id !== id)
+  tasks.push(listed === undefined ? detail.summary : structuralShare(listed, detail.summary))
   tasks.sort((a, b) => b.updatedAt.localeCompare(a.updatedAt))
   return {
     ...snapshot,
-    tasks,
-    approvals: [...snapshot.approvals.filter(approval => approval.sessionId !== detail.summary.id), ...detail.approvals],
+    tasks: sameItems(snapshot.tasks, tasks) ? snapshot.tasks : tasks,
+    approvals: structuralShare(snapshot.approvals, [
+      ...snapshot.approvals.filter(approval => approval.sessionId !== id),
+      ...detail.approvals,
+    ]),
   }
+}
+
+/**
+ * A new listing with what did not change kept from the previous one. Still a new object, as each publication was before:
+ * what reads the listing as a whole (when it was last confirmed) sees every one.
+ */
+export function shareSnapshot(previous: AppSnapshot | null, next: AppSnapshot): AppSnapshot {
+  if (previous === null) return next
+  const shared = structuralShare(previous, next)
+  return shared === previous ? { ...previous } : shared
+}
+
+function sameItems<T>(previous: readonly T[], next: readonly T[]): boolean {
+  return previous.length === next.length && previous.every((item, index) => item === next[index])
 }
 
 export function parseTaskState(data: string): TaskStateEvent | undefined {

@@ -12,6 +12,8 @@ export interface StreamEvent {
   id?: string
 }
 
+const LF = 0x0a
+
 /** Incremental text/event-stream parser: CR, LF and CRLF line ends (also split across chunks), multi-line data, comments. */
 export class EventStreamParser {
   private line = ''
@@ -29,22 +31,26 @@ export class EventStreamParser {
       if (text.charCodeAt(0) === 0xfeff) text = text.slice(1)
     }
     let start = 0
-    for (let index = 0; index < text.length; index++) {
-      const character = text[index]
-      if (this.skipLineFeed) {
-        this.skipLineFeed = false
-        if (character === '\n') {
-          start = index + 1
-          continue
-        }
-      }
-      if (character !== '\r' && character !== '\n') continue
-      this.line += text.slice(start, index)
-      const event = this.processLine(this.line)
-      if (event) events.push(event)
+    if (this.skipLineFeed && text.length > 0) {
+      this.skipLineFeed = false
+      if (text.charCodeAt(0) === LF) start = 1
+    }
+    // Each kind of line end is searched for again only once the line it ended is behind, so a chunk is scanned once.
+    let cr = text.indexOf('\r', start)
+    let lf = text.indexOf('\n', start)
+    while (cr !== -1 || lf !== -1) {
+      const end = cr === -1 ? lf : lf === -1 ? cr : Math.min(cr, lf)
+      const line = this.line === '' ? text.slice(start, end) : this.line + text.slice(start, end)
       this.line = ''
-      start = index + 1
-      if (character === '\r') this.skipLineFeed = true
+      const event = this.processLine(line)
+      if (event) events.push(event)
+      start = end + 1
+      if (end === cr) {
+        if (start === text.length) this.skipLineFeed = true
+        else if (text.charCodeAt(start) === LF) start++
+      }
+      if (cr !== -1 && cr < start) cr = text.indexOf('\r', start)
+      if (lf !== -1 && lf < start) lf = text.indexOf('\n', start)
     }
     this.line += text.slice(start)
     return events

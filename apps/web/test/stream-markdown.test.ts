@@ -1,12 +1,17 @@
-import { createElement, Fragment } from 'react'
+// @vitest-environment happy-dom
+import { act, createElement, Fragment, type ReactNode } from 'react'
+import { createRoot } from 'react-dom/client'
 import { renderToStaticMarkup } from 'react-dom/server'
 import remarkGfm from 'remark-gfm'
 import remarkMath from 'remark-math'
-import { describe, expect, it, vi } from 'vitest'
-import { renderMarkdown, MessageContent } from '../src/MessageContent.tsx'
+import { afterEach, describe, expect, it, vi } from 'vitest'
+import { renderMarkdown, MessageContent, renderReasoning, renderReplyMarkdown, replyComponents } from '../src/MessageContent.tsx'
 import { closeInline } from '../src/markdown/closeInline.ts'
 import { splitStreamBlocks } from '../src/markdown/streamBlocks.ts'
-import { createStreamingMarkdown } from '../src/markdown/renderBlocks.tsx'
+import { createStreamingMarkdown, useStreamingMarkdown, WHOLE_PARSE_INTERVAL_MS } from '../src/markdown/renderBlocks.tsx'
+import { changeSummary, replies } from './stream-replies.ts'
+
+;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
 
 const markdown = (source: string) => renderMarkdown({ children: source, remarkPlugins: [remarkGfm, remarkMath], skipHtml: true })
 const html = (source: string) => renderToStaticMarkup(markdown(source))
@@ -126,7 +131,8 @@ describe('streaming Markdown blocks', () => {
     expect(splitStreamBlocks('```svg\n<svg/>\n```\n\n<div>raw</div>')).toBeNull()
     expect(splitStreamBlocks('<div>raw</div>\n\n```svg\n<svg/>\n```')).toBeNull()
     expect(splitStreamBlocks('text <b>bold</b>')).toBeNull()
-    expect(splitStreamBlocks('`<b>` in a sentence')).toBeNull()
+    // Inside a code span `<b>` is code, not HTML.
+    expect(splitStreamBlocks('`<b>` in a sentence')).toHaveLength(1)
     expect(splitStreamBlocks('    <div>indented code</div>')).toBeNull()
     // Not fences: an info string with a backtick, and a fence line that is itself HTML.
     expect(splitStreamBlocks('```a`b\n<svg/>')).toBeNull()
@@ -145,11 +151,152 @@ describe('streaming Markdown blocks', () => {
     expect(parsed.every(text => !text.startsWith(intro) || text === intro)).toBe(true)
   })
 
+  it('keeps code spans, quotes and fenced code of a coding reply on the block path', () => {
+    expect(splitStreamBlocks('`<Button>` 组件\n\n下一段')).toHaveLength(2)
+    expect(splitStreamBlocks('- 修改 `d[k]:` 与 `fn<T>()`\n\n后文')).toHaveLength(2)
+    expect(splitStreamBlocks('``a ` <b>``\n\n后文')).toHaveLength(2)
+    expect(splitStreamBlocks('[文件](src/a.ts) 里的 `<T>`\n\n后文')).toHaveLength(2)
+    expect(splitStreamBlocks('> 引用\n\n后文')).toHaveLength(2)
+    expect(splitStreamBlocks('- [x] done\n\n后文')).toHaveLength(2)
+    // In a fence at the top level, nothing is read but its end.
+    expect(splitStreamBlocks('```\n]: [^1] \\[ $$\n<div>\n> q\n```\n\n后文')).toHaveLength(2)
+  })
+
+  it('still falls back where this reading cannot tell what is code, or where a block reaches across others', () => {
+    expect(splitStreamBlocks('`a` <b>')).toBeNull()
+    expect(splitStreamBlocks('\\`<b>`')).toBeNull()
+    // A code span may run on to the next line of its paragraph; an unclosed run may also be just a backtick.
+    expect(splitStreamBlocks('a `b\nc <d> e`')).toBeNull()
+    // A table cell ends at a pipe, inside backticks too.
+    expect(splitStreamBlocks('| `a|<b>` |\n| --- |')).toBeNull()
+    // A link's title holds a backtick that pairs with nothing.
+    expect(splitStreamBlocks('[a](u "`") <b> `')).toBeNull()
+    expect(splitStreamBlocks('$a`$ <b>`')).toBeNull()
+    // Definitions anywhere, in a quote or a list's fence too, give meaning to references elsewhere.
+    expect(splitStreamBlocks('[a]: /u')).toBeNull()
+    expect(splitStreamBlocks('> [a]: /u')).toBeNull()
+    expect(splitStreamBlocks('> [^1]: note')).toBeNull()
+    expect(splitStreamBlocks('[long\nname]: /url')).toBeNull()
+    expect(splitStreamBlocks('- a\n  ```\n  [b]: /u\n  ```')).toBeNull()
+    // A fence on a list item's first line runs on through blank lines until the item ends.
+    expect(splitStreamBlocks('1. ```ts\n   a\n\n后文')).toBeNull()
+    expect(splitStreamBlocks('- ```ts\n  a\n  ```\n\n后文')).toHaveLength(2)
+    expect(splitStreamBlocks('> $$\n> x\n> $$')).toBeNull()
+    expect(splitStreamBlocks('- <div>')).toBeNull()
+    // An HTML block opens at the start of a line, whatever a code span before it left open.
+    expect(splitStreamBlocks('a `b\n<!-- c')).toBeNull()
+  })
+
   it('invalidates cached interpretations when document-wide context arrives', () => {
     const render = createStreamingMarkdown(markdown, (_source, child, index) => createElement(Fragment, { key: index }, child))
     void render('[name]\n\nparagraph', true)
     const source = '[name]\n\nparagraph\n\n[name]: https://example.com'
     expect(renderToStaticMarkup(render(source, true))).toBe(html(source))
+  })
+})
+
+describe('stream blocks on realistic replies', () => {
+  const opts = {
+    document: false,
+    remarkRehypeOptions: { clobberPrefix: 'm-', footnoteLabel: '注释' },
+    components: replyComponents('m', undefined),
+  }
+  const renderers: Record<string, (source: string) => ReactNode | null> = {
+    reply: source => renderReplyMarkdown(source, opts),
+    reasoning: renderReasoning,
+    // Server rendering hoists an image's preload hint to the front: an image here is its alt text.
+    'raw html as text': source =>
+      renderMarkdown({ children: source, remarkPlugins: [remarkGfm, remarkMath], components: { img: ({ alt }) => alt } }),
+  }
+  // `useId` numbers differ between two renders of the same elements.
+  const markup = (node: ReactNode | null) =>
+    node === null ? '' : renderToStaticMarkup(createElement(Fragment, null, node)).replace(/_R_[\da-z]+_/gu, '_R_')
+  /** Every prefix that ends at a line boundary, just before and just after the line feed, and halfway along each line. */
+  function cuts(source: string): number[] {
+    const at = new Set<number>([source.length])
+    let start = 0
+    for (let end = source.indexOf('\n'); end >= 0; end = source.indexOf('\n', end + 1)) {
+      at.add(end)
+        .add(end + 1)
+        .add(start + Math.floor((end - start) / 2))
+      start = end + 1
+    }
+    return [...at].sort((a, b) => a - b)
+  }
+
+  it.each(Object.entries(replies))('renders %s block by block exactly as whole, at every line boundary', (_name, reply) => {
+    for (const end of cuts(reply)) {
+      const prefix = reply.slice(0, end)
+      const blocks = splitStreamBlocks(prefix)
+      if (blocks === null) continue
+      expect(blocks.map(block => block.text).join('')).toBe(prefix)
+      for (const [name, render] of Object.entries(renderers)) {
+        const split = blocks
+          .map(block => markup(render(block.text)))
+          .filter(Boolean)
+          .join('\n')
+        expect(split, `${name}, prefix ${end}: ${JSON.stringify(prefix.slice(-80))}`).toBe(markup(render(prefix)))
+      }
+    }
+  })
+
+  it('keeps a change summary with tags, generics and `x[y]:` in code on the block path at every prefix', () => {
+    const reply = changeSummary()
+    for (const end of cuts(reply)) expect(splitStreamBlocks(reply.slice(0, end)), `prefix ${end}`).not.toBeNull()
+    expect(splitStreamBlocks(reply)!.length).toBeGreaterThan(7)
+  })
+})
+
+describe('whole parses while a reply arrives', () => {
+  afterEach(() => {
+    vi.useRealTimers()
+  })
+  const long = `${'<b>粗体</b> 不能拆开的回复。\n\n'.repeat(120)}`
+
+  it('parses a reply that cannot be split at most once per interval, and always the final text exactly', () => {
+    let clock = 1000
+    const parse = vi.fn(markdown)
+    const render = createStreamingMarkdown(
+      parse,
+      (_source, child, index) => createElement(Fragment, { key: index }, child),
+      () => clock,
+    )
+    void render(long, true)
+    expect(parse).toHaveBeenCalledTimes(1)
+    clock += 16
+    const held = render(`${long}更多`, true)
+    expect(parse).toHaveBeenCalledTimes(1)
+    expect(render.due).toBe(WHOLE_PARSE_INTERVAL_MS - 16)
+    expect(renderToStaticMarkup(createElement(Fragment, null, held))).toBe(html(long))
+    clock += WHOLE_PARSE_INTERVAL_MS
+    expect(renderToStaticMarkup(createElement(Fragment, null, render(`${long}更多`, true)))).toBe(html(`${long}更多`))
+    expect(render.due).toBe(0)
+    clock += 1
+    expect(renderToStaticMarkup(createElement(Fragment, null, render(`${long}更多了`, false)))).toBe(html(`${long}更多了`))
+    // A short reply costs little to parse and is drawn every time.
+    void render('<b>短</b>', true)
+    clock += 1
+    expect(renderToStaticMarkup(createElement(Fragment, null, render('<b>短的</b>', true)))).toBe(html('<b>短的</b>'))
+  })
+
+  it('draws the held-back text once its time is up', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'performance'] })
+    const parse = vi.fn(markdown)
+    const renderer = createStreamingMarkdown(parse, (_source, child, index) => createElement(Fragment, { key: index }, child))
+    function View({ text }: { text: string }) {
+      return createElement('div', null, useStreamingMarkdown(renderer, text, true, false))
+    }
+    const host = document.createElement('div')
+    const root = createRoot(host)
+    act(() => root.render(createElement(View, { text: long })))
+    vi.advanceTimersByTime(16)
+    act(() => root.render(createElement(View, { text: `${long}尾巴` })))
+    expect(host.textContent).not.toContain('尾巴')
+    await act(async () => {
+      vi.advanceTimersByTime(WHOLE_PARSE_INTERVAL_MS)
+    })
+    expect(host.textContent).toContain('尾巴')
+    act(() => root.unmount())
   })
 })
 

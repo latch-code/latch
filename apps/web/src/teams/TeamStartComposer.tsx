@@ -32,6 +32,7 @@ import {
 import { CONNECTION_COPY } from '../core/hostState.ts'
 import { computerName } from '../core/securityCopy.ts'
 import { primarySendKeys } from '../workbenchShortcuts.ts'
+import { useDraft } from '../hooks/draftStore.ts'
 import { useFileMentions } from '../hooks/useFileMentions.tsx'
 import type { ShellState } from '../shell/useShellLayout.tsx'
 import { AutoTeamEdits } from './AutoTeamEdits.tsx'
@@ -86,6 +87,7 @@ export function TeamStartComposer({
     coarse,
     newChoicesLocked,
   } = shell
+  const draftText = useDraft(submission.draftStore)
   const deviceId = shell.snapshot.device.id
   const key = draftKey(deviceId, 'home:team')
   const [rememberedLeadId, rememberLeadId] = useRememberedLeadHarness(deviceId)
@@ -179,8 +181,8 @@ export function TeamStartComposer({
   const sending = status.state === 'sending'
   const unknown = status.state === 'unknown'
   const locked = sending || unknown || newChoicesLocked || attachmentDraft?.preparing === true
-  const promptText = submission.draft.trim()
-  const lengthError = autoTeam && autoTeamTooLong(promptText) ? TEAM_COPY.tooLong : promptLengthError(submission.draft)
+  const promptText = draftText.trim()
+  const lengthError = autoTeam && autoTeamTooLong(promptText) ? TEAM_COPY.tooLong : promptLengthError(draftText)
   const acceptOver = acceptanceTooLong(acceptance)
   const autoProjectReady = canHostAutoTeam(catalog, choice.workspaceId ?? catalog.defaults.workspaceId)
   const autoBlock = !autoProjectReady
@@ -242,21 +244,21 @@ export function TeamStartComposer({
     if (autoTeam) discardAuto()
     setEdits(false)
     shell.chooseTeamMode(false)
-    choose(answer.leadSessionId, undefined, { consumeDraft: { inputId: null, text: submission.draft } })
+    choose(answer.leadSessionId, undefined, { consumeDraft: { inputId: null, text: draftText } })
   }
 
   const formRef = useRef<HTMLFormElement>(null)
   const mainInputRef = useRef<PromptInput>(null)
   const [completion, setCompletion] = useState<{ draft: string; at: number | null }>()
-  const completionCaret = completion?.draft === submission.draft ? completion.at : null
+  const completionCaret = completion?.draft === draftText ? completion.at : null
   const editMainDraft = (value: string, selection?: { start: number; end: number }) => {
     const input = mainInputRef.current
     if (input && !input.disabled) input.edit(value, selection)
     else setSubmissionDraft(value)
   }
-  const mentions = useFileMentions(submission.draft, completionCaret, editMainDraft, mainInputRef, mentionChoice, formRef)
+  const mentions = useFileMentions(draftText, completionCaret, editMainDraft, mainInputRef, mentionChoice, formRef)
   const slash = useSlashCommands({
-    draft: submission.draft,
+    draft: draftText,
     caret: completionCaret,
     commands,
     skills,
@@ -394,7 +396,7 @@ export function TeamStartComposer({
           <div className="composer-input team-start-input">
             <PromptEditor
               inputRef={mainInputRef}
-              value={submission.draft}
+              value={draftText}
               onChange={(value, caret) => {
                 setCompletion({ draft: value, at: caret })
                 setSubmissionDraft(value)

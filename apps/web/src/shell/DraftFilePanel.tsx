@@ -48,7 +48,7 @@ export function DraftFilePanel({ shell, inline = false }: { shell: ShellState; i
       onFileResolved={(id, file) => {
         tabs.resolved(id, file)
         const quote = shell.quoteSnapshots.current.get(fileContextKey(context) + '\n' + file.root + '\n' + file.path)
-        if (quote && quote.etag !== file.etag && shell.submission.draft.includes(quote.marker)) {
+        if (quote && quote.etag !== file.etag && shell.submission.readDraft().includes(quote.marker)) {
           shell.setToast({ text: file.name + COPY.changed, tone: 'ok' })
           quote.etag = file.etag
         }

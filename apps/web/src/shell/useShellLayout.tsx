@@ -2958,9 +2958,10 @@ export function useShellLayout({ harness, snapshot }: { harness: Harness; snapsh
     )
       return
     const formatted = quoteDraft(quote, mention && mentionMarker(mention))
+    const before = submission.readDraft()
     submission.setDraft(previous => previous.trimEnd() + (previous.trim() ? '\n\n' : '') + formatted.text)
     if (mention) setFileMentions(previous => [...previous.filter(ref => ref.root !== mention.root || ref.path !== mention.path), mention])
-    for (const [key, value] of quoteSnapshots.current) if (!submission.draft.includes(value.marker)) quoteSnapshots.current.delete(key)
+    for (const [key, value] of quoteSnapshots.current) if (!before.includes(value.marker)) quoteSnapshots.current.delete(key)
     if (quoteSnapshots.current.size >= 32) quoteSnapshots.current.delete(quoteSnapshots.current.keys().next().value!)
     quoteSnapshots.current.set(quote.contextKey + '\n' + quote.file.root + '\n' + quote.file.path, {
       etag: quote.file.etag,

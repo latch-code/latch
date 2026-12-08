@@ -3,13 +3,13 @@ import type { TaskSummary } from '@latch-code/protocol'
 import { isActive } from '../format.ts'
 
 /**
- * Fallback for a Host without a start time. Only a run this page saw start gets a clock.
- * A null selection still records transitions so switching back can resume its elapsed time.
+ * Fallback for a Host without a start time: when this page saw the selected session's run start (`Date.now()` then).
+ * Only a run this page saw start gets one. A null selection still records transitions so switching back can resume its
+ * elapsed time. The clock itself ticks where it is drawn, so the time passing renders nothing here.
  */
-export function useRunClock(tasks: TaskSummary[], selectedId: string | null): number | undefined {
+export function useRunStart(tasks: TaskSummary[], selectedId: string | null): number | undefined {
   const activeBefore = useRef<Set<string> | null>(null)
   const [starts, setStarts] = useState(() => new Map<string, number>())
-  const [now, setNow] = useState(() => Date.now())
 
   useEffect(() => {
     const previous = activeBefore.current
@@ -26,16 +26,5 @@ export function useRunClock(tasks: TaskSummary[], selectedId: string | null): nu
     if (changed) setStarts(changed)
   }, [tasks, starts])
 
-  const start = selectedId === null ? undefined : starts.get(selectedId)
-  useEffect(() => {
-    if (start === undefined) return
-    setNow(Date.now())
-    const timer = setInterval(() => {
-      setNow(Date.now())
-    }, 1000)
-    return () => {
-      clearInterval(timer)
-    }
-  }, [start])
-  return start === undefined ? undefined : Math.max(0, now - start)
+  return selectedId === null ? undefined : starts.get(selectedId)
 }
