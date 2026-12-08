@@ -10,6 +10,7 @@ import { createRuntime } from '@latch-code/core'
 import type { TestDevice } from '@latch-code/testkit'
 import { createOfflineTicket } from '../src/auth.ts'
 import { HarnessHub } from '../src/hub.ts'
+import { HostRelayController } from '../src/relay/controller.ts'
 import { startTestHost, type TestHost, type TestHostOptions } from './helpers/host.ts'
 
 const cleanups: Array<() => Promise<void>> = []
@@ -271,7 +272,9 @@ describe('streamed task state', () => {
     const streaming = selected.filter((event): event is TaskStateEvent => event.type === 'task-state')
     expect(streaming.length).toBeGreaterThan(0)
     expect(streaming.length).toBeLessThanOrEqual(12)
-    expect(streaming.every(event => event.sessionId === sessionId && event.detail.activity?.phase === 'model')).toBe(true)
+    expect(
+      streaming.every(event => event.sessionId === sessionId && ['tracking', 'model'].includes(event.detail.activity?.phase ?? '')),
+    ).toBe(true)
     expect(other.filter(event => event.type === 'task-state')).toHaveLength(0)
     // Starting a turn changes the list row a few times, and how many of those the other stream sees depends on when it
     // subscribed. The flood itself must add none: nothing after the first streamed text reaches another session's stream.
@@ -290,6 +293,54 @@ describe('streamed task state', () => {
     const current = await device.json<TaskDetail>(`tasks/${sessionId}`)
     expect(current.sync?.instanceId).toBe(t.host.instanceId)
     expect(current.sync!.revision).toBeGreaterThanOrEqual(settled.revision)
+  })
+
+  it('keeps relay reconciliation off the per-chunk path while a selected stream still receives the reply', async () => {
+    const dataDir = await directory()
+    const provider: ModelProvider = {
+      id: 'chunks',
+      name: 'Chunk fixture',
+      model: 'fixture',
+      async *stream({ signal }) {
+        for (let token = 0; token < 400; token++) {
+          yield { type: 'text', text: '字' }
+          if (token % 20 === 19) await delay(2, undefined, { signal })
+        }
+        yield { type: 'finish', reason: 'stop' }
+      },
+    }
+    const reconcile = vi.spyOn(HostRelayController.prototype, 'reconcile')
+    const { device } = await testHost({
+      dataDir,
+      demo: false,
+      providerId: 'chunks',
+      native: { host: '127.0.0.1', port: 0 },
+      officialRelays: [],
+      plugins: [
+        {
+          id: 'chunks',
+          name: 'Chunk fixture',
+          version: '1',
+          description: 'Deterministic transport fixture',
+          activate(ctx) {
+            ctx.registerProvider(provider)
+          },
+        },
+      ],
+    })
+    cleanups.push(async () => reconcile.mockRestore())
+    const before = reconcile.mock.calls.length
+    const { sessionId } = await device.json<{ sessionId: string }>('tasks', {
+      method: 'POST',
+      body: { prompt: 'chunks', requestId: randomUUID() },
+    })
+    const selected = await events(device, `?sessionId=${sessionId}`)
+    await vi.waitFor(() => expect(selected.some(event => event.type === 'task-state' && event.detail.summary.status === 'idle')).toBe(true))
+    expect(selected.findLast(event => event.type === 'task-state')).toMatchObject({
+      detail: { messages: expect.arrayContaining([expect.objectContaining({ text: '字'.repeat(400) })]) },
+    })
+    // Each of the 400 chunks notified the Host; only its once-a-second interval and changes without a session reconcile.
+    expect(reconcile.mock.calls.length - before).toBeLessThan(40)
   })
 
   it('stamps snapshots and streamed task states with the Host clock, which also times the runs', async () => {

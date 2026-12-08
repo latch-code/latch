@@ -25,6 +25,8 @@ async function reader(device: TestDevice, sessionId?: string, header?: string) {
   const stream = response.body!.getReader(),
     decoder = new TextDecoder()
   const frames: Array<Record<string, unknown>> = []
+  /** Each frame's `data` exactly as written. */
+  const raw: string[] = []
   let done = false
   const consume = (async () => {
     let pending = ''
@@ -40,7 +42,10 @@ async function reader(device: TestDevice, sessionId?: string, header?: string) {
           .split('\n')
           .find(line => line.startsWith('data: '))
           ?.slice(6)
-        if (data) frames.push(JSON.parse(data) as Record<string, unknown>)
+        if (data) {
+          raw.push(data)
+          frames.push(JSON.parse(data) as Record<string, unknown>)
+        }
       }
     }
   })()
@@ -52,6 +57,7 @@ async function reader(device: TestDevice, sessionId?: string, header?: string) {
     })
   return {
     frames,
+    raw,
     get done() {
       return done
     },
@@ -154,6 +160,69 @@ it.each([0, 2_200_000])('sends complete history and scoped appends with %i extra
     await expect.poll(() => limited.states().at(-1)).toMatchObject({ type: 'task-state', detail: { summary: { status: 'idle' } } })
     expect(limited.states().some(frame => frame.type === 'task-delta' && frame.text.append.includes('第二段'))).toBe(true)
     expect(JSON.stringify(limited.states())).not.toContain('private-file-bytes')
+  } finally {
+    for (const step of steps) step.release()
+    for (const stream of readers) await stream.close()
+    await host.close()
+  }
+})
+
+it('writes a stamped full frame as the shared state with the reader’s stamp last, byte for byte', async () => {
+  const steps = [gate(), gate()]
+  const provider: HarnessPlugin = {
+    id: 'stamp-fixture',
+    name: 'Stamp fixture',
+    version: '1',
+    description: '',
+    activate(context) {
+      context.registerProvider({
+        id: 'stamp-fixture',
+        name: 'Stamp fixture',
+        model: 'fixture',
+        async *stream() {
+          await steps[0]!.waiting
+          yield { type: 'text', text: 'first "quoted" \\ line\u2028🙂' }
+          await steps[1]!.waiting
+          yield { type: 'finish', reason: 'stop' }
+        },
+      })
+    },
+  }
+  const host = await startTestHost({ plugins: [provider] })
+  const readers: Array<Awaited<ReturnType<typeof reader>>> = []
+  try {
+    const device = await host.enroll({ listener: 'unix' })
+    const { sessionId } = await device.json<{ sessionId: string }>('tasks', {
+      method: 'POST',
+      body: { requestId: randomUUID(), prompt: 'Stream', mode: 'chat', model: { providerId: 'stamp-fixture', model: 'fixture' } },
+    })
+    for (const header of ['delta-v1', 'delta-v1', undefined]) readers.push(await reader(device, sessionId, header))
+    const [a, b, legacy] = readers as [(typeof readers)[number], (typeof readers)[number], (typeof readers)[number]]
+    const stamped = (stream: typeof a) =>
+      stream.raw.filter(data => (JSON.parse(data) as { type: string; stream?: unknown }).type === 'task-state')
+    const check = (stream: typeof a) => {
+      let compared = 0
+      for (const data of stamped(stream)) {
+        const value = JSON.parse(data) as TaskStateEvent
+        expect(JSON.stringify(value)).toBe(data)
+        expect(Object.keys(value).at(-1)).toBe('stream')
+        // A reader's opening state carries the revision of the moment it opened, which the reader opened last may not share.
+        const shared = stamped(legacy).find(other => (JSON.parse(other) as TaskStateEvent).revision === value.revision)
+        if (shared === undefined) continue
+        compared++
+        expect(data).toBe(`${shared.slice(0, -1)},"stream":${JSON.stringify(value.stream)}}`)
+      }
+      expect(compared).toBeGreaterThan(0)
+    }
+    steps[0]!.release()
+    await expect.poll(() => stamped(a).length + stamped(b).length).toBeGreaterThanOrEqual(2)
+    steps[1]!.release()
+    for (const stream of [a, b])
+      await expect.poll(() => stream.states().at(-1)).toMatchObject({ type: 'task-state', detail: { summary: { status: 'idle' } } })
+    await expect.poll(() => legacy.states().at(-1)).toMatchObject({ detail: { summary: { status: 'idle' } } })
+    check(a)
+    check(b)
+    expect(stamped(a).at(-1)).not.toBe(stamped(b).at(-1))
   } finally {
     for (const step of steps) step.release()
     for (const stream of readers) await stream.close()

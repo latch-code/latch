@@ -433,6 +433,11 @@ export class SessionMetaStore implements SessionReceipts {
   private readonly gits = new Map<string, Entry>()
   private readonly perDevice = new Map<string, number>()
   private readonly agentPrompts = new Map<string, AgentPromptRecord>()
+  /**
+   * The file may differ from what memory would write: it was read, not written, by this store (an older form, receipts
+   * left out), or the last write failed. The next change then writes even if it changes nothing.
+   */
+  private unsure = true
 
   private constructor(
     private readonly path: string,
@@ -568,18 +573,13 @@ export class SessionMetaStore implements SessionReceipts {
     return false
   }
 
-  /** Publishes in memory only after the rename, so a failed write leaves the previous metadata visible. */
+  /**
+   * Publishes in memory only after the rename, so a failed write leaves the previous metadata visible. A change that
+   * leaves the session's entry as it was writes nothing once this store has written the file and no write failed since:
+   * the file already holds those bytes.
+   */
   update(sessionId: string, change: (meta: StoredMeta) => StoredMeta | undefined): Promise<void> {
-    return this.enqueue(async () => {
-      const next = new Map(this.meta)
-      const meta = change({ ...next.get(sessionId) })
-      if (meta && Object.keys(meta).length && !sessionEntrySchema.safeParse({ id: sessionId, ...meta }).success)
-        throw new AppError(500, 'session-meta-invalid', '会话设置无法保存：内容不符合格式，没有写入。')
-      if (meta && Object.keys(meta).length) next.set(sessionId, meta)
-      else next.delete(sessionId)
-      await this.write(next)
-      this.meta = next
-    })
+    return this.change(sessionId, change, false)
   }
 
   /** Drops the session's metadata and receipts. */
@@ -587,7 +587,23 @@ export class SessionMetaStore implements SessionReceipts {
     // Deleting the entry being visited is safe for a Set: iteration continues with the next one.
     for (const entry of this.entries) if (entry.sessionId === sessionId) this.delete(entry)
     for (const [key, record] of this.agentPrompts) if (record.sessionId === sessionId) this.agentPrompts.delete(key)
-    return this.update(sessionId, () => undefined)
+    // The receipts just dropped are only in the file until it is written again.
+    return this.change(sessionId, () => undefined, true)
+  }
+
+  private change(sessionId: string, change: (meta: StoredMeta) => StoredMeta | undefined, always: boolean): Promise<void> {
+    return this.enqueue(async () => {
+      const previous = this.meta.get(sessionId)
+      const next = new Map(this.meta)
+      const meta = change({ ...previous })
+      if (meta && Object.keys(meta).length && !sessionEntrySchema.safeParse({ id: sessionId, ...meta }).success)
+        throw new AppError(500, 'session-meta-invalid', '会话设置无法保存：内容不符合格式，没有写入。')
+      const kept = meta && Object.keys(meta).length ? meta : undefined
+      if (kept) next.set(sessionId, kept)
+      else next.delete(sessionId)
+      if (always || this.unsure || JSON.stringify(kept) !== JSON.stringify(previous)) await this.write(next)
+      this.meta = next
+    })
   }
 
   agentPrompt(sessionId: string, requestId: string): AgentPromptRecord | undefined {
@@ -746,6 +762,8 @@ export class SessionMetaStore implements SessionReceipts {
   }
 
   private async write(meta: Map<string, StoredMeta>): Promise<void> {
+    // Set until a write succeeds: after a failed one the file may lack what memory holds.
+    this.unsure = true
     await mkdir(this.dataDir, { recursive: true, mode: 0o700 })
     const receipts = new Map<string, StoredReceipt[]>()
     for (const { sessionId, receipt } of this.entries) {
@@ -759,5 +777,6 @@ export class SessionMetaStore implements SessionReceipts {
     await writeFileAtomic(this.path, JSON.stringify({ version: 1, sessions, ...(agentPrompts.length ? { agentPrompts } : {}) }) + '\n', {
       prefix: `${SESSION_META_FILE}.`,
     })
+    this.unsure = false
   }
 }

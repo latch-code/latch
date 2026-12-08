@@ -129,6 +129,9 @@ async function receivedSteer(item: Record, detail: TaskDetail, options: QueueOpt
  * Every new item must read back: the file is checked whole when the Host starts, so one item it would refuse there (too
  * long, a malformed request ID) would keep the Host from starting. Such an item is refused here and never written.
  */
+/** A steer whose delivery is not yet confirmed from the session's own messages. */
+const unconfirmedSteer = (item: Record) => Boolean(item.steerRunId) && (item.state === 'uncertain' || item.state === 'sending')
+
 function valid(item: Record): void {
   if (!recordSchema.safeParse(item).success)
     throw new AppError(400, 'queue-item-invalid', `排队内容无效：每条最多 ${SESSION_PROMPT_CHARS} 个字符。`)
@@ -206,10 +209,16 @@ export class PromptQueues {
   private reserving: QueueUpload | undefined
   private readonly releaseAfterCommit = new Set<QueueUpload & { sessionId: string }>()
   private closed = false
+  /** Each session's visible items in queue order, rebuilt with `entries`: the event flush asks after a session often. */
+  private bySession = new Map<string, readonly Record[]>()
+  /** A `changed` per session still waiting for the lock: one made meanwhile would find what that one finds. */
+  private readonly waitingChanges = new Map<string, Promise<void>>()
   private constructor(
     private readonly options: QueueOptions,
     private entries: Map<string, Record>,
-  ) {}
+  ) {
+    this.index()
+  }
 
   static async open(options: QueueOptions): Promise<PromptQueues> {
     const path = join(options.dataDir, 'queues.json')
@@ -306,9 +315,7 @@ export class PromptQueues {
 
   /** This session has an item that will still be sent by itself or is being sent now: a turn is queued to run. */
   pendingIn(sessionId: string): boolean {
-    for (const item of this.entries.values())
-      if (item.sessionId === sessionId && (item.state === 'waiting' || item.state === 'sending')) return true
-    return false
+    return this.items(sessionId).some(item => item.state === 'waiting' || item.state === 'sending')
   }
 
   /** Items that will still be sent by themselves or are being sent now. */
@@ -517,6 +524,7 @@ export class PromptQueues {
       if (!item.attachmentIds) throw cause
       // rename or directory sync may already have succeeded. Never release or dispatch on that uncertainty.
       this.entries.set(item.id, { ...item, state: 'parked', reason: '排队保存结果未确认，请确认后发送' })
+      this.index()
       this.unconfirmedWrites.add(item.id)
       this.options.changed(item.sessionId)
       throw new AppError(503, 'queue-save-unknown', '排队保存结果未确认，请重试原请求或到队列里移除。')
@@ -587,6 +595,7 @@ export class PromptQueues {
         } catch {
           // Even a text-only change may already have been renamed into place. Never dispatch the previous version.
           this.entries.set(item.id, { ...updated, state: 'parked', reason: '排队保存结果未确认，请确认后发送' })
+          this.index()
           this.unconfirmedWrites.add(item.id)
           this.options.changed(sessionId)
           throw new AppError(503, 'queue-save-unknown', '排队保存结果未确认，请重试保存。')
@@ -756,12 +765,23 @@ export class PromptQueues {
     return true
   }
 
-  changed(sessionId: string): Promise<void> {
-    return this.lock(async () => {
+  /**
+   * The session's run or queue may have moved on. Nothing is read and the lock is not waited for unless the queue can
+   * move now: a steer awaits confirmation, or the first item waits for a run that is not going (`active` is what the
+   * caller last read of the session). Every write that could make it movable calls `options.changed` once it lands,
+   * which brings the session back here.
+   */
+  changed(sessionId: string, active?: boolean): Promise<void> {
+    const queued = this.items(sessionId)
+    if (this.closed || (!queued.some(unconfirmedSteer) && (queued[0]?.state !== 'waiting' || active))) return Promise.resolve()
+    const waiting = this.waitingChanges.get(sessionId)
+    if (waiting) return waiting
+    const change = this.lock(async () => {
+      this.waitingChanges.delete(sessionId)
       if (this.closed) return
       const items = this.items(sessionId)
       const item = items[0]
-      const unconfirmed = items.filter(entry => entry.steerRunId && (entry.state === 'uncertain' || entry.state === 'sending'))
+      const unconfirmed = items.filter(unconfirmedSteer)
       if (!unconfirmed.length && item?.state !== 'waiting') return
       let detail: TaskDetail
       try {
@@ -789,6 +809,8 @@ export class PromptQueues {
       }
       await this.dispatch(item, false)
     })
+    this.waitingChanges.set(sessionId, change)
+    return change
   }
 
   /** A stop pauses the session's queue whatever it ends: a stop that only answers requests left after a turn ends no run. */
@@ -908,8 +930,19 @@ export class PromptQueues {
     this.options.changed(item.sessionId)
   }
 
-  private items(sessionId: string): Record[] {
-    return [...this.entries.values()].filter(item => item.sessionId === sessionId && VISIBLE.has(item.state))
+  private items(sessionId: string): readonly Record[] {
+    return this.bySession.get(sessionId) ?? []
+  }
+  /** After every change to `entries`, so `items` reads them as they now are. */
+  private index(): void {
+    const bySession = new Map<string, Record[]>()
+    for (const item of this.entries.values()) {
+      if (!VISIBLE.has(item.state)) continue
+      const items = bySession.get(item.sessionId)
+      if (items) items.push(item)
+      else bySession.set(item.sessionId, [item])
+    }
+    this.bySession = bySession
   }
   private find(sessionId: string, id: string): Record {
     const item = this.entries.get(id)
@@ -941,6 +974,7 @@ export class PromptQueues {
   private async commit(next: Map<string, Record>): Promise<void> {
     await writeFileAtomic(join(this.options.dataDir, 'queues.json'), JSON.stringify({ version: 1, items: [...next.values()] }))
     this.entries = next
+    this.index()
     this.unconfirmedWrites.clear()
     for (const group of this.releaseAfterCommit) {
       try {

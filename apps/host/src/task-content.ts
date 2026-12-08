@@ -229,7 +229,8 @@ function isPlainObject(value: object): boolean {
   return proto === Object.prototype || proto === null
 }
 
-function isDeepFrozen(value: unknown, depth = 0): boolean {
+/** Frozen plain data all the way down: nothing can change it, so what is derived from it may be kept by identity. */
+export function isDeepFrozen(value: unknown, depth = 0): boolean {
   if (value === null || typeof value !== 'object') return true
   if (DEEP_FROZEN_MESSAGES.has(value)) return true
   if (depth > 32 || !Object.isFrozen(value)) return false
@@ -389,11 +390,25 @@ function namedPaths(text: string | undefined): { paths: string[]; incomplete: bo
 function bytesOutside(tool: ToolDetail | undefined, name: string | undefined, inside: (path: string) => boolean, args?: string) {
   const editing = isFileEdit(tool, name)
   if (!editing && tool?.outputWithoutFiles === undefined) return false
-  const inputPaths = namedPaths(tool?.input)
+  const own = toolPaths(tool)
   const argPaths = namedPaths(args)
-  if (inputPaths.incomplete || argPaths.incomplete) return true
-  const paths = [...(tool?.locations ?? []), ...(tool?.diffs?.map(diff => diff.path) ?? []), ...inputPaths.paths, ...argPaths.paths]
+  if (own.incomplete || argPaths.incomplete) return true
+  const paths = [...own.paths, ...argPaths.paths]
   return paths.length === 0 || paths.some(path => !inside(path))
+}
+
+/** The paths a frozen tool names, read once. Whether each lies inside is asked again every time: links can change. */
+const TOOL_PATHS = new WeakMap<ToolDetail, { paths: readonly string[]; incomplete: boolean }>()
+function toolPaths(tool: ToolDetail | undefined): { paths: readonly string[]; incomplete: boolean } {
+  const known = tool && TOOL_PATHS.get(tool)
+  if (known) return known
+  const input = namedPaths(tool?.input)
+  const found = {
+    paths: [...(tool?.locations ?? []), ...(tool?.diffs?.map(diff => diff.path) ?? []), ...input.paths],
+    incomplete: input.incomplete,
+  }
+  if (tool && isDeepFrozen(tool)) TOOL_PATHS.set(tool, found)
+  return found
 }
 
 /**
@@ -401,8 +416,13 @@ function bytesOutside(tool: ToolDetail | undefined, name: string | undefined, in
  * (`inside` resolves symlinks); otherwise what `work` gets, the row without content.
  */
 export function filesTaskContent(detail: TaskDetail, inside: (path: string) => boolean): TaskDetail {
-  const message = (value: Message): Message =>
-    bytesOutside(value.tool, value.toolName, inside) ? shownMessage(value, message) : allMessage(value, message)
+  const message = (value: Message): Message => {
+    const outside = bytesOutside(value.tool, value.toolName, inside)
+    // Without subagent steps the row depends on this decision alone, so the shared rows (the same object each time a
+    // frozen message is shown) serve. Steps are decided one by one.
+    if (!value.subagent) return outside ? shownMessage(value) : allMessage(value)
+    return outside ? shownMessage(value, message) : allMessage(value, message)
+  }
   return projectedDetail(detail, message, approval => filesApproval(approval, inside))
 }
 

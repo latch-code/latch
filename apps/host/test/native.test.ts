@@ -674,6 +674,265 @@ describe('native Host entry with existing authorization', () => {
       await expect.poll(() => selected.body().at(-1)?.value).toMatchObject({ type: 'task-state', detail: { summary: { status: 'idle' } } })
   })
 
+  it('keeps a session’s states only while a phone reads it or may come back to it, and marks the first one left out', async () => {
+    let currentTime = Date.now()
+    const steps = Array.from({ length: 5 }, () => {
+      let release!: () => void
+      const promise = new Promise<void>(resolve => {
+        release = resolve
+      })
+      return { promise, release }
+    })
+    const host = await startTestHost({
+      native: { host: '127.0.0.1', port: 0 },
+      now: () => currentTime,
+      plugins: [
+        {
+          id: 'native-hold-fixture',
+          name: 'Native hold fixture',
+          version: '1',
+          description: '',
+          activate(context) {
+            context.registerProvider({
+              id: 'native-hold-fixture',
+              name: 'Native hold fixture',
+              model: 'fixture',
+              async *stream() {
+                for (const [index, text] of ['alpha ', 'beta ', 'gamma ', 'delta '].entries()) {
+                  await steps[index]!.promise
+                  yield { type: 'text', text }
+                }
+                await steps[4]!.promise
+                yield { type: 'finish', reason: 'stop' }
+              },
+            })
+          },
+        },
+      ],
+    })
+    cleanup.push(() => host.close())
+    cleanup.push(() => {
+      for (const step of steps) step.release()
+    })
+    const published = vi.spyOn(NativeReplay.prototype, 'publish'),
+      marked = vi.spyOn(NativeReplay.prototype, 'bodyRefresh')
+    const registered = await pair(host)
+    await verifyDevice(host, registered.client, registered.deviceId, registered.verification.privateKey)
+    const startTask = async () =>
+      body<{ sessionId: string }>(
+        await registered.client.request('POST', '/link/api/tasks', {
+          prompt: 'Native hold',
+          requestId: randomUUID(),
+          harnessId: 'standard',
+          mode: 'chat',
+          model: { providerId: 'native-hold-fixture', model: 'fixture' },
+        }),
+        201,
+      ).sessionId
+    const sessionId = await startTask()
+    const session = Reflect.get(registered.client, 'session') as ClientHttp2Session
+    const open = async (id: string, resume?: string) => {
+      const [epoch, after] = resume?.split(':') ?? []
+      const response = session.request({
+        ':method': 'GET',
+        ':path': `/link/api/events?sessionId=${id}${resume ? `&resumeEpoch=${epoch}&resumeAfter=${after}` : ''}`,
+      })
+      cleanup.push(() => response.close())
+      const frames: Array<{ id: string | undefined; value: Record<string, unknown> }> = []
+      const decoder = new TextDecoder()
+      let pending = ''
+      response.on('data', (chunk: Buffer) => {
+        pending += decoder.decode(chunk, { stream: true })
+        let end: number
+        while ((end = pending.indexOf('\n\n')) >= 0) {
+          const lines = pending.slice(0, end).split('\n')
+          pending = pending.slice(end + 2)
+          const data = lines.find(line => line.startsWith('data: '))?.slice(6)
+          if (data)
+            frames.push({ id: lines.find(line => line.startsWith('id: '))?.slice(4), value: JSON.parse(data) as Record<string, unknown> })
+        }
+      })
+      const opened = new Promise<number>(resolve => response.once('response', headers => resolve(Number(headers[':status']))))
+      response.end()
+      expect(await opened).toBe(200)
+      return {
+        frames,
+        states: () => frames.filter(frame => frame.value.type === 'task-state'),
+        /** Closes the stream; the request after it on the same connection lands once the Host has let the stream go. */
+        async close() {
+          response.close()
+          expect((await registered.client.request('GET', '/link/api/snapshot')).status).toBe(200)
+        },
+      }
+    }
+    const statesOf = (id: string) =>
+      published.mock.calls.flatMap(([event, keep], index) =>
+        event.type === 'task-state' && event.sessionId === id
+          ? [{ event, keep, retained: published.mock.results[index]?.value as unknown }]
+          : [],
+      )
+
+    // The phone is paired but reads no session: what a desktop reader is sent is not kept for it.
+    const desktop = await desktopOf(host)
+    const controller = new AbortController()
+    const watching = await desktop.request(`events?sessionId=${sessionId}`, { signal: controller.signal })
+    expect(watching.status).toBe(200)
+    steps[0]!.release()
+    await expect.poll(() => statesOf(sessionId).some(({ event }) => event.detail.liveText.endsWith('alpha '))).toBe(true)
+    controller.abort()
+    expect(statesOf(sessionId).every(({ event, keep, retained }) => keep === false && retained === event)).toBe(true)
+    expect(marked).not.toHaveBeenCalled()
+
+    const stateWith = (reader: Awaited<ReturnType<typeof open>>, liveText: string) =>
+      reader.states().find(frame => (frame.value.detail as TaskDetail).liveText === liveText)
+    const sequenceOf = (id: string | undefined) => Number(id?.split(':')[1])
+
+    // A phone back within the hold resumes from its cursor.
+    const first = await open(sessionId)
+    steps[1]!.release()
+    await expect.poll(() => stateWith(first, 'alpha beta ')).toBeDefined()
+    await first.close()
+    steps[2]!.release()
+    await expect.poll(() => statesOf(sessionId).some(({ event, keep }) => keep && event.detail.liveText.endsWith('gamma '))).toBe(true)
+    const second = await open(sessionId, stateWith(first, 'alpha beta ')!.id)
+    await expect.poll(() => stateWith(second, 'alpha beta gamma ')).toBeDefined()
+    expect(second.frames.some(frame => frame.value.resumeRequired)).toBe(false)
+    await second.close()
+
+    // After the hold, the first state left out is marked once, and a phone resuming from before it reads the session again.
+    currentTime += 90_001
+    steps[3]!.release()
+    await expect.poll(() => marked.mock.calls.length).toBe(1)
+    expect(marked.mock.calls[0]![2]).toBe(sessionId)
+    const resumeFrom = stateWith(second, 'alpha beta gamma ')!.id
+    const third = await open(sessionId, resumeFrom)
+    const marker = () =>
+      third.frames.find(frame => frame.value.type === 'refresh' && !('discoveryEpoch' in frame.value) && !frame.value.resumeRequired)
+    await expect.poll(marker).toBeDefined()
+    expect(sequenceOf(marker()!.id)).toBeGreaterThan(sequenceOf(resumeFrom))
+    steps[4]!.release()
+    await expect.poll(() => third.states().at(-1)?.value).toMatchObject({ detail: { summary: { status: 'idle' } } })
+    expect(JSON.stringify(third.states().at(-1)!.value)).toContain('alpha beta gamma delta')
+    expect(marked).toHaveBeenCalledTimes(1)
+    const cursor = third.states().at(-1)!.id!
+    await third.close()
+
+    // A cursor from before the session's record began, or for a session without one, gets a checkpoint.
+    const older = await open(sessionId, `${cursor.split(':')[0]}:0`)
+    await expect.poll(() => older.frames.length).toBeGreaterThan(0)
+    expect(older.frames[0]!.value).toMatchObject({ type: 'refresh', resumeRequired: true })
+    const other = await open(await startTask(), cursor)
+    await expect.poll(() => other.frames.length).toBeGreaterThan(0)
+    expect(other.frames[0]!.value).toMatchObject({ type: 'refresh', resumeRequired: true })
+  })
+
+  it('gives a checkpoint to a cursor at or past a left-out session’s mark, which no stream of that session handed out', async () => {
+    let currentTime = Date.now()
+    const host = await startTestHost({
+      native: { host: '127.0.0.1', port: 0 },
+      now: () => currentTime,
+      plugins: [
+        {
+          id: 'native-mark-fixture',
+          name: 'Native mark fixture',
+          version: '1',
+          description: '',
+          activate(context) {
+            context.registerProvider({
+              id: 'native-mark-fixture',
+              name: 'Native mark fixture',
+              model: 'fixture',
+              async *stream() {
+                yield { type: 'text', text: 'reply ' }
+                yield { type: 'finish', reason: 'stop' }
+              },
+            })
+          },
+        },
+      ],
+    })
+    cleanup.push(() => host.close())
+    const marked = vi.spyOn(NativeReplay.prototype, 'bodyRefresh')
+    const registered = await pair(host)
+    await verifyDevice(host, registered.client, registered.deviceId, registered.verification.privateKey)
+    const statusOf = async (id: string) => body<TaskDetail>(await registered.client.request('GET', `/link/api/tasks/${id}`)).summary.status
+    const startTask = async () => {
+      const { sessionId } = body<{ sessionId: string }>(
+        await registered.client.request('POST', '/link/api/tasks', {
+          prompt: 'Native mark',
+          requestId: randomUUID(),
+          harnessId: 'standard',
+          mode: 'chat',
+          model: { providerId: 'native-mark-fixture', model: 'fixture' },
+        }),
+        201,
+      )
+      await expect.poll(() => statusOf(sessionId)).toBe('idle')
+      return sessionId
+    }
+    const again = async (id: string) => {
+      const sent = await registered.client.request('POST', `/link/api/tasks/${id}/prompt`, { prompt: 'Again', requestId: randomUUID() })
+      expect(sent.status).toBeLessThan(300)
+      await expect.poll(() => statusOf(id)).toBe('idle')
+    }
+    const session = Reflect.get(registered.client, 'session') as ClientHttp2Session
+    const open = async (query: string) => {
+      const response = session.request({ ':method': 'GET', ':path': `/link/api/events${query}` })
+      cleanup.push(() => response.close())
+      const frames: Array<{ id: string | undefined; value: Record<string, unknown> }> = []
+      let pending = ''
+      response.setEncoding('utf8')
+      response.on('data', (chunk: string) => {
+        pending += chunk
+        let end: number
+        while ((end = pending.indexOf('\n\n')) >= 0) {
+          const lines = pending.slice(0, end).split('\n')
+          pending = pending.slice(end + 2)
+          const data = lines.find(line => line.startsWith('data: '))?.slice(6)
+          if (data)
+            frames.push({ id: lines.find(line => line.startsWith('id: '))?.slice(4), value: JSON.parse(data) as Record<string, unknown> })
+        }
+      })
+      const opened = new Promise<number>(resolve => response.once('response', headers => resolve(Number(headers[':status']))))
+      response.end()
+      expect(await opened).toBe(200)
+      return {
+        frames,
+        async close() {
+          response.close()
+          expect((await registered.client.request('GET', '/link/api/snapshot')).status).toBe(200)
+        },
+      }
+    }
+    const sequenceOf = (id: string | undefined) => Number(id?.split(':')[1])
+
+    // The phone reads the session, leaves, and stays away past the hold: its next state is left out and marked once.
+    const sessionId = await startTask()
+    const reader = await open(`?sessionId=${sessionId}`)
+    await expect.poll(() => reader.frames.length).toBeGreaterThan(0)
+    await reader.close()
+    currentTime += 90_001
+    await again(sessionId)
+    expect(marked).toHaveBeenCalledTimes(1)
+    const replay = marked.mock.contexts[0] as NativeReplay
+    const mark = sequenceOf(replay.cursorOf(marked.mock.results[0]!.value as Parameters<NativeReplay['cursorOf']>[0]))
+
+    // A list stream sees another session start, so it holds a cursor past the mark; the session changes again unmarked.
+    const list = await open('')
+    await startTask()
+    await expect.poll(() => list.frames.filter(frame => sequenceOf(frame.id) > mark).length).toBeGreaterThan(0)
+    const foreign = list.frames.findLast(frame => sequenceOf(frame.id) > mark)!.id!
+    await list.close()
+    await again(sessionId)
+    expect(marked).toHaveBeenCalledTimes(1)
+
+    // That cursor never saw the mark: answered from it, the phone would hear nothing of the session.
+    const [epoch, after] = foreign.split(':')
+    const resumed = await open(`?sessionId=${sessionId}&resumeEpoch=${epoch}&resumeAfter=${after}`)
+    await expect.poll(() => resumed.frames.length).toBeGreaterThan(0)
+    expect(resumed.frames[0]!.value).toMatchObject({ type: 'refresh', resumeRequired: true })
+  })
+
   it('grants the fixed phone scopes and all data through exactly one confirmation', async () => {
     const host = await startTestHost({ native: { host: '127.0.0.1', port: 0 } })
     cleanup.push(() => host.close())

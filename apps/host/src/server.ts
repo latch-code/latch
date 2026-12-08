@@ -199,6 +199,7 @@ import {
   type RiskLevel,
   type SessionDefaults,
   type TaskDetail,
+  type TaskDeltaEvent,
   type TaskStateEvent,
   type RunEnd,
   type TaskStatus,
@@ -659,6 +660,13 @@ const AUTO_TEAM_TURNS_MAX = 256
 const ACTIVE_STATUSES: ReadonlySet<TaskStatus> = new Set(['running', 'waiting-approval'])
 /** How long after start the Host waits before its one background read of recent sessions' local Git. */
 const BOARD_WARM_DELAY_MS = 2_000
+/**
+ * How long the native replay log keeps a session's states after its last native stream closes: a phone's background
+ * hold (30 s) and its event-stream backoff (up to 30 s) with room to spare. Later cursors get a checkpoint.
+ */
+const NATIVE_BODY_HOLD_MS = 90_000
+/** Sessions the native replay log keeps states for at once; the oldest without an open stream gives way. */
+const NATIVE_BODIES_MAX = 64
 const L3_WARNINGS = [
   '它可以读写 Latch 的数据和这台 Mac 的身份密钥，也可以在其他电脑上冒充这台 Mac 上的 Latch。',
   '它发起的询问只是提示，Latch 不隔离它。',
@@ -4174,14 +4182,18 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
     let revision = 0
     const streams = new Map<ServerResponse, EventStream>()
     const deltaCache = new TaskDeltaCache()
-    /** Sessions a native device has watched on this Host run, so brief disconnects still replay their task-state frames. */
-    const nativeWatchedSessions = new Set<string>()
-    const nativeReplay = new NativeReplay(instanceId, {
-      active: () =>
-        (nativeRoutes.enabled() && devices.nativeReachable())
-        || nativeWatchedSessions.size > 0
-        || [...streams.values()].some(stream => Boolean(stream.nativeOpening)),
-    })
+    /**
+     * Sessions a native stream has read on this Host run. The replay log keeps a session's states while a native stream
+     * reads it and for a while after the last one closes, so a phone back from the background resumes from its cursor.
+     * After that its states are left out: the first one left out is marked in the log by a refresh for the session, which
+     * a phone resuming from an older cursor replays and then reads the session again; `marker` is its sequence until a
+     * stream opens the session. A cursor from before `since`, when the record began, at or past `marker`, or for a session
+     * without a record, gets a checkpoint: no stream of the session ran since the marker, so such a cursor came from
+     * elsewhere, and states left out after it are in no log. Every record that goes leaves an entry in the log first, so
+     * a later record's `since` is past every cursor from before it went.
+     */
+    const nativeBodies = new Map<string, { open: number; closedAt?: number; since: number; marker?: number }>()
+    const nativeReplay = new NativeReplay(instanceId)
     const pendingTasks = new Map<string, number>()
     const summaries = new Map<string, string>()
     // One decision per approval at a time, so a retried request sees the first one's outcome.
@@ -4191,10 +4203,53 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
     const traffic = new TrafficMeter(now)
     // Frames are shared only within one content projection; restricted events have a separate identity.
     const frames = new WeakMap<ChangeEvent | TaskStateEvent, string>()
+    /** Each event's JSON, written once for every reader that sends it, with or without its own stamp. */
+    const eventJson = new WeakMap<ChangeEvent | TaskStateEvent, string>()
+    const jsonOf = (event: ChangeEvent | TaskStateEvent): string => {
+      let text = eventJson.get(event)
+      if (text === undefined) eventJson.set(event, (text = JSON.stringify(event)))
+      return text
+    }
+    /**
+     * `JSON.stringify(projected)`. A reader's stamped full frame is `event` with `stream` added last and every other
+     * member the same value, so its JSON is the event's with the stamp spliced in before the closing brace.
+     */
+    const projectedJson = (event: TaskStateEvent, projected: TaskStateEvent | TaskDeltaEvent): string => {
+      if (projected === event) return jsonOf(event)
+      if (projected.type !== 'task-state' || projected.stream === undefined) return JSON.stringify(projected)
+      const keys = Object.keys(event),
+        stamped = Object.keys(projected)
+      const text = jsonOf(event)
+      if (
+        text.length <= 2
+        || stamped.length !== keys.length + 1
+        || stamped.at(-1) !== 'stream'
+        || keys.some(
+          (key, index) => stamped[index] !== key || projected[key as keyof TaskStateEvent] !== event[key as keyof TaskStateEvent],
+        )
+      )
+        return JSON.stringify(projected)
+      return `${text.slice(0, -1)},"stream":${JSON.stringify(projected.stream)}}`
+    }
     const workEvents = new WeakMap<TaskStateEvent, TaskStateEvent>()
     const filesEvents = new WeakMap<TaskStateEvent, TaskStateEvent>()
     // List hints about a private session: only a device that may read it hears them.
     const privateHints = new WeakSet<ChangeEvent | TaskStateEvent>()
+    const nativeBodyHeld = (sessionId: string): boolean => {
+      const body = nativeBodies.get(sessionId)
+      return body !== undefined && (body.open > 0 || now() - (body.closedAt ?? 0) < NATIVE_BODY_HOLD_MS)
+    }
+    /**
+     * A state of a session that is not held changed and is not kept, or its record is about to go. Never called while it
+     * is held: a mark then would stand in for states left out after the hold, which a cursor from in between would miss.
+     */
+    const nativeBodyLeftOut = (sessionId: string, at: number, isPrivate: boolean): void => {
+      const body = nativeBodies.get(sessionId)
+      if (!body || body.marker !== undefined) return
+      const marker = nativeReplay.bodyRefresh(instanceId, at, sessionId)
+      body.marker = nativeReplay.sequence()
+      if (isPrivate) privateHints.add(marker)
+    }
     let pendingGlobal = false
     /** Something only devices with the full data scope may hear of changed (a private 待办): a refresh just for them. */
     let pendingPrivate = false
@@ -11716,6 +11771,25 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
       })
     }
 
+    type SnapshotReads = [Awaited<ReturnType<HarnessHub['listTasksProven']>>, HostView, Awaited<ReturnType<typeof appRoutes.summaries>>]
+    let snapshotReads: { revision: number; reads: Promise<SnapshotReads> } | undefined
+    /**
+     * The part of a snapshot that is the same for every caller: every session, the Host's own view and the plugin pages.
+     * A snapshot read at the revision of one still in progress waits for that one; a finished read is never served
+     * again. Each caller filters and projects the result for itself, and the result is not changed in place.
+     */
+    function sharedSnapshotReads(at: number): Promise<SnapshotReads> {
+      if (snapshotReads?.revision === at) return snapshotReads.reads
+      const reads = Promise.all([hub!.listTasksProven(), hostView(), appRoutes.summaries()])
+      const entry = { revision: at, reads }
+      snapshotReads = entry
+      const done = () => {
+        if (snapshotReads === entry) snapshotReads = undefined
+      }
+      reads.then(done, done)
+      return reads
+    }
+
     const fullData = (caller: Caller) => !!caller.device && devices.get(caller.device.id)?.dataScope === 'all'
     /** The files and changes of the sessions' project folders: a device of scope `files` or `all`. */
     const projectFiles = (caller: Caller) => !!caller.device && readsProjectFiles(devices.get(caller.device.id)?.dataScope)
@@ -13240,6 +13314,8 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
       stream.delta?.clear()
       streams.delete(res)
       traffic.close(stream.meter)
+      const body = stream.nativeOpening && stream.sessionId ? nativeBodies.get(stream.sessionId) : undefined
+      if (body && body.open > 0 && --body.open === 0) body.closedAt = now()
     }
 
     function send(res: ServerResponse, event: ChangeEvent | TaskStateEvent, batch?: TaskDeltaBatch, nativeCursorOverride?: string): void {
@@ -13307,7 +13383,7 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
       if (stream.delta && event.type === 'task-state' && (!stream.nativeOpening || nativeCursor !== undefined)) {
         const projected = stream.delta.encode(event, batch)
         // The stamp belongs only to this reader; neither the shared WeakMap nor native replay may retain it.
-        const frame = `id: ${nativeCursor ?? event.revision}\nevent: ${projected.type}\ndata: ${JSON.stringify(projected)}\n\n`
+        const frame = `id: ${nativeCursor ?? event.revision}\nevent: ${projected.type}\ndata: ${projectedJson(event, projected)}\n\n`
         write(res, stream, projected.type, frame, event.sessionId)
         stream.lastSentRevision = event.revision
         return
@@ -13320,12 +13396,12 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
           (event === canonical && nativeCursorOverride === undefined
             ? nativeReplay.frame(canonical)
             : nativeCursor !== undefined
-              ? `id: ${nativeCursor}\nevent: ${event.type}\ndata: ${JSON.stringify(event)}\n\n`
+              ? `id: ${nativeCursor}\nevent: ${event.type}\ndata: ${jsonOf(event)}\n\n`
               : undefined)
           ?? `id: ${nativeReplay.cursor()}\nevent: ${event.type}\ndata: ${JSON.stringify({ ...event, resumeRequired: true })}\n\n`
       }
       if (frame === undefined) {
-        frame = `id: ${event.revision}\nevent: ${event.type}\ndata: ${JSON.stringify(event)}\n\n`
+        frame = `id: ${event.revision}\nevent: ${event.type}\ndata: ${jsonOf(event)}\n\n`
         frames.set(event, frame)
       }
       write(res, stream, event.type, frame, event.sessionId)
@@ -13462,7 +13538,7 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
           | { kind: 'summary'; sessionId: string; summary: TaskSummary; approvals: Approval[] }
           | { kind: 'detail'; sessionId: string; detail: TaskDetail }
         const readTask = async (sessionId: string): Promise<TaskFlushItem> => {
-          const needsDetail = watchedSessions.has(sessionId) || nativeWatchedSessions.has(sessionId) || !hub!.hasFastSummary(sessionId)
+          const needsDetail = watchedSessions.has(sessionId) || nativeBodyHeld(sessionId) || !hub!.hasFastSummary(sessionId)
           try {
             if (!needsDetail) {
               const summary = questionSummary(await hub!.summary(sessionId))
@@ -13488,11 +13564,17 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
             // Deleted or unreadable: one refresh per batch lets clients resync from the snapshot.
             for (const stream of streams.values()) if (stream.sessionId === sessionId) stream.delta?.clear()
             summaries.delete(sessionId)
-            nativeWatchedSessions.delete(sessionId)
+            if (nativeBodies.get(sessionId)?.open === 0) {
+              nativeBodyLeftOut(sessionId, globalRevision, hub!.agentPrivate(sessionId))
+              nativeBodies.delete(sessionId)
+            }
             fallback = true
             continue
           }
           if (item.kind === 'summary') {
+            // A native stream opened on the session while it was read: read it again in full for that stream.
+            if (nativeBodyHeld(sessionId)) queueChange(sessionId)
+            else nativeBodyLeftOut(sessionId, globalRevision, privateSession(item.summary) || hub!.agentPrivate(sessionId))
             consultationReplies.observed(item.summary)
             const signature = JSON.stringify([listSignature(item.summary), item.approvals])
             const summaryChanged = summaries.get(sessionId) !== signature
@@ -13520,7 +13602,9 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
             detail: allTaskContent(source),
             hostTime: sentAt,
           }
-          const retained = nativeReplay.publish(full)
+          const held = nativeBodyHeld(sessionId)
+          if (!held) nativeBodyLeftOut(sessionId, globalRevision, privateSession(detail.summary) || hub!.agentPrivate(sessionId))
+          const retained = nativeReplay.publish(full, held)
           // Keep `full` (with deep-frozen messages) for web/delta readers so `task-delta.ts`'s WeakMap digest cache hits.
           const event = full
           const needsProjection = (scope: 'work' | 'files') =>
@@ -13594,8 +13678,22 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
             } else if (invalidated) send(res, invalidated)
           }
         }
+        // A queued turn cannot start while the run this flush just read still goes on; its end brings another flush.
+        const running = new Set(
+          results.flatMap(item =>
+            (item.kind === 'summary' && ACTIVE_STATUSES.has(item.summary.status))
+            || (item.kind === 'detail' && ACTIVE_STATUSES.has(item.detail.summary.status))
+              ? [item.sessionId]
+              : [],
+          ),
+        )
         for (const [sessionId] of tasks)
-          void promptQueues.changed(sessionId).catch(() => logNoted('queue-update-failed', {}, '排队状态未能更新，请手动检查队列'))
+          void promptQueues
+            .changed(sessionId, running.has(sessionId))
+            .catch(() => logNoted('queue-update-failed', {}, '排队状态未能更新，请手动检查队列'))
+        // What push reads of a session (status, approvals, questions, title, privacy, owner) is in its list signature; a
+        // session that could not be read may have gone with its decisions.
+        if (anySummaryChanged || fallback) nativePush?.schedule()
         // Decouple notification reconciliation from the 40 ms streaming loop and skip it on text-only deltas.
         if (global || anySummaryChanged || (tasks.length > 0 && !notificationHub?.isSeeded())) scheduleNotificationReconcile()
         if (fallback && !global) {
@@ -13617,9 +13715,27 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
       }
     }
 
+    /**
+     * A change named by Latch itself. Relay state reads only devices, policy and relay profiles, never a session, so only
+     * a change without a session reconciles it here; its own interval covers the rest.
+     */
     function refresh(sessionId?: string): void {
       nativePush?.schedule()
-      nativeRoutes.reconcile()
+      if (!sessionId) nativeRoutes.reconcile()
+      queueChange(sessionId)
+    }
+
+    /**
+     * A Harness's notification, as often as every streamed chunk. Push plans another pass from `flushEvents` once the
+     * session's summary or approvals read differently; an in-flight send is still withdrawn at once.
+     */
+    function harnessChanged(sessionId?: string): void {
+      if (!sessionId) return refresh()
+      nativePush?.sweep()
+      queueChange(sessionId)
+    }
+
+    function queueChange(sessionId?: string): void {
       const nextRevision = ++revision
       if (sessionId) pendingTasks.set(sessionId, nextRevision)
       else pendingGlobal = true
@@ -13780,12 +13896,13 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
           }
         }
         const items: PendingPush[] = []
+        let agents: ReturnType<typeof config.settings>['agents'] | undefined
         for (const task of tasks) {
           if (task.archived || !ACTIVE_STATUSES.has(task.status)) continue
           const customOwnerId = task.agent?.customAgentId ?? (task.automationId ? automationOwners.get(task.automationId) : undefined)
           if (customOwnerId && agentWaitingMuted.get(customOwnerId)) continue
           const owner = { sessionId: task.id, private: privateSession(task) || harnessHub.agentPrivate(task.id) }
-          const agent = !owner.private && config.settings().agents.find(record => record.id === task.harnessId)
+          const agent = !owner.private && (agents ??= config.settings().agents).find(record => record.id === task.harnessId)
           const preset = agent && agent.enabled && agent.confirmedCommand && runsPresetCommand(agent) ? agent.presetId : undefined
           for (const a of approvals) {
             if (a.sessionId !== task.id) continue
@@ -13864,7 +13981,7 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
       nativePush.schedule()
       startupCleanup.push(() => nativePush?.close())
     }
-    const unsubscribe = harnessHub.subscribe(refresh)
+    const unsubscribe = harnessHub.subscribe(harnessChanged)
     let lastWakeTick = Date.now()
     const sleepWatchdog = setInterval(() => {
       const currentWall = Date.now()
@@ -18800,11 +18917,9 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
               }
             : { ready: true }
         const snapshotDevice = currentDevice(caller)
-        const [listing, hostInfo, hostCatalog, appSummaries] = await Promise.all([
-          hub!.listTasksProven(),
-          hostView(),
+        const [[listing, hostInfo, appSummaries], hostCatalog] = await Promise.all([
+          sharedSnapshotReads(snapshotRevision),
           catalog(caller, offers),
-          appRoutes.summaries(),
         ])
         if (privateAgentView(caller) && !customAgents.hasPending())
           await migrateAgentChats(caller, listing).catch(error => log(`Agent 聊天未能核对：${errorText(error)}`))
@@ -18962,9 +19077,22 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
         })
         const meter = traffic.stream(caller.connection.listener)
         if (nativeOpening && sessionId) {
-          nativeWatchedSessions.delete(sessionId)
-          nativeWatchedSessions.add(sessionId)
-          while (nativeWatchedSessions.size > 64) nativeWatchedSessions.delete(nativeWatchedSessions.values().next().value!)
+          let body = nativeBodies.get(sessionId)
+          const after = Number(query.get('resumeAfter'))
+          if (resume?.kind === 'events' && (!body || body.since > after || (body.marker !== undefined && after >= body.marker)))
+            resume = { kind: 'checkpoint' }
+          if (body) nativeBodies.delete(sessionId)
+          body ??= { open: 0, since: nativeReplay.sequence() }
+          body.open++
+          delete body.closedAt
+          delete body.marker
+          nativeBodies.set(sessionId, body)
+          for (const [id, other] of nativeBodies) {
+            if (nativeBodies.size <= NATIVE_BODIES_MAX) break
+            if (other.open > 0) continue
+            nativeBodyLeftOut(id, revision, hub!.agentPrivate(id))
+            nativeBodies.delete(id)
+          }
         }
         // Cap open SSE streams per device (evicting the oldest) so a looping client cannot leak FDs or multiply broadcasts.
         const deviceStreams: ServerResponse[] = []

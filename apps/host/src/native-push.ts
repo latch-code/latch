@@ -500,7 +500,8 @@ export class NativePush {
       scope: 'view',
     }
   }
-  schedule() {
+  /** Withdraws an in-flight send whose phone or decision is no longer eligible, without planning another pass. */
+  sweep() {
     for (const [id, flight] of this.sending) {
       if (
         !this.options.active(id)
@@ -508,6 +509,9 @@ export class NativePush {
       )
         flight.abort.abort()
     }
+  }
+  schedule() {
+    this.sweep()
     if (this.closed || !Object.keys(this.entries).length) return
     if (this.running) {
       this.again = true

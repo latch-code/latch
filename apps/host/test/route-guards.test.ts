@@ -1,9 +1,11 @@
 import { connect } from 'node:net'
+import { setTimeout as delay } from 'node:timers/promises'
 import { createHash, createPrivateKey, generateKeyPairSync, randomBytes, randomUUID, sign, type KeyObject } from 'node:crypto'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { createTransportCertificate, openNativeHttp, type NativeHttpClient } from '@latch-code/link-client'
 import { nodeCrypto } from '@latch-code/link-client/crypto'
 import { invitationCode, nativeKnockSecret, nativeVerificationText, parsePairingPayload } from '@latch-code/link-wire'
+import type { HarnessPlugin, ModelProvider } from '@latch-code/sdk'
 import { testDeviceKey, type TestDevice } from '@latch-code/testkit'
 import { startTestHost, type TestHost } from './helpers/host.ts'
 import * as applePush from '../src/apple-push.ts'
@@ -755,4 +757,153 @@ describe('route guards', () => {
     ])
     expect(results).toEqual(expected)
   })
+})
+
+/** A Harness run that raises its decision only when the test opens its gate: after every pass its start planned. */
+function gatedDecisions() {
+  const gates = new Map<'approval' | 'question', { open: () => void; opened: Promise<void>; reached: boolean }>()
+  for (const kind of ['approval', 'question'] as const) {
+    let open!: () => void
+    const opened = new Promise<void>(resolve => (open = resolve))
+    gates.set(kind, { open, opened, reached: false })
+  }
+  const provider: ModelProvider = {
+    id: 'push-gate',
+    name: 'Push gate',
+    model: 'fake',
+    async *stream({ messages, signal }) {
+      if (messages.at(-1)?.role === 'tool') {
+        yield { type: 'text', text: '好了。' }
+        yield { type: 'finish', reason: 'stop' }
+        return
+      }
+      const kind = messages.findLast(message => message.role === 'user')?.content.includes('提问') ? 'question' : 'approval'
+      const gate = gates.get(kind)!
+      gate.reached = true
+      await Promise.race([gate.opened, new Promise((_, reject) => signal.addEventListener('abort', reject, { once: true }))])
+      const call =
+        kind === 'question'
+          ? {
+              name: 'ask_user',
+              arguments: {
+                prompt: '先确认方案',
+                questions: [
+                  {
+                    id: 'language',
+                    label: '选择语言',
+                    multiple: false,
+                    options: [
+                      { id: 'ts', label: 'TypeScript' },
+                      { id: 'swift', label: 'Swift' },
+                    ],
+                  },
+                ],
+              },
+            }
+          : { name: 'write_report', arguments: {} }
+      yield { type: 'tool-call', call: { id: `gate-${randomUUID()}`, ...call } }
+      yield { type: 'finish', reason: 'tool-calls' }
+    },
+  }
+  const plugin: HarnessPlugin = {
+    id: 'push-gate',
+    name: '',
+    version: '1',
+    description: '',
+    activate(context) {
+      context.registerProvider(provider)
+    },
+  }
+  return { plugin, providerId: provider.id, gates }
+}
+
+interface Flight {
+  message: applePush.AppleMessage
+  signal: AbortSignal
+}
+
+/**
+ * A verified phone registered for push, and a fake Apple sender that answers at once or, held, only when withdrawn.
+ * Nothing here opens an event stream: the phone and the owner only send requests.
+ */
+async function pushedPhone(options: { held: boolean }) {
+  const flights: Flight[] = []
+  const sender = vi.spyOn(applePush, 'appleSender').mockResolvedValue(
+    (message, signal) =>
+      new Promise(resolve => {
+        flights.push({ message, signal })
+        if (!options.held) return resolve('accepted')
+        signal.addEventListener('abort', () => resolve('retry'), { once: true })
+      }),
+  )
+  cleanups.push(() => sender.mockRestore())
+  const { plugin, providerId, gates } = gatedDecisions()
+  const t = await startTestHost({ native: { host: '127.0.0.1', port: 0 }, plugins: [plugin], providerId })
+  cleanups.push(() => t.close())
+  const owner = await t.enroll({ listener: 'unix' })
+  const { phone, deviceId, verificationKey } = await (await pairPhone(t)).enroll()
+  await verifyPhone(t, phone, deviceId, verificationKey)
+  const route = randomUUID()
+  expect(
+    (await phone.request('POST', '/link/api/native/attention-subscription', { route, token: randomBytes(32).toString('hex') })).status,
+  ).toBe(200)
+  /** Starts a run that holds its decision, lets every pass its start planned go by, then lets the decision through. */
+  const raise = async (kind: 'approval' | 'question') => {
+    const gate = gates.get(kind)!
+    const { sessionId } = await t.host.bridge.createTask({
+      prompt: kind === 'question' ? '请先提问' : '请写报告',
+      requestId: randomUUID(),
+    })
+    await vi.waitFor(() => expect(gate.reached).toBe(true))
+    // Past the 40 ms event batch and the 350 ms push debounce of the run's start; the idle pass is 30 s away.
+    await delay(1000)
+    const before = flights.length
+    gate.open()
+    return { sessionId, before, released: performance.now() }
+  }
+  return { t, owner, phone, route, flights, raise }
+}
+
+describe('push with no event stream open', () => {
+  it('sends a phone a decision a Harness run raises, approval or question, within a pass of its arrival', async () => {
+    const { flights, raise } = await pushedPhone({ held: false })
+    expect(flights).toEqual([])
+    for (const kind of ['approval', 'question'] as const) {
+      const { before, released } = await raise(kind)
+      expect(flights).toHaveLength(before)
+      await vi.waitFor(
+        () => expect(flights.slice(before).map(flight => flight.message)).toMatchObject([{ kind: 'alert', attention: kind }]),
+        {
+          timeout: 8000,
+        },
+      )
+      // Planned by the decision's arrival, not by the idle pass that would come 30 s after the last one.
+      expect(performance.now() - released).toBeLessThan(8000)
+    }
+  }, 30000)
+
+  it('withdraws a send still in flight once its approval is answered, and does not send it again', async () => {
+    const { t, owner, phone, route, flights, raise } = await pushedPhone({ held: true })
+    const { sessionId, before } = await raise('approval')
+    await vi.waitFor(() => expect(flights.slice(before).map(flight => flight.message)).toMatchObject([{ attention: 'approval' }]), {
+      timeout: 8000,
+    })
+    const flight = flights[before]
+    const approval = await vi.waitFor(async () => {
+      const { approvals } = await t.host.bridge.detail(sessionId)
+      expect(approvals).toHaveLength(1)
+      return approvals[0]
+    })
+    expect(flight.signal.aborted).toBe(false)
+    expect(
+      (await owner.request('approvals/' + approval.id, { method: 'POST', body: { decision: 'reject', requestId: randomUUID() } })).status,
+    ).toBe(200)
+    await vi.waitFor(() => expect(flight.signal.aborted).toBe(true))
+    expect((await phone.request('POST', '/link/api/native/attention-target', { route, ticket: flight.message.ticket })).body).toEqual({
+      target: null,
+    })
+    await vi.waitFor(async () => expect((await t.host.bridge.summary(sessionId)).status).toBe('idle'), { timeout: 8000 })
+    await delay(1000)
+    expect(flights.filter(item => item.message.ticket === flight.message.ticket)).toEqual([flight])
+  }, 30000)
 })

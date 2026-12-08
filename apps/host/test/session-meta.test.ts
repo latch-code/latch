@@ -9,6 +9,7 @@ import {
   SessionMetaStore,
   type ApprovalRecord,
   type CancelRecord,
+  type StoredMeta,
 } from '../src/session-meta.ts'
 
 const cleanups: Array<() => Promise<void>> = []
@@ -244,5 +245,47 @@ describe('session board metadata', () => {
       })
     expect(store.get('task-1')).toBeUndefined()
     await expect(readFile(join(directory, SESSION_META_FILE), 'utf8')).rejects.toMatchObject({ code: 'ENOENT' })
+  })
+})
+
+describe('writing the session store', () => {
+  const attend = (settle: string) => (meta: StoredMeta) => ({ ...meta, attended: { settle, opened: true as const } })
+
+  it('writes a change that leaves an entry as it was only while the file may lack what memory holds', async () => {
+    const directory = await dataDir()
+    const file = join(directory, SESSION_META_FILE)
+    // An older form: written by hand, with a receipt this version cannot read.
+    await writeFile(file, JSON.stringify({ version: 1, sessions: [{ id: 'task-a', receipts: [{ kind: 'future' }] }] }) + '\n')
+    const store = await SessionMetaStore.open(directory, { now: () => T0 })
+    // The first change rewrites the file in this store's own form, even though it changes nothing.
+    await store.update('task-a', meta => meta)
+    expect(await stored(directory)).toEqual({ version: 1, sessions: [] })
+
+    await store.update('task-a', attend('run-1'))
+    // A directory in the file's place makes any write fail: the call settling shows that none was tried.
+    await rm(file)
+    await mkdir(file)
+    await store.update('task-a', attend('run-1'))
+    await store.update('task-b', meta => meta)
+    await expect(store.update('task-a', attend('run-2'))).rejects.toThrow()
+    expect(store.get('task-a')).toEqual({ attended: { settle: 'run-1', opened: true } })
+    // After a failed write the same unchanged call writes, so what memory holds reaches the file.
+    await expect(store.update('task-a', attend('run-1'))).rejects.toThrow()
+    await rmdir(file)
+    await store.update('task-a', attend('run-1'))
+    expect(await stored(directory)).toEqual({ version: 1, sessions: [{ id: 'task-a', attended: { settle: 'run-1', opened: true } }] })
+    // Written once more, the file is its own again: an unchanged entry is not written back.
+    await rm(file)
+    await store.update('task-a', attend('run-1'))
+    await expect(readFile(file, 'utf8')).rejects.toMatchObject({ code: 'ENOENT' })
+  })
+
+  it('writes the removal of a session that only had receipts', async () => {
+    const directory = await dataDir()
+    const store = await SessionMetaStore.open(directory, { now: () => T0 })
+    await store.update('task-a', attend('run-1'))
+    await store.record('task-b', approval('approval-1'))
+    await store.remove('task-b')
+    expect(await stored(directory)).toEqual({ version: 1, sessions: [{ id: 'task-a', attended: { settle: 'run-1', opened: true } }] })
   })
 })

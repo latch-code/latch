@@ -102,6 +102,50 @@ export async function realRoots(folders: readonly FileRoot[], guard: ProtectedIn
   return roots
 }
 
+/** Directories read ahead of the one being walked. Their results are taken in walk order, so the walk is the same. */
+const READ_AHEAD = 8
+
+/** One directory read: its entry count and the children kept, each with its `lstat`. */
+type Scan =
+  | { failed: true; error: unknown }
+  | {
+      failed: false
+      names: number
+      children: Array<{ entry: Dirent; path: string; info: BigIntStats | undefined }>
+      /** An `lstat` failed for a reason other than the file being gone. */
+      unsure: boolean
+    }
+
+async function scanDirectory(root: FileRoot, directory: string, relative: string, gitIgnore: RootGitIgnore | undefined): Promise<Scan> {
+  let names: Dirent[]
+  try {
+    names = await readdir(directory, { withFileTypes: true })
+  } catch (error) {
+    return { failed: true, error }
+  }
+  const candidates = names
+    .map(entry => ({ entry, path: relative ? `${relative}/${entry.name}` : entry.name }))
+    .filter(({ entry, path }) => (entry.isFile() || entry.isDirectory()) && !isIgnoredPath(path) && isFileMention({ root: root.id, path }))
+    .toSorted((a, b) => (a.path < b.path ? -1 : a.path > b.path ? 1 : 0))
+  // Each verdict depends only on the path and the rules, so asking them together answers as asking one by one.
+  const omitted = gitIgnore?.inRepo
+    ? await Promise.all(
+        candidates.map(({ entry, path }) => (entry.isDirectory() ? gitIgnore.isIgnoredDir(path) : gitIgnore.isIgnored(path))),
+      )
+    : undefined
+  const children = omitted ? candidates.filter((_, index) => !omitted[index]) : candidates
+  let unsure = false
+  const infos = await Promise.all(
+    children.map(({ entry }) =>
+      lstat(join(directory, entry.name), { bigint: true }).catch((error: unknown) => {
+        if (!ABSENT.has(codeOf(error) as string)) unsure = true
+        return undefined
+      }),
+    ),
+  )
+  return { failed: false, names: names.length, children: children.map((child, index) => ({ ...child, info: infos[index] })), unsure }
+}
+
 /**
  * Walks each folder depth-first in name order, skipping ignored names, symlinks, other non-regular files and protected
  * paths. Stops at the limits and leaves that folder out of `complete`; so does a directory it cannot read.
@@ -126,54 +170,49 @@ export async function walkFolders(
       : undefined
     if (gitIgnore) gitScopes.set(root.id, gitIgnore)
     let finished = true
-    const stack: Array<{ relative: string; depth: number }> = [{ relative: '', depth: 0 }]
+    const stack: Array<{ relative: string; depth: number; scan?: Promise<Scan> }> = [{ relative: '', depth: 0 }]
+    const directoryOf = (relative: string) => (relative ? join(root.path, ...relative.split('/')) : root.path)
+    let reading = 0
+    const read = (item: (typeof stack)[number]): Promise<Scan> => {
+      reading++
+      const scan = scanDirectory(root, directoryOf(item.relative), item.relative, gitIgnore)
+      // A read left behind when the walk stops is never awaited.
+      scan.then(
+        () => reading--,
+        () => reading--,
+      )
+      return (item.scan = scan)
+    }
     while (stack.length) {
       if (Date.now() > limits.deadline) {
         finished = false
         break
       }
-      const { relative, depth } = stack.pop()!
-      const directory = relative ? join(root.path, ...relative.split('/')) : root.path
-      let names: Dirent[]
-      try {
-        names = await readdir(directory, { withFileTypes: true })
-      } catch (error) {
-        if (!ABSENT.has(codeOf(error) as string)) finished = false
+      const item = stack.pop()!
+      const { relative, depth } = item
+      const directory = directoryOf(relative)
+      const pending = item.scan ?? read(item)
+      // The next directories in walk order are the top of the stack.
+      const nearest = Math.max(0, stack.length - READ_AHEAD)
+      for (let index = stack.length - 1; index >= nearest; index--) {
+        if (reading >= READ_AHEAD) break
+        const next = stack[index]
+        if (next && !next.scan) void read(next)
+      }
+      const scan = await pending
+      if (scan.failed) {
+        if (!ABSENT.has(codeOf(scan.error) as string)) finished = false
         continue
       }
-      entries += names.length
+      entries += scan.names
       if (entries > limits.entries) {
         finished = false
         break
       }
-      const candidates = names
-        .map(entry => ({ entry, path: relative ? `${relative}/${entry.name}` : entry.name }))
-        .filter(
-          ({ entry, path }) => (entry.isFile() || entry.isDirectory()) && !isIgnoredPath(path) && isFileMention({ root: root.id, path }),
-        )
-        .toSorted((a, b) => (a.path < b.path ? -1 : a.path > b.path ? 1 : 0))
-      const children: typeof candidates = []
-      for (const candidate of candidates) {
-        if (gitIgnore?.inRepo) {
-          const omitted = candidate.entry.isDirectory()
-            ? await gitIgnore.isIgnoredDir(candidate.path)
-            : await gitIgnore.isIgnored(candidate.path)
-          if (omitted) continue
-        }
-        children.push(candidate)
-      }
-      const infos = await Promise.all(
-        children.map(({ entry }) =>
-          lstat(join(directory, entry.name), { bigint: true }).catch((error: unknown) => {
-            if (!ABSENT.has(codeOf(error) as string)) finished = false
-            return undefined
-          }),
-        ),
-      )
+      if (scan.unsure) finished = false
       // Pushed in reverse, so the stack pops them in name order.
-      for (let index = children.length - 1; index >= 0; index--) {
-        const info = infos[index],
-          { entry, path } = children[index]!
+      for (let index = scan.children.length - 1; index >= 0; index--) {
+        const { entry, path, info } = scan.children[index]!
         if (!info || info.isSymbolicLink() || guard.has(join(directory, entry.name), info)) continue
         if (info.isDirectory()) {
           if (depth + 1 <= limits.depth) stack.push({ relative: path, depth: depth + 1 })

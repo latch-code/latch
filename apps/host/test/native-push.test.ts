@@ -359,6 +359,45 @@ it('withdraws an in-flight sealed preview if a session becomes private, even for
   expect(s.messages[1]!.approvalSession).toBeUndefined()
   expect(applePayload(s.messages[1]!, 100).aps).toHaveProperty('content-state', {})
 })
+it('withdraws an in-flight preview on a sweep, which plans no pass of its own', async () => {
+  let ready!: (signal: AbortSignal) => void, accept!: () => void
+  const started = new Promise<AbortSignal>(resolve => {
+    ready = resolve
+  })
+  const s = scenario((message, signal) =>
+    message.approvalSession
+      ? new Promise(resolve => {
+          accept = () => resolve('accepted')
+          ready(signal)
+        })
+      : Promise.resolve('accepted'),
+  )
+  s.access.get('phone')!.private = true
+  s.pending[0]!.approvalPreview = undefined
+  s.pending[0]!.sessionPreview = { title: 'Session about to go private' }
+  await s.register(randomBytes(32).toString('base64'))
+  const inflight = s.push.flush()
+  const signal = await started
+  s.privateNow.add(s.pending[0]!.sessionId)
+  s.push.sweep()
+  expect(signal.aborted).toBe(true)
+  accept()
+  await inflight
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+  try {
+    // Let the passes the flush planned run, then sweep as every streamed chunk does.
+    await vi.advanceTimersByTimeAsync(31_000)
+    const pending = vi.spyOn(Reflect.get(s.push, 'options') as { pending: () => Promise<PendingPush[]> }, 'pending')
+    for (let chunk = 0; chunk < 50; chunk++) s.push.sweep()
+    await vi.advanceTimersByTimeAsync(1_000)
+    expect(pending).not.toHaveBeenCalled()
+    s.push.schedule()
+    await vi.advanceTimersByTimeAsync(400)
+    expect(pending).toHaveBeenCalledTimes(1)
+  } finally {
+    vi.useRealTimers()
+  }
+})
 it('cancels an in-flight preview when the phone rotates its preview key on the same route', async () => {
   let begin!: (signal: AbortSignal) => void, finish!: () => void
   const started = new Promise<AbortSignal>(resolve => {

@@ -55,6 +55,26 @@ describe('NativeJSON limits', () => {
     expect(nativeJsonFits('a' + String.fromCharCode(0xd800))).toBe(false)
   })
 
+  it('measures a frozen member once and still judges it at the depth it sits', () => {
+    const freeze = (value: unknown): unknown => {
+      if (value && typeof value === 'object') for (const child of Object.values(value)) freeze(child)
+      return Object.freeze(value)
+    }
+    const deep = freeze(nested(46)),
+      wide = freeze(Array(10_001).fill(0))
+    for (let pass = 0; pass < 2; pass++) {
+      expect(nativeJsonFits(deep)).toBe(true)
+      expect(nativeJsonFits(deep, 2)).toBe(true)
+      expect(nativeJsonFits(deep, 3)).toBe(false)
+      expect(nativeJsonFits([[deep]])).toBe(true)
+      expect(nativeJsonFits({ a: [[deep]] })).toBe(false)
+      expect(nativeJsonFits({ a: deep, b: [deep] })).toBe(true)
+      expect(nativeJsonFits({ a: deep, b: [[[deep]]] })).toBe(false)
+      expect(nativeJsonFits([wide])).toBe(false)
+      expect(nativeJsonFits({ skipped: undefined, kept: [deep] })).toBe(true)
+    }
+  })
+
   it('counts the bytes the phone adds when it writes the detail again', () => {
     expect([1e-7, 2.5e-9, 1e-10, 0.1, 1e-6, 100, -0].map(nativeJsonGrowth)).toEqual([1, 1, 0, 0, 0, 0, 0])
     expect(nativeJsonGrowth({ a: [1e-7, { b: 3e-8 }], c: 'x' })).toBe(2)

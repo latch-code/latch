@@ -1,3 +1,5 @@
+import { isDeepFrozen } from './task-content.ts'
+
 /** What Swift's `NativeJSON` decodes. A response outside these limits fails to decode on the phone as a whole. */
 export const NATIVE_JSON = {
   /** Containers below the response root: Swift checks `codingPath.count`, which is 0 for the root value. */
@@ -25,23 +27,56 @@ function nativeStringFits(value: string, limit: number = NATIVE_JSON.stringBytes
  * NativeJSON. Members JSON.stringify leaves out do not count.
  */
 export function nativeJsonFits(value: unknown, depth = 0): boolean {
-  if (depth > NATIVE_JSON.depth) return false
-  if (value === null || value === undefined || typeof value === 'boolean') return true
-  if (typeof value === 'string') return nativeStringFits(value)
+  const shape = nativeShape(value)
+  return shape.fits && depth + shape.height <= NATIVE_JSON.depth
+}
+
+/**
+ * `fits`: every limit but depth holds. `height`: how many containers below `value` its deepest member sits, so the value
+ * fits at `depth` exactly when `depth + height` stays within the limit. A deep-frozen container cannot change, so its
+ * shape is measured once.
+ */
+interface Shape {
+  fits: boolean
+  height: number
+}
+const PRIMITIVE: Shape = { fits: true, height: 0 }
+const REFUSED: Shape = { fits: false, height: 0 }
+const frozenShapes = new WeakMap<object, Shape>()
+
+function nativeShape(value: unknown): Shape {
+  if (value === null || value === undefined || typeof value === 'boolean') return PRIMITIVE
+  if (typeof value === 'string') return nativeStringFits(value) ? PRIMITIVE : REFUSED
   // A non-finite number is written as null.
-  if (typeof value === 'number') return !Number.isFinite(value) || Math.abs(value) <= NATIVE_JSON.integer
-  if (typeof value !== 'object') return true
+  if (typeof value === 'number') return !Number.isFinite(value) || Math.abs(value) <= NATIVE_JSON.integer ? PRIMITIVE : REFUSED
+  if (typeof value !== 'object') return PRIMITIVE
+  const frozen = isDeepFrozen(value)
+  const known = frozen ? frozenShapes.get(value) : undefined
+  if (known) return known
+  const shape = containerShape(value)
+  if (frozen) frozenShapes.set(value, shape)
+  return shape
+}
+
+function containerShape(value: object): Shape {
+  let height = 0
+  const member = (item: unknown): boolean => {
+    const shape = nativeShape(item)
+    height = Math.max(height, shape.height + 1)
+    // Deeper than any limit allows: no need to look further.
+    return shape.fits && height <= NATIVE_JSON.depth + 1
+  }
   if (Array.isArray(value)) {
-    if (value.length > NATIVE_JSON.items) return false
-    for (const item of value) if (!nativeJsonFits(item, depth + 1)) return false
-    return true
+    if (value.length > NATIVE_JSON.items) return REFUSED
+    for (const item of value) if (!member(item)) return REFUSED
+    return { fits: true, height }
   }
   let keys = 0
   for (const [key, item] of Object.entries(value)) {
     if (item === undefined || typeof item === 'function' || typeof item === 'symbol') continue
-    if (++keys > NATIVE_JSON.keys || !nativeStringFits(key, NATIVE_JSON.keyBytes) || !nativeJsonFits(item, depth + 1)) return false
+    if (++keys > NATIVE_JSON.keys || !nativeStringFits(key, NATIVE_JSON.keyBytes) || !member(item)) return REFUSED
   }
-  return true
+  return { fits: true, height }
 }
 
 /**

@@ -67,6 +67,36 @@ describe('walking session folders', () => {
     expect(walk.complete.has('main')).toBe(false)
   })
 
+  it('takes directories in name order even while it reads the next ones ahead, and stops where that order reaches its limit', async () => {
+    const f = await fixture()
+    await mkdir(join(f.root, '.git'))
+    await writeFile(join(f.root, '.gitignore'), 'b/f2.txt\nd/\n')
+    // Twelve folders, more than are read ahead, each with three files; `b/f2.txt` and all of `d` are ignored.
+    const folders = 'abcdefghijkl'.split('')
+    for (const folder of folders) {
+      await mkdir(join(f.root, folder, 'deep'), { recursive: true })
+      for (const name of ['f1.txt', 'f2.txt', 'f3.txt']) await writeFile(join(f.root, folder, name), name)
+      await writeFile(join(f.root, folder, 'deep', 'z.txt'), 'z')
+    }
+    const walk = (entries: number) =>
+      walkFolders(f.roots, f.guard, { entries, depth: 32, deadline: Date.now() + 10_000 }, { honourGitignore: true })
+    // Depth first in name order; within a folder, the order the walk records its files in.
+    const order = (folder: string) => [
+      `${folder}/f3.txt`,
+      ...(folder === 'b' ? [] : [`${folder}/f2.txt`]),
+      `${folder}/f1.txt`,
+      `${folder}/deep/z.txt`,
+    ]
+    const whole = await walk(1000)
+    expect([...whole.files.values()].map(file => file.path)).toEqual(['.gitignore', ...folders.filter(name => name !== 'd').flatMap(order)])
+    expect(whole.complete.has('main')).toBe(true)
+    // The root holds 15 entries (`.git`, `.gitignore`, `private` and the twelve folders), each folder 4 and each `deep` 1:
+    // reading `c` goes one past the limit, though `c` and the folders after it may already have been read.
+    const cut = await walk(15 + 5 + 5 + 3)
+    expect([...cut.files.values()].map(file => file.path)).toEqual(['.gitignore', ...order('a'), ...order('b')])
+    expect(cut.complete.has('main')).toBe(false)
+  })
+
   it('prunes dependency stores and build checkouts before they can consume the walk budget', async () => {
     const f = await fixture()
     const caches = ['.pnpm-store/v11', 'native/ios/.build/xcode-packages/checkouts/MermaidKit', 'native/ios/.derived-data', 'DerivedData']

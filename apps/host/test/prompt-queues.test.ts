@@ -279,6 +279,61 @@ describe('persistent Host prompt queues', () => {
     expect(await queue.submit(actor, 'task', first)).toEqual({ accepted: true })
     expect(options.send).toHaveBeenCalledTimes(2)
   })
+  it('reads nothing for a queue that cannot move, waits for no other session and folds calls that wait for the lock', async () => {
+    const { queue, detail, options } = await fixture()
+    const read = vi.spyOn(options, 'detail')
+    await queue.submit(actor, 'task', input('First'))
+    expect(queue.view('task')[0]!.state).toBe('waiting')
+    read.mockClear()
+    // Another session, or this one while its run goes on, has nothing that can move.
+    await queue.changed('other')
+    await queue.changed('task', true)
+    expect(read).not.toHaveBeenCalled()
+    let reached!: () => void, release!: () => void
+    const atGate = new Promise<void>(resolve => {
+        reached = resolve
+      }),
+      gate = new Promise<void>(resolve => {
+        release = resolve
+      })
+    vi.mocked(options.beforeEnqueue).mockImplementationOnce(async () => {
+      reached()
+      await gate
+    })
+    const later = queue.submit(actor, 'task', input('Later'))
+    await atGate
+    read.mockClear()
+    await expect(queue.changed('other')).resolves.toBeUndefined()
+    completed(detail)
+    const first = queue.changed('task'),
+      second = queue.changed('task', false)
+    expect(second).toBe(first)
+    release()
+    await later
+    await first
+    // One read to settle the turn and one after sending it; the folded call reads nothing more.
+    expect(read).toHaveBeenCalledTimes(2)
+    expect(options.send).toHaveBeenCalledTimes(1)
+    expect(queue.view('task').map(item => [item.text, item.state])).toEqual([['Later', 'waiting']])
+  })
+  it('reads a steer that awaits confirmation even while the run goes on', async () => {
+    const { queue, detail, options } = await fixture()
+    options.steer = vi.fn(async () => {
+      throw new AppError(409, 'steer-unknown', 'Lost reply')
+    })
+    detail.steer = true
+    await queue.submit(actor, 'task', input('May have arrived'))
+    const [item] = queue.view('task')
+    const authorize = async () => {}
+    await expect(queue.steer('task', item!.id, { runId: 'run-1', contentRevision: 0 }, actor, authorize)).rejects.toMatchObject({
+      code: 'steer-unknown',
+    })
+    expect(queue.view('task')).toMatchObject([{ delivery: 'steer-unknown' }])
+    const requestId = vi.mocked(options.steer).mock.calls[0]![2].requestId
+    detail.messages.push({ id: 'steer', role: 'user', text: 'May have arrived', requestId, steered: true, createdAt: '' })
+    await queue.changed('task', true)
+    expect(queue.view('task')).toEqual([])
+  })
   it('changes the observed order exactly once and restores the same order after a restart', async () => {
     const { queue, options } = await fixture()
     for (const words of ['A', 'B', 'C']) await queue.submit(actor, 'task', input(words))

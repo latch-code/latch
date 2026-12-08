@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto'
 import { watch, type FSWatcher } from 'node:fs'
 import { lstat, opendir, realpath, stat } from 'node:fs/promises'
-import { join } from 'node:path'
+import { dirname, join } from 'node:path'
 import { AppError } from '@latch-code/sdk'
 import { ignoreVerdict, matchBudget, readIgnoreRules, type IgnoreRules } from './gitignore.ts'
 import { beginLoopWork, turnIfDue, yieldTurn } from './loop-turn.ts'
@@ -57,6 +57,9 @@ const UNWATCHED_FRESH_MS = 1000
 /** How long a scan's names are kept for the `@` list, which resolves every answer again and rescans behind it. */
 const LENT_MS = 10 * 60_000
 const never = () => false
+/** A path as macOS and Windows compare it, one spelling in any case; elsewhere as it is. */
+const foldPath = (path: string) =>
+  process.platform === 'darwin' || process.platform === 'win32' ? path.normalize('NFC').toLowerCase() : path
 const MIN_NEEDLE_FOR_SKIPPED = 2
 const ENOUGH_TO_SKIP_SECOND_WALK = 8
 interface IgnoredNames {
@@ -183,6 +186,11 @@ function wantsSkipped(candidates: readonly Candidate[], limit: number, needle: s
 
 /** Names are hints only; every returned candidate is resolved and classified again. */
 export class FileSearchIndex {
+  /**
+   * @param recursiveWatch One watcher sees a whole folder (macOS), instead of one per directory the scan reads; its
+   * events count only for those directories, as theirs would.
+   */
+  constructor(private readonly recursiveWatch = process.platform === 'darwin') {}
   private readonly entries = new Map<string, Entry>()
   private readonly operations = new Set<Promise<unknown>>()
   private readonly closing: FSWatcher[] = []
@@ -426,14 +434,38 @@ export class FileSearchIndex {
       ...(stale ? { stale } : {}),
     }
     this.entries.set(key, entry)
+    // The directories the scan read, by real path: what a watcher per directory would have watched.
+    const observed = new Set<string>()
+    let recursive = this.recursiveWatch
     const observe = (path: string) => {
       if (entry.dirty) return
+      if (recursive) {
+        observed.add(foldPath(path))
+        if (entry.watchers.length) return
+        if (this.activeWatchers >= 256) {
+          entry.fullyWatched = false
+          return
+        }
+        // The scan reads the folder itself first: every directory it reads after lies below it.
+        const base = path
+        if (track(() => watch(base, { persistent: false, recursive: true }, (_event, name) => onEvent(base, name)))) return
+        recursive = false
+      }
       if (entry.watchers.length >= 32 || this.activeWatchers >= 256) {
         entry.fullyWatched = false
         return
       }
+      if (!track(() => watch(path, { persistent: false }, () => this.invalidate(key, entry)))) entry.fullyWatched = false
+    }
+    /** An event below the folder counts when it names a directory the scan read, or an entry of one. */
+    const onEvent = (base: string, name: string | Buffer | null | undefined) => {
+      if (typeof name !== 'string') return this.invalidate(key, entry)
+      const changed = join(base, name)
+      if (observed.has(foldPath(changed)) || observed.has(foldPath(dirname(changed)))) this.invalidate(key, entry)
+    }
+    const track = (open: () => FSWatcher): boolean => {
       try {
-        const watcher = watch(path, { persistent: false }, () => this.invalidate(key, entry))
+        const watcher = open()
         this.activeWatchers++
         let done!: () => void
         const closure = new Promise<void>(resolve => {
@@ -447,8 +479,9 @@ export class FileSearchIndex {
         })
         entry.watchers.push(watcher)
         watcher.once('error', () => this.invalidate(key, entry))
+        return true
       } catch {
-        entry.fullyWatched = false
+        return false
       }
     }
     const scanning = scan(root, guard, cancelled, check, observe)

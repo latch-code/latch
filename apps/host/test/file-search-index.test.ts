@@ -36,9 +36,15 @@ function deferred() {
   return { promise, resolve }
 }
 function controlledWatches(closeImmediately = true) {
-  const observers: Array<{ change(): void; finishClose(): void; close: ReturnType<typeof vi.fn> }> = []
+  const observers: Array<{
+    change(event?: string, name?: string | null): void
+    finishClose(): void
+    close: ReturnType<typeof vi.fn>
+    path: string
+    options: unknown
+  }> = []
   vi.mocked(watch).mockImplementation(((...args: unknown[]) => {
-    const callback = args[2] as () => void,
+    const callback = args[2] as (event?: string, name?: string | null) => void,
       emitter = new EventEmitter()
     const finishClose = () => {
       emitter.emit('close')
@@ -46,7 +52,7 @@ function controlledWatches(closeImmediately = true) {
     const close = vi.fn(() => {
       if (closeImmediately) finishClose()
     })
-    observers.push({ change: callback, finishClose, close })
+    observers.push({ change: callback, finishClose, close, path: args[0] as string, options: args[1] })
     return Object.assign(emitter, {
       close,
       ref() {
@@ -59,13 +65,13 @@ function controlledWatches(closeImmediately = true) {
   }) as typeof watch)
   return observers
 }
-async function fixture() {
+async function fixture(recursiveWatch?: boolean) {
   const parent = await realpath(await mkdtemp(join(tmpdir(), 'latch-search-index-'))),
     root = join(parent, 'project')
   await mkdir(root)
   await writeFile(join(root, 'report.txt'), 'ordinary content')
   cleanup.push(() => rm(parent, { recursive: true, force: true }))
-  const index = new FileSearchIndex(),
+  const index = new FileSearchIndex(recursiveWatch),
     guard = new ProtectedPaths([])
   cleanup.push(() => index.close())
   return {
@@ -211,7 +217,7 @@ describe('bounded filename index', () => {
 
   it('bounds watches and expires partial watch coverage after one second', async () => {
     const watches = controlledWatches(),
-      f = await fixture()
+      f = await fixture(false)
     for (let i = 0; i < 40; i++) await mkdir(join(f.root, `child-${i}`))
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
     await f.search('report')
@@ -227,9 +233,50 @@ describe('bounded filename index', () => {
     expect(vi.mocked(opendir).mock.calls.length).toBeGreaterThan(scans)
   })
 
+  it('watches a whole folder with one watcher, and counts only events of the directories it read', async () => {
+    const watches = controlledWatches(),
+      f = await fixture(true)
+    for (let i = 0; i < 40; i++) await mkdir(join(f.root, `child-${i}`, 'deep'), { recursive: true })
+    await mkdir(join(f.root, 'node_modules', 'dep'), { recursive: true })
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    await f.search('report')
+    expect(watches.map(watch => [watch.path, watch.options])).toEqual([[f.root, { persistent: false, recursive: true }]])
+    const scans = vi.mocked(opendir).mock.calls.length
+    // Every directory is watched, so the names stay fresh past the second partial coverage would give them.
+    await vi.advanceTimersByTimeAsync(1000)
+    await f.search('report')
+    expect(opendir).toHaveBeenCalledTimes(scans)
+    // A directory the scan did not read (skipped dependencies, Git's own) is not watched by it.
+    for (const name of ['node_modules/dep/index.js', 'node_modules/dep', '.git/index', '.git/refs/heads/main'])
+      watches[0]!.change('change', name)
+    await f.search('report')
+    expect(opendir).toHaveBeenCalledTimes(scans)
+    expect(watches[0]!.close).not.toHaveBeenCalled()
+    // An entry of a directory it read, at any depth, is.
+    watches[0]!.change('rename', 'child-39/deep/new.txt')
+    expect(watches[0]!.close).toHaveBeenCalledOnce()
+    await f.search('report')
+    expect(vi.mocked(opendir).mock.calls.length).toBeGreaterThan(scans)
+    // An event without a name counts too.
+    const rescans = vi.mocked(opendir).mock.calls.length
+    watches[1]!.change('rename', null)
+    await f.search('report')
+    expect(vi.mocked(opendir).mock.calls.length).toBeGreaterThan(rescans)
+  })
+
+  it.runIf(process.platform === 'darwin')('sees a new file deep in a large folder through its one real watcher', async () => {
+    const f = await fixture()
+    for (let i = 0; i < 40; i++) await mkdir(join(f.root, `child-${i}`, 'deep'), { recursive: true })
+    await f.search('fresh')
+    expect(vi.mocked(watch).mock.calls).toHaveLength(1)
+    await writeFile(join(f.root, 'child-39', 'deep', 'fresh.txt'), 'fresh')
+    await vi.waitFor(async () => expect((await f.search('fresh')).files.map(file => file.path)).toEqual(['child-39/deep/fresh.txt']))
+  })
+
   it('lends a page the names past their freshness while it scans again', async () => {
     controlledWatches()
-    const f = await fixture()
+    // A watcher per directory: forty of them are more than it watches, so the names are fresh for a second only.
+    const f = await fixture(false)
     for (let i = 0; i < 40; i++) await mkdir(join(f.root, `child-${i}`))
     const page = async () =>
       (
