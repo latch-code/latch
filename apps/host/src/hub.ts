@@ -986,71 +986,102 @@ export class HarnessHub implements Bridge {
       settleReportSource?.()
       throw new AppError(502, 'session-id-collision', `Harness ${id} 返回的会话标识已属于另一个 Harness`)
     }
-    if (input.agentContext?.agent) await this.recordAgent(result.sessionId, input.agentContext.agent)
-    if (input.agentContext && !input.agentContext.agent)
-      await this.recordPrivate(result.sessionId).catch(error => this.log(`会话 ${result.sessionId} 的私有标记写入失败：${message(error)}`))
-    if (automationId)
-      await this.meta
-        .update(result.sessionId, current => ({ ...current, automationId, ...(initialTitle ? { title: initialTitle.slice(0, 120) } : {}) }))
-        .catch(error => this.log(`会话 ${result.sessionId} 的定时任务记录写入失败：${message(error)}`))
-    if (outsideStart) {
-      // In memory before any write: its first turn may propose before the record is on disk.
-      this.outsideStarts.add(result.sessionId)
-      await this.meta
-        .update(result.sessionId, current => ({ ...current, outsideStart: true as const }))
-        .catch(error => this.log(`会话 ${result.sessionId} 的外部内容标记写入失败：${message(error)}`))
+    // Mark security-relevant flags in memory before any disk write so a failed write or early turn never widens visibility.
+    const agentOwner = input.agentContext?.agent
+    const agentPrivate = Boolean(input.agentContext && !agentOwner)
+    const proposals = Boolean(input.agentContext?.proposals)
+    if (agentOwner) {
+      try {
+        this.rememberAgent(result.sessionId, agentOwner)
+      } catch (error) {
+        settleReportSource?.()
+        throw error
+      }
     }
-    if (input.workProposals) {
-      this.workProposalSessions.add(result.sessionId)
-      await this.meta
-        .update(result.sessionId, current => ({ ...current, workProposals: true as const }))
-        .catch(error => this.log(`会话 ${result.sessionId} 的看板提议标记写入失败：${message(error)}`))
+    if (agentPrivate) {
+      const withdrawReport = this.meta.get(result.sessionId)?.extensionReportSource && !this.agentPrivate(result.sessionId)
+      this.briefSessions.add(result.sessionId)
+      if (withdrawReport) this.emit(result.sessionId)
     }
-    if (input.agentContext?.proposals) {
-      // In memory before the write: its first turn may propose before the record is on disk.
-      this.proposalSessions.add(result.sessionId)
-      await this.meta
-        .update(result.sessionId, current => ({ ...current, proposals: true as const }))
-        .catch(error => this.log(`会话 ${result.sessionId} 的记忆提议标记写入失败：${message(error)}`))
+    if (outsideStart) this.outsideStarts.add(result.sessionId)
+    if (input.workProposals) this.workProposalSessions.add(result.sessionId)
+    if (proposals) this.proposalSessions.add(result.sessionId)
+    if (generalChat) {
+      this.briefSessions.add(result.sessionId)
+      this.generalChats.add(result.sessionId)
     }
-    if (generalChat) await this.recordGeneralChat(result.sessionId)
-    if (initialTitle && !automationId && !forkOf)
+    const existing = this.meta.get(result.sessionId)
+    const needsAgentWrite = agentOwner !== undefined && existing?.agent?.customAgentId !== agentOwner.customAgentId
+    const needsPrivateWrite = agentPrivate && !existing?.agentPrivate
+    const needsGeneralWrite = Boolean(generalChat) && !existing?.generalChat
+    const needsWorkspaceWrite = Boolean(workspaceId || worktree)
+    const needsMetaWrite =
+      needsAgentWrite
+      || needsPrivateWrite
+      || Boolean(automationId)
+      || Boolean(outsideStart)
+      || Boolean(input.workProposals)
+      || proposals
+      || needsGeneralWrite
+      || Boolean(initialTitle && !automationId && !forkOf)
+      || needsWorkspaceWrite
+      || Boolean(forkOf)
+    if (needsMetaWrite) {
+      // Coalesce all create-time session metadata into one atomic write so starting a session does not stack fsyncs.
+      const trimmedTitle = initialTitle ? initialTitle.slice(0, 120) : undefined
       await this.meta
-        .update(result.sessionId, current => ({ ...current, title: initialTitle.slice(0, 120) }))
-        .catch(error => this.log(`会话 ${result.sessionId} 的标题写入失败：${message(error)}`))
-    // Without it the session is grouped and matched by its directory, as sessions from before projects had several folders.
-    if (workspaceId || worktree)
-      await this.meta
-        .update(result.sessionId, current => ({
-          ...current,
-          ...(workspaceId ? { workspaceId } : {}),
-          ...(ordinary && this.member(id) === entry && !this.agentPrivate(result.sessionId)
-            ? { extensionReportSource: true as const }
-            : {}),
-          ...(sessionFolder ? { sessionFolder } : {}),
-          ...(input.pluginCreation && authoringSource ? { pluginCreation: authoringSource } : {}),
-          ...(worktree
-            ? {
-                worktree: {
-                  path: worktree.path,
-                  branch: worktree.branch,
-                  ...(worktree.unfiltered ? { unfiltered: worktree.unfiltered } : {}),
-                },
-              }
-            : {}),
-          ...(firstStart ? { firstStart } : {}),
-        }))
-        .finally(settleReportSource)
-        .catch(error => {
-          if (input.pluginCreation) throw new AppError(503, 'plugin-creation-unknown', '创造会话的归属尚未确认，请重试同一次提交。')
-          this.log(`会话 ${result.sessionId} 的项目记录写入失败：${message(error)}`)
+        .update(result.sessionId, current => {
+          if (
+            forkOf
+            && current.forkOf
+            && (current.forkOf.taskId !== forkOf.taskId || current.forkOf.upToMessageId !== forkOf.upToMessageId)
+          )
+            throw new AppError(409, 'request-conflict', '同一个请求标识不能分叉自不同位置')
+          return {
+            ...current,
+            ...(needsAgentWrite && agentOwner ? { agent: structuredClone(agentOwner) } : {}),
+            ...(needsPrivateWrite ? { agentPrivate: true as const } : {}),
+            ...(automationId ? { automationId, ...(trimmedTitle ? { title: trimmedTitle } : {}) } : {}),
+            ...(outsideStart ? { outsideStart: true as const } : {}),
+            ...(input.workProposals ? { workProposals: true as const } : {}),
+            ...(proposals ? { proposals: true as const } : {}),
+            ...(needsGeneralWrite ? { generalChat: true as const } : {}),
+            ...(trimmedTitle && !automationId && !forkOf ? { title: trimmedTitle } : {}),
+            ...(needsWorkspaceWrite
+              ? {
+                  ...(workspaceId ? { workspaceId } : {}),
+                  ...(ordinary && this.member(id) === entry && !this.agentPrivate(result.sessionId)
+                    ? { extensionReportSource: true as const }
+                    : {}),
+                  ...(sessionFolder ? { sessionFolder } : {}),
+                  ...(input.pluginCreation && authoringSource ? { pluginCreation: authoringSource } : {}),
+                  ...(worktree
+                    ? {
+                        worktree: {
+                          path: worktree.path,
+                          branch: worktree.branch,
+                          ...(worktree.unfiltered ? { unfiltered: worktree.unfiltered } : {}),
+                        },
+                      }
+                    : {}),
+                  ...(firstStart ? { firstStart } : {}),
+                }
+              : {}),
+            ...(forkOf && !current.forkOf ? { forkOf, ...(trimmedTitle ? { title: trimmedTitle } : {}) } : {}),
+          }
         })
-    if (forkOf)
-      await this.meta.update(result.sessionId, current => {
-        if (current.forkOf && (current.forkOf.taskId !== forkOf.taskId || current.forkOf.upToMessageId !== forkOf.upToMessageId))
-          throw new AppError(409, 'request-conflict', '同一个请求标识不能分叉自不同位置')
-        return current.forkOf ? current : { ...current, forkOf, ...(initialTitle ? { title: initialTitle.slice(0, 120) } : {}) }
-      })
+        .finally(() => {
+          settleReportSource?.()
+        })
+        .catch(error => {
+          if (error instanceof AppError && error.code === 'request-conflict') throw error
+          if (input.pluginCreation) throw new AppError(503, 'plugin-creation-unknown', '创造会话的归属尚未确认，请重试同一次提交。')
+          if (needsAgentWrite || needsGeneralWrite || forkOf) throw error
+          this.log(`会话 ${result.sessionId} 的元数据写入失败：${message(error)}`)
+        })
+    } else {
+      settleReportSource?.()
+    }
     // What was written above (title, fork, project) changes the session as listed since the driver last reported it.
     this.emit(result.sessionId)
     return result
@@ -1098,12 +1129,6 @@ export class HarnessHub implements Bridge {
     this.briefSessions.add(sessionId)
     if (withdrawReport) this.emit(sessionId)
     if (!this.meta.get(sessionId)?.agentPrivate) await this.meta.update(sessionId, current => ({ ...current, agentPrivate: true as const }))
-  }
-  /** As recordPrivate: private in memory before the write, so a failed write never leaves it readable by a smaller scope. */
-  private async recordGeneralChat(sessionId: string): Promise<void> {
-    this.briefSessions.add(sessionId)
-    this.generalChats.add(sessionId)
-    if (!this.meta.get(sessionId)?.generalChat) await this.meta.update(sessionId, current => ({ ...current, generalChat: true as const }))
   }
   /** The schedule a session is a run of, once its record is written. */
   automationOf(sessionId: string): string | undefined {

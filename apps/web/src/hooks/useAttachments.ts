@@ -657,20 +657,7 @@ export function useAttachments({
     setError('', target)
     update(target, items => items.filter(item => item.key !== key))
   }
-  const wait = async (): Promise<string[] | undefined> => {
-    const target = trayRef.current
-    if (preparing) return
-    const current = target.generation
-    setError('', target)
-    if (target.jobs.size > 0) {
-      setPreparing(true)
-      try {
-        await Promise.all([...target.jobs.values()].map(job => job.promise))
-      } finally {
-        if (current === target.generation) setPreparing(false)
-      }
-      if (current !== target.generation) return
-    }
+  const validateReady = (target: SharedAttachmentTray): string[] | undefined => {
     if (target.items.some(item => item.status === 'refused')) {
       setError(COPY.refused, target)
       return
@@ -690,6 +677,30 @@ export function useAttachments({
       return
     }
     return target.items.map(item => item.ref!.id)
+  }
+  /** Synchronous fast path when no upload is in flight, avoiding an extra async render tick on ordinary sends. */
+  const readyIds = (): string[] | 'wait' | undefined => {
+    const target = trayRef.current
+    if (preparing) return undefined
+    if (target.jobs.size > 0) return 'wait'
+    setError('', target)
+    return validateReady(target)
+  }
+  const wait = async (): Promise<string[] | undefined> => {
+    const target = trayRef.current
+    if (preparing) return
+    const current = target.generation
+    setError('', target)
+    if (target.jobs.size > 0) {
+      setPreparing(true)
+      try {
+        await Promise.all([...target.jobs.values()].map(job => job.promise))
+      } finally {
+        if (current === target.generation) setPreparing(false)
+      }
+      if (current !== target.generation) return
+    }
+    return validateReady(target)
   }
   return {
     items,
@@ -713,6 +724,7 @@ export function useAttachments({
     remove,
     retry: (key: string, acknowledged = false) => start(key, acknowledged),
     markReleased,
+    readyIds,
     wait,
     cancel: () => {
       const target = trayRef.current

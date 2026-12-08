@@ -304,6 +304,7 @@ function UserMessage({
   message,
   coarse,
   arrived,
+  arrivedSettled = false,
   delivery,
   harness,
   voice,
@@ -313,6 +314,7 @@ function UserMessage({
   message: Message
   coarse: boolean
   arrived: boolean
+  arrivedSettled?: boolean
   delivery?: string
   harness?: string
   voice?: string | undefined
@@ -353,6 +355,7 @@ function UserMessage({
       className="message message-user"
       data-message-id={message.id}
       data-arrived={arrived ? '' : undefined}
+      data-arrived-settled={arrived && arrivedSettled ? '' : undefined}
       data-shown={shown ? '' : undefined}
       onClick={
         coarse
@@ -566,6 +569,7 @@ export const MessageRow = memo(
     frozen = false,
     coarse = false,
     arrived = false,
+    arrivedSettled = false,
     delivery,
     harness,
     voice,
@@ -583,6 +587,8 @@ export const MessageRow = memo(
     coarse?: boolean
     /** The page saw the prompt arrive: its bubble rises in. */
     arrived?: boolean
+    /** True when `SendingMessage` already animated the rise, so `data-arrived` stays without replaying CSS keyframes. */
+    arrivedSettled?: boolean
     /** How far this prompt has got, while the agent has not answered. */
     delivery?: string
     /** The session's Harness by name, for what its first prompt says about a fork. */
@@ -605,6 +611,7 @@ export const MessageRow = memo(
           message={message}
           coarse={coarse}
           arrived={arrived}
+          arrivedSettled={arrivedSettled}
           delivery={delivery}
           harness={harness}
           voice={voice}
@@ -621,6 +628,7 @@ export const MessageRow = memo(
     && a.frozen === b.frozen
     && a.coarse === b.coarse
     && a.arrived === b.arrived
+    && a.arrivedSettled === b.arrivedSettled
     && a.delivery === b.delivery
     && a.harness === b.harness
     && a.voice === b.voice

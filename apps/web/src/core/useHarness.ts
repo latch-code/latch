@@ -114,6 +114,8 @@ export function useHarness(startAtHome = false) {
   const pendingResync = useRef(false)
   const request = useRef<AbortController | null>(null)
   const readSelection = useRef<ProjectionTicket | null>(null)
+  /** Fresh detail returned inline with `POST /tasks` or `POST /tasks/:id/prompt`; cleared on any global refresh or re-select. */
+  const seededDetail = useRef<{ sessionId: string; instanceId: string; revision: number } | null>(null)
   const selectionSync = useRef<{ ticket: ProjectionTicket; done: Promise<boolean> } | null>(null)
   const detailRequest = useRef<AbortController | null>(null)
   const globalInvalidations = useRef(0)
@@ -256,6 +258,7 @@ export function useHarness(startAtHome = false) {
       publishDetail(null)
       restoredDevice.current = null
       guard.current.invalidate()
+      seededDetail.current = null
       guard.current.bind(null)
       guard.current.select(null)
       setSelectedId(null)
@@ -314,6 +317,7 @@ export function useHarness(startAtHome = false) {
             if (previous && !sameAuthority) {
               // Revoke the old reader/shadow before React commits the new permission projection and runs effect cleanup.
               guard.current.invalidate()
+              seededDetail.current = null
               activeStream.current?.clear()
               activeStream.current?.stream.close()
               publishDetail(null)
@@ -359,26 +363,44 @@ export function useHarness(startAtHome = false) {
               const detailTicket = guard.current.capture()
               const { cached, detail } = latestDetail.current
               const tracked = activeStream.current
-              // A periodic listing may confirm exactly the already-accepted revision. Fetching that detail again would
-              // parse its full history only for the version gate to reject it.
-              const unchanged =
-                currentMode === 'poll'
+              const seeded = seededDetail.current
+              const seededCurrent =
+                seeded !== null
                 && !currentResync
                 && !recovering
                 && earlyDetail === undefined
                 && sameAuthority
-                && tracked?.ready() === true
-                && navigator.onLine
-                && guard.current.current(tracked.ticket)
                 && listed
-                && previous.tasksComplete === true
-                && next.tasksComplete === true
+                && invalidationsAtStart === globalInvalidations.current
                 && next.revision !== undefined
-                && previous.revision === next.revision
                 && !cached
                 && detail?.summary.id === id
+                && seeded.sessionId === id
+                && seeded.instanceId === next.instanceId
                 && detail.sync?.instanceId === next.instanceId
-                && detail.sync.revision === next.revision
+                && detail.sync.revision >= next.revision
+              // A periodic listing may confirm exactly the already-accepted revision, and a freshly seeded inline detail
+              // already holds the state for that revision (cleared on any global refresh).
+              const unchanged =
+                seededCurrent
+                || (currentMode === 'poll'
+                  && !currentResync
+                  && !recovering
+                  && earlyDetail === undefined
+                  && sameAuthority
+                  && tracked?.ready() === true
+                  && navigator.onLine
+                  && guard.current.current(tracked.ticket)
+                  && listed
+                  && previous.tasksComplete === true
+                  && next.tasksComplete === true
+                  && next.revision !== undefined
+                  && previous.revision === next.revision
+                  && !cached
+                  && detail?.summary.id === id
+                  && detail.sync?.instanceId === next.instanceId
+                  && detail.sync.revision === next.revision)
+              if (seeded && seeded.sessionId === id) seededDetail.current = null
               if (detailTicket.sessionId !== null && !unchanged) {
                 // The queued full sync will read this detail after rechecking that the device can still see it.
                 if (invalidationsAtStart !== globalInvalidations.current) continue
@@ -425,6 +447,7 @@ export function useHarness(startAtHome = false) {
                 if (holdForDetail)
                   publishSnapshot(mergeTaskSnapshot(next, latestDetail.current.cached ? null : latestDetail.current.detail), currentResync)
                 if (detailTicket.sessionId === null) publishDetail(null)
+                else if (unchanged) setConfirmedDetailRead({ sessionId: detailTicket.sessionId, pass })
               }
               synchronized = true
               syncRetryAttempt.current = 0
@@ -482,6 +505,11 @@ export function useHarness(startAtHome = false) {
   const refresh = useCallback(async (): Promise<void> => {
     await synchronize('all')
   }, [synchronize])
+  /** Waits for the sync already started by `select` (or runs one if none is running) without queuing a second pass. */
+  const waitSync = useCallback(async (): Promise<void> => {
+    if (running.current) await running.current
+    else await synchronize('all')
+  }, [synchronize])
   /** Reloads state when the person asks to sync the latest state: a resynchronization. */
   const resync = useCallback(async (): Promise<void> => {
     await synchronize('all', true)
@@ -535,8 +563,21 @@ export function useHarness(startAtHome = false) {
         if (ahead.current?.controller === controller) ahead.current = null
       })
   }, [])
+  const adoptDetail = useCallback(
+    (next: TaskDetail): boolean => {
+      if (guard.current.sessionId !== next.summary.id) return false
+      if (!guard.current.accept(guard.current.capture(), next, 'http')) return false
+      seededDetail.current = next.sync
+        ? { sessionId: next.summary.id, instanceId: next.sync.instanceId, revision: next.sync.revision }
+        : null
+      publishDetail(next, false)
+      if (latestSnapshot.current) publishSnapshot(mergeTaskSnapshot(latestSnapshot.current, next), false)
+      return true
+    },
+    [publishDetail, publishSnapshot],
+  )
   const select = useCallback(
-    (id: string | null) => {
+    (id: string | null, initialDetail?: TaskDetail): void => {
       // The selection reads its own detail; a read ahead still under way only competes with it.
       ahead.current?.controller.abort()
       ahead.current = null
@@ -544,17 +585,34 @@ export function useHarness(startAtHome = false) {
         const listed = id !== null && latestSnapshot.current?.tasks.some(task => task.id === id) === true
         const cached = guard.current.select(id, listed)
         request.current?.abort()
-        publishDetail(cached, cached !== null)
-        setSelectedId(id)
         const ticket = guard.current.capture()
-        if (listed) readSelection.current = ticket
+        const seeded =
+          initialDetail !== undefined
+          && id !== null
+          && initialDetail.summary.id === id
+          && guard.current.accept(ticket, initialDetail, 'http')
+        if (seeded) {
+          seededDetail.current = initialDetail.sync
+            ? { sessionId: id, instanceId: initialDetail.sync.instanceId, revision: initialDetail.sync.revision }
+            : null
+          publishDetail(initialDetail, false)
+          if (latestSnapshot.current) publishSnapshot(mergeTaskSnapshot(latestSnapshot.current, initialDetail), false)
+        } else {
+          seededDetail.current = null
+          publishDetail(cached, cached !== null)
+        }
+        setSelectedId(id)
+        if (listed && !seeded) readSelection.current = ticket
         const reuse = activeStream.current?.stream.open && navigator.onLine && noticeRef.current === null
         const done = synchronize('all')
         selectionSync.current = reuse ? { ticket, done } : null
-      } else void synchronize('all')
+      } else {
+        if (initialDetail !== undefined) adoptDetail(initialDetail)
+        void synchronize('all')
+      }
       storeSelection(id)
     },
-    [synchronize, publishDetail, storeSelection],
+    [adoptDetail, synchronize, publishDetail, publishSnapshot, storeSelection],
   )
   const forgetSession = useCallback(
     (id: string) => {
@@ -640,12 +698,15 @@ export function useHarness(startAtHome = false) {
     const ticket = guard.current.capture()
     const shadow = ticket.sessionId === null ? null : new TaskStreamProjection(guard.current.instanceId!, ticket.sessionId)
     const query = ticket.sessionId === null ? '' : `?sessionId=${encodeURIComponent(ticket.sessionId)}`
-    setConnection(navigator.onLine ? 'connecting' : 'offline')
     // Selection already requested a full read. The opening refresh carries the Host revision and will request another
     // if anything changed while the subscription was rotating. Every later reconnect re-establishes state from scratch.
-    let openingRead = selectionSync.current && guard.current.current(selectionSync.current.ticket) ? selectionSync.current.done : undefined
+    const reused = selectionSync.current && guard.current.current(selectionSync.current.ticket) ? selectionSync.current.done : undefined
+    let openingRead = reused
     let wakeRead: Promise<boolean> | undefined
     selectionSync.current = null
+    // Rotating an already-healthy stream for a session switch keeps connection steady so header/composer controls do not flash.
+    if (!navigator.onLine) setConnection('offline')
+    else if (!reused) setConnection('connecting')
     const syncConnection = (done = synchronize('all', true)) => {
       const attempt = ++openGeneration
       void done.then(ok => {
@@ -685,6 +746,7 @@ export function useHarness(startAtHome = false) {
         if (event.revision <= (latestSnapshot.current?.revision ?? -1)) return
         // A global refresh can withdraw private content. A stalled detail cannot delay its newer listing.
         if (event.type === 'refresh') {
+          seededDetail.current = null
           globalInvalidations.current++
           detailRequest.current?.abort()
         }
@@ -833,9 +895,11 @@ export function useHarness(startAtHome = false) {
     currentSyncPass,
     selectedId,
     select,
+    adoptDetail,
     prefetch,
     forgetSession,
     refresh,
+    waitSync,
     resync,
     confirmEnrollment,
     auth,

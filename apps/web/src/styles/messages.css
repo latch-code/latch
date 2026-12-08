@@ -51,7 +51,7 @@
  * into a block is not animated. Under reduced motion they appear at once.
  */
 @media (prefers-reduced-motion: no-preference) {
-  .message-user[data-arrived] > .user-bubble {
+  .message-user[data-arrived]:not([data-arrived-settled]) > .user-bubble {
     animation: message-rise var(--m-enter) var(--e-enter);
   }
   .turn-reply[data-arrived] {
@@ -1613,7 +1613,7 @@ button.summary-file:hover {
     display: none;
   }
 }
-.sending-message {
+.sending-message:not(:first-child) {
   margin-top: var(--sp-32);
 }
 .sending-message-status,

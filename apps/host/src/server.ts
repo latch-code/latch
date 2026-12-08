@@ -13911,6 +13911,29 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
       }
     }
 
+    /**
+     * Inline detail attached to an accepted `POST /tasks` or `POST /tasks/:id/prompt` when the caller asks for
+     * `x-latch-include: detail`. Runs the exact same view-scope, private-session and data-scope checks as `GET /tasks/:id`,
+     * failing closed by omitting `detail` so an accepted write is never turned into a failure or allowed to leak data.
+     */
+    async function optionalShownDetail(caller: Caller, id: string): Promise<TaskDetail | undefined> {
+      // Native clients enforce reader-v1 shaping and 1 MiB response limits; only web/desktop requests inline detail.
+      if (isNativeListener(caller.connection.listener)) return undefined
+      try {
+        requireScope(caller, 'view')
+        recheck(caller, 'view')
+        checkPrivateSession(caller, id)
+        const detailRevision = revision
+        const detail = await decoratedDetail(id)
+        recheck(caller, 'view')
+        privateAccess(caller, detail.summary)
+        checkPrivateSession(caller, id)
+        return { ...shownDetail(caller, detail), sync: { instanceId, revision: detailRevision } }
+      } catch {
+        return undefined
+      }
+    }
+
     async function createTask(req: IncomingMessage, res: ServerResponse, caller: Caller): Promise<void> {
       requireScope(caller, 'run')
       const body = await jsonBody(req, TASK_BODY_LIMIT)
@@ -13942,12 +13965,17 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
         )
           throw new AppError(409, 'app-draft-folder', '创造模式使用新 Agent 会话自己的文件夹。')
       }
+      const includeDetail = req.headers['x-latch-include'] === 'detail'
       if (!input.customAgentId) {
         // The person's own start, typed in a composer of this device: the only one that may take a mode off this Mac.
-        json(res, await startPersonSession(req, caller, input, res, false, { byHand: true }), 201)
+        const started = await startPersonSession(req, caller, input, res, false, { byHand: true })
+        const detail = includeDetail ? await optionalShownDetail(caller, started.sessionId) : undefined
+        json(res, detail ? { ...started, detail } : started, 201)
         return
       }
-      json(res, await startAgentChatRequest(req, res, caller, input), 201)
+      const started = await startAgentChatRequest(req, res, caller, input)
+      const detail = includeDetail ? await optionalShownDetail(caller, started.sessionId) : undefined
+      json(res, detail ? { ...started, detail } : started, 201)
     }
 
     async function replayAutomaticTeamRequest(
@@ -16227,9 +16255,11 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
           json(res, { accepted: true })
           return true
         }
+        const includeDetail = req.headers['x-latch-include'] === 'detail'
         const input = queuedPromptSchema.parse(body)
         if (await replayAutomaticTeamRequest(caller, input.requestId, turnBodyHash(input), id)) {
-          json(res, { accepted: true })
+          const detail = includeDetail ? await optionalShownDetail(caller, id) : undefined
+          json(res, detail ? { accepted: true, detail } : { accepted: true })
           return true
         }
         if ((input.queue || input.steer) && input.fileRefs?.length)
@@ -16239,7 +16269,9 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
         const moved = await movedChatInput(caller, id, input)
         if (moved) {
           // The Agent's chat starts anew in its current home: the answer names the chat that took the message.
-          json(res, { accepted: true, ...(await startAgentChatRequest(req, res, caller, moved)) })
+          const started = await startAgentChatRequest(req, res, caller, moved)
+          const detail = includeDetail ? await optionalShownDetail(caller, started.sessionId) : undefined
+          json(res, { accepted: true, ...started, ...(detail ? { detail } : {}) })
           return true
         }
         const owner = input.queue || input.steer || codeContextStart(input.prompt) !== undefined ? undefined : sessionOwner(id)
@@ -16263,9 +16295,13 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
             ? await rememberFromPerson({ deviceId: caller.device.id, actor: actorOf(caller) }, id, input.prompt, input.requestId)
             : undefined
         const memory = refused ? { memoryRefused: refused } : {}
-        if (sent === 'steered' || sent === 'replayed-steered') json(res, { steered: true, ...memory })
-        else if (sent === 'accepted' || sent === 'replayed') json(res, { accepted: true, ...memory })
-        else json(res, sent.queued, 'queued' in sent.queued ? 202 : 200)
+        if (sent === 'steered' || sent === 'replayed-steered') {
+          const detail = includeDetail ? await optionalShownDetail(caller, id) : undefined
+          json(res, { steered: true, ...memory, ...(detail ? { detail } : {}) })
+        } else if (sent === 'accepted' || sent === 'replayed') {
+          const detail = includeDetail ? await optionalShownDetail(caller, id) : undefined
+          json(res, { accepted: true, ...memory, ...(detail ? { detail } : {}) })
+        } else json(res, sent.queued, 'queued' in sent.queued ? 202 : 200)
         return true
       }
       if (method === 'POST' && action === 'cancel') {

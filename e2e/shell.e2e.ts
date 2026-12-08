@@ -720,7 +720,7 @@ describe('the shell', () => {
       await openSessions(page)
       const pending = page.locator('main.workspace[data-pending-start]:not([inert])')
       await pending.locator('.sending-message').waitFor()
-      expect(await pending.locator('form[hidden] .composer-input [role="textbox"]').isDisabled()).toBe(true)
+      expect(await pending.locator('form.composer:not([hidden]) .composer-input [role="textbox"]').isDisabled()).toBe(true)
       const created = page.waitForResponse(response => response.url().endsWith('/tasks') && response.request().method() === 'POST')
       release()
       await created

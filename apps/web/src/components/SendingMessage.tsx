@@ -25,6 +25,16 @@ const COPY = defineCopy(
   },
 )
 
+const paintedRequests = new Set<string>()
+function markSendingBubblePainted(requestId: string): void {
+  paintedRequests.add(requestId)
+  while (paintedRequests.size > 16) paintedRequests.delete(paintedRequests.values().next().value!)
+}
+/** True once `SendingMessage` stayed on screen through at least one animation frame for this request. */
+export function wasSendingBubblePainted(requestId: string): boolean {
+  return paintedRequests.has(requestId)
+}
+
 /** The text is immediate; the quiet delivery label waits 500ms to avoid flicker on a fast acknowledgement. */
 export function SendingMessage({ view, showUnknown = true }: { view: SendingView; showUnknown?: boolean }) {
   const [slow, setSlow] = useState(false)
@@ -35,7 +45,12 @@ export function SendingMessage({ view, showUnknown = true }: { view: SendingView
   }, [view.startedAt])
   const attachments = view.submission.attachmentIds?.length ?? 0
   return (
-    <div className="sending-message" data-pending-request-id={view.submission.requestId}>
+    <div
+      className="sending-message"
+      data-pending-request-id={view.submission.requestId}
+      onAnimationStart={event => {
+        if (event.animationName === 'message-rise') markSendingBubblePainted(view.submission.requestId)
+      }}>
       {view.submission.prompt && (
         <MessageRow
           message={{
@@ -44,6 +59,7 @@ export function SendingMessage({ view, showUnknown = true }: { view: SendingView
             role: 'user',
             text: view.submission.prompt,
           }}
+          arrived={view.state === 'sending'}
         />
       )}
       {attachments > 0 && <p className="sending-attachments">{COPY.attachments(attachments)}</p>}

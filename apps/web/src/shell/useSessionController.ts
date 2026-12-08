@@ -297,7 +297,7 @@ export function useSessionController({
   onForegroundSent: () => void
 }) {
   const locale = useLocale()
-  const { selectedId, detail, cachedDetail, select, refresh } = harness
+  const { selectedId, detail, cachedDetail, select, adoptDetail, refresh, waitSync } = harness
   const inputId = inputTarget === 'new' ? null : selectedId
   const catalog = snapshot.catalog
   const shell = currentShell()
@@ -473,6 +473,7 @@ export function useSessionController({
     clearAttachmentTray(`session:${sent.sessionId}`)
     clearSessionMentions(sent.sessionId)
   }
+  const justAcceptedSessionId = useRef<string | null>(null)
   const submission = useSubmission({
     creating,
     creatorAllowed: creatorAvailable,
@@ -481,7 +482,9 @@ export function useSessionController({
     selectedId: inputId,
     atStart,
     select,
+    adoptDetail,
     refresh,
+    waitSync,
     onSent: (sessionId, sent, { foreground, consumedDraft, startDisplay, memoryRefused }) => {
       if (sent.sessionId !== undefined) clearHomeRefused(sent.sessionId)
       if (consumedDraft) {
@@ -492,6 +495,7 @@ export function useSessionController({
       // The message went; only its 「记住…」 was not kept, and the Host says why.
       if (memoryRefused) setToast({ text: memoryRefused, tone: 'error' })
       if (!foreground || sent.queue) return
+      if (sent.sessionId === undefined) justAcceptedSessionId.current = sessionId
       if (startDisplay) setAcceptedStart({ ...startDisplay, sessionId, requestId: sent.requestId })
       draftSessionId.current = sessionId
       onForegroundSent()
@@ -511,16 +515,36 @@ export function useSessionController({
           sent.sessionId !== undefined && privateSession(snapshot.tasks.find(task => task.id === sent.sessionId)),
         )
     },
+    onSettledElsewhere: settled => {
+      sessionDrafts.current.remove(settled.sessionId ?? (settled.pluginCreation ? PLUGIN_CREATION_DRAFT : NEW_SESSION_DRAFT))
+      clearSubmissionInputs(settled)
+    },
+    onRefusedDraft: refused => {
+      if (!refused.prompt) return
+      const home = refused.sessionId ?? (refused.pluginCreation ? PLUGIN_CREATION_DRAFT : NEW_SESSION_DRAFT)
+      if (!sessionDrafts.current.read(home, privateVisible))
+        sessionDrafts.current.save(
+          home,
+          refused.prompt,
+          refused.pluginCreation === true
+            || (refused.sessionId !== undefined && privateSession(snapshot.tasks.find(task => task.id === refused.sessionId))),
+        )
+    },
   })
   const startingFromHome = inputTarget === 'new' && catalog?.features?.messageIdentity && submission.startingMessage !== null
   const reading = useReadingPosition({
     sessionId: selectedId,
     // The pending start temporarily owns the transcript space. Reconnect the reading observer when the session returns.
     ready: current !== null && !startingFromHome,
-    contentVersion: `${current?.cursor ?? 0}:${current?.liveText.length ?? 0}:${current?.liveReasoning?.length ?? 0}:${approvals.length}`,
+    contentVersion: `${current?.cursor ?? 0}:${current?.liveText.length ?? 0}:${current?.liveReasoning?.length ?? 0}:${approvals.length}:${submission.sendingMessage?.submission.requestId ?? ''}`,
   })
   // Fade the content, not the masked scroller: animating the latter can leave Chromium's hit-test region empty.
-  useSwitchFade(reading.contentRef, current?.summary.id ?? null, cachedDetail)
+  // Skip the switch fade when transitioning seamlessly from a just-submitted Home start into that accepted session.
+  const seamlessAccepted = current !== null && justAcceptedSessionId.current === current.summary.id
+  useSwitchFade(reading.contentRef, current?.summary.id ?? null, cachedDetail || seamlessAccepted)
+  useEffect(() => {
+    if (seamlessAccepted) justAcceptedSessionId.current = null
+  }, [seamlessAccepted])
   /**
    * The open session can start its next prompt on a new context: the harness takes it and this device may send. Not
    * when the Host has cleared it already, since nothing is left to keep, nor in a session that only opens to be read.
@@ -550,15 +574,26 @@ export function useSessionController({
     const text = sessionDrafts.current.read(inputKey, privateVisible)
     if (text) submission.setDraft(previous => (previous.trim() ? previous : text))
   }, [])
+  // A submission already held in `latch.pending.*` must never be duplicated into `sessionDrafts` as unsent text.
+  const isInFlightDraftForKey = (draftKey: string | null, text: string): boolean => {
+    const held = submission.pending
+    if (!held || !fromInput(held) || !text.trim()) return false
+    const heldKey = held.sessionId ?? (held.pluginCreation ? PLUGIN_CREATION_DRAFT : NEW_SESSION_DRAFT)
+    return heldKey === draftKey && text.trim() === held.prompt.trim()
+  }
   // The open composer's text is kept for the next load, as it changes; a private session's only where it may be seen.
   useEffect(() => {
     if (draftSessionId.current !== inputKey) return
     if (restoringDraft.current !== undefined && submission.draft !== restoringDraft.current) return
     restoringDraft.current = undefined
+    if (isInFlightDraftForKey(inputKey, submission.draft)) {
+      sessionDrafts.current.remove(inputKey)
+      return
+    }
     const hidden = inputId !== null && (summary === undefined || privateSession(summary) || privateDraftId.current === inputId)
     if (hidden && !privateVisible) return
     sessionDrafts.current.keep(inputKey, submission.draft, hidden || inputKey === PLUGIN_CREATION_DRAFT)
-  }, [submission.draft, inputKey])
+  }, [submission.draft, inputKey, submission.pending])
   useEffect(() => {
     const drafts = sessionDrafts.current
     const leave = () => drafts.flush()
@@ -584,9 +619,10 @@ export function useSessionController({
       previous === NEW_SESSION_DRAFT
       || (previous === PLUGIN_CREATION_DRAFT && creatorAllowed && draftDevice.current === snapshot.device.id)
       || task
-    )
-      sessionDrafts.current.save(previous, submission.draft, previous === PLUGIN_CREATION_DRAFT || privateSession(task))
-    else sessionDrafts.current.remove(previous)
+    ) {
+      const text = isInFlightDraftForKey(previous, submission.draft) ? '' : submission.draft
+      sessionDrafts.current.save(previous, text, previous === PLUGIN_CREATION_DRAFT || privateSession(task))
+    } else sessionDrafts.current.remove(previous)
     draftSessionId.current = inputKey
     const restored =
       (inputKey === PLUGIN_CREATION_DRAFT ? pendingCreator()?.prompt : undefined) ?? sessionDrafts.current.read(inputKey, privateVisible)
@@ -797,6 +833,8 @@ export function useSessionController({
   }
   const [preparingSend, setPreparingSend] = useState(false)
   const preparingSendRef = useRef(false)
+  const sendTargetRef = useRef({ inputId, creating })
+  sendTargetRef.current = { inputId, creating }
   // A setting picked a moment before sending goes first, or the session would refuse it and run the turn on the old one.
   const settingsLanded = async (id: string | null | undefined) => {
     if (!id) return true
@@ -814,34 +852,44 @@ export function useSessionController({
       submission.setError(heldFileRefs ? COPY.fileRefsAfterTurn : COPY.attachmentsAfterTurn)
       return
     }
-    preparingSendRef.current = true
-    setPreparingSend(true)
+    const targetId = inputId
+    const targetCreating = creating
+    const configSettledSync = !targetId || (!configFlights.current.has(targetId) && !configRequests.current.get(targetId)?.permission)
+    const syncIds = configSettledSync ? attachmentDraft.readyIds() : 'wait'
     let ids: string[] | undefined
-    try {
-      if (!(await settingsLanded(inputId))) return
-      const draft = { sessionId: inputId, permissionFailed: false }
-      draftsWaitingForFiles.current.add(draft)
+    if (syncIds !== 'wait') {
+      if (!syncIds) return
+      ids = syncIds
+    } else {
+      preparingSendRef.current = true
+      setPreparingSend(true)
       try {
-        ids = await attachmentDraft.wait()
-        // A permission change may have started or already failed while the uploads were finishing.
-        if (!ids || !(await settingsLanded(inputId)) || draft.permissionFailed) return
+        if (!(await settingsLanded(targetId))) return
+        const draft = { sessionId: targetId, permissionFailed: false }
+        draftsWaitingForFiles.current.add(draft)
+        try {
+          ids = await attachmentDraft.wait()
+          // A permission change may have started or already failed while the uploads were finishing.
+          if (!ids || !(await settingsLanded(targetId)) || draft.permissionFailed) return
+        } finally {
+          draftsWaitingForFiles.current.delete(draft)
+        }
       } finally {
-        draftsWaitingForFiles.current.delete(draft)
+        preparingSendRef.current = false
+        setPreparingSend(false)
       }
-    } finally {
-      preparingSendRef.current = false
-      setPreparingSend(false)
+      if (sendTargetRef.current.inputId !== targetId || sendTargetRef.current.creating !== targetCreating) return
     }
-    if (inputId !== null) clearUnverified(inputId)
+    if (targetId !== null) clearUnverified(targetId)
     const followUp =
-      inputId === null || !active
+      targetId === null || !active
         ? undefined
         : !queueForLater && canSteerDraft(submission.draft, ids.length > 0)
           ? 'steer'
           : canQueue
             ? 'queue'
             : undefined
-    await submission.submit(undefined, undefined, followUp, ids, creating ? [] : mentionChoice.refs, creating)
+    await submission.submit(undefined, undefined, followUp, ids, targetCreating ? [] : mentionChoice.refs, targetCreating)
   }
   const sendSplitDraft = async (
     acceptance?: string,
@@ -1080,7 +1128,7 @@ export function useSessionController({
     // An editor's unsaved text in this session: the guard asks first, and comes back here once it may go.
     if (id !== selectedId && selectedId !== null && requestLeave(selectedId, () => choose(id, afterSelect, intent))) return
     const targetDraftKey = id ?? (intent ? NEW_SESSION_DRAFT : newDraftKey)
-    const outgoing = intent?.consumeDraft ? '' : submission.draft
+    const outgoing = intent?.consumeDraft || isInFlightDraftForKey(inputKey, submission.draft) ? '' : submission.draft
     const addition = intent?.appendDraft
     const append = (previous: string) => (typeof addition === 'function' ? addition(previous) : joinDraft(previous, addition))
     const handed = id === null ? undefined : takeHandedDraft(id)
@@ -2087,7 +2135,8 @@ export function useSessionController({
         sessionDrafts.current.remove(inputId!)
         return true
       }
-      if (sessionDrafts.current.save(inputKey, submission.draft, hidden || inputKey === PLUGIN_CREATION_DRAFT)) return true
+      const text = isInFlightDraftForKey(inputKey, submission.draft) ? '' : submission.draft
+      if (sessionDrafts.current.save(inputKey, text, hidden || inputKey === PLUGIN_CREATION_DRAFT)) return true
       setToast({
         get text() {
           return COPY.draftLimit

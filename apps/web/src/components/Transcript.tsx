@@ -11,6 +11,7 @@ import {
   type TurnChanges,
 } from '@latch-code/protocol'
 import { THOUGHT_WORDS } from '../agents/personWords.ts'
+import { wasSendingBubblePainted } from './SendingMessage.tsx'
 import { TeamResults } from '../teams/TeamResults.tsx'
 import { returnOf } from '../teams/model.ts'
 import {
@@ -405,6 +406,8 @@ interface TurnViewProps {
   teamReturn?: TeamSummary | true
   /** The page saw this turn arrive: its prompt rises in. */
   arrived: boolean
+  /** True when `SendingMessage` already animated the user prompt, so confirmation keeps `data-arrived` without replaying `message-rise`. */
+  userArrivedSettled?: boolean
   /** The model or thinking changed from the turn before: what changed, as `from → to`. */
   switched?: string
   status?: StatusLineProps
@@ -601,6 +604,7 @@ const TurnView = memo(function TurnView({
   outcome,
   teamReturn,
   arrived,
+  userArrivedSettled = false,
   status,
   delivery,
   summary,
@@ -710,6 +714,7 @@ const TurnView = memo(function TurnView({
             message={turn.user}
             coarse={rowContext.coarse}
             arrived={arrived}
+            arrivedSettled={userArrivedSettled}
             harness={speaker ? speaker.name : harnessName}
             {...(speaker ? { voice: speaker.name } : {})}
             {...(delivery ? { delivery } : {})}
@@ -1240,6 +1245,7 @@ export function Transcript({ projectSessionContext, ...props }: TranscriptProps 
           outcome={outcome}
           {...(teamReturn ? { teamReturn } : {})}
           arrived={latest && previousLast !== undefined && previousLast !== lastKey}
+          userArrivedSettled={Boolean(turn.user?.requestId && wasSendingBubblePainted(turn.user.requestId))}
           {...(switches.has(turn.key) ? { switched: switches.get(turn.key)! } : {})}
           {...(trailingLive ? { status: statusProps } : {})}
           {...(delivery ? { delivery } : {})}

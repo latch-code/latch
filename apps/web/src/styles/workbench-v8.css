@@ -1117,6 +1117,12 @@ button.overview-agent-line:hover,
   letter-spacing: var(--ls-work-title);
   font-weight: 600;
 }
+.workspace .topbar-title-line h1 > .topbar-title-text {
+  display: inline-flex;
+  align-items: center;
+  min-height: 28px;
+  padding-block: var(--sp-2);
+}
 .workspace .topbar-title-button {
   font-size: inherit;
   font-weight: 600;
@@ -1186,6 +1192,7 @@ button.overview-agent-line:hover,
 /* Under the title, after its meta: the title keeps the head's whole width. */
 .workspace .topbar-title > .topbar-actions {
   align-self: center;
+  min-height: 28px;
   margin-inline-start: auto;
 }
 .workspace.is-new .topbar:has(.topbar-title:empty):not(:has(.ui-status-word, .connection-pill)) {

@@ -4,6 +4,7 @@ import {
   type HostCatalog,
   type ModelRef,
   type FileMention,
+  type TaskDetail,
   type WorkItemStartAnswer,
   type WorktreeStart,
 } from '@latch-code/protocol'
@@ -104,6 +105,17 @@ const without = (set: ReadonlySet<string>, id: string): ReadonlySet<string> => {
 const storedOwnsInput = (pending: PendingSubmission, selectedId: string | null, creating: boolean): boolean =>
   pending.sessionId === undefined ? selectedId === null && (pending.pluginCreation === true) === creating : selectedId === pending.sessionId
 
+function isTaskDetail(value: unknown): value is TaskDetail {
+  if (!value || typeof value !== 'object') return false
+  const detail = value as Partial<TaskDetail>
+  return (
+    typeof detail.summary?.id === 'string'
+    && Array.isArray(detail.messages)
+    && Array.isArray(detail.approvals)
+    && typeof detail.liveText === 'string'
+  )
+}
+
 /**
  * Draft, composer choice and the at-most-one unconfirmed submission of this
  * device. A submission is stored before it is sent and cleared only once the
@@ -127,10 +139,14 @@ export function useSubmission({
   creating,
   creatorAllowed,
   select,
+  adoptDetail,
   refresh,
+  waitSync,
   onSent,
   onRefused,
   onReleased,
+  onSettledElsewhere,
+  onRefusedDraft,
 }: {
   snapshot: AppSnapshot
   access: Pick<DeviceAccess, 'legacy' | 'local'>
@@ -139,8 +155,12 @@ export function useSubmission({
   atStart: () => boolean
   creating: boolean
   creatorAllowed: boolean
-  select: (id: string | null) => void
+  select: (id: string | null, initialDetail?: TaskDetail) => void
+  /** Applies a fresh detail returned with an accepted prompt for the open session without another round trip. */
+  adoptDetail?: (detail: TaskDetail) => boolean
   refresh: () => Promise<void>
+  /** Awaits the sync already started by `select`, avoiding a second back-to-back full sync. */
+  waitSync?: () => Promise<void>
   onSent: (
     sessionId: string,
     submission: PendingSubmission,
@@ -153,6 +173,10 @@ export function useSubmission({
    * (`attachment-released`). `restored`: its text is back in the input on screen; otherwise the caller keeps it.
    */
   onReleased?: (submission: PendingSubmission, restored: boolean) => void
+  /** Another window of this device settled the stored submission; clear its local draft and uploads here too. */
+  onSettledElsewhere?: (submission: PendingSubmission) => void
+  /** A definitive refusal after the person navigated away from the target that owned the draft. */
+  onRefusedDraft?: (submission: PendingSubmission) => void
 }) {
   const deviceId = snapshot.device.id
   const catalog = snapshot.catalog
@@ -167,6 +191,10 @@ export function useSubmission({
     [catalog],
   )
   const [held, setPending] = useState<PendingSubmission | null>(null)
+  const heldRef = useRef<PendingSubmission | null>(null)
+  heldRef.current = held
+  const settledElsewhereRef = useRef(onSettledElsewhere)
+  settledElsewhereRef.current = onSettledElsewhere
   const [loadedPendingKey, setLoadedPendingKey] = useState(pendingKey)
   const creatorAccess = useRef({ pendingKey, creatorAllowed })
   if (creatorAccess.current.pendingKey !== pendingKey || creatorAccess.current.creatorAllowed !== creatorAllowed)
@@ -373,9 +401,15 @@ export function useSubmission({
   useEffect(() => {
     const onStorage = (event: StorageEvent) => {
       if (event.key !== pendingKey || sendingRef.current || readPending(pendingKey) !== null) return
+      const previous = heldRef.current
       setPending(null)
       setSendingMessage(null)
       setPendingReason('')
+      if (previous && fromInput(previous)) {
+        if (mounted.current && storedOwnsInput(previous, destination.current.selectedId, destination.current.creating))
+          setDraft(current => (current.trim() === previous.prompt.trim() ? '' : current))
+        settledElsewhereRef.current?.(previous)
+      }
     }
     window.addEventListener('storage', onStorage)
     return () => {
@@ -547,18 +581,23 @@ export function useSubmission({
     setError('')
     try {
       const { path, body } = submissionRequest(submission)
+      const wantsDetail = !submission.queue && !submission.itemId
       // A Harness saved before confirmations is confirmed on this Mac at its first start; the same request goes again.
       const result = await withConfirmation(confirmation => {
         if (!creatorRequestAllowed()) throw new Error('Creator access changed')
-        return api<{ sessionId?: string; queued?: { id: string }; memoryRefused?: string; outside?: WorkItemStartAnswer['outside'] }>(
-          path,
-          {
-            method: 'POST',
-            body,
-            timeoutMs: SUBMISSION_TIMEOUT_MS,
-            ...(confirmation ? { confirmation } : {}),
-          },
-        )
+        return api<{
+          sessionId?: string
+          queued?: { id: string }
+          memoryRefused?: string
+          outside?: WorkItemStartAnswer['outside']
+          detail?: TaskDetail
+        }>(path, {
+          method: 'POST',
+          body,
+          timeoutMs: SUBMISSION_TIMEOUT_MS,
+          ...(wantsDetail ? { include: 'detail' as const } : {}),
+          ...(confirmation ? { confirmation } : {}),
+        })
       })
       // An Agent's chat the Host had to start anew (its home moved) answers a message with the chat that took it.
       const sessionId = result.sessionId ?? submission.sessionId
@@ -569,6 +608,7 @@ export function useSubmission({
         release(submission)
         return false
       }
+      const acceptedDetail = isTaskDetail(result.detail) && result.detail.summary.id === sessionId ? result.detail : undefined
       setSendingMessage(
         submission.queue || submission.steer
           ? null
@@ -582,9 +622,13 @@ export function useSubmission({
       )
       const foreground =
         mounted.current && destination.current.epoch === origin.epoch && destination.current.selectedId === (submission.sessionId ?? null)
+      const ownsTarget = mounted.current && storedOwnsInput(submission, destination.current.selectedId, destination.current.creating)
       // Started from the board: the draft is used up as from the home's input, but the session is not opened.
       const shown = foreground && !origin.stay && (submission.sessionId !== undefined || atStart())
-      if (shown) select(sessionId)
+      if (shown) {
+        if (acceptedDetail) select(sessionId, acceptedDetail)
+        else select(sessionId)
+      } else if (acceptedDetail && destination.current.selectedId === sessionId) adoptDetail?.(acceptedDetail)
       if (mounted.current)
         onSent(sessionId, submission, {
           foreground: shown,
@@ -596,8 +640,12 @@ export function useSubmission({
       releaseStored(pendingKey, submission.requestId)
       setPending(null)
       setPendingReason('')
-      // A resent prompt never came from the composer, so whatever is being drafted stays.
-      if (origin.consumedDraft && foreground) setDraft('')
+      // A resent prompt never came from the composer, so whatever is being drafted stays. Even if the person navigated
+      // away and returned while the POST was in flight, the accepted prompt must not remain in the composer.
+      if (origin.consumedDraft) {
+        if (foreground) setDraft('')
+        else if (ownsTarget) setDraft(previous => (previous.trim() === submission.prompt.trim() ? '' : previous))
+      }
       if (submission.sessionId === undefined && foreground) setFork(null)
       if (submission.sessionId === undefined && !submission.pluginCreation) setWorktreePicked(null)
       // The pick went with this session, unless another was made while a slow start was waiting.
@@ -613,7 +661,8 @@ export function useSubmission({
       endFlight(pendingKey, submission.requestId)
       sendingRef.current = false
       setSending(false)
-      await refresh()
+      if (shown && waitSync) await waitSync()
+      else await refresh()
       return true
     } catch (cause) {
       if (!creatorRequestAllowed()) {
@@ -637,10 +686,15 @@ export function useSubmission({
       setPendingReason(reason ?? '')
       // This device's own network says nothing that should outlive it: the row says so only while it lasts.
       if (uncertain && online) writePendingReason(pendingKey, submission.requestId, reason)
+      const ownsTarget = mounted.current && storedOwnsInput(submission, destination.current.selectedId, destination.current.creating)
+      if (uncertain && origin.consumedDraft && ownsTarget && submission.prompt)
+        setDraft(previous => (previous.trim() ? previous : submission.prompt))
       if (!uncertain && cause instanceof ApiError && cause.code === 'attachment-released' && fromInput(submission)) {
-        const restored = mounted.current && storedOwnsInput(submission, destination.current.selectedId, destination.current.creating)
-        if (restored) setDraft(previous => (previous.trim() ? previous : submission.prompt))
-        onReleased?.(submission, restored)
+        if (ownsTarget) setDraft(previous => (previous.trim() ? previous : submission.prompt))
+        onReleased?.(submission, ownsTarget)
+      } else if (!uncertain && origin.consumedDraft && submission.prompt) {
+        if (ownsTarget) setDraft(previous => (previous.trim() ? previous : submission.prompt))
+        else onRefusedDraft?.(submission)
       }
       const handled =
         !uncertain

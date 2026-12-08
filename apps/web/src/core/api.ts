@@ -140,6 +140,8 @@ export interface ApiOptions {
   timeoutMs?: number
   /** A consumed local confirmation (`x-latch-confirmation`) for a request the Host asked to confirm. */
   confirmation?: string
+  /** Optional inline projection requested from the Host (`x-latch-include`). */
+  include?: 'detail'
   /** Renewal requests themselves, and retries after a renewal, must not trigger another renewal. */
   noRenew?: boolean
   /** Internal: the one automatic retry after `429 rate-limited` has been used. */
@@ -181,6 +183,7 @@ export async function api<T>(path: string, options: ApiOptions = {}): Promise<T>
   const headers: Record<string, string> = { Accept: 'application/json' }
   if (options.body !== undefined) headers['Content-Type'] = 'application/json'
   if (options.confirmation !== undefined) headers['x-latch-confirmation'] = options.confirmation
+  if (options.include !== undefined) headers['x-latch-include'] = options.include
   if (options.range) headers.Range = `bytes=${options.range.start}-${options.range.end ?? ''}`
   if (options.ifMatch) headers['if-match'] = options.ifMatch
   // Checked before anything is sent, so what the page got wrong (a header that is not Latin-1, a body that cannot be

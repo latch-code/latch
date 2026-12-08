@@ -489,6 +489,7 @@ function Toggle({ toggle }: { toggle: HeaderToggle }) {
 export function SessionHeader({
   summary,
   startingTitle,
+  startingMeta,
   harness,
   project,
   computer,
@@ -536,6 +537,10 @@ export function SessionHeader({
   crumb?: { folders?: ReactNode; after?: ReactNode }
   summary?: TaskSummary
   startingTitle?: string | undefined
+  /** Known project, branch and computer while a new session start is still in flight, keeping the two-line head steady. */
+  startingMeta?:
+    | { project?: string | undefined; branch?: string | undefined; worktree?: boolean | undefined; computer?: string | undefined }
+    | undefined
   harness?: Pick<HarnessInfo, 'capabilities' | 'status'> | undefined
   /** The basename of the session's working directory. */
   project?: string
@@ -619,11 +624,38 @@ export function SessionHeader({
     <header className="topbar">
       <div className="topbar-title">
         {startingTitle && (
-          <div className="topbar-title-line">
-            <h1>
-              <TitleMenu title={startingTitle} sections={[]} />
-            </h1>
-          </div>
+          <>
+            <div className="topbar-title-line">
+              <h1>
+                <TitleMenu title={startingTitle} sections={[]} />
+              </h1>
+            </div>
+            <div className="topbar-session-meta">
+              {startingMeta?.project && (
+                <span className="topbar-crumb">
+                  <span className="topbar-crumb-button" aria-disabled="true">
+                    <Icon icon={startingMeta.worktree ? BranchGlyph : FolderGlyph} size={14} />
+                    <span className="topbar-crumb-text">
+                      <VisibleText text={startingMeta.project} />
+                    </span>
+                  </span>
+                  {startingMeta.branch && (
+                    <span className="topbar-session-branch">
+                      <Icon icon={BranchGlyph} size={14} />
+                      <BranchName branch={startingMeta.branch} title className="topbar-crumb-text" />
+                    </span>
+                  )}
+                </span>
+              )}
+              {startingMeta?.computer && (
+                <span className="topbar-computer">
+                  <Icon icon={LaptopGlyph} size={14} />
+                  <span className="topbar-crumb-text">{startingMeta.computer}</span>
+                </span>
+              )}
+            </div>
+            {actions}
+          </>
         )}
         {summary && frame}
         {summary && !frame && (
@@ -673,7 +705,7 @@ export function SessionHeader({
         {summary && !frame && <TitleStatus summary={summary} cancelling={cancelling} frozen={connectionProblem(connection)} />}
         {summary && !frame && actions}
       </div>
-      {!(summary && !frame) && actions}
+      {!((summary && !frame) || startingTitle) && actions}
     </header>
   )
 }
@@ -777,12 +809,19 @@ export function ConversationHeader({
   if (showing && summary && latest) seen.current.set(summary.id, latest)
   const unread = !showing && latest !== undefined && !!summary && seen.current.get(summary.id) !== latest && newestTurn?.outputs === true
   if (starting) {
-    const { harnessId, workspaceId, model } = starting.submission
+    const { harnessId, workspaceId, model, worktree } = starting.submission
     const harness = snapshot.catalog?.harnesses.find(item => item.id === harnessId)
     const place = snapshot.catalog?.workspaces.find(item => item.id === workspaceId && item.id !== 'default')
+    const startingBranch = worktree && worktree !== true && worktree.from === 'branch' ? worktree.branch : place?.branch
     return (
       <SessionHeader
         startingTitle={`${harness ? harnessName(harness) : SHELL_COPY.newSession} · ${place ? escapeSecurityText(place.name) : SHELL_COPY.noProject}`}
+        startingMeta={{
+          project: place?.name,
+          branch: startingBranch,
+          worktree: Boolean(worktree),
+          computer: computerName(snapshot.hostName),
+        }}
         cancelling={false}
         demo={usesDemoModel(snapshot, harnessId, model?.providerId)}
         phone={phone}

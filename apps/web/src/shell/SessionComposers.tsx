@@ -390,7 +390,7 @@ export function SessionComposer({
   sidePanel?: SideQuestion | undefined
 }) {
   const shell = home
-    ? { ...base, ...base.homeComposerState, composerRef: base.homeComposerRef }
+    ? { ...base, ...base.homeComposerState, composerRef: pendingInTranscript ? base.composerRef : base.homeComposerRef }
     : base.inputTarget === 'new'
       ? { ...base, submission: { ...base.submission, draft: base.sessionInput.draft }, attachmentDraft: base.sessionInput.attachments }
       : base
@@ -905,21 +905,33 @@ export function SessionComposer({
         : undefined
   // A Harness on its own login shows its subscription's limits; a draft or session on one of Latch's services shows that
   // service's budget instead, never the subscription's.
+  const showHomeChrome = home && !pendingInTranscript
+  const startOwnConfig = shownStart ? draftConfig(draftHarness, shownChoice.config)?.config : undefined
+  const startOwnModel =
+    startOwnConfig?.find(option => option.category === 'model')?.currentValue
+    ?? ownModelName(startOwnConfig)
+    ?? (shownStart ? defaultModelOf(draftHarness) : undefined)
+  const startService = shownStart && catalog && draftHarness ? servicePick(catalog, draftHarness, shownChoice.config) : undefined
   const draftService = selectedId === null && catalog && chosenHarness ? servicePick(catalog, chosenHarness, choice.config) : undefined
   const sessionService =
     selectedId === null || !summary
       ? undefined
       : (summary.modelRoute?.providerId ?? (harnessInfo?.capabilities.models.owner === 'latch' ? summary.providerId : undefined))
-  const serviceId = draftService?.providerId ?? sessionService
+  const serviceId = draftService?.providerId ?? sessionService ?? (!summary ? startService?.providerId : undefined)
   // A session's limits are the account it runs as, scoped to the model in use when the Harness groups limits by model.
-  const ownLogin = selectedId === null ? (draftService ? undefined : chosenHarness) : summary && !serviceId ? runningInfo : undefined
+  const ownLogin =
+    selectedId === null ? (draftService ? undefined : chosenHarness) : !serviceId ? (summary ? runningInfo : draftHarness) : undefined
   const draftOwnConfig = selectedId === null ? draftConfig(chosenHarness, choice.config)?.config : undefined
   const ownModel =
     selectedId === null
       ? (draftOwnConfig?.find(option => option.category === 'model')?.currentValue
         ?? ownModelName(draftOwnConfig)
         ?? defaultModelOf(chosenHarness))
-      : (current?.config?.find(option => option.category === 'model')?.currentValue ?? ownModelName(current?.config) ?? summary?.model)
+      : ((startingChoice ? startOwnModel : undefined)
+        ?? current?.config?.find(option => option.category === 'model')?.currentValue
+        ?? ownModelName(current?.config)
+        ?? summary?.model
+        ?? startOwnModel)
   const usageChip = !catalog ? undefined : serviceId ? (
     <ServiceBudgetChip
       providerId={serviceId}
@@ -932,7 +944,7 @@ export function SessionComposer({
   // Where in the project the new session starts, one quiet line under the input: the computer, then the project folder
   // or a new worktree, then the branch. The project itself is the headline's.
   const teamAvailable = Boolean(catalog?.features?.teams && access.scopes.has('run'))
-  const homePlace = home ? (
+  const homePlace = showHomeChrome ? (
     <div className="home-place" role="group" aria-label={COMPOSER_COPY.place}>
       <StartComputer hostId={hostView(base.snapshot)?.hostId} disabled={newChoicesLocked} />
       {(teamAvailable || base.creatorAvailable || base.creator || base.teamMode) && !submission.fork && !base.board && (
@@ -1295,7 +1307,7 @@ export function SessionComposer({
           ) : undefined
         }
         below={
-          selectedId === null && catalog ? (
+          showHomeChrome && selectedId === null && catalog ? (
             <>
               {!phone && homePlace}
               {/* Captions open under the input like disclosures, so the input and everything above it stay put. */}
@@ -1416,7 +1428,7 @@ export function SessionComposer({
         // The limit arrives seconds after a turn starts and leaves with the Host's memory: last before send at every width,
         // so the controls before it stay where they are.
         // On the start page the limit ends the line that says where the session starts.
-        usage={showControls && !(home && !phone) ? usageChip : undefined}
+        usage={showControls && !(showHomeChrome && !phone) ? usageChip : undefined}
         controls={
           !showControls && !awaitingSummary ? null : !catalog ? (
             selectedId === null ? (

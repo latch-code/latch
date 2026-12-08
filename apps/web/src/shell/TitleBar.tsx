@@ -76,7 +76,9 @@ export function TitleBar({ shell, draftSummary, boardWaiting }: { shell: ShellSt
   const shut = !board && (sidebarColumn ? sidebarCollapsed : drawerMode && sessions)
   // With two places, the shut lead holds the way between them, and the place's own primary.
   const placed = spaces !== undefined && (sessions || route.entry === 'agents')
-  const startContext = sessions && route.start && !board
+  const pendingStart =
+    sessions && route.start && !board && Boolean(shell.catalog?.features?.messageIdentity && shell.submission.startingMessage)
+  const startContext = sessions && route.start && !board && !pendingStart
   const project = startContext && shell.catalog?.workspaces.find(item => item.id !== 'default' && item.id === shell.choice.workspaceId)
   // On tablets in sessions the 60px navigation rail carries the view switch; everywhere else the titlebar's lead does.
   const viewInTabletRail = shell.viewport === 'tablet' && !board && sessions

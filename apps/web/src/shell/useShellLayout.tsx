@@ -393,7 +393,8 @@ export function useShellLayout({ harness, snapshot }: { harness: Harness; snapsh
     onForegroundSent: () => {
       // A late receipt may settle the input, but must not undo an explicit navigation away from it.
       if (routeRef.current.entry !== 'sessions') return
-      updateRoute({ entry: 'sessions' })
+      routeRef.current = { entry: 'sessions' }
+      updateRoute(routeRef.current)
       setFilter('all')
       setSearch('')
       setPhoneSearching(false)

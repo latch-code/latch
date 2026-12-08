@@ -579,3 +579,205 @@ test('opens the new-session transcript on send, keeps the lost receipt, and open
     await rm(bin, { recursive: true, force: true })
   }
 }, 100_000)
+
+test('keeps conversation, backdrop, composer, header height, bubble position and connection steady across Home start to confirmed session', async () => {
+  const host = await startTestHost({ uiDir: resolve('dist/web') })
+  const browser = await chromium.launch(browserLaunchOptions())
+  const projectDir = await mkdtemp(join(tmpdir(), 'latch-send-steady-'))
+  try {
+    const owner = await host.enroll({ listener: 'unix' })
+    await owner.addFolders({ name: '稳态项目', paths: [projectDir] })
+    const context = await browser.newContext({
+      viewport: { width: 1440, height: 900 },
+      colorScheme: 'dark',
+      deviceScaleFactor: 1,
+    })
+    let release = () => {}
+    try {
+      const page = await context.newPage()
+      await enrollBrowser(page, host, { name: '稳态发送' })
+      await connected(page)
+      // Enable the standard backdrop so we verify the canvas stays mounted seamlessly across start -> confirmed session.
+      await page.evaluate(() => {
+        const key = 'latch.preferences'
+        const current = JSON.parse(localStorage.getItem(key) ?? '{}') as Record<string, unknown>
+        localStorage.setItem(key, JSON.stringify({ ...current, backdrop: 'standard' }))
+      })
+      await page.reload()
+      await connected(page)
+      await homeInput(page).waitFor()
+      await page
+        .locator('.workbench-home')
+        .getByRole('button', { name: /^项目：/u })
+        .click()
+      await page.getByRole('menuitemradio', { name: '稳态项目', exact: true }).click()
+
+      const held = new Promise<void>(resolve => {
+        release = resolve
+      })
+      const detailGets: string[] = []
+      await page.route('**/link/api/tasks', async route => {
+        if (route.request().method() !== 'POST') return route.continue()
+        await held
+        await route.continue()
+      })
+      page.on('request', request => {
+        if (request.method() === 'GET' && /^\/link\/api\/tasks\/[^/]+$/u.test(new URL(request.url()).pathname))
+          detailGets.push(new URL(request.url()).pathname)
+      })
+      // Observe every data-connection value on .app-shell from send through confirmation.
+      await page.evaluate(() => {
+        const shell = document.querySelector('.app-shell')!
+        const states = [shell.getAttribute('data-connection')]
+        ;(window as unknown as Record<string, unknown>).__connStates = states
+        new MutationObserver(() => states.push(shell.getAttribute('data-connection'))).observe(shell, {
+          attributes: true,
+          attributeFilter: ['data-connection'],
+        })
+      })
+
+      const prompt = '稳态发送不能闪动或跳位'
+      await homeInput(page).fill(prompt)
+      await homeInput(page).press('Enter')
+
+      const sending = page.locator('main.workspace[data-pending-start]:not([inert])')
+      await sending.locator('.sending-message .user-bubble').getByText(prompt, { exact: true }).waitFor()
+
+      // Composer form stays visible and empty/locked during active sending; Home-only footer does not leak into composer-dock.
+      const sendingForm = sending.locator('.composer-dock form.composer:not([hidden])')
+      expect(await sendingForm.isVisible()).toBe(true)
+      expect(await sending.locator('.composer-dock .home-place').count()).toBe(0)
+      const sendingInput = sendingForm.locator('.composer-input [role="textbox"]')
+      expect(await sendingInput.isDisabled()).toBe(true)
+      expect(await promptValue(sendingInput)).toBe('')
+
+      // Capture exact DOM identities and settled geometry while sending (after the one-time rise animation finishes).
+      const before = await page.evaluate(async () => {
+        const workspace = document.querySelector('main.workspace:not([inert])')!
+        const bubbleEl = workspace.querySelector('.sending-message .user-bubble')!
+        await Promise.all(bubbleEl.getAnimations().map(animation => animation.finished.catch(() => {})))
+        const conversation = workspace.querySelector('.conversation')!
+        const transcript = workspace.querySelector('.transcript')!
+        const backdrop = workspace.querySelector('canvas.workbench-backdrop')
+        const editor = workspace.querySelector('.composer-dock .cm-editor')!
+        const topbar = workspace.querySelector('.topbar')!.getBoundingClientRect()
+        const bubble = bubbleEl.getBoundingClientRect()
+        ;(window as unknown as Record<string, unknown>).__sendNodes = { conversation, transcript, backdrop, editor }
+        return {
+          hasBackdrop: backdrop !== null,
+          topbarHeight: topbar.height,
+          bubbleY: bubble.y,
+        }
+      })
+      expect(before.hasBackdrop).toBe(true)
+      const shotDir = resolve('test-results/send-steady')
+      await mkdir(shotDir, { recursive: true })
+      await page.screenshot({ path: join(shotDir, 'sending-dark-1440.png'), animations: 'disabled' })
+
+      release()
+      await sending.waitFor({ state: 'detached' })
+      const confirmedBubble = page.locator('main.workspace:not([inert]) .transcript .turn .user-bubble').getByText(prompt, { exact: true })
+      await confirmedBubble.waitFor()
+      await page.locator('.sending-message').waitFor({ state: 'detached' })
+      await page.screenshot({ path: join(shotDir, 'confirmed-dark-1440.png'), animations: 'disabled' })
+
+      const after = await page.evaluate(() => {
+        const workspace = document.querySelector('main.workspace:not([inert])')!
+        const nodes = (window as unknown as Record<string, Record<string, Element | null>>).__sendNodes!
+        const topbar = workspace.querySelector('.topbar')!.getBoundingClientRect()
+        const bubble = workspace.querySelector('.turn .user-bubble')!.getBoundingClientRect()
+        const userRow = workspace.querySelector('.turn .message-user')!
+        return {
+          sameConversation: workspace.querySelector('.conversation') === nodes.conversation,
+          sameTranscript: workspace.querySelector('.transcript') === nodes.transcript,
+          sameBackdrop: workspace.querySelector('canvas.workbench-backdrop') === nodes.backdrop,
+          sameEditor: workspace.querySelector('.composer-dock .cm-editor') === nodes.editor,
+          topbarHeight: topbar.height,
+          bubbleY: bubble.y,
+          replayedArrived: userRow.matches('[data-arrived]:not([data-arrived-settled])'),
+          connStates: (window as unknown as Record<string, Array<string | null>>).__connStates!,
+        }
+      })
+
+      expect(after.sameConversation).toBe(true)
+      expect(after.sameTranscript).toBe(true)
+      expect(after.sameBackdrop).toBe(true)
+      expect(after.sameEditor).toBe(true)
+      expect(Math.abs(after.topbarHeight - before.topbarHeight)).toBeLessThanOrEqual(2)
+      expect(Math.abs(after.bubbleY - before.bubbleY)).toBeLessThanOrEqual(2)
+      expect(after.replayedArrived).toBe(false)
+      expect(after.connStates.every(state => state === 'connected')).toBe(true)
+      expect(await promptValue(page.getByRole('textbox', { name: '继续对话', exact: true }))).toBe('')
+    } finally {
+      release()
+      await context.close()
+    }
+  } finally {
+    await browser.close()
+    await host.close()
+    await rm(projectDir, { recursive: true, force: true })
+  }
+}, 60_000)
+
+test('clears sent text from the composer even after switching away and returning while POST is in flight', async () => {
+  const host = await startTestHost({ uiDir: resolve('dist/web') })
+  const browser = await chromium.launch(browserLaunchOptions())
+  try {
+    const owner = await host.enroll({ listener: 'unix' })
+    const { sessionId: sessionA } = await owner.json<{ sessionId: string }>('tasks', {
+      method: 'POST',
+      body: { prompt: '会话甲', requestId: randomUUID() },
+    })
+    const { sessionId: sessionB } = await owner.json<{ sessionId: string }>('tasks', {
+      method: 'POST',
+      body: { prompt: '会话乙', requestId: randomUUID() },
+    })
+    await expect.poll(async () => (await owner.json<TaskDetail>(`tasks/${sessionA}`)).summary.status).toBe('idle')
+    await expect.poll(async () => (await owner.json<TaskDetail>(`tasks/${sessionB}`)).summary.status).toBe('idle')
+
+    const context = await browser.newContext({ viewport: { width: 1440, height: 900 }, reducedMotion: 'reduce' })
+    let release = () => {}
+    try {
+      const page = await context.newPage()
+      await enrollBrowser(page, host, { name: '切走返回清草稿' })
+      await connected(page)
+      await openSession(page, sessionA)
+
+      const held = new Promise<void>(resolve => {
+        release = resolve
+      })
+      await page.route(`**/link/api/tasks/${sessionA}/prompt`, async route => {
+        await held
+        await route.continue()
+      })
+
+      const input = page.getByRole('textbox', { name: '继续对话', exact: true })
+      const sentText = '切走再切回来发送后不能有文本残留'
+      await input.fill(sentText)
+      await input.press('Enter')
+      await page.locator('.sending-message').getByText(sentText, { exact: true }).waitFor()
+
+      // Switch to session B and return to session A while POST /prompt is still in flight.
+      await openSession(page, sessionB)
+      await openSession(page, sessionA)
+
+      release()
+      await page.locator('main.workspace:not([inert]) .turn .user-bubble').getByText(sentText, { exact: true }).waitFor()
+      await page.locator('.sending-message').waitFor({ state: 'detached' })
+
+      expect(await promptValue(input)).toBe('')
+
+      // Reloading must not resurrect the already-sent text from sessionDrafts.
+      await page.reload()
+      await connected(page)
+      await openSession(page, sessionA)
+      expect(await promptValue(input)).toBe('')
+    } finally {
+      release()
+      await context.close()
+    }
+  } finally {
+    await browser.close()
+    await host.close()
+  }
+}, 60_000)

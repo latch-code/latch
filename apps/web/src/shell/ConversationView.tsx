@@ -214,7 +214,7 @@ export function ConversationView({
   const personalAgent = snapshot.customAgents?.find(agent => agent.id === shell.summary?.agent?.customAgentId)
   const sideQuestion = useSideQuestion(selectedId)
   const sideQuestionPage = visible && phone && sideQuestion !== undefined && !sideQuestion.minimized
-  const showTranscript = visible && !sideQuestionPage
+  const showTranscript = (visible || (Boolean(starting) && !shell.settings)) && !sideQuestionPage
   const showBackdrop = showTranscript && backdrop !== 'off'
   // Only a conversation in view marks a failed run opened: not under the start page, settings, a page or the board.
   const source = shell.itemReturn?.target
@@ -485,7 +485,12 @@ export function ConversationView({
   return (
     <div className={showBackdrop ? 'workspace-body ui-backdrop-host' : 'workspace-body'}>
       {showBackdrop && (
-        <Backdrop className="workbench-backdrop" kind={backdropKind} level={backdrop} running={active && frozenAt === undefined ? 1 : 0} />
+        <Backdrop
+          className="workbench-backdrop"
+          kind={backdropKind}
+          level={backdrop}
+          running={(active || starting?.state === 'sending') && frozenAt === undefined ? 1 : 0}
+        />
       )}
       <ConnectionBanners shell={shell} />
       {!starting && (
@@ -493,23 +498,10 @@ export function ConversationView({
           {sessionBlock && <InlineNotice tone="neutral">{sessionBlock}</InlineNotice>}
         </Banner>
       )}
-      {starting ? (
-        <div className="conversation" key={starting.submission.requestId}>
-          <div className="transcript-shell">
-            <div className="transcript" tabIndex={0} aria-label={SHELL_COPY.transcript}>
-              <div className="transcript-content">
-                <SendingMessage view={starting} showUnknown={false} />
-              </div>
-            </div>
-          </div>
-          <div className="composer-dock">
-            <SessionComposer shell={shell} home pendingInTranscript />
-          </div>
-        </div>
-      ) : selectedId === null ? null : (
+      {starting || selectedId !== null ? (
         <div className="conversation">
           <div className="transcript-shell" inert={sideQuestionPage || undefined}>
-            {visible && current && access.scopes.has('run') && !current.summary.archived && !submission.pending && (
+            {!starting && visible && current && access.scopes.has('run') && !current.summary.archived && !submission.pending && (
               <ReplyQuoteControl
                 key={current.summary.id}
                 sessionId={current.summary.id}
@@ -534,7 +526,7 @@ export function ConversationView({
               />
             )}
             {showBackdrop && <span className="transcript-backdrop-clear" data-backdrop-clear="" aria-hidden="true" />}
-            {findOpen && current && (
+            {!starting && findOpen && current && (
               <FindBar
                 sessionId={current.summary.id}
                 revision={current.sync?.revision ?? current.cursor}
@@ -545,7 +537,7 @@ export function ConversationView({
                 onClose={() => setFindOpen(false)}
               />
             )}
-            {current && (
+            {!starting && current && (
               <ConversationRail
                 key={`rail:${current.summary.id}`}
                 turns={projection.turns}
@@ -563,7 +555,9 @@ export function ConversationView({
               tabIndex={0}
               aria-label={SHELL_COPY.transcript}>
               <div className="transcript-content" ref={reading.contentRef}>
-                {current === null ? (
+                {starting ? (
+                  <SendingMessage view={starting} showUnknown={false} />
+                ) : current === null ? (
                   <>
                     {!shell.sendingView && <TranscriptSkeleton />}
                     <SendingBubble shell={shell} />
@@ -732,15 +726,17 @@ export function ConversationView({
               </div>
             </div>
             {/* Keyed by session: another session's block count is not news here. */}
-            <JumpLatest
-              key={`latest:${selectedId}`}
-              show={!reading.isFollowing}
-              onJump={jumpToLatest}
-              blocks={current ? renderedMessages(current).length : 0}
-            />
+            {!starting && (
+              <JumpLatest
+                key={`latest:${selectedId}`}
+                show={!reading.isFollowing}
+                onJump={jumpToLatest}
+                blocks={current ? renderedMessages(current).length : 0}
+              />
+            )}
           </div>
           <div className="composer-dock" data-backdrop-clear={showBackdrop ? '' : undefined}>
-            {rebuiltInto && (
+            {!starting && rebuiltInto && (
               <p className="composer-stop history-rebuilt" role="status">
                 <HistoryGlyph size={14} aria-hidden="true" />
                 <span>{SHELL_COPY.rebuiltNewSession}</span>
@@ -749,7 +745,7 @@ export function ConversationView({
                 </Button>
               </p>
             )}
-            {stopCode && !rebuiltInto && (
+            {!starting && stopCode && !rebuiltInto && (
               <p
                 className="composer-stop"
                 data-secure=""
@@ -772,7 +768,7 @@ export function ConversationView({
                 </Button>
               </p>
             )}
-            {homeStop && !rebuiltInto && !stopCode && (
+            {!starting && homeStop && !rebuiltInto && !stopCode && (
               <div className="composer-stop" role="status">
                 <Hint label={COPY.homeUnavailable} lead={<FolderGlyph size={14} aria-hidden="true" />}>
                   {homeStop.reason}
@@ -782,7 +778,7 @@ export function ConversationView({
                 </Button>
               </div>
             )}
-            {rebuilding && lostImport && current && catalog && (
+            {!starting && rebuilding && lostImport && current && catalog && (
               <RebuildLostDialog
                 phone={phone}
                 catalog={catalog}
@@ -796,7 +792,7 @@ export function ConversationView({
                 }}
               />
             )}
-            {handing && (
+            {!starting && handing && (
               <>
                 <SourceHandoffDock
                   key={current.summary.id}
@@ -808,7 +804,7 @@ export function ConversationView({
                 <TargetHandoffDock key={`target:${current.summary.id}`} shell={shell} handoffs={handoffs} />
               </>
             )}
-            {selectedId && (
+            {!starting && selectedId && (
               <SideQuestionPanel
                 key={sideQuestion?.body.requestId ?? selectedId}
                 sourceId={selectedId}
@@ -824,21 +820,28 @@ export function ConversationView({
                 onOpen={id => choose(id)}
               />
             )}
-            {selectedId && visible && !frozenAt && shell.canDeliver && readsProjectFiles(snapshot.device.dataScope) && (
+            {!starting && selectedId && visible && !frozenAt && shell.canDeliver && readsProjectFiles(snapshot.device.dataScope) && (
               <PrFollowNotice key={selectedId} sessionId={selectedId} open={() => shell.showSurface({ kind: 'delivery' })} />
             )}
             <div inert={sideQuestionPage || undefined}>
-              {projectOwner && queryAvailable && projectIndex && visible && access.scopes.has('run') && gate.kind === 'open' && (
-                <ProjectQuestion
-                  key={current?.summary.id}
-                  projects={projectIndex.projects}
-                  picked={shell.projectWorkSelection.projectId}
-                  recipientName={speaker?.name}
-                  disabled={connection !== 'connected' || !!submission.pending || submission.sending}
-                  onAsk={projectId => shell.askAgentAboutProject(projectOwner, projectId)}
-                />
-              )}
-              {personalAgent?.workComputer
+              {!starting
+                && projectOwner
+                && queryAvailable
+                && projectIndex
+                && visible
+                && access.scopes.has('run')
+                && gate.kind === 'open' && (
+                  <ProjectQuestion
+                    key={current?.summary.id}
+                    projects={projectIndex.projects}
+                    picked={shell.projectWorkSelection.projectId}
+                    recipientName={speaker?.name}
+                    disabled={connection !== 'connected' || !!submission.pending || submission.sending}
+                    onAsk={projectId => shell.askAgentAboutProject(projectOwner, projectId)}
+                  />
+                )}
+              {!starting
+              && personalAgent?.workComputer
               && !shell.submission.pending
               && !shell.stopping.has(selectedId ?? '')
               && current?.summary.status !== 'running'
@@ -846,17 +849,25 @@ export function ConversationView({
                 <AgentWorkDestination owner={personalAgent.id} target={personalAgent.workComputer} />
               ) : (
                 <>
-                  <CodeSideQuestionHistory
-                    hasTurn={messageId => projection.turns.some(turn => turn.user?.id === messageId)}
-                    revealTurn={reading.reveal}
+                  {!starting && (
+                    <CodeSideQuestionHistory
+                      hasTurn={messageId => projection.turns.some(turn => turn.user?.id === messageId)}
+                      revealTurn={reading.reveal}
+                    />
+                  )}
+                  <SessionComposer
+                    shell={shell}
+                    home={Boolean(starting)}
+                    pendingInTranscript={Boolean(starting)}
+                    visible={visible || Boolean(starting)}
+                    sidePanel={starting ? undefined : sideQuestion}
                   />
-                  <SessionComposer shell={shell} visible={visible} sidePanel={sideQuestion} />
                 </>
               )}
             </div>
           </div>
         </div>
-      )}
+      ) : null}
       {editFrom.dialog}
     </div>
   )

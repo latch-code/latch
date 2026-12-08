@@ -410,6 +410,7 @@ export interface PromptEditorProps {
 export function PromptEditor(props: PromptEditorProps) {
   const host = useRef<HTMLDivElement>(null)
   const view = useRef<EditorView | null>(null)
+  const inputHandle = useRef<PromptInput | null>(null)
   const latest = useRef(props)
   latest.current = props
   const compartments = useRef({
@@ -552,14 +553,27 @@ export function PromptEditor(props: PromptEditorProps) {
     void document.fonts?.ready.then(() => fitHeight(editor))
     inputs.set(editor, input)
     view.current = editor
+    inputHandle.current = input
     latest.current.inputRef.current = input
     latest.current.onCaret?.(completionCaret(editor.state), editor.state.doc.toString())
     return () => {
       if (latest.current.inputRef.current === input) latest.current.inputRef.current = null
+      inputHandle.current = null
       view.current = null
       editor.destroy()
     }
   }, [])
+
+  // Keep `inputRef` pointing at the live editor if a parent switches refs without unmounting the composer.
+  useLayoutEffect(() => {
+    const input = inputHandle.current
+    if (!input) return undefined
+    const target = props.inputRef
+    target.current = input
+    return () => {
+      if (target.current === input) target.current = null
+    }
+  }, [props.inputRef])
 
   // The draft changed outside the input: the change is applied where it differs, so a caret elsewhere stays, and the
   // input's undo starts again, so ⌘Z never brings back a sent message or another session's draft.

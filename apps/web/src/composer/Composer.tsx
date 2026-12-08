@@ -460,8 +460,11 @@ export function Composer({
   // One unconfirmed write per device: nothing else is sent meanwhile, but only the input that holds its text is held.
   const textLocked =
     sending || roundSending || peerHeld || (pending !== null && onOpenPending === undefined) || attachments?.preparing === true
+  // Keep the docked composer visible and locked while a new start is actively sending; only hide it when delivery
+  // stays unknown and the recovery bar takes the dock's place.
+  const hideFormForPending = pendingInTranscript && pending !== null && !sending
   const showDictation =
-    dictationScope !== undefined && readOnly === undefined && answer === undefined && !queueEditForm && !pendingInTranscript
+    dictationScope !== undefined && readOnly === undefined && answer === undefined && !queueEditForm && !hideFormForPending
   const dictation = useComposerDictation(textareaRef, dictationScope, showDictation && !locked)
   const dictating = dictation.phase !== undefined
   const deferDeliveryPreview = useRef(false)
@@ -475,7 +478,7 @@ export function Composer({
   // Once an input submission is in flight (or shown in the session transcript), clear its visual copy from the editor;
   // `draft` keeps the text until acceptance so definite refusals and 放弃 restore it intact.
   const sendingFromInput =
-    !pendingInTranscript && onOpenPending === undefined && pending !== null && fromInput(pending) && (sending || outgoingInTranscript)
+    !hideFormForPending && onOpenPending === undefined && pending !== null && fromInput(pending) && (sending || outgoingInTranscript)
   const shownDraft = sendingFromInput ? '' : draft
   const dictationPreview = dictation.preview(shownDraft)
   const empty = shownDraft.trim().length === 0 && (!attachments?.items.length || sendingFromInput)
@@ -1055,7 +1058,7 @@ export function Composer({
       {queueEditForm ?? (
         <form
           ref={commandAnchor}
-          hidden={pendingInTranscript || !!sideQuestionEditor}
+          hidden={hideFormForPending || !!sideQuestionEditor}
           className={`composer ${run ? 'is-running' : ''}`}
           data-inline={inline ? '' : undefined}
           data-variant={readOnly !== undefined ? 'read-only' : undefined}
