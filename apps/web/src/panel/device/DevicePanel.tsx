@@ -33,7 +33,7 @@ import type {
 import { AgentsGlyph } from '../../agents/AgentAvatar.tsx'
 import { ApiError, api, errorMessage } from '../../core/api.ts'
 import { currentShell } from '../../core/shell.ts'
-import { VisibleText } from '../../components/VisibleText.tsx'
+import { VisibleText, escapeHiddenCharacters } from '../../components/VisibleText.tsx'
 import { DeviceAnnotate, type AnnotateImage } from './DeviceAnnotate.tsx'
 import { DeviceApps, SERVICE_LABELS } from './DeviceApps.tsx'
 import { DeviceLogs } from './DeviceLogs.tsx'
@@ -934,8 +934,14 @@ export function DevicePanel({ shown, onAttach, agentActivity, devicesRevision = 
             { id: 'new', items: [{ id: 'new', label: COPY.newDevice, icon: Plus, onSelect: () => setCreating(true) }] },
           ]}
           trigger={props => (
-            <Button {...props} size="xs" variant="ghost" icon={Smartphone} className="sim-picker">
-              {device ? <VisibleText text={deviceLabel(device)} /> : COPY.choose}
+            <Button
+              {...props}
+              size="xs"
+              variant="ghost"
+              icon={Smartphone}
+              className="sim-picker"
+              title={device ? escapeHiddenCharacters(deviceLabel(device)) : undefined}>
+              <span className="sim-picker-label">{device ? <VisibleText text={deviceLabel(device)} /> : COPY.choose}</span>
               {running && <span className="sim-on" aria-label={COPY.running} role="img" />}
             </Button>
           )}

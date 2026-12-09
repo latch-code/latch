@@ -408,7 +408,7 @@ const TOOLBAR_TYPE = 'com.apple.CoreSimulator.SimDeviceType.iPhone-18-Pro'
 const TOOLBAR_RUNTIME = 'com.apple.CoreSimulator.SimRuntime.iOS-27-2'
 
 /** Stand-ins for simctl, devicectl and the toolbar's long children. */
-function toolbarFakes(booted = true) {
+function toolbarFakes(booted = true, name = 'latch-toolbar') {
   const calls: string[][] = []
   let orientation = 'portrait'
   let showOther = false
@@ -422,7 +422,7 @@ function toolbarFakes(booted = true) {
         JSON.stringify({
           devices: {
             [TOOLBAR_RUNTIME]: [
-              { udid: TOOLBAR_UDID, name: 'latch-toolbar', state: booted ? 'Booted' : 'Shutdown', isAvailable: true },
+              { udid: TOOLBAR_UDID, name, state: booted ? 'Booted' : 'Shutdown', isAvailable: true },
               ...(showOther ? [{ udid: OTHER_UDID, name: 'latch-other', state: 'Booted', isAvailable: true }] : []),
             ],
           },
@@ -605,6 +605,83 @@ describe.skipIf(!electronE2E || process.platform !== 'darwin')('native desktop s
       await rm(root, { recursive: true, force: true })
     }
   }, 300_000)
+
+  it('truncates a long simulator name in the toolbar without overlapping status or zoom controls', async () => {
+    const longName = 'latch-screens-iphone-narrow-1796806258570'
+    const root = await mkdtemp(join(tmpdir(), 'latch-electron-device-long-name-'))
+    await mkdir(OUT, { recursive: true })
+    const fake = toolbarFakes(true, longName)
+    const testHost = await startTestHost({
+      demo: true,
+      hostName: '验收电脑',
+      uiDir: resolve(latchEnv(process.env, 'E2E_UI_DIR') ?? 'dist/web'),
+      simulators: { run: fake.run, devicectl: fake.devicectl, spawn: fake.spawn, idleMs: 0 },
+    })
+    let application: ElectronApplication | undefined
+    try {
+      const { app, page } = await launchDesktop(testHost, join(root, 'electron'))
+      application = app
+      const panel = await openDevicePanel(page, testHost)
+      await panel.locator('img.sim-screen').waitFor()
+      await panel.getByText('运行中', { exact: true }).waitFor()
+      const picker = panel.locator('.sim-picker')
+      expect(await picker.getAttribute('title')).toBe(`${longName} · iOS 27.2`)
+
+      for (const width of [1100, 1440]) {
+        await app.evaluate(({ BrowserWindow }, size) => BrowserWindow.getAllWindows()[0]!.setContentSize(size, 900), width)
+        await expect.poll(() => page.evaluate(() => innerWidth)).toBe(width)
+        await noHorizontalOverflow(page)
+        const layout = await panel.locator('.sim-toolbar').evaluate(toolbar => {
+          const rect = (selector: string) => toolbar.querySelector(selector)?.getBoundingClientRect()
+          const label = toolbar.querySelector('.sim-picker-label')
+          const power = toolbar.querySelectorAll('.ui-icon-button')
+          const toolbarBox = toolbar.getBoundingClientRect()
+          const pickerBox = rect('.sim-picker')
+          const iconBox = rect('.sim-picker .ui-icon')
+          const labelBox = label?.getBoundingClientRect()
+          const dotBox = rect('.sim-picker .sim-on')
+          const stateBox = rect('.sim-state')
+          const zoomBox = rect('.sim-zoom')
+          const powerBox = power[power.length - 1]?.getBoundingClientRect()
+          return {
+            toolbar: toolbarBox.toJSON(),
+            picker: pickerBox?.toJSON(),
+            icon: iconBox?.toJSON(),
+            label: labelBox?.toJSON(),
+            labelScrollWidth: label?.scrollWidth ?? 0,
+            labelClientWidth: label?.clientWidth ?? 0,
+            dot: dotBox?.toJSON(),
+            state: stateBox?.toJSON(),
+            zoom: zoomBox?.toJSON(),
+            power: powerBox?.toJSON(),
+          }
+        })
+        expect(layout.picker).toBeDefined()
+        expect(layout.icon).toBeDefined()
+        expect(layout.label).toBeDefined()
+        expect(layout.dot).toBeDefined()
+        expect(layout.state).toBeDefined()
+        expect(layout.zoom).toBeDefined()
+        expect(layout.power).toBeDefined()
+        // The picker stays inside the toolbar, keeps its leading icon and status dot inside its box, and yields to siblings.
+        expect(layout.picker.left).toBeGreaterThanOrEqual(layout.toolbar.left)
+        expect(layout.icon.left).toBeGreaterThanOrEqual(layout.picker.left)
+        expect(layout.label.left).toBeGreaterThanOrEqual(layout.icon.right)
+        expect(layout.dot.left).toBeGreaterThanOrEqual(layout.label.right)
+        expect(layout.dot.right).toBeLessThanOrEqual(layout.picker.right + 0.5)
+        expect(layout.picker.right).toBeLessThanOrEqual(layout.state.left + 0.5)
+        expect(layout.state.right).toBeLessThanOrEqual(layout.zoom.left + 0.5)
+        expect(layout.zoom.right).toBeLessThanOrEqual(layout.power.left + 0.5)
+        expect(layout.power.right).toBeLessThanOrEqual(layout.toolbar.right + 0.5)
+        expect(layout.labelScrollWidth).toBeGreaterThan(layout.labelClientWidth)
+        await capture(page, `toolbar-long-name-${width}`)
+      }
+    } finally {
+      await application?.close()
+      await testHost.close()
+      await rm(root, { recursive: true, force: true })
+    }
+  }, 180_000)
 })
 
 describe.skipIf(!electronE2E || process.platform !== 'darwin')('native desktop shell: 设备 live picture and input', () => {
