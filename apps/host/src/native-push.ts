@@ -37,10 +37,12 @@ const enable = z.strictObject({
 })
 const activity = z.strictObject({ route: pushRoute, ticket: pushTicket, update: pushToken })
 const lookup = z.strictObject({ route: pushRoute, ticket: pushTicket })
+const itemsOf = (pending: PendingPush[] | PartialPending): PendingPush[] => (Array.isArray(pending) ? pending : pending.items)
 export const pushActivity = activity
 export const pushChange = z.union([enable, activity, z.strictObject({ disabled: z.literal(true) })])
 export const pushLookup = lookup
-const slotRecord = z.strictObject({ update: pushToken.optional() })
+/** `session`: a keyed tag of the decision's session (`sessionTag`), so a partial list can still end what it knows is over. */
+const slotRecord = z.strictObject({ update: pushToken.optional(), session: pushTicket.optional() })
 const settledTicketRecord = z.strictObject({
   ticket: pushTicket,
   sessionId: z.string().min(1).max(256),
@@ -92,9 +94,25 @@ interface PushOptions {
   active(deviceId: string): { private: boolean; scopes: DeviceScope[] } | undefined
   privateNow?(sessionId: string): boolean
   settledApproval(id: string): boolean
-  pending(): Promise<PendingPush[]>
+  /**
+   * The decisions waiting. A list that may leave some out (a session a Harness could not read, a Harness not listed) is
+   * `partial`: what it has is pushed, and a notification ends for being absent from it only where the list speaks for
+   * its session (`PartialPending`).
+   */
+  pending(): Promise<PendingPush[] | PartialPending>
   settlements?(): { sequence: number; items: SettlementPush[] }
 }
+/**
+ * `present`: the sessions the list has. `held`, when the sessions a Harness could not read are all it leaves out: those
+ * sessions, so the list speaks for every other one, listed or gone. Without `held` it speaks only for `present`.
+ */
+export interface PartialPending {
+  partial: true
+  items: PendingPush[]
+  present: ReadonlySet<string>
+  held?: ReadonlySet<string>
+}
+type Slot = { update?: string; session?: string }
 const refused = () => new AppError(409, 'push-unavailable', '这台电脑未配置 Apple 推送，或推送登记暂时不可用。')
 
 const fileOperations = { read: 'readFile', edit: 'editFile', delete: 'deleteFile', move: 'moveFile' } as const
@@ -358,11 +376,15 @@ export class NativePush {
       .digest('hex')
       .slice(0, 32)
   }
-  private getSlots(sub: Subscription): Record<string, { update?: string }> {
-    const slots: Record<string, { update?: string }> = {}
+  /** A keyed tag of `sessionId` for this phone, as a slot keeps it: never the ID itself. */
+  private sessionTag(deviceId: string, route: string, sessionId: string): string {
+    return createHmac('sha256', this.key).update(JSON.stringify(['session', deviceId, route, sessionId])).digest('hex').slice(0, 32)
+  }
+  private getSlots(sub: Subscription): Record<string, Slot> {
+    const slots: Record<string, Slot> = {}
     if (sub.active) {
       for (const [ticket, slot] of Object.entries(sub.active)) {
-        slots[ticket] = slot.update ? { update: slot.update } : {}
+        slots[ticket] = { ...(slot.update ? { update: slot.update } : {}), ...(slot.session ? { session: slot.session } : {}) }
       }
     }
     if (sub.current && !(sub.current in slots)) {
@@ -370,7 +392,7 @@ export class NativePush {
     }
     return slots
   }
-  private setSlots(sub: Subscription, slots: Record<string, { update?: string }>): void {
+  private setSlots(sub: Subscription, slots: Record<string, Slot>): void {
     delete sub.current
     delete sub.update
     if (Object.keys(slots).length > 0) sub.active = slots
@@ -430,7 +452,7 @@ export class NativePush {
       const slots = this.getSlots(old)
       if (!(input.ticket in slots)) throw refused()
       const next: Subscription = structuredClone(old)
-      slots[input.ticket] = { update: input.update }
+      slots[input.ticket] = { ...slots[input.ticket], update: input.update }
       this.setSlots(next, slots)
       this.entries[deviceId] = next
     } else {
@@ -486,7 +508,7 @@ export class NativePush {
     authorize()
     const sub = this.entries[deviceId]
     if (sub?.route !== hint.route || !this.options.active(deviceId)) return undefined
-    const all = await this.options.pending()
+    const all = itemsOf(await this.options.pending())
     authorize()
     if (this.entries[deviceId] !== sub || this.changing.has(deviceId)) return undefined
     const decision = this.visible(deviceId, all).find(item => this.ticket(deviceId, sub.route, item) === hint.ticket)
@@ -537,7 +559,9 @@ export class NativePush {
     this.soon = false
     this.running = true
     try {
-      const all = await this.options.pending()
+      const pending = await this.options.pending()
+      const all = itemsOf(pending)
+      const partial = Array.isArray(pending) ? undefined : pending
       for (const [id, sub] of Object.entries(this.entries)) {
         if (this.closed) break
         if (this.changing.has(id) || !this.options.active(id) || this.entries[id] !== sub || (this.delayedUntil.get(id) ?? 0) > Date.now())
@@ -545,17 +569,26 @@ export class NativePush {
         const slots = this.getSlots(sub)
         const visible = this.visible(id, all)
         const visibleByTicket = new Map(visible.map(item => [this.ticket(id, sub.route, item), item]))
+        // From a partial list, a notification is over only where the list speaks for its session.
+        let tags: Set<string> | undefined
+        const over = (ticket: string, slot: Slot): boolean => {
+          if (visibleByTicket.has(ticket)) return false
+          if (!partial) return true
+          if (!slot.session) return false
+          tags ??= new Set([...(partial.held ?? partial.present)].map(sessionId => this.sessionTag(id, sub.route, sessionId)))
+          return partial.held ? !tags.has(slot.session) : tags.has(slot.session)
+        }
 
         let dirty = sub.current !== undefined || sub.update !== undefined
         for (const [ticket, slot] of Object.entries(slots)) {
-          if (!visibleByTicket.has(ticket) && !slot.update) {
+          if (!slot.update && over(ticket, slot)) {
             delete slots[ticket]
             dirty = true
           }
         }
 
         // 1. End any settled Live Activity that registered an `update` token.
-        const endingEntry = Object.entries(slots).find(([ticket, slot]) => !visibleByTicket.has(ticket) && Boolean(slot.update))
+        const endingEntry = Object.entries(slots).find(([ticket, slot]) => Boolean(slot.update) && over(ticket, slot))
         if (endingEntry) {
           const [endingTicket, endingSlot] = endingEntry
           const abort = new AbortController()
@@ -624,7 +657,7 @@ export class NativePush {
               continue
             }
             if (outcome === 'accepted') {
-              slots[ticket] = {}
+              slots[ticket] = { session: this.sessionTag(id, sub.route, candidate.sessionId) }
               this.setSlots(sub, slots)
             } else if (sub.start) {
               delete sub.start

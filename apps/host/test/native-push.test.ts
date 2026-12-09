@@ -4,7 +4,14 @@ import { mkdir, mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, expect, it, vi } from 'vitest'
-import { approvalPresentation, NativePush, pushChange, type PendingPush, type SettlementPush } from '../src/native-push.ts'
+import {
+  approvalPresentation,
+  NativePush,
+  pushChange,
+  type PartialPending,
+  type PendingPush,
+  type SettlementPush,
+} from '../src/native-push.ts'
 import { appleSender, applePayload, type AppleMessage, type AppleSend } from '../src/apple-push.ts'
 import type { DeviceScope, FileDiff } from '@latch-code/protocol'
 
@@ -50,9 +57,11 @@ function scenario(deliver?: AppleSend, persist: () => Promise<void> = async () =
   ]
   const settlements: SettlementPush[] = []
   let settlementSeq = 0
+  /** Set to make the list partial: what it then says of the sessions it speaks for. */
+  const listing: { partial?: Omit<PartialPending, 'partial' | 'items'> } = {}
   const push = new NativePush(
     {
-      pending: async () => pending,
+      pending: async () => (listing.partial ? { partial: true, items: pending.slice(), ...listing.partial } : pending),
       active: id => access.get(id),
       privateNow: id => privateNow.has(id),
       settledApproval: id => settled.has(id),
@@ -87,7 +96,7 @@ function scenario(deliver?: AppleSend, persist: () => Promise<void> = async () =
     settlements.push(record)
     return record
   }
-  return { push, access, pending, settlements, addSettlement, privateNow, settled, route, messages, register, token, start }
+  return { push, access, pending, listing, settlements, addSettlement, privateNow, settled, route, messages, register, token, start }
 }
 
 it('projects only known operations and names a known manifest only for a single structured target', () => {
@@ -785,4 +794,33 @@ it('supports independent completion vs failure switches, closed-vocabulary detai
     'interruption-level': 'time-sensitive',
     badge: 2,
   })
+})
+
+it('keeps pushing the decisions a partial list has, and ends only what that list speaks for', async () => {
+  const s = scenario()
+  s.pending.push({ sessionId: 'second-session', kind: 'question', id: 'question-B', private: false, scope: 'run' })
+  // One session of a Harness could not be read: the list has every other.
+  s.listing.partial = { present: new Set(['sensitive-session-name', 'second-session']), held: new Set(['unreadable-session']) }
+  await s.register()
+  await s.push.flush()
+  await s.push.flush()
+  expect(s.messages.map(message => message.attention)).toEqual(['approval', 'question'])
+  const [first, second] = s.messages
+  const updateA = randomBytes(32).toString('hex')
+  const updateB = randomBytes(32).toString('hex')
+  await s.push.change('phone', { route: s.route, ticket: first!.ticket, update: updateA }, () => {})
+  await s.push.change('phone', { route: s.route, ticket: second!.ticket, update: updateB }, () => {})
+  // Settled on the Mac: its session is one the list speaks for, so it ends.
+  s.settled.add('decision-A')
+  await s.push.flush()
+  expect(s.messages[2]).toMatchObject({ kind: 'end', token: updateA, ticket: first!.ticket })
+  // A Harness not listed at all: its session's question is absent, but nothing says it is over.
+  s.pending.splice(s.pending.findIndex(item => item.id === 'question-B'), 1)
+  s.listing.partial = { present: new Set(['sensitive-session-name']) }
+  await s.push.flush()
+  expect(s.messages).toHaveLength(3)
+  // A whole list that no longer has it: now it ends.
+  delete s.listing.partial
+  await s.push.flush()
+  expect(s.messages[3]).toMatchObject({ kind: 'end', token: updateB, ticket: second!.ticket })
 })
