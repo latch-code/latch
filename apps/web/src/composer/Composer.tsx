@@ -20,7 +20,7 @@ import { SlashCommands, useSlashCommands, type CommandListSource, type SlashActi
 import { promptLengthError } from './promptLength.ts'
 import { latchActionOf } from './latchActions.ts'
 import { PromptEditor, type PromptInput } from './PromptEditor.tsx'
-import { promptStep, type PromptWalk } from './promptHistory.ts'
+import { promptStep, promptWalkAfterOlder, type PromptWalk } from './promptHistory.ts'
 import {
   CancelDictationButton,
   ComposerDictationStatus,
@@ -254,6 +254,7 @@ export function Composer({
   sideQuestionEditor,
   members,
   prompts,
+  onOlderPrompts,
   onPage,
   dictationScope,
 }: {
@@ -282,6 +283,11 @@ export function Composer({
   }
   /** What the person sent in this session, oldest first (`sentPrompts`): ↑ and ↓ on an empty input walk through it. */
   prompts?: readonly string[]
+  /**
+   * The session holds only its newest pages: ↑ past the oldest prompt held reads the page before and walks on into it.
+   * Resolves whether a page was read.
+   */
+  onOlderPrompts?: () => Promise<boolean>
   /** PageUp and PageDown from the input page the conversation above it. */
   onPage?: (direction: -1 | 1) => void
   /** Identity of the visible draft that may accept dictated text. */
@@ -626,6 +632,20 @@ export function Composer({
   const escapeAt = useRef({ at: 0, run: run?.id })
   const promptWalk = useRef<PromptWalk | null>(null)
   const recalled = useRef<{ draft: string; caret: number } | null>(null)
+  // ↑ past the oldest prompt held, while the page before it is read: where the walk stood, over how many prompts.
+  const olderPrompts = useRef<{ walk: PromptWalk | null; length: number; draft: string } | null>(null)
+  useEffect(() => {
+    const waiting = olderPrompts.current
+    if (!waiting || !prompts || prompts.length <= waiting.length) return
+    olderPrompts.current = null
+    // The person typed meanwhile: the walk is theirs to start again.
+    if (draft !== waiting.draft) return
+    const step = promptStep(prompts, promptWalkAfterOlder(prompts, waiting.walk, waiting.length), draft, -1)
+    if (!step) return
+    promptWalk.current = step.walk
+    recalled.current = { draft: step.draft, caret: step.draft.includes('\n') ? 0 : step.draft.length }
+    onDraft(step.draft)
+  }, [prompts, draft, onDraft])
   // After the input took a recalled prompt (its own layout effect runs first): the caret goes where the walk needs it.
   useLayoutEffect(() => {
     const target = recalled.current
@@ -734,6 +754,24 @@ export function Composer({
         // Upwards into a text of several lines the caret starts on its first line, so the next ↑ goes on back.
         recalled.current = { draft: step.draft, caret: direction < 0 && step.draft.includes('\n') ? 0 : step.draft.length }
         onDraft(step.draft)
+        return
+      }
+      const walk = promptWalk.current
+      const atOldest =
+        walk !== null && draft === walk.text && prompts[walk.index] === walk.text ? walk.index === 0 : draft === '' && prompts.length === 0
+      if (direction < 0 && onOlderPrompts && atOldest && !slash.open && !mentions.open && edge(direction)) {
+        event.preventDefault()
+        if (olderPrompts.current) return
+        const waiting = { walk: walk !== null && draft === walk.text ? walk : null, length: prompts.length, draft }
+        olderPrompts.current = waiting
+        void onOlderPrompts().then(
+          read => {
+            if (!read && olderPrompts.current === waiting) olderPrompts.current = null
+          },
+          () => {
+            if (olderPrompts.current === waiting) olderPrompts.current = null
+          },
+        )
         return
       }
     }

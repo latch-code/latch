@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import type { Message } from '@latch-code/protocol'
-import { promptStep, sentPrompts, type PromptWalk } from '../src/composer/promptHistory.ts'
+import { promptStep, promptWalkAfterOlder, sentPrompts, type PromptWalk } from '../src/composer/promptHistory.ts'
 
 const user = (id: string, text: string, extra: Partial<Message> = {}): Message => ({ id, role: 'user', text, ...extra })
 
@@ -49,5 +49,27 @@ describe('promptStep', () => {
     expect(promptStep(prompts, first.walk, 'three!', -1)).toBeUndefined()
     // The list changed under the walk (another session, or a turn sent elsewhere): the text is the person's to edit.
     expect(promptStep(['other', 'three'], { index: 2, text: 'three' }, 'three', -1)).toBeUndefined()
+  })
+})
+
+describe('promptWalkAfterOlder', () => {
+  it('keeps the walk on the same prompt once older prompts go in front, so ↑ walks on into them', () => {
+    const before = ['seven', 'eight']
+    const after = ['five', 'six', ...before]
+    const walk = promptWalkAfterOlder(after, { index: 0, text: 'seven' }, before.length)
+    expect(walk).toEqual({ index: 2, text: 'seven' })
+    expect(promptStep(after, walk, 'seven', -1)?.draft).toBe('six')
+  })
+
+  it('lands on the older copy of a prompt repeated across the join, which counts once', () => {
+    const after = sentPrompts([user('1', 'five'), user('2', 'six'), user('3', 'six'), user('4', 'seven')])
+    expect(after).toEqual(['five', 'six', 'seven'])
+    const walk = promptWalkAfterOlder(after, { index: 0, text: 'six' }, 2)
+    expect(walk).toEqual({ index: 1, text: 'six' })
+    expect(promptStep(after, walk, 'six', -1)?.draft).toBe('five')
+  })
+
+  it('starts from the newest prompt when the walk had not started', () => {
+    expect(promptStep(['one'], promptWalkAfterOlder(['one'], null, 0), '', -1)?.draft).toBe('one')
   })
 })
