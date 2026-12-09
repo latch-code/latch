@@ -51,6 +51,7 @@ const browser = require('../src/browser.cjs') as {
   CHANNELS: Record<string, string>
   TAB_LIMIT: number
   CAPTURE_LIMITS: { edge: number; bytes: number }
+  FREEZE_LIMITS: { edge: number; bytes: number }
   LOG_REPORTED: number
   SANDBOX_WARNING: string
   ELECTRON_CSP_WARNING: string
@@ -807,15 +808,17 @@ describe('preview browser inputs', () => {
     const fits = new FakeImage(2800, 1800, 3 * 1024 * 1024, 2)
     expect(browser.encodeImage(fits, browser.CAPTURE_LIMITS)).toMatchObject({ width: 2800, height: 1800 })
     expect(fits.encodes.count).toBe(1)
-    // 2560 × 1600 points at 2x: 5120 pixels wide, resized before it is encoded (to 1x, as Electron does).
+    // 2560 × 1600 points at 2x: 5120 pixels wide, resized before it is encoded to the edge in pixels (the resize gives
+    // a 1x image, as Electron's does, so it is asked for pixels), not to half of it.
     const wide = new FakeImage(5120, 3200, 4 * 1024 * 1024, 2)
-    expect(browser.encodeImage(wide, browser.CAPTURE_LIMITS)).toMatchObject({ width: 2048, height: 1280 })
+    expect(browser.encodeImage(wide, browser.CAPTURE_LIMITS)).toMatchObject({ width: 4096, height: 2560 })
     expect(wide.encodes.count).toBe(1)
-    // Over the byte limit at the edge: the next size is chosen from how much too large it was.
+    // Over the byte limit at the edge: the next size is chosen from how much too large it was, and is no smaller than
+    // the square root says (here about 1630 pixels wide).
     const heavy = new FakeImage(5120, 3200, 40 * 1024 * 1024, 2)
     const fitted = browser.encodeImage(heavy, browser.CAPTURE_LIMITS)
     expect(fitted!.data.length).toBeLessThanOrEqual(browser.CAPTURE_LIMITS.bytes)
-    expect(fitted!.width).toBeGreaterThan(1000)
+    expect(fitted!.width).toBeGreaterThan(1500)
     expect(heavy.encodes.count).toBe(2)
   })
 
@@ -1159,6 +1162,17 @@ describe('preview browser tabs', () => {
     expect(view.visible).toBe(true)
     expect(controller.setBounds({ tabId, bounds: null })).toEqual({ ok: true })
     expect(view.visible).toBe(false)
+  })
+
+  it('freezes a large Retina frame smaller than a capture for the Agent', async () => {
+    const { controller, open } = setup()
+    const { tabId, contents } = open()
+    controller.setBounds({ tabId, bounds: { x: 0, y: 0, width: 1000, height: 800 } })
+    contents.captureImage = new FakeImage(2000, 1600, 1000, 2)
+    const occluded = await controller.occlude({ tabId, occluded: true })
+    expect(occluded).toMatchObject({ ok: true, image: { width: browser.FREEZE_LIMITS.edge, height: 1024 } })
+    await controller.occlude({ tabId, occluded: false })
+    expect(await controller.capture({ tabId })).toMatchObject({ ok: true, image: { width: 2000, height: 1600 } })
   })
 
   it('lets the last occlusion call win when a frozen frame is still being captured', async () => {

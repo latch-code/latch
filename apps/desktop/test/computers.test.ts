@@ -96,6 +96,8 @@ const computers = require('../src/computers.cjs') as {
   ): ((target: unknown, view: unknown) => boolean) & { seen(target: unknown, view: unknown): unknown }
   createComputers(options: Record<string, unknown>): {
     start(): Promise<void>
+    isListed(): boolean
+    whenListed(): Promise<unknown>
     view(options?: { full?: boolean }): { computers: Array<Record<string, unknown>>; adding?: unknown }
     add(
       text: string | undefined,
@@ -862,9 +864,15 @@ describe('names, opening windows and a list that cannot be saved', () => {
     })
     // The window is open and a person adds a computer before the list has been read.
     const adding = registry.add(`https://mini.example.ts.net/link/#pair=lpi1-${'A'.repeat(26)}`)
+    // What main answers from the list (list, open, switch) waits for the same read: until then only this Mac is known.
+    const listed = registry.whenListed().then(() => registry.view().computers.map(item => item.hostId))
+    expect(registry.isListed()).toBe(false)
+    expect(registry.view().computers.map(item => item.hostId)).toEqual([HOST_A])
     const starting = registry.start()
     unlock()
     await starting
+    expect(registry.isListed()).toBe(true)
+    expect(await listed).toEqual(expect.arrayContaining([HOST_A, HOST_B]))
     expect(await adding).toEqual({ ok: true, hostId: HOST_D })
     await registry.settled()
     const saved = JSON.parse(await readFile(join(userData, 'computers.json'), 'utf8')) as { computers: Array<{ hostId: string }> }
