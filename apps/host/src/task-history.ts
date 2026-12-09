@@ -62,17 +62,35 @@ function turnStarts(messages: readonly Message[], end: number, turns: number): n
   return starts
 }
 
-/** Facts over `messages[0, end)`. */
-export function historyFacts(messages: readonly Message[], end: number): TaskHistoryFacts {
-  let facts = emptyHistoryFacts()
-  let first = true
-  for (let index = 0; index < end; index++) {
+/** Facts over `messages[0, end)`, carried on from `from` (the facts before `index`, and whether a user message was). */
+function factsFrom(
+  messages: readonly Message[],
+  end: number,
+  from: { index: number; facts: TaskHistoryFacts; user: boolean },
+  checkpoints?: Checkpoint[],
+): TaskHistoryFacts {
+  let { facts, user } = from
+  for (let index = from.index; index < end; index++) {
     const message = messages[index]!
-    facts = addHistoryFacts(facts, messageFacts(message, first && message.role === 'user'))
-    if (message.role === 'user') first = false
+    facts = addHistoryFacts(facts, messageFacts(message, !user && message.role === 'user'))
+    if (message.role === 'user') user = true
+    if (checkpoints && (index + 1) % CHECKPOINT_EVERY === 0 && checkpoints.length === (index + 1) / CHECKPOINT_EVERY - 1)
+      checkpoints.push({ facts, user })
   }
   return facts
 }
+
+/** Facts over `messages[0, end)`. */
+export function historyFacts(messages: readonly Message[], end: number): TaskHistoryFacts {
+  return factsFrom(messages, end, { index: 0, facts: emptyHistoryFacts(), user: false })
+}
+
+/** The facts over the first `k * CHECKPOINT_EVERY` rows of a session, kept while those rows stay as they were. */
+interface Checkpoint {
+  facts: TaskHistoryFacts
+  user: boolean
+}
+const CHECKPOINT_EVERY = 64
 
 /**
  * What the Host last saw of a session's rows, and where they changed since: each entry is a revision and the lowest
@@ -83,8 +101,12 @@ interface Rewrites {
   messages: readonly Message[]
   floor: number
   entries: Array<{ revision: number; index: number }>
+  /** `checkpoints[k]` covers rows `[0, (k + 1) * CHECKPOINT_EVERY)` of `messages`, so a page's facts never recount from row 0. */
+  checkpoints: Checkpoint[]
 }
 const REWRITES = new Map<string, Rewrites>()
+/** Frozen arrays of frozen rows, seen whole: nothing in them can change. */
+const SETTLED = new WeakSet<readonly Message[]>()
 const REWRITE_SESSIONS = 256
 const REWRITE_ENTRIES = 64
 
@@ -96,14 +118,18 @@ const REWRITE_ENTRIES = 64
 export function observeHistory(sessionId: string, messages: readonly Message[], revision: number): void {
   let seen = REWRITES.get(sessionId)
   if (seen) REWRITES.delete(sessionId)
-  if (!seen) seen = { messages, floor: revision, entries: [] }
+  if (!seen) seen = { messages, floor: revision, entries: [], checkpoints: [] }
   else {
-    // Compared row by row even for the same array: a row that is not frozen may have changed inside it.
+    // Compared row by row even for the same array, unless it and every row in it are frozen: a row that is not may have
+    // changed inside it.
     const before = seen.messages
     const shared = Math.min(before.length, messages.length)
-    let index = 0
+    let index = before === messages && SETTLED.has(messages) ? shared : 0
     while (index < shared && before[index] === messages[index] && Object.isFrozen(messages[index])) index++
+    if (index === messages.length && Object.isFrozen(messages)) SETTLED.add(messages)
     // Only appended rows (or none changed) leave every earlier row as it was.
+    // Facts carried over rows that changed are counted again; those over rows still the same are kept.
+    seen.checkpoints.length = Math.min(seen.checkpoints.length, Math.floor(index / CHECKPOINT_EVERY))
     if (index < before.length) {
       const entries = seen.entries
       const at = Math.max(revision, entries.at(-1)?.revision ?? revision)
@@ -130,6 +156,24 @@ export function earlierSince(sessionId: string, start: number): number | undefin
   return since
 }
 
+/**
+ * Facts over `messages[0, end)`: from the session's kept checkpoints when `messages` are the rows the Host last saw of it
+ * (`observeHistory`), so reading every page of a long session counts each row once, not once per page.
+ */
+function earlierFacts(messages: readonly Message[], end: number, sessionId?: string): TaskHistoryFacts {
+  const seen = sessionId === undefined ? undefined : REWRITES.get(sessionId)
+  if (!seen || seen.messages !== messages) return historyFacts(messages, end)
+  const { checkpoints } = seen
+  const k = Math.min(checkpoints.length, Math.floor(end / CHECKPOINT_EVERY))
+  const kept = k > 0 ? checkpoints[k - 1]! : undefined
+  return factsFrom(
+    messages,
+    end,
+    kept ? { index: k * CHECKPOINT_EVERY, ...kept } : { index: 0, facts: emptyHistoryFacts(), user: false },
+    k === checkpoints.length ? checkpoints : undefined,
+  )
+}
+
 function describe(messages: readonly Message[], start: number, sessionId?: string): TaskHistory {
   const since = sessionId === undefined ? undefined : earlierSince(sessionId, start)
   return {
@@ -137,7 +181,7 @@ function describe(messages: readonly Message[], start: number, sessionId?: strin
     start,
     hasOlder: start > 0,
     ...(start > 0 ? { cursor: historyCursor(messages, start), previousId: messages[start - 1].id } : {}),
-    earlier: historyFacts(messages, start),
+    earlier: earlierFacts(messages, start, sessionId),
     ...(since !== undefined ? { earlierSince: since } : {}),
   }
 }
