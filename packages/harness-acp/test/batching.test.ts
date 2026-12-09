@@ -2,6 +2,7 @@ import { mkdir, mkdtemp, readFile, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { setTimeout as sleep } from 'node:timers/promises'
+import { isDeepStrictEqual } from 'node:util'
 import { afterEach, expect, it, vi } from 'vitest'
 import type { DriverTaskDetail, Message } from '@latch-code/protocol'
 import type { Bridge, HarnessDriver, HarnessPlugin } from '@latch-code/sdk'
@@ -111,6 +112,27 @@ it('keeps the cached record of other sessions when one session takes a turn', as
   after.messages.forEach((message, index) => expect(message).toBe(before.messages[index]))
 })
 
+it('keeps the frozen copy of each row a new turn of the same session left as it was', async () => {
+  const { bridge, workspace } = await open()
+  const id = await start(bridge, workspace, 'echo one')
+  const before = await settled(bridge, id)
+  await bridge.prompt(id, 'echo again', rid())
+  const after = await settled(bridge, id)
+  expect(after.cursor).toBeGreaterThan(before.cursor)
+  expect(after.messages.length).toBeGreaterThan(before.messages.length)
+  // A row equal to what it was is the same object; one that changed is a copy of its own.
+  let kept = 0
+  before.messages.forEach((message, index) => {
+    const now = after.messages[index]!
+    if (isDeepStrictEqual(now, message)) {
+      expect(now).toBe(message)
+      kept++
+    } else expect(now).not.toBe(message)
+  })
+  expect(kept).toBeGreaterThan(0)
+  for (const message of after.messages) expect(Object.isFrozen(message)).toBe(true)
+})
+
 /** Sends updates into a session's running turn as its agent does, or (`child`) as its subagent on its own session. */
 function agentOf(bridge: Bridge, id: string, child = ''): (update: Record<string, unknown>) => void {
   const runtime = bridge as unknown as {
@@ -172,6 +194,28 @@ it("batches a running call's output and records a settled call at once", async (
   expect(toolRow(await bridge.detail(id))).toMatchObject({ state: 'completed', tool: { output: 'all done' } })
 })
 
+it('batches two running calls printing in turn, and keeps showing the call the turn was on', async () => {
+  const { bridge, id } = await running()
+  const send = agentOf(bridge, id)
+  // The queued call starts, as another kind of call: the turn now shows it, announced at once.
+  send({ sessionUpdate: 'tool_call_update', toolCallId: 'call_2', kind: 'search', status: 'in_progress' })
+  const before = await bridge.detail(id)
+  expect(before.activity).toMatchObject({ phase: 'tool', toolName: 'search' })
+  let notices = 0
+  cleanups.push(bridge.subscribe(sessionId => void (sessionId === id && notices++)))
+  for (let line = 0; line < 10; line++) {
+    send(printed(`one ${line}`))
+    send({ ...printed(`two ${line}`), toolCallId: 'call_2' })
+  }
+  expect(notices).toBe(0)
+  expect((await bridge.detail(id)).cursor).toBe(before.cursor)
+  await vi.waitFor(() => expect(notices).toBe(1))
+  const batched = await bridge.detail(id)
+  expect(batched.cursor).toBe(before.cursor + 1)
+  expect(batched.activity).toEqual(before.activity)
+  expect(batched.messages.filter(message => message.role === 'tool').map(message => message.tool?.output)).toEqual(['one 9', 'two 9'])
+})
+
 it('reports a running call alive without a new revision when its updates change nothing', async () => {
   const { bridge, id } = await running()
   const send = agentOf(bridge, id)
@@ -231,10 +275,10 @@ it("batches a subagent's reply and its running call's output, and announces anyt
   await vi.waitFor(async () => expect(await readFile(join(dataDir, 'acp.json'), 'utf8')).toContain('done here and stopped'))
 })
 
-it("sends a command's output unchanged once it reaches the limit, with secrets redacted", async () => {
+it("sends a command's output up to the limit with secrets redacted, then only that it still runs", async () => {
   const root = await mkdtemp(join(tmpdir(), 'latch-batching-codex-'))
   cleanups.push(() => rm(root, { recursive: true, force: true }))
-  const texts: string[] = []
+  const updates: Array<{ status?: string; content?: Array<{ content?: { text?: string } }> }> = []
   const wire = CodexWire.spawn(
     {
       command: process.execPath,
@@ -247,8 +291,8 @@ it("sends a command's output unchanged once it reaches the limit, with secrets r
     {
       request: async () => ({}),
       notification: (_method, params) => {
-        const update = (params as { update?: { toolCallId?: string; content?: Array<{ content?: { text?: string } }> } }).update
-        if (update?.toolCallId === 'cmd-1') texts.push(update.content?.[0]?.content?.text ?? '')
+        const update = (params as { update?: { toolCallId?: string } & (typeof updates)[number] }).update
+        if (update?.toolCallId === 'cmd-1') updates.push(update)
       },
       exit: () => {},
     },
@@ -274,10 +318,13 @@ it("sends a command's output unchanged once it reaches the limit, with secrets r
   ]
   for (const delta of deltas)
     native.onNotification('item/commandExecution/outputDelta', { threadId: native.threadId, itemId: 'cmd-1', delta })
-  // Every delta is still heard; none carries the key; past the limit the text no longer moves.
-  expect(texts).toHaveLength(deltas.length)
-  for (const text of texts) expect(text).not.toContain(secret)
+  // Every delta is still heard, as a running command; none carries the key.
+  expect(updates).toHaveLength(deltas.length)
+  for (const update of updates) expect(update.status).toBe('in_progress')
+  const texts = updates.map(update => update.content?.[0]?.content?.text)
+  for (const text of texts) expect(text ?? '').not.toContain(secret)
   expect(texts[1]).toContain('[redacted]')
+  // The delta that passes the limit sends the kept head; past it the text no longer moves, so none is sent again.
   expect(texts[2]!.length).toBeGreaterThan(TOOL_TEXT_LIMIT)
-  expect(new Set(texts.slice(2)).size).toBe(1)
+  for (const update of updates.slice(3)) expect(update.content).toBeUndefined()
 })
