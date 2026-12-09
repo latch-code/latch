@@ -712,18 +712,20 @@ export class HarnessHub implements Bridge {
   close(): Promise<void> {
     return (this.closing ??= (async () => {
       this.silence.close()
-      const failures: unknown[] = []
-      for (const entry of [...this.entries.values()].reverse()) {
-        if (!entry.bridge) continue
-        entry.unsubscribe?.()
-        try {
-          await entry.bridge.close()
-        } catch (error) {
-          failures.push(error)
-        } finally {
-          entry.release?.()
-        }
-      }
+      // Every driver stops at once, the last mounted first: each may wait out a grace for a turn that ignores its cancel,
+      // and those waits overlap rather than add up.
+      const closed = await Promise.allSettled(
+        [...this.entries.values()].reverse().map(async entry => {
+          if (!entry.bridge) return
+          entry.unsubscribe?.()
+          try {
+            await entry.bridge.close()
+          } finally {
+            entry.release?.()
+          }
+        }),
+      )
+      const failures: unknown[] = closed.flatMap(result => (result.status === 'rejected' ? [result.reason] : []))
       this.entries.clear()
       this.routes.clear()
       this.listeners.clear()

@@ -970,6 +970,29 @@ describe('harness hub isolation and lifecycle', () => {
     expect(order).toEqual(['second', 'first'])
     for (const item of mounts) expect(item.release).toHaveBeenCalledOnce()
   })
+
+  it('stops every driver at once, so drivers waiting out a cancel grace do not wait one after another', async () => {
+    const started: string[] = []
+    let finish!: () => void
+    const graces = new Promise<void>(resolve => (finish = resolve))
+    const slow = (id: string) =>
+      external([], [], {
+        close: vi.fn(async () => {
+          started.push(id)
+          await graces
+        }),
+      })
+    const value = await HarnessHub.open({ dataDir: await directory(), defaultId: () => 'first', log: vi.fn() })
+    const mounts = [mount(slow('first').bridge), mount(slow('second').bridge)]
+    await value.attach(driver('first'), mounts[0]!)
+    await value.attach(driver('second'), mounts[1]!)
+    const closing = value.close()
+    expect(started).toEqual(['second', 'first'])
+    for (const item of mounts) expect(item.release).not.toHaveBeenCalled()
+    finish()
+    await closing
+    for (const item of mounts) expect(item.release).toHaveBeenCalledOnce()
+  })
 })
 
 describe('permission levels', () => {

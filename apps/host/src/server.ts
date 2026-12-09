@@ -298,6 +298,7 @@ import { ModelScheduler } from './model-scheduler.ts'
 import { createModelMeter, ModelSpendStore } from './model-budgets.ts'
 import { UsageLedger } from './model-usage.ts'
 import { TurnLog, turnLine } from './turn-usage.ts'
+import { runStopSteps } from './stop-steps.ts'
 import { createModelUsageRoutes } from './model-usage-routes.ts'
 import { scheduledProvider, scheduledRequest, type ProviderCandidate } from './scheduled-provider.ts'
 import { gitPluginSshAddress, readHarnessPluginReport, readSessionSkills, type SessionSkill } from '@latch-code/protocol'
@@ -19824,26 +19825,7 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
           modelRequests.close()
           unattendedRuns.close()
           // Announce stopping to all live SSE streams (including native phones) before nativeRoutes closes their transports.
-          const failures: unknown[] = []
-          const bounded = async (fn: () => unknown, ms?: number) => {
-            if (ms === undefined) {
-              await fn()
-              return
-            }
-            let timer: ReturnType<typeof setTimeout> | undefined
-            try {
-              await Promise.race([
-                Promise.resolve().then(fn),
-                new Promise<never>((_, reject) => {
-                  timer = setTimeout(() => reject(new Error('Host shutdown step timed out')), ms)
-                  timer.unref()
-                }),
-              ])
-            } finally {
-              clearTimeout(timer)
-            }
-          }
-          const steps: Array<{ run: () => unknown; timeoutMs?: number }> = [
+          await runStopSteps([
             { run: () => endStreams(lifecycle.stopping()), timeoutMs: 2_000 },
             { run: () => nativePush?.close(), timeoutMs: 3_000 },
             // First, while the engines still answer: a check made against a closing Host would pause on its way out.
@@ -19872,8 +19854,8 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
             // Before the registry: no service process outlives the Host, even when a plugin is still leased.
             { run: () => pluginServices.close(), timeoutMs: 5_000 },
             // Lines of requests that ended as the Host stops are written before it is gone.
-            { run: () => usageLedger.flushed(), timeoutMs: 3_000 },
-            { run: () => turnLog.flushed(), timeoutMs: 3_000 },
+            { run: () => usageLedger.flushed(), timeoutMs: 3_000, again: true },
+            { run: () => turnLog.flushed(), timeoutMs: 3_000, again: true },
             { run: () => toolGateway?.close(), timeoutMs: 3_000 },
             { run: () => questions.close(), timeoutMs: 3_000 },
             { run: () => clearInterval(purgeTimer) },
@@ -19886,7 +19868,7 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
             { run: () => registry.close(), timeoutMs: 5_000 },
             { run: () => started.close(), timeoutMs: 5_000 },
             // Agents are stopped by now; their per-session temp dirs go with the runtime dir.
-            { run: () => rm(runtime.tmpRoot, { recursive: true, force: true }) },
+            { run: () => rm(runtime.tmpRoot, { recursive: true, force: true }), again: true },
             {
               run: () =>
                 unlink(runtime.socketPath).catch(error => {
@@ -19898,21 +19880,14 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
                 rmdir(runtime.runtimeDir).catch(error => {
                   if (error?.code !== 'ENOENT') throw error
                 }),
+              again: true,
             },
             // The listeners are closed, so requests have stopped arriving; this drains the device writes they queued.
             { run: () => devices.close(), timeoutMs: 5_000 },
-            { run: () => workItems.flush(), timeoutMs: 5_000 },
+            { run: () => workItems.flush(), timeoutMs: 5_000, again: true },
             { run: () => discoveryRotation?.catch(() => {}) ?? Promise.resolve(), timeoutMs: 2_000 },
             { run: () => audit.close(), timeoutMs: 5_000 },
-          ]
-          for (const step of steps) {
-            try {
-              await bounded(step.run, step.timeoutMs)
-            } catch (error) {
-              failures.push(error)
-            }
-          }
-          if (failures.length) throw new AggregateError(failures, 'Host shutdown cleanup failed')
+          ])
         })())
       },
     }
