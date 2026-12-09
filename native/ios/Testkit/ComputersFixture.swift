@@ -21,6 +21,14 @@ func phoneComputersFixture(_ input: [String: Any]) throws -> [String: Any] {
           settledTarget?.record(in: pushDetail("ready-session", []))?["id"].string == "ready-session",
           settledTarget?.record(in: pushDetail("other-session", [])) == nil else { throw NativeFailure.invalidRecord }
     try checkForegroundFeed()
+    // Offline by cause: no network here first; with a relay nothing narrower is claimed.
+    func reason(down: Bool = false, local: Bool = true, nearby: Bool = true, relay: Bool = false) -> String? {
+        PhoneComputers.offlineReason(networkDown: down, onLocalNetwork: local, seenNearby: nearby, hasRelay: relay, device: "iPhone")
+    }
+    guard reason(down: true, relay: true) == "这台 iPhone 没有联网", reason(relay: true) == nil,
+          reason(local: false) == "不在同一网络，也没有配置中继", reason(nearby: false) == "这个网络里没找到它，也没有配置中继",
+          reason() == "未配置中继，只能在同一网络直连" else { throw NativeFailure.invalidRecord }
+    guard PhoneAttachments.interrupted(PhoneAttachTray()) == 0, PhoneAttachments.interruptedWords(0).contains("1 个附件") else { throw NativeFailure.invalidRecord }
     let snapshot = value["snapshot"]
     let items = PhoneComputers.attention(snapshot)
     let sessions = PhoneSessions.shelves(tasks: snapshot["tasks"].array, workspaces: []).first { $0.id == "waiting" }?.tasks.compactMap { $0["id"].string } ?? []

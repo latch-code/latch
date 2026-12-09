@@ -65,16 +65,23 @@ struct PhoneSettingsView: View {
                     .disabled(changingFaceID || (!faceID && !faceIDAvailable))
                 } header: { Text("安全") } footer: {
                     if faceID { Text("查看会话内容前先通过 Face ID。离开 App 或过十分钟后，再查看时会再次询问。") }
-                    else if !faceIDAvailable { Text("这台手机没有设置锁屏密码，无法打开。") }
-                    else { Text("关闭时，拿着这台已解锁手机的人可以查看和操作 Mac 上的会话，直到这台手机被移除。") }
+                    else if !faceIDAvailable { Text("这台 \(model.thisDevice) 没有设置锁屏密码，无法打开。") }
+                    else { Text("关闭时，拿着这台已解锁 \(model.thisDevice) 的人可以查看和操作电脑上的会话，直到这台 \(model.thisDevice) 被移除。") }
                 }
                 .onAppear { faceIDAvailable = PhoneFaceID.available }
                 Section {
-                    if model.snapshot["host"]["native"]["attentionPush"].bool || push.route(model.selectedHost) != nil {
-                        Toggle("这台电脑的锁屏提醒", isOn: Binding(get: { push.route(model.selectedHost) != nil }, set: { next in
-                            Task { await push.toggle(next, model: model) }
-                        })).disabled(push.changing || !model.connected)
-                        if push.route(model.selectedHost) != nil {
+                    // Always here: a computer without push says so, rather than the row being missing. No field counts as none.
+                    let pushOffer = PhonePushOffer(model.snapshot)
+                    let pushOffered = pushOffer == .ready
+                    let pushRouted = push.route(model.selectedHost) != nil
+                    Toggle("这台电脑的锁屏提醒", isOn: Binding(get: { pushRouted }, set: { next in
+                        Task { await push.toggle(next, model: model) }
+                    })).disabled(push.changing || !model.connected || !pushOffered && !pushRouted)
+                    if !pushRouted && model.snapshot["host"] != .null, let reason = pushOffer.reason(model.currentComputerName) {
+                        Text(reason).font(PhoneTheme.caption).foregroundStyle(PhoneTheme.muted)
+                    }
+                    if pushOffered || pushRouted {
+                        if pushRouted {
                             Toggle("会话完成时锁屏提醒", isOn: Binding(get: { push.completions }, set: { next in
                                 push.setCompletions(next)
                                 Task { await push.sync(model) }
@@ -245,6 +252,8 @@ private struct PhoneHostDetail: View {
     @State private var working = false
     @State private var failed: Removal?
     @State private var directFailed = false
+    /** How the live connection reaches this computer, read again with each new connection. */
+    @State private var pathKind: NativePathCandidate.Kind?
     private var row: PhoneComputerRow? { model.computerRows.first { $0.id == host.id } }
     private var name: String { row?.name ?? host.name }
     private var connectedHere: Bool { model.selectedHost?.id == host.id && model.connected }
@@ -254,14 +263,15 @@ private struct PhoneHostDetail: View {
             Section {
                 LabeledContent("名称", value: name)
                 LabeledContent("状态", value: PhoneComputers.stateWords(row?.state, lastSeen: row?.lastSeen))
+                if connectedHere, let pathKind { LabeledContent("连接方式", value: pathKind == .direct ? "局域网直连" : "经中继") }
             }
             if !connectedHere && !connectingHere {
                 Section {
-                    Button(row?.state == .online ? "连接这台 Mac" : "重新连接") {
+                    Button(row?.state == .online ? "连接\(name)" : "重新连接") {
                         Task { await model.retryComputer(host.id) }
                     }.disabled(working || model.busy || row == nil)
                     if !NativeDirectEndpoint.signed(row?.host.device.currentAddressBook()).isEmpty {
-                        Button("用 Mac 的局域网地址重连") {
+                        Button("用\(name)的局域网地址重连") {
                             guard let row else { return }
                             working = true; directFailed = false
                             Task {
@@ -271,7 +281,7 @@ private struct PhoneHostDetail: View {
                         }.disabled(working)
                     }
                 } footer: {
-                    Text(directFailed ? "没有连上这台 Mac。请确认局域网允许设备互访，或重新扫码。" : "如果 Mac 的地址已变，可以重新扫 Mac 上的二维码。")
+                    Text(directFailed ? "没有连上\(name)。请确认局域网允许设备互访，或重新扫码。" : "如果\(name)的地址已变，可以重新扫它显示的二维码。")
                 }
             }
             if !connectingHere {
@@ -283,12 +293,15 @@ private struct PhoneHostDetail: View {
                             .disabled(working || model.busy || row == nil)
                     }
                 } footer: {
-                    if failed == .disconnect { Text("没有解除配对。连上这台 Mac 后再试一次。") }
+                    if failed == .disconnect { Text("没有解除配对。连上\(name)后再试一次。") }
                     else if failed == .forget, row != nil { Text("未能完成移除。请根据当前连接状态重试。") }
                 }
             }
         }
         .navigationTitle(name).navigationBarTitleDisplayMode(.inline)
+        .task(id: connectedHere ? model.installedTransport : nil) {
+            pathKind = connectedHere ? await model.workspace?.installedPathKind() : nil
+        }
         .alert("\(removal?.action ?? "")「\(name)」？", isPresented: Binding(get: { removal != nil }, set: { if !$0 { removal = nil } }),
                presenting: removal) { action in
             Button(action.action, role: .destructive) {
@@ -302,8 +315,8 @@ private struct PhoneHostDetail: View {
             }
             Button("取消", role: .cancel) {}
         } message: { action in
-            if action == .disconnect { Text("之后要在 Mac 上重新扫码才能连接。") }
-            else { Text("会清除这台设备上保存的连接资料和缓存。Mac 上的设备记录会保留。需要时可以重新扫码连接。") }
+            if action == .disconnect { Text("之后要在\(name)上重新扫码才能连接。") }
+            else { Text("会清除这台\(model.thisDevice)上保存的连接资料和缓存。\(name)上的设备记录会保留。需要时可以重新扫码连接。") }
         }
     }
 }

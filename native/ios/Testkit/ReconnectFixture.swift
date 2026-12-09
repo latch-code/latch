@@ -211,6 +211,26 @@ private func fixtureFailure(_ name: String) -> FixtureStage { FixtureStage(name:
     drafts.restore("late return", for: "first", opening: old)
     drafts.set(note, for: "first", opening: old, permitted: true)
     guard drafts.text(for: "first", visible: true).isEmpty else { throw fixtureFailure("draft-old-writer") }
+    // Kept across a lock: the archive carries drafts and 拒绝说明, and a later opening takes back only what it has not rewritten.
+    let kept = PhoneConversationDrafts(), keptOpening = kept.opening
+    guard kept.archive() == nil else { throw fixtureFailure("draft-archive-empty") }
+    kept.set("left behind", for: "first", opening: keptOpening, permitted: true)
+    kept.set("already here", for: "second", opening: keptOpening, permitted: true)
+    kept.setNote("改用 2.103", for: "approval-1", opening: keptOpening)
+    guard let sealed = kept.archive() else { throw fixtureFailure("draft-archive-written") }
+    kept.clear()
+    let returning = kept.opening
+    kept.set("typed since", for: "second", opening: returning, permitted: true)
+    kept.adopt(sealed, opening: old)
+    guard kept.text(for: "first", visible: true).isEmpty else { throw fixtureFailure("draft-archive-old-opening") }
+    kept.adopt(sealed, opening: returning)
+    guard kept.text(for: "first", visible: true) == "left behind", kept.text(for: "second", visible: true) == "typed since",
+          kept.note(for: "approval-1") == "改用 2.103" else { throw fixtureFailure("draft-archive-adopted") }
+    kept.setNote("", for: "approval-1", opening: returning)
+    guard kept.note(for: "approval-1") == nil, PhoneDraftArchive.decode(Data("not json".utf8)) == nil else { throw fixtureFailure("draft-archive-note-cleared") }
+    let merged = PhoneDraftArchive.merged(stored: sealed, current: PhoneDraftArchive(drafts: ["second": "mine"], notes: [:]).encoded())
+    guard let merged, let mergedValue = PhoneDraftArchive.decode(merged), mergedValue.drafts == ["first": "left behind", "second": "mine"],
+          mergedValue.notes == ["approval-1": "改用 2.103"] else { throw fixtureFailure("draft-archive-merged") }
     func editor(_ fields: [String: NativeJSON] = [:], permission: NativeJSON = .null, scopes: [String] = ["view", "run"], active: Bool = true, bodyOpen: Bool = true) -> Bool {
         var summary = fields
         summary["id"] = .string("first")

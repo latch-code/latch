@@ -20,7 +20,8 @@ import UserNotifications
     private var tokenUpdates: [String: Task<Void, Never>] = [:]
     private var acknowledged: [String: String] = [:]
     private var updating = false
-    private var opening = false
+    /** A notification is being opened now; a change of place meanwhile is the opening's own, not the person's. */
+    private(set) var opening = false
     private var retryAfter: Date = .distantPast
     /** By route: the SHA-256 of its preview key, never the key. Saves a Keychain read each time the Mac is heard. */
     private var previewSignatures: [String: String] = [:]
@@ -322,6 +323,31 @@ import UserNotifications
             }
         } catch {
             if self.hint == hint { self.hint = nil; message = "暂时无法从电脑核对这条提醒，请重连后再打开。" }
+        }
+    }
+}
+
+/**
+ * Whether a computer can send this phone lock-screen reminders: `HostView.native.attentionPushState`, or `attentionPush`
+ * alone from an older Host, where no field counts as not configured.
+ */
+enum PhonePushOffer: Equatable {
+    case ready, notConfigured, unusable
+    init(_ snapshot: NativeJSON) {
+        let native = snapshot["host"]["native"]
+        switch native["attentionPushState"].string {
+        case "ready": self = .ready
+        case "unusable": self = .unusable
+        case "not-configured": self = .notConfigured
+        default: self = native["attentionPush"].bool ? .ready : .notConfigured
+        }
+    }
+    /** Why this phone gets no lock-screen reminders from the computer, or nil when it can. */
+    func reason(_ computer: String) -> String? {
+        switch self {
+        case .ready: return nil
+        case .notConfigured: return "\(computer) 还没配置推送，App 在后台时收不到提醒"
+        case .unusable: return "\(computer) 上的推送配置不能用，App 在后台时收不到提醒。请在那台电脑上查看 host.log"
         }
     }
 }

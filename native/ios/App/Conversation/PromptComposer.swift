@@ -285,7 +285,7 @@ struct PromptComposer: View {
                 CodexTeamView(sessionId: draftId)
             }
             if editsOffline && model.offline {
-                Label("Mac 不在线，连上后可发送", systemImage: "wifi.slash")
+                Label("\(model.currentComputerName) 不在线，连上后可发送", systemImage: "wifi.slash")
                     .font(PhoneTheme.caption).foregroundStyle(PhoneTheme.muted).frame(maxWidth: .infinity, alignment: .leading).padding(.horizontal, 16)
             }
             if dictation.isActive && running {
@@ -321,7 +321,8 @@ struct PromptComposer: View {
     private func gateLine(_ words: String) -> some View {
         HStack(spacing: 10) {
             Image(systemName: gate == "Mac 不在线" ? "wifi.slash" : gate == Self.closedWindow ? PhoneUnlock.closedWindowSymbol(faceID: faceID) : "laptopcomputer").scaledFont(14).foregroundStyle(PhoneTheme.muted)
-            Text(words).font(.subheadline).foregroundStyle(PhoneTheme.muted).fixedSize(horizontal: false, vertical: true)
+            // The gate's words name no computer; the one shown here is the selected one.
+            Text(words == "Mac 不在线" ? "\(model.currentComputerName) 不在线" : words).font(.subheadline).foregroundStyle(PhoneTheme.muted).fixedSize(horizontal: false, vertical: true)
             Spacer(minLength: 4)
             if running && gate != "Mac 不在线" && model.detail["approvals"].array.isEmpty { stopButton(quiet: false) }
         }

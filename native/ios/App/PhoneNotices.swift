@@ -7,14 +7,15 @@ import UIKit
  * 撤销 after a change to the list. Failures that need a decision stay alerts (`PhoneFailures.shown`).
  */
 struct PhoneNotice: Identifiable, Equatable {
-    enum Kind { case failure, undo }
+    /** `info`: a plain fact worth knowing once, such as a computer without lock-screen push; nothing failed. */
+    enum Kind { case failure, undo, info }
     let id = UUID()
     let kind: Kind
     let words: String
     var action: (title: String, run: @MainActor () async -> Void)?
     nonisolated static func == (a: Self, b: Self) -> Bool { a.id == b.id }
     /** Seconds on screen; with VoiceOver running it stays until it is closed. */
-    var seconds: Double { kind == .undo ? 5 : action == nil ? 4 : 6 }
+    var seconds: Double { kind == .undo ? 5 : kind == .info || action != nil ? 6 : 4 }
 }
 
 /** The notices on screen. An undo is kept apart from failures, so a failure that follows does not take it away. */
@@ -149,8 +150,8 @@ private struct PhoneNoticeCard: View {
     @Environment(\.dynamicTypeSize) private var typeSize
     var body: some View {
         HStack(spacing: 10) {
-            Image(systemName: notice.kind == .undo ? "checkmark.circle" : "exclamationmark.circle")
-                .foregroundStyle(notice.kind == .undo ? PhoneTheme.muted : PhoneTheme.red).accessibilityHidden(true)
+            Image(systemName: notice.kind == .undo ? "checkmark.circle" : notice.kind == .info ? "info.circle" : "exclamationmark.circle")
+                .foregroundStyle(notice.kind == .failure ? PhoneTheme.red : PhoneTheme.muted).accessibilityHidden(true)
             Text(notice.words).font(.subheadline).foregroundStyle(PhoneTheme.ink).lineLimit(typeSize.isAccessibilitySize ? 6 : 3)
                 .frame(maxWidth: .infinity, alignment: .leading)
             if let action = notice.action {

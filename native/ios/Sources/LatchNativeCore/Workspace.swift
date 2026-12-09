@@ -662,6 +662,24 @@ public actor NativeWorkspace {
         try lease.requireValid()
         return value
     }
+    /**
+     * Unsent drafts, sealed with this window's lease like a session body: only a later live window of this computer reads
+     * them back. `replacing`: the App already took back what was stored, so `data` is everything; otherwise stored drafts it
+     * never read stay, under what it holds now. Nil `data` with `replacing` removes the copy.
+     */
+    public func storeDrafts(_ data: Data?, replacing: Bool) async throws {
+        guard let lease = await verification.currentLease() else { throw NativeFailure.expired }
+        try lease.requireValid()
+        var next = data
+        if !replacing { next = PhoneDraftArchive.merged(stored: try await vault.body(name: "drafts", lease: lease), current: data) }
+        if let next { try await vault.storeBody(next, name: "drafts", lease: lease) }
+        else if replacing { try await vault.remove(name: "drafts", body: true) }
+    }
+    /** What `storeDrafts` kept, read only inside a live window; nil when nothing is kept. */
+    public func storedDrafts() async throws -> Data? {
+        guard let lease = await verification.currentLease() else { throw NativeFailure.expired }
+        return try await vault.body(name: "drafts", lease: lease)
+    }
     /** Read-only GETs whose query the Host needs: their path before `?` is fixed and the query only names a scope, file or session. */
     public static func readable(_ path: String) -> Bool {
         let base = path.firstIndex(of: "?").map { String(path[..<$0]) } ?? path

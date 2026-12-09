@@ -39,8 +39,9 @@ struct PairingView: View {
             PairingStep {
                 if let code = comparisonCode {
                     Text("核对 Mac 上的数字").font(.title2.weight(.semibold))
-                    Text(verbatim: code).font(.largeTitle.monospacedDigit().weight(.semibold)).privacySensitive()
-                        .accessibilityLabel("核对码 \(code.map(String.init).joined(separator: " "))")
+                    // In groups of three, as 482 913, so it can be checked against the Mac a few digits at a time.
+                    Text(verbatim: PairingView.grouped(code)).font(.largeTitle.monospacedDigit().weight(.semibold)).privacySensitive()
+                        .accessibilityLabel("核对码 \(PairingView.spoken(code))")
                     Text("仅当 Mac 的系统窗口也显示这六位数字时，才在 Mac 上允许连接。").foregroundStyle(.secondary).multilineTextAlignment(.center)
                     Button("数字不一致，取消连接", role: .cancel) { model.cancelPairing(); close() }.buttonStyle(PhoneActionStyle(.secondary))
                 } else {
@@ -72,6 +73,18 @@ struct PairingView: View {
                 }
             }
         }
+    }
+}
+
+extension PairingView {
+    /** 482913 as 482 913; any other length as it is. */
+    static func grouped(_ code: String) -> String {
+        guard code.count == 6 else { return code }
+        return String(code.prefix(3)) + " " + String(code.suffix(3))
+    }
+    /** Read digit by digit, with a pause between the two groups. */
+    static func spoken(_ code: String) -> String {
+        grouped(code).split(separator: " ").map { $0.map(String.init).joined(separator: " ") }.joined(separator: "，")
     }
 }
 
@@ -126,11 +139,16 @@ private struct PairingScanner: View {
                 QRScanner(found: { accept($0, pasted: false) }, started: {
                     if !submitting, camera == .starting { camera = .scanning }
                 }, failed: scannerFailed)
-                .ignoresSafeArea().accessibilityHidden(true)
+                .ignoresSafeArea()
+                // Named rather than hidden: VoiceOver finds the viewfinder, hears what to aim at, and that 粘贴 below is the other way.
+                .accessibilityElement(children: .ignore)
+                .accessibilityLabel("二维码取景框")
+                .accessibilityHint("对准 Mac 上「设置 › 设备」里的二维码，认出后会自动连接。也可以用屏幕下方的「粘贴」。")
             }
             if showingPreview {
                 VStack(spacing: 8) {
                     statusTitle(camera.title)
+                    Text("扫不了时，可以用下方「粘贴」填入配对内容。").font(.footnote).opacity(0.85)
                     inputNotice
                 }.multilineTextAlignment(.center).padding(12).foregroundStyle(.white)
                     .background(.black.opacity(0.8), in: RoundedRectangle(cornerRadius: 12))
@@ -218,7 +236,7 @@ private struct PairingScanner: View {
         .labelStyle(.titleAndIcon).buttonBorderShape(.capsule).controlSize(.large)
         .tint(showingPreview ? .white : PhoneTheme.ink)
         .frame(minHeight: 50)
-        .accessibilityHint("粘贴 Mac 上的 Latch App 配对内容")
+        .accessibilityHint("不扫码，改为粘贴 Mac 上的 Latch App 配对内容")
         .disabled(model.storeState != .ready)
     }
 

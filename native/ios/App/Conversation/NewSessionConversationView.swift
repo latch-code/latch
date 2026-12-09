@@ -181,7 +181,7 @@ struct NewSessionConversationView: View {
         return accounts.count > 1 && accounts.contains { $0["account"].bool }
     }
     private var blocker: String? {
-        if !model.connected { return "Mac 不在线，连上后可开始会话。" }
+        if !model.connected { return "\(model.currentComputerName) 不在线，连上后可开始会话。" }
         return PhoneStart.blocker(catalog, choice: choice) ?? (PhoneSlash.actionOf(prompt) == nil ? PhoneConversation.promptLengthIssue(prompt) : nil)
     }
     private var canStart: Bool {

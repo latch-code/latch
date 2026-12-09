@@ -71,7 +71,7 @@ public enum PhoneHandoffs {
                 default: action = "查看任务"
                 }
             }
-            let title = target["title"].string.flatMap { $0.isEmpty ? nil : $0 } ?? "代码任务"
+            let title = target["title"].string.flatMap { $0.isEmpty ? nil : $0 } ?? "代码会话"
             return PhoneDelegatedTask(id: id, title: title, ownerName: name, approval: approval, action: action)
         }
     }

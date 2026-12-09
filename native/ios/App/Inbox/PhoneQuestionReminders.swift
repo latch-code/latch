@@ -204,6 +204,8 @@ struct PhoneQuestionReminders: ViewModifier {
                         .padding(.horizontal, 8)
                         .padding(.vertical, 4)
                         .background(PhoneTheme.bubble, in: Capsule())
+                        // The capsule stays small; the place that takes the tap is a full 44 pt.
+                        .frame(minWidth: 44, minHeight: 44).contentShape(Rectangle())
                 }
                 .accessibilityLabel("还有 \(remainingCount) 条通知，打开通知中心")
             }

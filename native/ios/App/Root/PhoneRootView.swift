@@ -17,14 +17,18 @@ struct PhoneRootView: View {
         #endif
         return !(model.hosts.isEmpty && model.selectedHost == nil)
     }
-    private var removedTitle: LocalizedStringKey {
-        UIDevice.current.userInterfaceIdiom == .pad ? "这台 Mac 已移除这台 iPad" : "这台 Mac 已移除这台 iPhone"
-    }
+    private var removedTitle: LocalizedStringKey { "这台 Mac 已移除这台 \(model.thisDevice)" }
     var body: some View {
         Group {
             switch model.storeState {
             case .opening:
-                PhoneStateView.loading("正在打开 Latch").background(PhoneTheme.canvas)
+                if model.reopening {
+                    // Back after a lock: the outline of where the person was, not a blank screen; the session reopens itself.
+                    PhoneLoadingSkeleton(style: model.resumingSessionAfterLock ? .conversation : .list, label: "正在重新连接…")
+                        .background(PhoneTheme.canvas)
+                } else {
+                    PhoneStateView.loading("正在打开 Latch").background(PhoneTheme.canvas)
+                }
             case let .unavailable(failure):
                 #if targetEnvironment(simulator)
                 let advice = "请在 iPhone 或 iPad 真机上打开"
@@ -35,7 +39,13 @@ struct PhoneRootView: View {
                     action: ("重试", { Task { await model.open() } }), tone: .failure, hint: failure.code)
                     .background(PhoneTheme.canvas)
             case .ready:
-                if hasComputers { RootTabs(addComputer: { scan = true }).modifier(PhoneQuestionReminders()) }
+                if hasComputers {
+                    RootTabs(addComputer: { scan = true }).modifier(PhoneQuestionReminders())
+                        .overlay(alignment: .top) { if push.hint != nil && model.pairing == nil { PushOpeningBanner(push: push) } }
+                        // Going to another tab is the answer to a notification still waiting: it does not pull the person back.
+                        // Sessions are left alone, since reconnecting reopens one by itself.
+                        .onChange(of: model.tab) { _, _ in if push.hint != nil && !push.opening { push.hint = nil } }
+                }
                 else { PairingWelcome { scan = true }.padding(32).frame(maxWidth: 460) }
             }
         }
@@ -115,6 +125,47 @@ struct PhoneRootView: View {
         }
     }
 
+}
+
+/**
+ * A tapped notification waiting for its computer: said, with 取消, rather than the App jumping somewhere later without
+ * warning. After a while it says it is still waiting, and opens once the computer is there.
+ */
+private struct PushOpeningBanner: View {
+    @EnvironmentObject private var model: PhoneModel
+    @ObservedObject var push: PhonePush
+    @State private var waitedLong = false
+    @Environment(\.dynamicTypeSize) private var typeSize
+    private var computer: String {
+        let host = push.hint.flatMap { hint in model.hosts.first { push.route($0) == hint.route } }
+        return host.map(model.computerName) ?? model.currentComputerName
+    }
+    var body: some View {
+        HStack(spacing: 10) {
+            if waitedLong { Image(systemName: "clock").foregroundStyle(PhoneTheme.muted).accessibilityHidden(true) }
+            else { ProgressView().controlSize(.small).accessibilityHidden(true) }
+            Text(waitedLong ? "提醒会在 \(computer) 连上后打开" : "正在打开提醒 · 连接 \(computer) 中")
+                .font(.subheadline).foregroundStyle(PhoneTheme.ink).lineLimit(typeSize.isAccessibilitySize ? 4 : 2)
+                .frame(maxWidth: .infinity, alignment: .leading)
+            Button { push.hint = nil } label: {
+                Text("取消").font(.subheadline.weight(.semibold)).padding(.horizontal, 6)
+                    .frame(minWidth: 44, minHeight: 44).contentShape(Rectangle())
+            }.buttonStyle(.plain).foregroundStyle(PhoneTheme.accent).accessibilityHint("不再打开这条提醒")
+        }
+        .padding(.leading, 14).padding(.trailing, 4)
+        .background {
+            RoundedRectangle(cornerRadius: 16).fill(PhoneTheme.raised).shadow(color: .black.opacity(0.14), radius: 8, y: 2)
+                .overlay { RoundedRectangle(cornerRadius: 16).strokeBorder(PhoneTheme.lineStrong, lineWidth: 0.5) }
+        }
+        .frame(maxWidth: 460).padding(.horizontal, 16).padding(.top, 4)
+        .opacity(waitedLong ? 0.9 : 1)
+        .accessibilityElement(children: .contain)
+        .task(id: push.hint) {
+            waitedLong = false
+            try? await Task.sleep(for: .seconds(15))
+            if !Task.isCancelled { waitedLong = true }
+        }
+    }
 }
 
 /** A stop or a rejection whose result never came back; it keeps its request identity until the Host answers. */

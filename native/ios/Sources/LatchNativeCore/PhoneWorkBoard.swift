@@ -740,14 +740,14 @@ public struct PhoneBoardSnapshot: Sendable {
             return "Agent"
         }
         guard let sessionId, let task = snapshot["tasks"].array.first(where: { $0["id"].string == sessionId }) else {
-            return "Code 会话"
+            return "代码会话"
         }
         let harness = task["harnessId"].string.flatMap { hid in
             snapshot["catalog"]["harnesses"].array.first(where: { $0["id"].string == hid }).map(PhoneStart.engineName)
         }
         let project = PhoneSessions.project(of: task, workspaces: snapshot["catalog"]["workspaces"].array)?["name"].string
         let joined = [harness, project].compactMap { $0 }.joined(separator: " · ")
-        return joined.isEmpty ? "Code 会话" : joined
+        return joined.isEmpty ? "代码会话" : joined
     }
 
     private static func savedId(_ project: PhoneWorkList.Project) -> String? {

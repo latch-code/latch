@@ -178,7 +178,7 @@ struct AgentProfileSheet: View {
             }
             if !entry.duty.isEmpty { Text(entry.duty).font(.system(size: 15)).foregroundStyle(PhoneTheme.ink2) }
             if entry.destination == .local, !entry.available { Unavailable(reason: entry.unavailableReason) }
-            else if !model.connected { Label("Mac 不在线", systemImage: "wifi.slash").font(PhoneTheme.caption).foregroundStyle(PhoneTheme.muted) }
+            else if !model.connected { Label("\(model.currentComputerName) 不在线", systemImage: "wifi.slash").font(PhoneTheme.caption).foregroundStyle(PhoneTheme.muted) }
         }
     }
     private func section<Content: View>(_ title: String, @ViewBuilder _ content: () -> Content) -> some View {
@@ -444,7 +444,7 @@ private struct UpcomingSection: View {
                 if items.isEmpty { Text("没有定时任务").font(PhoneTheme.body).foregroundStyle(PhoneTheme.muted) }
                 ForEach(items, id: \.id) { item in row(item); Divider().overlay(PhoneTheme.line) }
             } else if !model.connected {
-                Text("Mac 不在线，连上后可以查看").font(PhoneTheme.body).foregroundStyle(PhoneTheme.muted)
+                Text("\(model.currentComputerName) 不在线，连上后可以查看").font(PhoneTheme.body).foregroundStyle(PhoneTheme.muted)
             } else { ConfirmingAgents() }
             NotYet(text: "修改与手动新建定时任务")
         }
@@ -528,7 +528,7 @@ private struct ConsultationPermission: View {
             Text(receiveDetail)
                 .font(.caption).foregroundStyle(PhoneTheme.muted)
             if showsCodeDispatch && (supported || agent["canDispatchCode"].bool) {
-                Toggle("允许派出代码任务", isOn: Binding(get: { agent["canDispatchCode"].bool },
+                Toggle("允许派出代码会话", isOn: Binding(get: { agent["canDispatchCode"].bool },
                                              set: { write(["canDispatchCode": .bool($0)]) }))
                     .font(.body.weight(.medium)).disabled(locked)
                 Text(supportsAutoTeam

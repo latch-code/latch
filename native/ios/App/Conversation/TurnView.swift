@@ -654,6 +654,9 @@ struct PlanCardView: View {
                             }
                             Spacer(minLength: 0)
                         }
+                        // One element per step: its words, then its state, which the icon and strikethrough only show.
+                        .accessibilityElement(children: .combine)
+                        .accessibilityValue(Self.statusWords(entry.status))
                     }
                 }
                 .padding(12)
@@ -663,19 +666,29 @@ struct PlanCardView: View {
         .overlay(RoundedRectangle(cornerRadius: 12).stroke(PhoneTheme.line, lineWidth: 1))
     }
 
+    static func statusWords(_ status: PhonePlanEntry.Status) -> String {
+        switch status {
+        case .completed: "已完成"
+        case .inProgress: "进行中"
+        case .failed: "失败"
+        case .skipped: "已跳过"
+        case .pending: "待做"
+        }
+    }
+
     @ViewBuilder private func stepIcon(_ status: PhonePlanEntry.Status) -> some View {
         switch status {
         case .completed:
-            Image(systemName: "checkmark.circle.fill").font(.footnote).foregroundStyle(PhoneTheme.accent)
+            Image(systemName: "checkmark.circle.fill").font(.footnote).foregroundStyle(PhoneTheme.accent).accessibilityHidden(true)
         case .inProgress:
-            if active { ProgressView().controlSize(.mini).tint(PhoneTheme.accent) }
-            else { Image(systemName: "circle.inset.filled").font(.footnote).foregroundStyle(PhoneTheme.accent) }
+            if active { ProgressView().controlSize(.mini).tint(PhoneTheme.accent).accessibilityHidden(true) }
+            else { Image(systemName: "circle.inset.filled").font(.footnote).foregroundStyle(PhoneTheme.accent).accessibilityHidden(true) }
         case .failed:
-            Image(systemName: "xmark.circle.fill").font(.footnote).foregroundStyle(PhoneTheme.red)
+            Image(systemName: "xmark.circle.fill").font(.footnote).foregroundStyle(PhoneTheme.red).accessibilityHidden(true)
         case .skipped:
-            Image(systemName: "minus.circle").font(.footnote).foregroundStyle(PhoneTheme.faint)
+            Image(systemName: "minus.circle").font(.footnote).foregroundStyle(PhoneTheme.faint).accessibilityHidden(true)
         case .pending:
-            Image(systemName: "circle").font(.footnote).foregroundStyle(PhoneTheme.faint)
+            Image(systemName: "circle").font(.footnote).foregroundStyle(PhoneTheme.faint).accessibilityHidden(true)
         }
     }
 }

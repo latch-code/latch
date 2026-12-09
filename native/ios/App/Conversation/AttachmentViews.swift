@@ -192,6 +192,11 @@ struct AttachmentRows: View {
                     HStack(spacing: 8) { ForEach(tray.items) { item in row(item) } }.padding(.horizontal, inset)
                 }
             }
+            if tray.busy, tray.note == nil {
+                // iOS gives no moment to ask before the App leaves, so the warning stands while it is still true.
+                Text(PhoneAttachments.stayWords).font(.caption).foregroundStyle(PhoneTheme.muted)
+                    .fixedSize(horizontal: false, vertical: true).padding(.horizontal, inset + 4)
+            }
             if let note = tray.note {
                 HStack(spacing: 8) {
                     Text(note).font(.caption).foregroundStyle(PhoneTheme.amber).fixedSize(horizontal: false, vertical: true)

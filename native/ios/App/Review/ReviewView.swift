@@ -442,7 +442,7 @@ struct ReviewView: View {
 
     @ViewBuilder private var content: some View {
         if !filesPermitted || store.denied {
-            PhoneStateView(title: "这台设备看不到会话文件夹里的文件", detail: "在 \(model.selectedHost?.name ?? "Mac") 上开启「可以看项目文件」",
+            PhoneStateView(title: "这台设备看不到会话文件夹里的文件", detail: "在 \(model.currentComputerName) 上开启「可以看项目文件」",
                 symbol: "lock", fill: false).padding(.top, 16)
         } else if !canRead {
             PhoneStateView.loading("正在同步改动", fill: false).padding(.top, 16)
@@ -573,7 +573,7 @@ struct ReviewView: View {
                 Button("取消选行") { selection = nil }.buttonStyle(PhoneActionStyle(.quiet))
             }
             if !model.connected {
-                Text(model.offline ? "\(model.selectedHost?.name ?? "Mac") 不在线，反馈留在待发" : "正在连接 \(model.selectedHost?.name ?? "Mac")…")
+                Text(model.offline ? "\(model.currentComputerName) 不在线，反馈留在待发" : "正在连接 \(model.currentComputerName)…")
                     .font(PhoneTheme.caption).foregroundStyle(model.offline ? PhoneTheme.amber : PhoneTheme.muted)
             }
             else if let error = store.error { Text(error).font(PhoneTheme.caption).foregroundStyle(PhoneTheme.amber) }
