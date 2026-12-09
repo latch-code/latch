@@ -11838,8 +11838,7 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
      * `GET /link/api/snapshot?part=attention`: what the desktop app's notifications, tray and computer list read of a
      * snapshot. The catalog keeps only its features and each project's ID and name.
      */
-    function attentionSnapshot(snapshot: AppSnapshot) {
-      const catalog = snapshot.catalog
+    function attentionSnapshot(snapshot: AppSnapshot, catalog: AttentionCatalog | undefined) {
       return {
         instanceId: snapshot.instanceId,
         revision: snapshot.revision,
@@ -11856,9 +11855,7 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
         ...(snapshot.customAgents ? { customAgents: snapshot.customAgents } : {}),
         ...(snapshot.generalAgent ? { generalAgent: snapshot.generalAgent } : {}),
         ...(snapshot.automations ? { automations: snapshot.automations } : {}),
-        ...(catalog
-          ? { catalog: { features: catalog.features, workspaces: catalog.workspaces.map(({ id, name }) => ({ id, name })) } }
-          : {}),
+        ...(catalog ? { catalog } : {}),
       }
     }
 
@@ -12903,6 +12900,62 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
     /** A draft's Harness, which may not be saved yet: it decides which folders a file search covers. */
     const draftHarness = (id: string): HarnessInfo | undefined => hub!.info(id) ?? presetsToOffer().find(item => item.id === id)
 
+    type AttentionCatalog = { features: HostCatalog['features']; workspaces: Array<{ id: string; name: string }> }
+
+    /** What this Host and the caller's routes support, as every catalog tells it. */
+    function catalogFeatures(caller: Caller): HostCatalog['features'] {
+      return {
+        agentProbe: true,
+        harnessAccounts: true,
+        queue: true,
+        queueAttachments: true,
+        queueControl: true,
+        questions: true,
+        sideQuestions: true,
+        messageIdentity: true,
+        fork: true,
+        attachments: true,
+        fileMentions: true,
+        search: true,
+        sessionBatch: true,
+        promptTemplates: true,
+        pluginPackages: true,
+        pluginNpmRegistry: true,
+        pluginExternalSources: true,
+        pluginToolTrust: true,
+        ...(makeOwnFolders ? { pluginCreation: true as const } : {}),
+        singleAgentChat: true,
+        projectSessionLookup: true,
+        usage: true,
+        modelUsage: true,
+        providerUpdateTarget: true,
+        fileSearch: true,
+        fileContentSearch: true,
+        ...(directoryReader.available ? { fileTree: true as const } : {}),
+        filePreview: true,
+        configReceipts: true,
+        configCheck: true,
+        runLiveness: true,
+        pinnedDefaults: true,
+        worktreeLifecycle: true,
+        extensions: true,
+        ...routes.features(caller),
+      }
+    }
+
+    /**
+     * The catalog of `?part=attention`: its features and each project's ID and name, from the settings alone. No
+     * harness, provider, plugin or skill is listed and no project folder is checked, because the notifications, tray
+     * and computer list read nothing else of it.
+     */
+    function attentionCatalog(caller: Caller): AttentionCatalog {
+      const start = startInfo()
+      return {
+        features: catalogFeatures(caller),
+        workspaces: [{ id: start.id, name: start.name }, ...config.settings().workspaces.map(({ id, name }) => ({ id, name }))],
+      }
+    }
+
     async function catalog(caller: Caller, precomputedOffers?: HarnessInfo[]): Promise<HostCatalog> {
       // Only a device that may save a definition is offered one; everyone else keeps what is defined.
       const isAdmin = caller.device?.scopes.includes('admin') === true
@@ -12914,43 +12967,7 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
           : []
       return {
         promptTemplatesVersion: templateStore.revision(),
-        features: {
-          agentProbe: true,
-          harnessAccounts: true,
-          queue: true,
-          queueAttachments: true,
-          queueControl: true,
-          questions: true,
-          sideQuestions: true,
-          messageIdentity: true,
-          fork: true,
-          attachments: true,
-          fileMentions: true,
-          search: true,
-          sessionBatch: true,
-          promptTemplates: true,
-          pluginPackages: true,
-          pluginNpmRegistry: true,
-          pluginExternalSources: true,
-          pluginToolTrust: true,
-          ...(makeOwnFolders ? { pluginCreation: true as const } : {}),
-          singleAgentChat: true,
-          projectSessionLookup: true,
-          usage: true,
-          modelUsage: true,
-          providerUpdateTarget: true,
-          fileSearch: true,
-          fileContentSearch: true,
-          ...(directoryReader.available ? { fileTree: true as const } : {}),
-          filePreview: true,
-          configReceipts: true,
-          configCheck: true,
-          runLiveness: true,
-          pinnedDefaults: true,
-          worktreeLifecycle: true,
-          extensions: true,
-          ...routes.features(caller),
-        },
+        features: catalogFeatures(caller),
         harnesses: [...hub!.drivers(), ...offers].map(harness => {
           const reported = harness.attachmentsReported ?? reportedAttachments(harness)
           const card =
@@ -19104,13 +19121,14 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
             asOf: tasksAsOf,
           },
           hostCatalog,
-        ] = await Promise.all([sharedSnapshotReads(snapshotRevision), catalog(caller, offers)])
+        ] = await Promise.all([sharedSnapshotReads(snapshotRevision), attentionOnly ? undefined : catalog(caller, offers)])
+        const shortCatalog = attentionOnly ? attentionCatalog(caller) : undefined
         if (privateAgentView(caller) && !customAgents.hasPending())
           await migrateAgentChats(caller, listing).catch(error => log(`Agent 聊天未能核对：${errorText(error)}`))
         const hasBodyWindow = () => !nativeOpening || nativeRoutes.verifiedUntil(nativeOpening) > now()
-        const itemRecords = workItems
-          .list()
-          .filter(record => privateAgentView(caller) || !itemIsPrivate(record, id => hub!.agentPrivate(id)))
+        const itemRecords = attentionOnly
+          ? []
+          : workItems.list().filter(record => privateAgentView(caller) || !itemIsPrivate(record, id => hub!.agentPrivate(id)))
         const tasks = listing.tasks.filter(task => privateVisible(caller, task)).map(questionSummary)
         const visibleTaskIds = new Set(tasks.map(task => task.id))
         const [postAttention, approvals] = await Promise.all([
@@ -19138,7 +19156,7 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
             name: (hub!.info(defaultId) ?? offers.find(offer => offer.id === defaultId))?.capabilities.display.label ?? defaultId,
           },
           execution,
-          catalog: hostCatalog,
+          ...(hostCatalog ? { catalog: hostCatalog } : {}),
           ...agentSummaries(caller, tasks),
           version: LATCH_VERSION,
           ...(uiBuild ? { build: uiBuild } : {}),
@@ -19217,7 +19235,7 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
         snapshot.notifications = notifications.viewFor({ dataScope: scope, nativeWithoutWindow: !hasBodyWindow() })
         traffic.response(
           'snapshot',
-          await jsonTextAsync(res, JSON.stringify(attentionOnly ? attentionSnapshot(snapshot) : snapshot), 200, {
+          await jsonTextAsync(res, JSON.stringify(attentionOnly ? attentionSnapshot(snapshot, shortCatalog) : snapshot), 200, {
             skipCompression: isLocalListener(listener.listener) || listener.listener === 'loopback-tcp',
           }),
         )
