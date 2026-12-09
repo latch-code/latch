@@ -377,7 +377,7 @@ export function createGitRoutes(context: RouteContext, options: GitRouteOptions 
       const conflict = () => new AppError(409, 'pr-follow-changed', '跟进设置已经改变，请刷新后再试。')
       if ((old?.revision ?? null) !== input.revision) throw conflict()
       const admission = input.enabled && input.automatic ? await context.prFollowBasis(sessionId, caller.device.id) : undefined
-      if (admission && 'reason' in admission) throw new AppError(409, 'pr-follow-unavailable', '无法授权此会话自动运行。可以选择后台提醒。')
+      if (admission && 'reason' in admission) throw new AppError(409, 'pr-follow-unavailable', '无法授权此会话自动运行。可以选择只提醒。')
       const basis = admission?.basis
       const hash = sha256Hex(bound.url)
       const baseline = input.enabled

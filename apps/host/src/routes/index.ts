@@ -136,7 +136,13 @@ export function createRoutes(
       native,
       createDeviceRoutes(scoped('devices'), {
         ...deps.devices,
-        deviceView: device => native.deviceView(device),
+        deviceView: device => {
+          const view = native.deviceView(device)
+          // 设置 › 设备 says whether this phone gets lock-screen reminders from this Host.
+          return view.native && deps.devices.pushSubscribed?.(device.id)
+            ? { ...view, native: { ...view.native, lockScreenPush: true } }
+            : view
+        },
         endDisallowedStreams() {
           deps.devices.endDisallowedStreams()
           simulators.endDisallowedStreams()

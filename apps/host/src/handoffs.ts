@@ -10,6 +10,7 @@ import {
   MODEL_EFFORT,
   type FileMention,
   type Handoff,
+  type HandoffAgentDelivery,
   type HandoffEvidence,
   type HandoffLocale,
   type HandoffMaterial,
@@ -101,6 +102,9 @@ const status = z.enum(['starting', 'started', 'start-unknown', 'start-failed', '
  */
 const deliveryState = z.enum(['pending', 'sending', 'sent', 'carry', 'carried', 'dropped'])
 export type HandoffDeliveryState = z.infer<typeof deliveryState>
+/** Why a result waits for the person's turn (`carry`) or was dropped, as the snapshot tells the person. */
+const deliveryReason = z.enum(['stale', 'hourly-limit', 'unattended', 'refused', 'gone'])
+export type HandoffDeliveryReason = z.infer<typeof deliveryReason>
 /** One line, no control characters: what sits outside a fence in a turn the Host writes. */
 const oneLine = (value: string) => !/[\u0000-\u001f\u007f\u2028\u2029]/u.test(value)
 /**
@@ -221,7 +225,7 @@ const record = z.strictObject({
    * returns the result itself when the target settles, and hands it to this Agent's chat (`sourceSessionId`).
    */
   agentId: z.string().min(1).max(128).optional(),
-  delivery: z.strictObject({ state: deliveryState, at }).optional(),
+  delivery: z.strictObject({ state: deliveryState, at, reason: deliveryReason.optional() }).optional(),
   /**
    * PR news for `agentId`, in the same states as `delivery`: at most one not yet sent, a newer notice merged into it.
    * `next`: a notice that came while this one was `sending`, merged in or sent after it once that settles.
@@ -272,6 +276,15 @@ type Material = z.infer<typeof material>
 type Target = z.infer<typeof target>
 
 const digest = (value: unknown) => sha256Hex(canonicalJson(value))
+/** A result's delivery as the snapshot shows it: the steps on its way read as one `waiting`. */
+function agentDeliveryOf(delivery: { state: HandoffDeliveryState; at: string; reason?: HandoffDeliveryReason }): HandoffAgentDelivery {
+  const state = delivery.state === 'pending' || delivery.state === 'sending' ? 'waiting' : delivery.state
+  return {
+    state,
+    ...(delivery.reason && (state === 'carry' || state === 'dropped') ? { reason: delivery.reason } : {}),
+    since: delivery.at,
+  }
+}
 /** How the target's run ended, as the Host's return records it. */
 export type HostReturnOutcome = 'completed' | 'failed' | 'cancelled' | 'interrupted'
 /** One returned result on its way to the Agent that dispatched it. */
@@ -590,6 +603,7 @@ export class Handoffs {
         && visible.has(item.targetSessionId)
           ? { hasDeliveryDraft: true as const }
           : {}),
+        ...(item.agentId && item.delivery && !item.contentRemoved ? { agentDelivery: agentDeliveryOf(item.delivery) } : {}),
         updatedAt: item.updatedAt,
       }))
   }
@@ -988,15 +1002,26 @@ export class Handoffs {
       .toSorted((a, b) => a.since.localeCompare(b.since))
   }
 
-  /** Moves a delivery from one of `from` to `to`; false when it was not in one of them (another write got there first). */
-  async moveDelivery(id: string, from: readonly HandoffDeliveryState[], to: HandoffDeliveryState): Promise<boolean> {
+  /**
+   * Moves a delivery from one of `from` to `to`, with why when it is held for the person or dropped; false when it was
+   * not in one of them (another write got there first).
+   */
+  async moveDelivery(
+    id: string,
+    from: readonly HandoffDeliveryState[],
+    to: HandoffDeliveryState,
+    reason?: HandoffDeliveryReason,
+  ): Promise<boolean> {
     handoffId.parse(id)
     await this.journal.recover()
-    return this.journal.change(`delivery:${id}`, digest(['delivery', id, from, to]), draft => {
+    let source: string | undefined
+    const moved = await this.journal.change(`delivery:${id}`, digest(['delivery', id, from, to, reason ?? null]), draft => {
       const item = draft.handoffs.find(entry => entry.id === id)
       if (!item?.delivery || !from.includes(item.delivery.state) || item.contentRemoved) return { value: false, changed: false }
       const stamp = this.stamp()
-      item.delivery = { state: to, at: stamp }
+      // Only what the snapshot shows tells clients to read again: `pending` and `sending` both read as waiting.
+      if (agentDeliveryOf(item.delivery).state !== agentDeliveryOf({ state: to, at: stamp }).state) source = item.sourceSessionId
+      item.delivery = { state: to, at: stamp, ...(reason && (to === 'carry' || to === 'dropped') ? { reason } : {}) }
       if (to === 'sent') {
         const since = Date.parse(stamp) - SENT_WINDOW_MS
         draft.sent = [...draft.sent.filter(entry => Date.parse(entry.at) > since), { sessionId: item.sourceSessionId, at: stamp }].slice(
@@ -1005,6 +1030,8 @@ export class Handoffs {
       }
       return { value: true }
     })
+    if (moved && source) this.options.changed([source])
+    return moved
   }
 
   /**

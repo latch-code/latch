@@ -32,11 +32,23 @@ export interface HostView {
   native?: {
     enabled: boolean
     attentionPush?: true
+    /**
+     * Lock-screen push on this Host: `ready` (identity/apns.json was read; paired phones can subscribe), `not-configured`
+     * (no apns.json, the default), or `unusable` (the file or the phones' registry could not be used; host.log says
+     * which). Read once at the Host's start. Absent from older Hosts: `attentionPush` alone says ready.
+     */
+    attentionPushState?: 'ready' | 'not-configured' | 'unusable'
     attentionPreview?: true
     discoveryEpoch?: string
     directoryEpoch?: string
     relayEpoch?: string
   }
+  /**
+   * The latest launch that reused this running Host without applying what it brought: its own flags by name (never
+   * their values) and whether Host settings from its environment were left out. `at` tells one launch from the next,
+   * so the page says it once. Only while this Host runs; absent from older Hosts.
+   */
+  ignoredLaunch?: { at: string; flags: string[]; environment?: true }
 }
 
 /** What a device may choose when it starts a session. */

@@ -124,6 +124,11 @@ export interface HostNotificationItem {
   projectName?: string
   /** Sanitized, secret-redacted Agent or Harness display name (at most 60 code points). */
   agentName?: string
+  /**
+   * Present on a private session's or schedule's item, which only a full-scope window reads. A system banner names
+   * nothing of it, not even its project, unless the person turned session titles on.
+   */
+  private?: true
   /** Structured abnormal run-end reason when a session failed or terminated unexpectedly. */
   endReason?: RunEnd['reason']
   /** Number of unverified tool/command outcomes for `unknown-outcome` notifications. */

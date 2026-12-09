@@ -265,7 +265,7 @@ export class PluginTriggers {
       if (this.now() > giveUpAt)
         throw new AppError(409, 'plugin-trigger-busy', '这个话题的当前一轮 30 分钟内没有结束，事件没有送入，请稍后再试。')
       await delay(WAIT_STEP_MS, undefined, { signal: this.stopping.signal }).catch(() => {
-        throw new AppError(503, 'host-closing', '运行节点正在关闭')
+        throw new AppError(503, 'host-closing', 'Latch 服务正在关闭')
       })
       thread = await this.options.threadState(boundThread!.sessionId, parsed.agentId)
     }

@@ -48,6 +48,11 @@ export interface Device {
     lastVerifiedAt: string
     input: 'ready' | 'verification-required' | 'review' | 'revoked'
     bodyVerifiedUntil?: string
+    /**
+     * The phone holds a lock-screen push subscription for this Host (it turned on 这台电脑的锁屏提醒). Absent: none, or an
+     * older Host. Whether this Host can send any is `HostView.native.attentionPushState`.
+     */
+    lockScreenPush?: true
   }
 }
 

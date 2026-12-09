@@ -579,6 +579,7 @@ describe('enrollment and credentials', () => {
         discoveryEpoch: expect.stringMatching(/^[a-f0-9]{64}$/u),
         directoryEpoch: expect.stringMatching(/^[a-f0-9]{64}$/u),
         relayEpoch: expect.stringMatching(/^[a-f0-9]{64}$/u),
+        attentionPushState: 'not-configured',
       },
       hostId: t.host.hostId,
       devMode: true,

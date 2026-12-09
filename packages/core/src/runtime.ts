@@ -857,7 +857,7 @@ class HarnessRuntime implements Bridge {
   }
 
   start(): Promise<void> {
-    if (this.closed) return Promise.reject(new AppError(503, 'runtime-closed', '运行节点已关闭'))
+    if (this.closed) return Promise.reject(new AppError(503, 'runtime-closed', 'Latch 服务已关闭'))
     return (this.starting ??= (async () => {
       this.state = await this.store.load()
       // Only the sessions recovery changes are copied: what was loaded stays as it was until the commit lands.
@@ -931,8 +931,8 @@ class HarnessRuntime implements Bridge {
 
   private async ready(): Promise<void> {
     await this.start()
-    if (this.closed) throw new AppError(503, 'runtime-closed', '运行节点已关闭')
-    if (this.storageFailure) throw new AppError(503, 'storage-unavailable', '持久化失败，运行节点已停止接收新操作。请检查数据存储。')
+    if (this.closed) throw new AppError(503, 'runtime-closed', 'Latch 服务已关闭')
+    if (this.storageFailure) throw new AppError(503, 'storage-unavailable', '持久化失败，Latch 服务已停止接收新操作。请检查数据存储。')
   }
 
   private commit<T>(operation: (draft: RuntimeState) => T, sessionId?: string, authorize?: () => Promise<void>): Promise<T> {
@@ -1371,7 +1371,7 @@ class HarnessRuntime implements Bridge {
           draft.receipts[key] = { ...receipt, payloadHash }
           return { sessionId: receipt.taskId }
         }
-        if (cwd === undefined) throw new AppError(400, 'workspace-unavailable', '所选项目目录不是此节点允许的工作区')
+        if (cwd === undefined) throw new AppError(400, 'workspace-unavailable', '所选项目目录不是这个 Latch 服务允许的工作区')
         if (scope === null) throw new AppError(400, 'workspace-unavailable', '所选项目的文件夹与这台电脑记录的不一致')
         const selection: Selection = model ? { ...model, source: 'request', persist: true } : this.defaultSelection()
         const folders = scope?.folders ?? [{ id: SINGLE_FOLDER_ID, path: cwd }]
@@ -1823,7 +1823,7 @@ class HarnessRuntime implements Bridge {
     const board = channel.workProposals && this.options.proposeWork !== undefined
     if (options.teamPlanning && (mode !== 'agent' || !board)) throw new AppError(409, 'team-planning-unavailable', '这个会话不能自动组队。')
     const runMode = options.consultation ? 'text-only' : mode
-    if (this.closed) throw new AppError(503, 'runtime-closed', '运行节点已关闭')
+    if (this.closed) throw new AppError(503, 'runtime-closed', 'Latch 服务已关闭')
     // Chat runs never use tools, so they must not pin tool plugins either.
     const lease = this.options.registry.acquire(
       selection.providerId,

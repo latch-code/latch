@@ -472,6 +472,10 @@ export class NativePush {
     }
     this.schedule()
   }
+  /** Whether this phone has a subscription: it turned on 这台电脑的锁屏提醒 and has not turned it off or been removed. */
+  subscribed(deviceId: string): boolean {
+    return Object.hasOwn(this.entries, deviceId)
+  }
   async remove(deviceId: string) {
     this.sending.get(deviceId)?.abort.abort()
     delete this.entries[deviceId]

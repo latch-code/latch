@@ -174,12 +174,24 @@ describe('a 待办’s thread', () => {
     const latest = async () => (await author.json<WorkPostAnswer>(receipt)).post.remote!
     const running = await latest()
     expect(running).toMatchObject({ ...turn, deviceId, revision: 4 })
+    // The desktop app follows it in the background: only its author's device hears of it, by ID alone.
+    const followed = 'work/remote-posts'
+    expect(await author.json(followed)).toEqual({ posts: [{ itemId: item.id, postId: first.post.id }] })
+    expect(await second.json(followed)).toEqual({ posts: [] })
+    expect((await browser.request(followed)).status).toBe(403)
+    // The first snapshot sets the baseline: the run already seen is not news.
+    await author.json<AppSnapshot>('snapshot')
     expect((await patch({ baseRevision: 3, status: 'offline' })).status).toBe(200)
     expect(await latest()).toEqual(running)
     expect((await patch({ baseRevision: 3, status: 'completed', mentionId })).status).toBe(409)
     expect((await patch({ baseRevision: 4, status: 'completed', mentionId: randomUUID() })).status).toBe(409)
     expect((await patch({ baseRevision: 4, status: 'completed', messageId: 'message-1', reply: 'private result' })).status).toBe(400)
     expect((await patch({ baseRevision: 4, status: 'completed', messageId: 'message-1' })).status).toBe(200)
+    expect(await author.json(followed)).toEqual({ posts: [] })
+    const notified = (await author.json<AppSnapshot>('snapshot')).notifications?.items ?? []
+    expect(notified).toContainEqual(
+      expect.objectContaining({ eventId: `rwd:${first.post.id}`, kind: 'completed', itemId: item.id, agentName: '远端助手' }),
+    )
     expect((await patch({ baseRevision: 5, status: 'running' })).status).toBe(409)
     const { deviceId: pinnedDevice, ...visibleRemote } = await latest()
     expect(pinnedDevice).toBe(deviceId)

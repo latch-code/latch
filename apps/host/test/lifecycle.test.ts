@@ -6,7 +6,7 @@ import { join } from 'node:path'
 import { connect } from 'node:tls'
 import { promisify } from 'node:util'
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import type { HostStateEvent } from '@latch-code/protocol'
+import type { AppSnapshot, HostStateEvent } from '@latch-code/protocol'
 import { makeTestTls, type TestDevice } from '@latch-code/testkit'
 import { BACKUP_EXCLUSION_ATTRIBUTE, BACKUP_EXCLUSION_VALUE, excludeFromBackup, type XattrRunner } from '../src/backup.ts'
 import { HostConfig } from '../src/config.ts'
@@ -107,6 +107,24 @@ describe('host state announcements', () => {
       state: 'awake',
       at: new Date(clock).toISOString(),
     })
+  })
+
+  it('keeps the names of the flags a reusing launch brought, from host.sock only, for the app to say once', async () => {
+    const t = await testHost()
+    const device = await t.enroll({ listener: 'loopback-tcp', scopes: ['view'] })
+    expect((await device.json<AppSnapshot>('snapshot')).host.ignoredLaunch).toBeUndefined()
+    const report = { state: 'launch-ignored', flags: ['--demo', '--workspace'], environment: true }
+    expect((await hostState(t, report, 'loopback-tcp')).status).toBe(404)
+    // Names only: a value, a repeat or an extra field is refused.
+    expect((await hostState(t, { ...report, flags: ['--workspace=/Users/me/secret'] })).status).toBe(400)
+    expect((await hostState(t, { ...report, flags: ['--demo', '--demo'] })).status).toBe(400)
+    expect((await hostState(t, { ...report, path: '/x' })).status).toBe(400)
+    expect((await hostState(t, report)).status).toBe(200)
+    const view = (await device.json<AppSnapshot>('snapshot')).host.ignoredLaunch
+    expect(view).toEqual({ at: expect.any(String), flags: ['--demo', '--workspace'], environment: true })
+    // A launch that brought nothing clears it.
+    expect((await hostState(t, { state: 'launch-ignored', flags: [] })).status).toBe(200)
+    expect((await device.json<AppSnapshot>('snapshot')).host.ignoredLaunch).toBeUndefined()
   })
 
   it('takes reports only on host.sock and sends sleep, wake and the stop with its reason to every open stream', async () => {

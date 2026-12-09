@@ -167,7 +167,10 @@ const launchRecordSchema = z
     version: z.literal(1),
     pid: z.number().int().positive(),
     hostId: z.string(),
-    launch: z.object({ script: z.string() }).passthrough().nullable(),
+    launch: z
+      .object({ script: z.string(), args: z.array(z.string()).optional() })
+      .passthrough()
+      .nullable(),
   })
   .strict()
 
@@ -210,6 +213,38 @@ async function rebuildDecision(
   if (activity.running + activity.waiting > 0)
     return { action: 'keep', reason: '检测到新的构建，但有会话正在运行或等待审批，未重启 Host；结束后在 Latch 中点「重启 Latch」。' }
   return { action: 'stop' }
+}
+
+/**
+ * What of this launch a reused Host does not take: the names of its own flags (never their values, which may be paths
+ * or names the person typed), and whether Host settings came from the environment. Nothing when the running Host was
+ * started by this launcher with exactly these arguments (desktop-launch.json names its pid, hostId and arguments).
+ */
+export function ignoredLaunch(
+  record: { pid: number; hostId: string; launch: { args?: string[] | undefined } | null } | undefined,
+  host: Pick<DesktopHost, 'pid' | 'hostId'>,
+  options: Pick<DesktopLaunchOptions, 'args' | 'repeatable'>,
+): { flags: string[]; environment: boolean } | undefined {
+  const own = options.args.slice(2)
+  const same =
+    record !== undefined
+    && record.pid === host.pid
+    && record.hostId === host.hostId
+    && record.launch?.args !== undefined
+    && record.launch.args.length === options.args.length
+    && record.launch.args.every((arg, index) => arg === options.args[index])
+  const flags = same ? [] : [...new Set(own.filter(arg => /^--[a-z]/u.test(arg)).map(arg => arg.split('=', 1)[0]!))]
+  const environment = !options.repeatable
+  return flags.length || environment ? { flags, environment } : undefined
+}
+
+/** The one line a reused Host's launcher prints about what it did not apply. */
+export function reuseNotice(dataDir: string, ignored: { flags: string[]; environment: boolean }): string {
+  const parts = [
+    ...(ignored.flags.length ? [`这次传的 ${ignored.flags.join('、')} 没有应用`] : []),
+    ...(ignored.environment ? ['环境变量里的 Host 设置没有应用'] : []),
+  ]
+  return `复用已在运行的 Latch 服务（${dataDir}），${parts.join('，')}。要改启动配置，请先运行 pnpm stop 停止这个 Latch 服务，或换一个 --data-dir。`
 }
 
 /** Announces a restart, then SIGTERM to the Host just verified over host.sock, and waits for it to exit; never SIGKILL. */
@@ -278,11 +313,19 @@ export async function ensureDesktopHost(
   if (existing) {
     const decision = await rebuildDecision(existing, options, script)
     if (decision.action !== 'stop') {
-      // Only a launch that brought flags or Host settings of its own hears that they do not apply to this Host.
-      const ignored = options.args.length > 2 || !options.repeatable
-      const reuse = ignored
-        ? `复用已有节点（${options.dataDir}）。本次 --demo、--harness、--provider、--plugin、--workspace、网络参数和模型环境变量不会重新应用；要更改启动配置，请先停止该目录的节点，或使用其他 --data-dir。`
-        : undefined
+      // Only a launch whose flags or Host settings really differ from the running Host's hears that they do not apply.
+      const ignored = ignoredLaunch(await readLaunchRecord(options.dataDir), existing, options)
+      const reuse = ignored ? reuseNotice(options.dataDir, ignored) : undefined
+      // The app says it once too, by flag name only; a Host too old to take it just answers with an error.
+      if (ignored)
+        await unixRequest(existing.socketPath, '/link/api/host/state', {
+          method: 'POST',
+          body: {
+            state: 'launch-ignored',
+            flags: ignored.flags.filter(flag => /^--[a-z][a-z0-9-]{0,39}$/u.test(flag)).slice(0, 16),
+            ...(ignored.environment ? { environment: true } : {}),
+          },
+        }).catch(() => undefined)
       const notice = [movedNote, decision.action === 'keep' ? decision.reason : undefined, reuse].filter(Boolean).join('\n')
       return { ...existing, reused: true, hostStatePath: options.hostStatePath, ...(notice ? { notice } : {}) }
     }
@@ -348,7 +391,7 @@ export async function ensureDesktopHost(
   const tail = logStart === undefined ? [] : await hostLogTail(logPath, logStart)
   throw new Error(
     [
-      `节点启动失败，请查看 ${logPath}`,
+      `Latch 服务启动失败，请查看 ${logPath}`,
       ...(tail.length > 0 ? [`host.log 最后 ${tail.length} 行：`, ...tail.map(line => `  ${line}`)] : []),
     ].join('\n'),
   )

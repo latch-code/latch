@@ -445,7 +445,7 @@ export function createWorkItemRoutes(context: RouteContext, deps: WorkItemRouteD
     again(caller, id)
     readableNow(caller, sessionId)
     if (summary.agent || summary.generalChat || summary.personal || summary.automationId)
-      throw new AppError(409, 'item-session-kind', '只有 Code 会话可以加入待办。')
+      throw new AppError(409, 'item-session-kind', '只有代码会话可以加入待办。')
     const owner = store.itemOf(sessionId)
     if (owner && owner.id !== id) throw taken(caller, owner)
     if (owner?.id === id) return answer(res, owner, caller)

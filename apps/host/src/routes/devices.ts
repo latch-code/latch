@@ -100,6 +100,8 @@ export interface DeviceRouteDeps {
   endDisallowedStreams: () => void
   /** A device as clients see it, with the state of its native connection. */
   deviceView: (device: Device) => Device
+  /** Whether a phone holds a lock-screen push subscription for this Host (native-push.ts). */
+  pushSubscribed?: (deviceId: string) => boolean
   /** The proximity gate for a phone's pairing request. */
   pairingNearby: (opening: NativeOpening, gatewayHash: Uint8Array | undefined, compareCode: boolean) => Promise<NativePairingProof>
   /** A phone proven on this network has paired. */

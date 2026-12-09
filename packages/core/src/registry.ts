@@ -198,7 +198,7 @@ function cordisArgument(value: unknown): string {
   }
 }
 
-const IN_USE = '任务、界面读取或当前加载的 Harness 正在使用此插件，请结束任务或关闭节点后再'
+const IN_USE = '任务、界面读取或当前加载的 Harness 正在使用此插件，请结束任务或关闭 Latch 服务后再'
 
 /** Cordis owns plugin fibers; leases and staged publication are application policy. */
 export class PluginRegistry implements RuntimeRegistry {

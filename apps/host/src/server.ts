@@ -1,5 +1,5 @@
 import { approvalPresentation, NativePush, pushActivity, pushChange, pushLookup, type PendingPush } from './native-push.ts'
-import { HostNotificationHub } from './notifications.ts'
+import { HostNotificationHub, type RemoteWorkNoticeInput } from './notifications.ts'
 import { ConfigRequests, notSentConfig, type ConfigBegin } from './config-requests.ts'
 import {
   HeldPlugins,
@@ -549,7 +549,7 @@ import { RepositoryHolds } from './git-delivery.ts'
 import { writeProjectContext } from './project-context.ts'
 import { AgentProbes } from './agent-probes.ts'
 import type { HostInfo } from './host-state.ts'
-import { HostLifecycle, hostStateInputSchema } from './lifecycle.ts'
+import { HostLifecycle, hostStateInputSchema, launchIgnoredSchema } from './lifecycle.ts'
 import { HostComputer, KEEP_AWAKE_HOLD_MS, desktopReportSchema } from './computer.ts'
 import { TrafficMeter, type FrameKind, type StreamMeter } from './traffic.ts'
 import { type TaskDeltaBatch, TaskDeltaCache, TaskDeltaStream } from './task-delta.ts'
@@ -1655,7 +1655,7 @@ async function canonicalSet(paths: readonly string[]): Promise<Set<string>> {
 async function protectedDataPaths(dataDir: string, workspace: string): Promise<string[]> {
   if (!isWithin(workspace, dataDir)) return [dataDir]
   const exposed = relative(dataDir, workspace).split(sep)[0] ?? ''
-  if (exposed && isPrivateEntry(exposed)) throw new AppError(400, 'workspace-protected', '工作区不能位于节点数据目录的私有位置')
+  if (exposed && isPrivateEntry(exposed)) throw new AppError(400, 'workspace-protected', '工作区不能位于 Latch 服务数据目录的私有位置')
   const names = new Set([...PRIVATE_ENTRIES, ...(await readdir(dataDir))])
   if (exposed) names.delete(exposed)
   return [...names].map(name => join(dataDir, name))
@@ -2389,6 +2389,10 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
     })
     startupCleanup.push(() => mcpOAuth.close())
     let nativePush: NativePush | undefined
+    /** What 设置 › 设备 says of lock-screen push: set once when the Host reads identity/apns.json at start. */
+    let nativePushState: 'not-configured' | 'unusable' | undefined
+    /** What the latest launch that reused this Host brought and did not apply (`HostView.ignoredLaunch`), in memory. */
+    let ignoredLaunch: HostView['ignoredLaunch']
     let hub: HarnessHub | undefined
     const presence = new PresenceService({
       backend: options.presence ?? createPresenceBackend({ codeRoot, policy }),
@@ -3258,7 +3262,7 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
                 } catch (error) {
                   return {
                     isError: true,
-                    content: [{ type: 'text', text: error instanceof AppError ? error.message : '无法派出代码任务。' }],
+                    content: [{ type: 'text', text: error instanceof AppError ? error.message : '无法派出代码会话。' }],
                   }
                 }
               }
@@ -4748,6 +4752,7 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
         hostName: () => options.hostName ?? hostname(),
         tlsOrigin: () => tlsOrigin,
         addressBooks,
+        pushSubscribed: id => nativePush?.subscribed(id) === true,
         endDisallowedStreams() {
           for (const [stream, info] of streams)
             if (!streamAllowed(info)) {
@@ -5545,7 +5550,7 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
       const authorize = () => {
         signal.throwIfAborted()
         if (!owner || !deliveryDraftOffered(owner) || githubRevocations.get(owner) !== revoked)
-          throw new AppError(403, 'delivery-draft-disabled', '这个 Agent 没有同时开启 GitHub 与派出代码任务。')
+          throw new AppError(403, 'delivery-draft-disabled', '这个 Agent 没有同时开启 GitHub 与派出代码会话。')
         if (person) {
           if (!runId || consultationTurns.personForRun(sessionId, runId) !== person || person.owner !== owner)
             throw new AppError(403, 'delivery-draft-turn-changed', '发起草稿的回合已变化。')
@@ -6833,8 +6838,8 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
       async validate(caller, sessionId, anchor, write) {
         const summary = await harnessHub.summary(sessionId)
         if (summary.agent || summary.generalChat || summary.automationId || summary.personal || summary.origin || summary.pluginCreation)
-          throw new AppError(409, 'side-question-code-required', '请从 Code 会话提出旁支问题。')
-        if (write && summary.archived) throw new AppError(409, 'side-question-archived', '请先恢复这条 Code 会话。')
+          throw new AppError(409, 'side-question-code-required', '请从代码会话提出旁支问题。')
+        if (write && summary.archived) throw new AppError(409, 'side-question-archived', '请先恢复这条代码会话。')
         if (anchor.kind === 'session' && anchor.messageId === undefined) return
         if (anchor.kind === 'diff') {
           const detail = await changeRoutes
@@ -7055,7 +7060,7 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
           if (sessionId === undefined) return '新会话'
           const other = hub?.agentOf(sessionId)?.customAgentId
           if (other) return customAgents.list().find(agent => agent.id === other)?.name ?? '已删除的 Agent'
-          return hub?.generalChatOf(sessionId) ? (customAgents.general()?.name ?? '通用') : 'Code 会话'
+          return hub?.generalChatOf(sessionId) ? (customAgents.general()?.name ?? '通用') : '代码会话'
         },
       })
     }
@@ -7134,7 +7139,7 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
       input: { requestId: string; prompt: string; live?: () => 'ready' | 'gone' | 'later' },
     ): Promise<'sent' | 'dropped' | 'later'> {
       const device = devices.get(item.deviceId)
-      if (!device) throw new AppError(403, 'automation-owner', '派出代码任务的设备已不可用。')
+      if (!device) throw new AppError(403, 'automation-owner', '派出代码会话的设备已不可用。')
       const caller = queuedCaller({ deviceId: device.id, listener: device.listener, dataScope: 'all' })
       const id = item.sourceSessionId
       const stopped = () => {
@@ -7659,10 +7664,12 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
         native: {
           enabled: nativeRoutes.enabled(),
           ...(nativePush ? { attentionPush: true as const, attentionPreview: true as const } : {}),
+          ...(nativePush ? { attentionPushState: 'ready' as const } : nativePushState ? { attentionPushState: nativePushState } : {}),
           discoveryEpoch: discoveryEpoch(),
           directoryEpoch: relayDirectory.epoch(),
           relayEpoch: relayEpoch(),
         },
+        ...(ignoredLaunch ? { ignoredLaunch: { ...ignoredLaunch, flags: [...ignoredLaunch.flags] } } : {}),
       }
     }
 
@@ -8122,7 +8129,7 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
         || reading.baseURL !== expected.baseURL
         || (expected.kind !== undefined && item.offer.kind !== expected.kind)
       )
-        throw new AppError(409, 'provider-offer-changed', '插件提供的模型服务已停止或换了地址，请重新打开 设置 › 模型 再试。')
+        throw new AppError(409, 'provider-offer-changed', '插件提供的模型服务已停止或换了地址，请重新打开 设置 › 模型服务 再试。')
       return reading
     }
 
@@ -8617,11 +8624,11 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
         const reason = ownedReason(record, true)
         if (reason === 'key-missing') throw ownedKeyMissing()
         if (reason)
-          throw new AppError(409, 'provider-offer-changed', '插件提供的模型服务没有在运行，或它的地址变了，请在 设置 › 模型 里更新。')
+          throw new AppError(409, 'provider-offer-changed', '插件提供的模型服务没有在运行，或它的地址变了，请在 设置 › 模型服务 里更新。')
         return
       }
       if (offerReason(record))
-        throw new AppError(409, 'provider-offer-changed', '插件提供的模型服务没有在运行，或它的地址变了，请在 设置 › 模型 里更新。')
+        throw new AppError(409, 'provider-offer-changed', '插件提供的模型服务没有在运行，或它的地址变了，请在 设置 › 模型服务 里更新。')
     }
 
     /**
@@ -9056,9 +9063,9 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
       const egress = plan.egress && !current.hostEgressAllow.includes(plan.egress) ? plan.egress : undefined
       if (!address && !egress) return async () => {}
       if (address && addresses.length >= 256)
-        throw new AppError(409, 'origins-full', '已确认的模型服务地址已有 256 个。请在 设置 › 模型 › 已确认的地址 里移除不再使用的。')
+        throw new AppError(409, 'origins-full', '已确认的模型服务地址已有 256 个。请在「设置 › 模型服务 › 已确认的地址」里移除不再使用的。')
       if (egress && current.hostEgressAllow.length >= 64)
-        throw new AppError(409, 'egress-full', '允许访问的地址已有 64 个。请在 设置 › 模型 › 已确认的地址 里移除不再使用的。')
+        throw new AppError(409, 'egress-full', '允许访问的地址已有 64 个。请在「设置 › 模型服务 › 已确认的地址」里移除不再使用的。')
       const next = structuredClone(current)
       if (address) next.confirmedAddresses = [...addresses, address]
       if (egress) next.hostEgressAllow = [...current.hostEgressAllow, egress]
@@ -13930,6 +13937,28 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
           }
         })
     }
+    /** Delegations to a work computer's Agent from open 待办, as the desktop app last recorded what it saw there. */
+    function remoteWorkNotices(): RemoteWorkNoticeInput[] {
+      const names = new Map(customAgents.hasPending() ? [] : customAgents.list().map(agent => [agent.id, agent.name]))
+      return workThreads.remotePosts().flatMap(({ itemId, post }) => {
+        const item = workItems.get(itemId)
+        const remote = post.remote
+        if (!item || item.closedAt || !remote) return []
+        const agentName = names.get(remote.customAgentId)
+        return [
+          {
+            itemId,
+            postId: post.id,
+            status: remote.status,
+            revision: remote.revision,
+            title: item.title,
+            ...(agentName ? { agentName } : {}),
+            private: item.private === true,
+          },
+        ]
+      })
+    }
+
     async function reconcileNotifications(preloadedTasks?: readonly TaskSummary[]): Promise<boolean> {
       try {
         const listedTasks = preloadedTasks ?? (await harnessHub.listTasksProven()).tasks.map(questionSummary)
@@ -13977,6 +14006,7 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
           workspaces: config.settings().workspaces.map(item => ({ id: item.id, name: item.name })),
           harnesses: harnessHub.drivers().map(item => ({ id: item.id, name: item.capabilities.display.label })),
           prNotices,
+          remoteWork: remoteWorkNotices(),
           isPrivateSession: task => privateSession(task) || harnessHub.agentPrivate(task.id),
           settledApproval: id => harnessHub.receipts.approval(id) !== undefined,
           nowIso: hostTime,
@@ -14107,8 +14137,10 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
       },
     }).catch(() => {
       log('Apple 推送配置或登记文件无法使用，后台通知已停用。')
+      nativePushState = 'unusable'
       return undefined
     })
+    nativePushState ??= nativePush ? undefined : 'not-configured'
     if (nativePush) {
       devices.onRevoked(id => {
         void nativePush?.remove(id).catch(() => {})
@@ -14223,6 +14255,17 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
         if (body && typeof body === 'object' && (body as { state?: unknown }).state === 'desktop') {
           // What the desktop app keeps this Mac awake for; it reports this at least every half minute while it runs.
           computer.report(desktopReportSchema.parse(body))
+          json(res, { ok: true })
+          return true
+        }
+        if (body && typeof body === 'object' && (body as { state?: unknown }).state === 'launch-ignored') {
+          // A launcher reused this Host: the app says once which of its flags did not apply.
+          const input = launchIgnoredSchema.parse(body)
+          ignoredLaunch =
+            input.flags.length || input.environment
+              ? { at: new Date(now()).toISOString(), flags: input.flags, ...(input.environment ? { environment: true as const } : {}) }
+              : undefined
+          refresh()
           json(res, { ok: true })
           return true
         }
@@ -14700,7 +14743,7 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
         byHand?: true
       } = {},
     ): Promise<{ sessionId: string }> {
-      if (input.customAgentId) throw new AppError(400, 'invalid-input', '这里只开始 Code 会话。')
+      if (input.customAgentId) throw new AppError(400, 'invalid-input', '这里只开始代码会话。')
       const replay = await replayAutomaticTeamRequest(caller, input.requestId, sha256Hex(canonicalJson(input)))
       if (replay) return replay
       if (codeContextStart(input.prompt) !== undefined) throw codeContextChatRequired()
@@ -16021,7 +16064,7 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
         if (!input.prompt.trim()) throw new AppError(400, 'invalid-prompt', '请先写下要拆分的任务内容。')
         const summary = await hub!.summary(id)
         if (summary.agent || summary.generalChat || summary.personal || summary.automationId)
-          throw new AppError(409, 'team-lead', '只有 Code 会话可以带团队。')
+          throw new AppError(409, 'team-lead', '只有代码会话可以带团队。')
         if (hub!.pageOriginOf(id)) throw new AppError(409, 'team-lead', '插件页面开始的会话不能带团队。')
         if (summary.archived) throw new AppError(409, 'team-lead', '会话已归档，先取消归档再组队。')
         if (teams.memberOf(id)) throw new AppError(409, 'team-lead', '团队的成员不能再带团队。')
@@ -18245,7 +18288,7 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
         const hash = definitionHash(agent)
         const attempt = await agentProbes.prepare({ agent, definitionHash: hash, deviceId: caller.device!.id, requestId: input.requestId })
         const assertCurrent = () => {
-          if (closing) throw new AppError(503, 'host-closing', '运行节点正在关闭')
+          if (closing) throw new AppError(503, 'host-closing', 'Latch 服务正在关闭')
           recheck(caller, 'admin')
           recheck(caller, 'run')
           const latest = config.settings().agents.find(agent => agent.id === id)
@@ -18534,7 +18577,7 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
           id,
           auto,
           async () => {
-            if (closing) throw new AppError(503, 'host-closing', '运行节点正在关闭')
+            if (closing) throw new AppError(503, 'host-closing', 'Latch 服务正在关闭')
             recheck(caller, 'run')
             await audited({
               action: 'agent.catalogue.requested',
@@ -18572,7 +18615,7 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
         let ok = false
         try {
           await hub!.readHarnessMcp(id, async () => {
-            if (closing) throw new AppError(503, 'host-closing', '运行节点正在关闭')
+            if (closing) throw new AppError(503, 'host-closing', 'Latch 服务正在关闭')
             recheck(caller, 'run')
             await audited({
               action: 'agent.mcp.requested',
@@ -18615,7 +18658,7 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
           if (wanted && !wanted.has(id)) continue
           if (!harness.editable || harness.status !== 'ready' || !harness.capabilities.models.quota || !bound.has(id)) continue
           const before = async () => {
-            if (closing) throw new AppError(503, 'host-closing', '运行节点正在关闭')
+            if (closing) throw new AppError(503, 'host-closing', 'Latch 服务正在关闭')
             recheck(caller, 'run')
             await audited({ action: 'agent.quota.requested', actor: actorOf(caller), target: id, stepup: 'none', detail: { agentId: id } })
           }
@@ -19739,7 +19782,7 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
           res.end()
           return false
         }
-        throw new AppError(403, 'invalid-host', '访问地址与当前节点不匹配')
+        throw new AppError(403, 'invalid-host', '访问地址与当前 Latch 服务不匹配')
       }
       const origin = req.headers.origin
       if (origin !== undefined && origin !== listener.origin) throw new AppError(403, 'invalid-origin', '不接受跨站请求')
@@ -19817,7 +19860,7 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
     }
 
     async function handle(req: IncomingMessage, res: ServerResponse, listener: ListenerContext): Promise<void> {
-      if (closing) throw new AppError(503, 'host-closing', '运行节点正在关闭')
+      if (closing) throw new AppError(503, 'host-closing', 'Latch 服务正在关闭')
       const method = req.method ?? 'GET'
       const path = new URL(req.url ?? '/', 'http://latch.invalid').pathname
       res.setHeader('x-content-type-options', 'nosniff')

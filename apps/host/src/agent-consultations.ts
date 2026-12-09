@@ -65,7 +65,7 @@ export const CODE_DISPATCH_TOOLS = [
       required: ['projectId', 'requirements'],
       additionalProperties: false,
     },
-    title: '派出代码任务',
+    title: '派出代码会话',
   },
 ] as const
 
@@ -219,7 +219,7 @@ export class ConsultationTurns {
       requestId: person.requestId,
       takeSlot: () => {
         if (person.codeDispatches >= MAX_CODE_DISPATCHES_PER_TURN)
-          throw new AppError(429, 'agent-code-dispatch-limit', `每轮最多派出 ${MAX_CODE_DISPATCHES_PER_TURN} 个代码任务。`)
+          throw new AppError(429, 'agent-code-dispatch-limit', `每轮最多派出 ${MAX_CODE_DISPATCHES_PER_TURN} 个代码会话。`)
         return ++person.codeDispatches
       },
     }
@@ -294,4 +294,4 @@ export class ConsultationReplies {
 }
 
 export const consultDenied = () => new AppError(403, 'agent-consult-denied', '当前聊天、设备或 Agent 设置不允许主动协作。')
-export const codeDispatchDenied = () => new AppError(403, 'agent-code-dispatch-denied', '当前聊天、设备或 Agent 设置不允许派出代码任务。')
+export const codeDispatchDenied = () => new AppError(403, 'agent-code-dispatch-denied', '当前聊天、设备或 Agent 设置不允许派出代码会话。')

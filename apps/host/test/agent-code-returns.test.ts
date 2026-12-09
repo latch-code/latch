@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { promisify } from 'node:util'
 import { afterEach, expect, test } from 'vitest'
-import type { CustomAgent, CustomAgentPatch, HandoffList, TaskDetail, WorkspaceInfo } from '@latch-code/protocol'
+import type { AppSnapshot, CustomAgent, CustomAgentPatch, HandoffList, TaskDetail, WorkspaceInfo } from '@latch-code/protocol'
 import { FAKE_ACP_AGENT, installFakeGh, type FakeGh } from '@latch-code/testkit'
 import type { ModelProvider } from '@latch-code/sdk'
 import { resultRequestId } from '../src/agent-code-returns.ts'
@@ -265,6 +265,9 @@ test("without a harnessId the Code session runs on the Host default, and a ceili
 
   // An ACP Harness is L3, above the default unattended ceiling: no turn runs; the result waits for the person.
   await expect.poll(() => deliveryState(host, handoff.id), { timeout: 20_000 }).toBe('carry')
+  // The snapshot says so, and why: the 主页 card says it waits for the person's next message.
+  const held = async () => (await user.json<AppSnapshot>('snapshot')).handoffs?.find(item => item.id === handoff.id)?.agentDelivery
+  expect(await held()).toMatchObject({ state: 'carry', reason: 'unattended' })
   await settled(user, chat.sessionId)
   const before = await user.json<TaskDetail>(`tasks/${chat.sessionId}`)
   expect(before.messages.some(message => message.requestId === resultRequestId(handoff.id))).toBe(false)
@@ -275,6 +278,8 @@ test("without a harnessId the Code session runs on the Host default, and a ceili
   expect(first.text).toContain(INTRO)
   expect(first.text).toContain('Retry timer fixed; tests pass.')
   expect(await deliveryState(host, handoff.id)).toBe('carried')
+  expect(await held()).toMatchObject({ state: 'carried' })
+  expect((await held())?.reason).toBeUndefined()
   expect((await audit(host)).filter(record => record.action === 'handoff.delivered').map(record => record.detail.via)).toEqual(['person'])
 
   await user.confirmedJson(`tasks/${chat.sessionId}/prompt`, { body: { requestId: randomUUID(), prompt: 'echo second' } })
@@ -296,8 +301,11 @@ test('the result turn cannot dispatch code: start_code_session is refused in it'
   })
   const handoff = await returnedHandoff(user, chat.sessionId)
   await expect.poll(() => deliveryState(host, handoff.id), { timeout: 20_000 }).toBe('sent')
+  expect((await user.json<AppSnapshot>('snapshot')).handoffs?.find(item => item.id === handoff.id)?.agentDelivery).toMatchObject({
+    state: 'sent',
+  })
   await expect
     .poll(async () => (await user.json<TaskDetail>(`tasks/${chat.sessionId}`)).messages.at(-1)?.text ?? '', { timeout: 20_000 })
-    .toContain(`${START_CODE_SESSION}: error: 当前聊天、设备或 Agent 设置不允许派出代码任务。`)
+    .toContain(`${START_CODE_SESSION}: error: 当前聊天、设备或 Agent 设置不允许派出代码会话。`)
   expect((await user.json<HandoffList>(`handoffs?sessionId=${encodeURIComponent(chat.sessionId)}`)).handoffs).toHaveLength(1)
 }, 60_000)

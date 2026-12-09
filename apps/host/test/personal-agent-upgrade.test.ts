@@ -184,7 +184,7 @@ test('personal Agents on both Standard and ACP Harnesses discover projects and s
     await expect
       .poll(async () => (await user.json<TaskDetail>(`tasks/${started.sessionId}`)).summary.status, { timeout: 15_000 })
       .toBe('idle')
-    expect(toolOutputs.some(text => text.includes('最多派出 3 个代码任务'))).toBe(true)
+    expect(toolOutputs.some(text => text.includes('最多派出 3 个代码会话'))).toBe(true)
 
     // External ACP Personal Agent also spawns an isolated worktree Code session over toolGateway.
     await user.confirmedJson('agents', {

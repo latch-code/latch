@@ -376,7 +376,7 @@ export class HarnessHub implements Bridge {
   async attach(driver: HarnessDriver, mount: HarnessMount): Promise<HarnessInfo> {
     const current = this.entries.get(driver.id)
     const refusal = this.closing
-      ? new AppError(503, 'host-closing', '运行节点正在关闭')
+      ? new AppError(503, 'host-closing', 'Latch 服务正在关闭')
       : current?.bridge || current?.starting
         ? new AppError(409, 'harness-exists', `Harness ${driver.id} 已加载`)
         : undefined
@@ -706,7 +706,7 @@ export class HarnessHub implements Bridge {
   }
 
   async start(): Promise<void> {
-    if (this.closing) throw new AppError(503, 'host-closing', '运行节点正在关闭')
+    if (this.closing) throw new AppError(503, 'host-closing', 'Latch 服务正在关闭')
   }
 
   close(): Promise<void> {

@@ -24,6 +24,21 @@ export const hostStateInputSchema = z.discriminatedUnion('state', [
 export type HostStateInput = z.infer<typeof hostStateInputSchema>
 
 /**
+ * `POST /link/api/host/state` with `state: 'launch-ignored'` (host.sock only): a launcher that reused this running Host
+ * says which of its own flags, by name only, and whether Host settings from its environment did not apply, so the app
+ * can say so once. Never the values: they may be paths or names the person typed.
+ */
+export const launchIgnoredSchema = z.strictObject({
+  state: z.literal('launch-ignored'),
+  flags: z
+    .array(z.string().regex(/^--[a-z][a-z0-9-]{0,39}$/u))
+    .max(16)
+    .refine(flags => new Set(flags).size === flags.length, 'flags repeat'),
+  environment: z.boolean().optional(),
+})
+export type LaunchIgnoredInput = z.infer<typeof launchIgnoredSchema>
+
+/**
  * What the Host announces on the event stream about its own availability. Sleep and wake are announced when reported;
  * a stop is announced by the Host itself as it closes, with the reason reported shortly before, or as a shutdown.
  */
