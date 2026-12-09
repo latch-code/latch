@@ -1,8 +1,16 @@
 import { mkdtemp, open, readFile, readdir, rename, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join, relative } from 'node:path'
-import { afterEach, describe, expect, it } from 'vitest'
-import { createSnapshotStore, emptyRuntimeState, type RuntimeState, type StoredTask } from '@latch-code/core'
+import { afterEach, describe, expect, it, vi } from 'vitest'
+import type { ModelProvider } from '@latch-code/sdk'
+import {
+  createReceiptKey,
+  createRuntime,
+  createSnapshotStore,
+  emptyRuntimeState,
+  type RuntimeState,
+  type StoredTask,
+} from '@latch-code/core'
 import { sessionFileName, type AtomicWriteFs } from '@latch-code/core/node-kit'
 
 const roots: string[] = []
@@ -118,21 +126,29 @@ describe('the Standard store, one file per session', () => {
     expect(back.tombstones).toHaveProperty('task-two')
   })
 
-  it('migrates runtime.json, keeping it as runtime.json.migrated, and finishes a migration a crash stopped', async () => {
+  it('migrates runtime.json, deleting it once the layout reads back as it, and finishes a migration a crash stopped', async () => {
     const dataDir = await directory()
     const state = twoSessions()
     const legacy = JSON.stringify(state)
     await writeFile(join(dataDir, 'runtime.json'), legacy)
+    // A backup an earlier version kept beside its migration holds sessions removed since: it goes too.
+    await writeFile(join(dataDir, 'runtime.json.migrated'), legacy)
     const { fs } = recording(dataDir, target => target === 'index.json')
     await expect(createSnapshotStore(dataDir, { fs }).load()).rejects.toMatchObject({ code: 'store-corrupt' })
     expect(await readFile(join(dataDir, 'runtime.json'), 'utf8')).toBe(legacy)
-    expect(await loaded(dataDir)).toEqual(state)
-    expect(await readFile(join(dataDir, 'runtime.json.migrated'), 'utf8')).toBe(legacy)
-    await expect(readFile(join(dataDir, 'runtime.json'))).rejects.toMatchObject({ code: 'ENOENT' })
-    // A crash between the index and the move: the same file is only moved aside, under a name no backup has.
+    const said: string[] = []
+    expect(await loaded(dataDir, text => void said.push(text))).toEqual(state)
+    expect(said).toEqual([expect.stringContaining('已删除原来的单个文件')])
+    expect((await readdir(dataDir)).filter(name => name.startsWith('runtime.json'))).toEqual([])
+    // A crash between the index and the delete: the same file, which the layout reads back as, is deleted.
     await writeFile(join(dataDir, 'runtime.json'), legacy)
     expect(await loaded(dataDir)).toEqual(state)
-    expect(await readFile(join(dataDir, 'runtime.json.migrated.2'), 'utf8')).toBe(legacy)
+    await expect(readFile(join(dataDir, 'runtime.json'))).rejects.toMatchObject({ code: 'ENOENT' })
+    // The same crash, with a session file that no longer reads back as the migration: refused, the file kept.
+    await writeFile(join(dataDir, 'runtime.json'), legacy)
+    await writeFile(join(dataDir, 'runtime-store', sessionPath('task-two')), 'changed')
+    await expect(loaded(dataDir)).rejects.toMatchObject({ code: 'store-corrupt' })
+    expect(await readFile(join(dataDir, 'runtime.json'), 'utf8')).toBe(legacy)
     // Another runtime.json, written by an older version after the migration: refused, both kept.
     await writeFile(join(dataDir, 'runtime.json'), JSON.stringify(emptyRuntimeState()))
     await expect(loaded(dataDir)).rejects.toMatchObject({ status: 409, code: 'store-conflict' })
@@ -196,5 +212,185 @@ describe('the Standard store, one file per session', () => {
     )
     const back = await loaded(dataDir)
     expect(Object.keys(back.tasks)).toEqual(['task-one', 'task-two'])
+  })
+})
+
+/** Every file under `root` with its text, for a check that something is nowhere on disk. */
+async function everyFile(root: string): Promise<Array<{ path: string; text: string }>> {
+  const names = await readdir(root, { recursive: true, withFileTypes: true })
+  return Promise.all(
+    names
+      .filter(entry => entry.isFile())
+      .map(async entry => {
+        const path = join(entry.parentPath, entry.name)
+        return { path: relative(root, path), text: await readFile(path, 'utf8') }
+      }),
+  )
+}
+
+/** A session as `HarnessRuntime.create` leaves it: its first message carries the request its creation receipt is keyed by. */
+function created(id: string, text = id): { task: StoredTask; key: string } {
+  const made = task(id, text)
+  made.messages[0]!.requestId = `${id}-request`
+  return { task: made, key: createReceiptKey(`${id}-request`) }
+}
+
+describe('the Standard store, damaged or after a migration', () => {
+  it('refuses an index that lost a session its creation receipt names, before tidying, and keeps the file', async () => {
+    const dataDir = await directory()
+    const one = created('task-one')
+    const two = created('task-two')
+    const state: RuntimeState = {
+      ...emptyRuntimeState(),
+      tasks: { 'task-one': one.task, 'task-two': two.task },
+      receipts: { [one.key]: { taskId: 'task-one', payloadHash: 'a' }, [two.key]: { taskId: 'task-two', payloadHash: 'b' } },
+    }
+    const first = createSnapshotStore(dataDir)
+    await first.load()
+    await first.commit(state)
+    await first.close()
+    const indexPath = join(dataDir, 'runtime-store', 'index.json')
+    const index = JSON.parse(await readFile(indexPath, 'utf8'))
+    // The index keeps both creation receipts; the damage drops a session from its order alone.
+    expect(Object.keys(index.state.receipts).toSorted()).toEqual([one.key, two.key].toSorted())
+    await writeFile(indexPath, JSON.stringify({ ...index, order: ['task-one'] }))
+    const file = join(dataDir, 'runtime-store', sessionPath('task-two'))
+    const before = await readFile(file, 'utf8')
+    await expect(loaded(dataDir)).rejects.toMatchObject({ code: 'store-corrupt' })
+    expect(await readFile(file, 'utf8')).toBe(before)
+    await expect(readdir(join(dataDir, 'runtime-store', 'unlisted'))).rejects.toMatchObject({ code: 'ENOENT' })
+  })
+
+  it('moves a session file no index lists aside instead of deleting it, and deletes our temporary files', async () => {
+    const dataDir = await directory()
+    const first = createSnapshotStore(dataDir)
+    await first.load()
+    await first.commit(twoSessions())
+    await first.close()
+    const sessions = join(dataDir, 'runtime-store', 'sessions')
+    const stray = `${JSON.stringify({ id: 'task-stray', state: { task: task('task-stray') } })}\n`
+    await writeFile(join(sessions, sessionFileName('task-stray')), stray)
+    await writeFile(join(sessions, '.runtime-left.tmp'), 'partial')
+    const said: string[] = []
+    expect(Object.keys((await loaded(dataDir, text => void said.push(text))).tasks)).toEqual(['task-one', 'task-two'])
+    expect((await readdir(sessions)).toSorted()).toEqual([sessionFileName('task-one'), sessionFileName('task-two')].toSorted())
+    expect(await readFile(join(dataDir, 'runtime-store', 'unlisted', sessionFileName('task-stray')), 'utf8')).toBe(stray)
+    expect(said).toEqual([expect.stringContaining(join('unlisted', sessionFileName('task-stray')))])
+  })
+
+  it('removes a session file a failed removal left behind, by the index’s record of the removal', async () => {
+    const dataDir = await directory()
+    const store = createSnapshotStore(dataDir)
+    const state = await store.load()
+    Object.assign(state, twoSessions())
+    await store.commit(state)
+    const file = join(dataDir, 'runtime-store', sessionPath('task-two'))
+    const kept = await readFile(file, 'utf8')
+    const { 'task-two': _gone, ...rest } = state.tasks
+    // Removed without a tombstone: only the layout's own record says the file may go.
+    const { 'create-two': _receipt, ...receipts } = state.receipts
+    await store.commit({ ...state, tasks: rest, receipts })
+    await store.close()
+    await writeFile(file, kept)
+    expect(Object.keys((await loaded(dataDir)).tasks)).toEqual(['task-one'])
+    await expect(readFile(file)).rejects.toMatchObject({ code: 'ENOENT' })
+    await expect(readdir(join(dataDir, 'runtime-store', 'unlisted'))).rejects.toMatchObject({ code: 'ENOENT' })
+  })
+
+  it('after migrating runtime.json, removing a session leaves none of its content in any file of the data directory', async () => {
+    const dataDir = await directory()
+    const one = created('task-one', 'first conversation')
+    const two = created('task-two', 'the secret conversation and its tool output')
+    two.task.history.push({ role: 'tool', content: 'the secret tool output', toolCallId: 'call' })
+    const legacy: RuntimeState = {
+      ...emptyRuntimeState(),
+      tasks: { 'task-one': one.task, 'task-two': two.task },
+      receipts: {
+        [one.key]: { taskId: 'task-one', payloadHash: 'a' },
+        [two.key]: { taskId: 'task-two', payloadHash: 'b' },
+        prompt: { taskId: 'task-two', payloadHash: 'c' },
+      },
+    }
+    await writeFile(join(dataDir, 'runtime.json'), JSON.stringify(legacy))
+    const store = createSnapshotStore(dataDir)
+    const state = await store.load()
+    const { 'task-two': _removed, ...rest } = state.tasks
+    await store.commit({ ...state, tasks: rest, tombstones: { 'task-two': { deletedAt: '2026-12-02T00:00:00.000Z' } } })
+    await store.close()
+    const files = await everyFile(dataDir)
+    expect(files.filter(file => file.text.includes('secret'))).toEqual([])
+    // Its ID stays only where a retried request is answered from: the index's tombstone and receipts.
+    expect(files.filter(file => file.text.includes('task-two')).map(file => file.path)).toEqual([join('runtime-store', 'index.json')])
+    expect(files.some(file => file.text.includes('first conversation'))).toBe(true)
+  })
+
+  it('folds thousands of one session’s receipts without copying them for each one', async () => {
+    const dataDir = await directory()
+    const store = createSnapshotStore(dataDir)
+    try {
+      let state = await store.load()
+      state = { ...state, tasks: { 'task-long': task('task-long') } }
+      await store.commit(state, { immutableTasks: true })
+      const receipts: RuntimeState['receipts'] = {}
+      for (let n = 0; n < 5_000; n++) receipts[`prompt-${n}`] = { taskId: 'task-long', payloadHash: `${n}` }
+      state = { ...state, tasks: { 'task-long': { ...task('task-long', 'later'), revision: 2 } }, receipts }
+      const started = performance.now()
+      await store.commit(state, { immutableTasks: true })
+      // Bench note: copying the session's receipts for each one folded in (12.5M property copies for these 5,000) took
+      // about 3 s on the Host's main thread here; one assignment per receipt takes about 3 ms.
+      expect(performance.now() - started).toBeLessThan(1_500)
+    } finally {
+      await store.close()
+    }
+    expect(Object.keys((await loaded(dataDir)).receipts)).toHaveLength(5_000)
+  })
+})
+
+function provider(calls: { count: number }): ModelProvider {
+  return {
+    id: 'fixture',
+    name: 'Fixture provider',
+    model: 'fixture-model',
+    async *stream({ signal }) {
+      signal.throwIfAborted()
+      calls.count++
+      yield { type: 'text', text: '完成' }
+      yield { type: 'finish', reason: 'stop' }
+    },
+  }
+}
+
+describe('a Standard session whose file does not read back', () => {
+  it('answers a retried create with its session, never running the request again', async () => {
+    const dataDir = await directory()
+    const calls = { count: 0 }
+    const start = () =>
+      createRuntime({
+        dataDir,
+        workspaceRoot: dataDir,
+        registry: { acquire: () => ({ provider: provider(calls), tools: [], release: () => {} }) },
+        providerId: 'fixture',
+      })
+    const first = start()
+    const { sessionId } = await first.createTask({ prompt: 'Run once', requestId: 'first-request' })
+    await vi.waitFor(async () => expect((await first.detail(sessionId)).summary.status).toBe('idle'), { timeout: 5_000 })
+    await first.close()
+    expect(calls.count).toBe(1)
+    // The answer was lost, and the session's file no longer reads back.
+    await writeFile(join(dataDir, 'runtime-store', sessionPath(sessionId)), 'not json')
+    const again = start()
+    try {
+      expect(await again.listTasks()).toEqual([])
+      expect(again.heldTaskIds!()).toEqual([sessionId])
+      expect(await again.createTask({ prompt: 'Run once', requestId: 'first-request' })).toEqual({ sessionId })
+      await expect(again.createTask({ prompt: 'Something else', requestId: 'first-request' })).rejects.toMatchObject({
+        code: 'request-conflict',
+      })
+      expect(await again.listTasks()).toEqual([])
+      expect(calls.count).toBe(1)
+    } finally {
+      await again.close()
+    }
+    expect(await readFile(join(dataDir, 'runtime-store', sessionPath(sessionId)), 'utf8')).toBe('not json')
   })
 })

@@ -769,6 +769,11 @@ export interface AcpStore {
    * serialized before the first await, so whatever changes while the write runs waits for the next one.
    */
   write(state: AcpState, changes: AcpChanges): Promise<void>
+  /**
+   * Sessions the index lists whose file did not read back at load: not in the state, never written or removed, so the
+   * list of sessions is not whole while any is held.
+   */
+  held(): readonly string[]
   close(): Promise<void>
 }
 
@@ -831,7 +836,7 @@ function checkReceipts(state: AcpState, held: ReadonlySet<string>): void {
 /**
  * Single-writer store under the driver's data directory: a lock file, and one file per session beside an index
  * (`sessionFiles`), each written atomically. The single `acp.json` of earlier versions is migrated on the first load and
- * kept as `acp.json.migrated`.
+ * deleted once the layout reads back as its migration.
  */
 export function createAcpStore(dataDir: string, options: AcpStoreOptions = {}): AcpStore {
   const lockFile = join(dataDir, 'acp.lock')
@@ -850,6 +855,8 @@ export function createAcpStore(dataDir: string, options: AcpStoreOptions = {}): 
   /** Each session's receipts as its file has them, and the order of the sessions, as last written or read. */
   let receiptGroups = new Map<string, string>()
   let order: string[] = []
+  /** Listed sessions whose file did not read back at load (`SessionFilesLoaded.held`). */
+  let heldIds: readonly string[] = []
 
   async function acquire(): Promise<void> {
     await mkdir(dataDir, { recursive: true, mode: 0o700 })
@@ -903,6 +910,8 @@ export function createAcpStore(dataDir: string, options: AcpStoreOptions = {}): 
       if (closed) throw new Error('ACP store is closed')
       if (!owned) await acquire()
       try {
+        let state: AcpState | undefined
+        const sessionReceipts = new Map<string, string>()
         const read = await files.open({
           header: value => headerSchema.parse(value),
           session: (id, value) => {
@@ -927,22 +936,31 @@ export function createAcpStore(dataDir: string, options: AcpStoreOptions = {}): 
               }),
             }
           },
+          // Before opening tidies anything: a receipt in the index whose session the index does not list is damage, and
+          // the session's file, if it is there, is kept as it is.
+          verify: opened => {
+            const { receipts, ...rest } = opened.header as Omit<AcpState, 'version' | 'tasks'>
+            const assembled: AcpState = { ...rest, version: 1, tasks: {}, receipts: { ...receipts } }
+            for (const [id, session] of opened.sessions) {
+              assembled.tasks[id] = session.task
+              if (!session.receipts) continue
+              Object.assign(assembled.receipts, session.receipts)
+              sessionReceipts.set(id, JSON.stringify(session.receipts))
+            }
+            checkReceipts(assembled, new Set(opened.held.map(({ id }) => id)))
+            state = assembled
+            return {
+              removed: Object.values(receipts).flatMap(receipt => (receipt.kind === 'create' && receipt.deleted ? [receipt.taskId] : [])),
+            }
+          },
         })
-        const { receipts, ...rest } = (read.header ?? { receipts: {} }) as Omit<AcpState, 'version' | 'tasks'>
-        const state: AcpState = { ...rest, version: 1, tasks: {}, receipts: { ...receipts } }
-        const groups = new Map<string, string>()
-        for (const [id, session] of read.sessions) {
-          state.tasks[id] = session.task
-          if (!session.receipts) continue
-          Object.assign(state.receipts, session.receipts)
-          groups.set(id, JSON.stringify(session.receipts))
-        }
-        const held = new Set(read.held.map(({ id }) => id))
-        checkReceipts(state, held)
+        state ??= emptyAcpState()
+        heldIds = read.held.map(({ id }) => id)
         for (const { id, reason } of read.held)
           log(`Harness 会话 ${id} 的存储文件${reason === 'missing' ? '不存在' : '无法读取'}，已保留原文件，本次不载入这个会话`)
-        if (read.migratedTo) log(`Harness 会话数据已改为每个会话一个文件，原文件保留为 ${read.migratedTo}`)
-        receiptGroups = groups
+        for (const path of read.unlisted) log(`Harness 会话存储里有一个没有登记的会话文件，已移到 ${path}，没有载入`)
+        if (read.migrated) log('Harness 会话数据已改为每个会话一个文件，核对无误后已删除原来的单个文件')
+        receiptGroups = sessionReceipts
         order = Object.keys(state.tasks)
         loaded = true
         return state
@@ -983,6 +1001,9 @@ export function createAcpStore(dataDir: string, options: AcpStoreOptions = {}): 
       }
       order = ids
       await files.commit({ sessions, order: ids, ...(header === undefined ? {} : { header }) })
+    },
+    held() {
+      return heldIds
     },
     async close() {
       if (closed) return

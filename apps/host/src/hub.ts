@@ -779,13 +779,14 @@ export class HarnessHub implements Bridge {
   }
 
   /**
-   * Every session, and whether the list is whole: every mounted harness listed, and none failed to mount or is still
-   * starting. A project read presents only its members and the initiating chat, without scheduling branch reads.
+   * Every session, and whether the list is whole: every mounted harness listed, none failed to mount or is still
+   * starting, and none holds a session it could not read (`held`, by ID: on record, not deleted, yet not listed). A
+   * project read presents only its members and the initiating chat, without scheduling branch reads.
    */
   async listTasksProven(scope?: {
     projectId?: string
     sourceSessionId: string
-  }): Promise<{ tasks: TaskSummary[]; complete: boolean; listed: ReadonlySet<string> }> {
+  }): Promise<{ tasks: TaskSummary[]; complete: boolean; listed: ReadonlySet<string>; held: ReadonlySet<string> }> {
     const members = this.members().filter(
       member => !scope || scope.projectId !== undefined || this.ownerOf(scope.sourceSessionId) === member.driver.id,
     )
@@ -803,14 +804,27 @@ export class HarnessHub implements Bridge {
         if (this.routes.get(task.id) === member.driver.id) tasks.push(listed(this.present(member.driver.id, task, scope !== undefined)))
       }
     }
+    const held = new Set<string>()
+    let heldUnknown = false
+    for (const [member] of discovered) {
+      try {
+        for (const id of member.bridge.heldTaskIds?.() ?? []) held.add(id)
+      } catch (error) {
+        // Not knowing what a driver holds is not knowing that its list is whole.
+        this.log(`Harness ${member.driver.id} 无法说出未能读取的会话：${message(error)}`)
+        heldUnknown = true
+      }
+    }
     const complete =
       discovered.length === members.length
+      && held.size === 0
+      && !heldUnknown
       && [...this.entries.values()].every(entry => !entry.failure && !entry.starting)
       && (scope?.projectId === undefined
         || (this.members().length === members.length
           && members.every(member => this.member(member.driver.id) === member)
           && !this.meta.hasUnlistedCodeSession(scope.projectId, new Set(tasks.map(task => task.id)), id => this.agentPrivate(id))))
-    return { tasks, complete, listed: new Set(discovered.map(([member]) => member.driver.id)) }
+    return { tasks, complete, listed: new Set(discovered.map(([member]) => member.driver.id)), held }
   }
 
   /**

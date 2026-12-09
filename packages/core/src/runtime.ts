@@ -102,7 +102,7 @@ import { errorCodeOf, HOST_STOPPED, interruptedNote, runEndRecord } from './run-
 import { isoTime, ReasoningTimer, RunClock } from './node-kit/timing.ts'
 import { redactKnownSecrets } from './node-kit/redact.ts'
 import { RECALL_LIMITS, recallText } from './node-kit/recall.ts'
-import { createSnapshotStore, emptyRuntimeState, teamPlanningRequestSchema } from './store.ts'
+import { createReceiptKey, createSnapshotStore, emptyRuntimeState, teamPlanningRequestSchema } from './store.ts'
 import { latestRequest, measureInput, withContextStep } from './request-context.ts'
 import {
   JUDGE_ANSWER_LIMIT,
@@ -837,6 +837,10 @@ class HarnessRuntime implements Bridge {
     return found
   }
 
+  heldTaskIds(): readonly string[] {
+    return this.store.held?.() ?? []
+  }
+
   activityCounts(): { running: number; waiting: number } {
     let running = 0
     let waiting = 0
@@ -1304,7 +1308,7 @@ class HarnessRuntime implements Bridge {
     if (input.cwd !== undefined && typeof input.cwd !== 'string') throw new AppError(400, 'workspace-unavailable', '项目目录无效')
     const cwd = input.cwd === undefined ? this.workspaceRoot : await this.workspaceFor(input.cwd)
     const scope = await this.projectOf(input, cwd)
-    const key = digest(['create', input.requestId])
+    const key = createReceiptKey(input.requestId)
     const requestedFolders: unknown = input.folders
     // Selection keys join the hash only when given, and folders only when there are several, so receipts written before
     // they existed still match.
@@ -1345,9 +1349,13 @@ class HarnessRuntime implements Bridge {
           if (draft.tombstones && Object.hasOwn(draft.tombstones, receipt.taskId)) {
             throw new AppError(410, 'task-deleted', '这个请求创建的任务已被删除')
           }
+          // A session whose stored file does not read back (`RuntimeStore.held`) still has its creation receipt: the
+          // request ran, and is answered with its session rather than run again.
+          const present = Object.hasOwn(draft.tasks, receipt.taskId)
           // Before modes existed, creation receipts hashed the text alone.
           const legacyAgentReceipt =
-            mode === 'agent'
+            present
+            && mode === 'agent'
             && !attachments.length
             && !input.consultation
             && !input.outsideContent
@@ -1679,7 +1687,7 @@ class HarnessRuntime implements Bridge {
   async teamPlanningReceipt(requestId: string, sessionId?: string): Promise<(TeamPlanningRequest & { sessionId: string }) | undefined> {
     if (!requestId || requestId.length > 256) return undefined
     await this.ready()
-    const key = digest(sessionId === undefined ? ['create', requestId] : ['prompt', sessionId, requestId])
+    const key = sessionId === undefined ? createReceiptKey(requestId) : digest(['prompt', sessionId, requestId])
     const receipt = this.state.receipts[key]
     if (!receipt?.teamPlanningRequest || (sessionId !== undefined && receipt.taskId !== sessionId)) return undefined
     if (!Object.hasOwn(this.state.tasks, receipt.taskId)) return undefined

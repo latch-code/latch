@@ -1440,6 +1440,10 @@ export class AgentRuntime implements Bridge {
     return found
   }
 
+  heldTaskIds(): readonly string[] {
+    return this.store.held()
+  }
+
   activityCounts(): { running: number; waiting: number } {
     let running = 0
     let waiting = 0
