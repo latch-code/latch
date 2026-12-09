@@ -44,3 +44,16 @@ export function promptStep(
   if (index >= prompts.length) return { walk: null, draft: '' }
   return { walk: { index, text: prompts[index]! }, draft: prompts[index]! }
 }
+
+/**
+ * Where a walk stands once older prompts went in front of the `previousLength` it walked: the same prompt, moved by
+ * what was added (a repeat across the join counts once, so the walk lands on the older copy). `null` for a walk that
+ * had not started.
+ */
+export function promptWalkAfterOlder(prompts: readonly string[], walk: PromptWalk | null, previousLength: number): PromptWalk | null {
+  if (walk === null) return null
+  const moved = Math.min(prompts.length - 1, walk.index + prompts.length - previousLength)
+  if (prompts[moved] === walk.text) return { index: moved, text: walk.text }
+  const index = prompts.lastIndexOf(walk.text, moved)
+  return index < 0 ? null : { index, text: walk.text }
+}

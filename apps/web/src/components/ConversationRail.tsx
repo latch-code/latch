@@ -5,6 +5,7 @@ import { defineCopy, useLocale } from '../core/i18n.ts'
 import { ownTextStart, type Turn } from '../conversation.ts'
 import { overlayDismissed } from '../escapeGrace.ts'
 import { escapeHiddenCharacters } from './VisibleText.tsx'
+import { loadAllHistory, loadOlderHistory } from '../core/sessionHistory.ts'
 
 const MIN_TURNS = 6
 const PREVIEW_LIMIT = 240
@@ -55,14 +56,26 @@ function keepMarkerInView(track: HTMLElement, button: HTMLElement | null) {
 const markerButton = (target: EventTarget | null) =>
   target instanceof Element ? target.closest<HTMLButtonElement>('[data-turn-index]') : null
 
+/** Where the next marks go once older pages are in: the first of the session, or the one right before a mark. */
+type FocusAfterRead = { first: true } | { before: string }
+
 export const ConversationRail = memo(function ConversationRail({
   turns,
+  sessionId,
+  earlierTurns = 0,
+  older = false,
   liveId,
   getReadingMessageId,
   subscribeToReadingAnchor,
   onReveal,
 }: {
   turns: readonly Turn[]
+  /** The session the marks belong to, whose older pages ↑ past the first mark and Home read. */
+  sessionId?: string
+  /** Turns before the first held one (`history.earlier.turns`): marks are numbered in the whole session. */
+  earlierTurns?: number
+  /** Older whole turns are not held yet. */
+  older?: boolean
   liveId?: string | undefined
   getReadingMessageId: () => string | null
   subscribeToReadingAnchor: (listener: () => void) => () => void
@@ -70,7 +83,7 @@ export const ConversationRail = memo(function ConversationRail({
 }) {
   const locale = useLocale()
   const { markers, byMessage, markerOrder } = useMemo(() => projectMarkers(turns), [turns, locale])
-  const visible = markers.length >= MIN_TURNS
+  const visible = earlierTurns + markers.length >= MIN_TURNS
   const readCurrentIndex = useCallback(() => {
     const anchor = getReadingMessageId()
     if (anchor === null) return markers.length - 1
@@ -90,6 +103,34 @@ export const ConversationRail = memo(function ConversationRail({
   const excerpt = trigger ? markers[byMessage.get(trigger.value) ?? -1]?.excerpt : undefined
   const tabIndex = (focused === null ? undefined : byMessage.get(focused)) ?? currentIndex ?? 0
   const viewIndex = currentIndex ?? tabIndex
+  // A move past the first held mark reads older pages first and lands once their marks are drawn.
+  const [focusAfterRead, setFocusAfterRead] = useState<FocusAfterRead | null>(null)
+  const reading = useRef<FocusAfterRead | null>(null)
+  useLayoutEffect(() => {
+    const scroller = track.current
+    if (!focusAfterRead || !scroller) return
+    // Until the marks read are drawn the first mark is still the one moved from.
+    const before = 'first' in focusAfterRead ? undefined : byMessage.get(focusAfterRead.before)
+    if ('first' in focusAfterRead ? older : before === 0) return
+    setFocusAfterRead(null)
+    const index = before === undefined ? ('first' in focusAfterRead ? 0 : -1) : before - 1
+    if (index < 0) return
+    const target = scroller.children.item(index)
+    if (!(target instanceof HTMLButtonElement)) return
+    keepMarkerInView(scroller, target)
+    target.focus({ preventScroll: true })
+  }, [focusAfterRead, byMessage, older])
+  const readThen = (after: FocusAfterRead) => {
+    if (!sessionId || reading.current) return
+    reading.current = after
+    void ('first' in after ? loadAllHistory(sessionId) : loadOlderHistory(sessionId))
+      .then(read => {
+        if (read && reading.current === after) setFocusAfterRead(after)
+      })
+      .finally(() => {
+        if (reading.current === after) reading.current = null
+      })
+  }
 
   const keepCurrentInView = useCallback(() => {
     const scroller = track.current
@@ -197,15 +238,28 @@ export const ConversationRail = memo(function ConversationRail({
     if (!button || !scroller || event.altKey || event.ctrlKey || event.metaKey) return
     const index = Number(button.dataset.turnIndex)
     const last = markers.length - 1
+    // Another move replaces one still waiting on older marks.
+    reading.current = null
+    setFocusAfterRead(null)
     let next: number
     switch (event.key) {
       case 'ArrowUp':
+        if (index === 0 && older) {
+          event.preventDefault()
+          readThen({ before: markers[0]!.id })
+          return
+        }
         next = Math.max(0, index - 1)
         break
       case 'ArrowDown':
         next = Math.min(last, index + 1)
         break
       case 'Home':
+        if (older) {
+          event.preventDefault()
+          readThen({ first: true })
+          return
+        }
         next = 0
         break
       case 'End':
@@ -255,7 +309,7 @@ export const ConversationRail = memo(function ConversationRail({
             data-preview={trigger?.value === marker.id ? '' : undefined}
             tabIndex={index === tabIndex ? 0 : -1}
             aria-current={index === currentIndex ? true : undefined}
-            aria-label={`${index + 1} · ${marker.excerpt}`}
+            aria-label={`${earlierTurns + index + 1} · ${marker.excerpt}`}
             onClick={() => {
               touchBrowsing.current = false
               // The reveal scrolls the transcript and can shift the marks under a resting pointer, which the browser

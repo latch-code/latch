@@ -51,6 +51,7 @@ import {
 } from '../composerChoice.ts'
 import { harnessCommandSource } from '../composer/SlashCommands.tsx'
 import { sentPrompts } from '../composer/promptHistory.ts'
+import { loadOlderHistory } from '../core/sessionHistory.ts'
 import { FORK_CONTINUATION_PROMPT, forkSource } from '../forkChoice.ts'
 import { APPROVAL_COPY, CODE_ROOT_COPY, computerName } from '../core/securityCopy.ts'
 import { CONNECTION_COPY } from '../core/hostState.ts'
@@ -1129,6 +1130,12 @@ export function SessionComposer({
   const [referencing, setReferencing] = useState<string>()
   const sentMessages = current?.messages
   const prompts = useMemo(() => (sentMessages ? sentPrompts(sentMessages) : undefined), [sentMessages])
+  // ↑ past the oldest prompt held reads one page before it, only then.
+  const olderSessionId = current?.history?.hasOlder ? current.summary.id : undefined
+  const olderPrompts = useMemo(
+    () => (olderSessionId ? () => loadOlderHistory(olderSessionId) : undefined),
+    [olderSessionId],
+  )
   const referenceTarget =
     current?.canReferenceConversation && current.summary.id === selectedId && !answer && gate.kind === 'open' && canSend
       ? current.summary
@@ -1230,6 +1237,7 @@ export function SessionComposer({
         showSlashButton={speaker === undefined}
         textareaRef={composerRef}
         prompts={prompts}
+        onOlderPrompts={olderPrompts}
         onPage={home ? undefined : base.reading.page}
         attachments={
           !(home && base.creator) && catalog?.features?.attachments === true && gate.kind === 'open' && !answer

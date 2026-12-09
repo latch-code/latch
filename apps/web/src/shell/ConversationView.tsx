@@ -681,6 +681,9 @@ export function ConversationView({
               <ConversationRail
                 key={`rail:${current.summary.id}`}
                 turns={projection.turns}
+                sessionId={current.summary.id}
+                earlierTurns={current.history?.earlier.turns ?? 0}
+                older={olderHeld}
                 liveId={isLive(current) ? liveMessageId(current) : undefined}
                 getReadingMessageId={reading.getReadingMessageId}
                 subscribeToReadingAnchor={reading.subscribeToReadingAnchor}
