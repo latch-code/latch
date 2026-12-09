@@ -567,6 +567,26 @@ function maskAgentSecrets(agents: ReadonlyArray<{ env: Record<string, string> }>
 
 type BeforePublish<T> = (next: T, commit: () => Promise<void>) => Promise<void>
 
+/** Plain data made read-only all the way down, in place. */
+function deepFreeze<T>(value: T): T {
+  if (value === null || typeof value !== 'object' || Object.isFrozen(value)) return value
+  for (const child of Object.values(value)) deepFreeze(child)
+  Object.freeze(value)
+  return value
+}
+
+/**
+ * A deep-frozen copy of `source`, made once per published state: readers share it instead of cloning on every read, and
+ * a reader that writes to it fails at once instead of changing what every other reader sees.
+ */
+function frozenView<T extends object>(cache: { source?: T; view?: T }, source: T): T {
+  if (cache.source !== source || cache.view === undefined) {
+    cache.view = deepFreeze(structuredClone(source))
+    cache.source = source
+  }
+  return cache.view
+}
+
 /**
  * Owner configuration in the Host data directory: `providers.json` (with API keys) and `settings.json` (with the Agents'
  * environment values), both 0600 and kept out of Time Machine backups.
@@ -577,6 +597,9 @@ export class HostConfig {
   private providerAdditions: ProviderAddition[] = []
   private hostSettings: HostSettings = emptySettings()
   private readonly queues = { providers: Promise.resolve(), settings: Promise.resolve() }
+  /** Each published state is a new object, so its identity says whether a view is still current. */
+  private readonly providerView: { source?: ProviderRecord[]; view?: ProviderRecord[] } = {}
+  private readonly settingsView: { source?: HostSettings; view?: HostSettings } = {}
 
   private constructor(private readonly dataDir: string) {}
 
@@ -617,13 +640,13 @@ export class HostConfig {
     return config
   }
 
+  /** The published records, deep-frozen: shared by every reader until the next write; copy one before changing it. */
   providers(): ProviderRecord[] {
-    return structuredClone(this.providerList)
+    return frozenView(this.providerView, this.providerList)
   }
 
   provider(id: string): ProviderRecord | undefined {
-    const record = this.providerList.find(provider => provider.id === id)
-    return record && structuredClone(record)
+    return this.providers().find(provider => provider.id === id)
   }
 
   providerAddition(deviceId: string, requestId: string): ProviderAddition | undefined {
@@ -636,8 +659,9 @@ export class HostConfig {
       throw new AppError(409, 'provider-addition-capacity', '模型服务的添加记录已满。可核对原请求，或在设置的模型服务中新增。')
   }
 
+  /** The published settings, deep-frozen: shared by every reader until the next write; copy before changing them. */
   settings(): HostSettings {
-    return structuredClone(this.hostSettings)
+    return frozenView(this.settingsView, this.hostSettings)
   }
 
   accountDirectories(): string[] {

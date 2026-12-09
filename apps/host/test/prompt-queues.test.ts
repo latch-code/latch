@@ -334,6 +334,32 @@ describe('persistent Host prompt queues', () => {
     await queue.changed('task', true)
     expect(queue.view('task')).toEqual([])
   })
+  it('reads a steer that awaits confirmation again only once the detail its caller read holds its message', async () => {
+    const { queue, detail, options } = await fixture()
+    options.steer = vi.fn(async () => {
+      throw new AppError(409, 'steer-unknown', 'Lost reply')
+    })
+    detail.steer = true
+    await queue.submit(actor, 'task', input('May have arrived'))
+    const [item] = queue.view('task')
+    await expect(queue.steer('task', item!.id, { runId: 'run-1', contentRevision: 0 }, actor, async () => {})).rejects.toMatchObject({
+      code: 'steer-unknown',
+    })
+    expect(queue.awaitsSteer('task')).toBe(true)
+    expect(queue.awaitsSteer('other')).toBe(false)
+    const read = vi.spyOn(options, 'detail')
+    read.mockClear()
+    // Streamed chunks of the run that hold no new message read nothing.
+    for (const liveText of ['a', 'ab', 'abc']) await queue.changed('task', true, { ...structuredClone(detail), liveText })
+    expect(read).not.toHaveBeenCalled()
+    expect(queue.awaitsSteer('task')).toBe(true)
+    const requestId = vi.mocked(options.steer).mock.calls[0]![2].requestId
+    detail.messages.push({ id: 'steer', role: 'user', text: 'May have arrived', requestId, steered: true, createdAt: '' })
+    await queue.changed('task', true, structuredClone(detail))
+    expect(read).toHaveBeenCalledOnce()
+    expect(queue.view('task')).toEqual([])
+    expect(queue.awaitsSteer('task')).toBe(false)
+  })
   it('changes the observed order exactly once and restores the same order after a restart', async () => {
     const { queue, options } = await fixture()
     for (const words of ['A', 'B', 'C']) await queue.submit(actor, 'task', input(words))

@@ -6,9 +6,9 @@
 import { spawn, type ChildProcessByStdio } from 'node:child_process'
 import { createHash } from 'node:crypto'
 import { accessSync, constants, statSync } from 'node:fs'
-import { lstat } from 'node:fs/promises'
+import { lstat, readFile, stat } from 'node:fs/promises'
 import { homedir } from 'node:os'
-import { join } from 'node:path'
+import { dirname, join, resolve } from 'node:path'
 import type { Readable, Writable } from 'node:stream'
 import type { GitOperation } from '@latch-code/protocol'
 import type { GitLayout } from '../branch-reader.ts'
@@ -134,6 +134,62 @@ interface TrackedCacheEntry {
 const TRACKED_CACHE_LIMIT = 64
 const TRACKED_CACHE_MAX_AGE_MS = 15_000
 
+/**
+ * Commands no hook event fires for: only these reuse a recent listing of the configured hooks (`GitReader.configHooks`),
+ * so a change that listing misses can at worst leave a hook not switched off for a command that never runs it. Every
+ * other command, and any run with its own environment or a write check, lists the configuration again first.
+ */
+const NO_HOOK_COMMANDS: ReadonlySet<string> = new Set([
+  'cat-file',
+  'check-attr',
+  'check-ignore',
+  'check-ref-format',
+  'config',
+  'diff-tree',
+  'for-each-ref',
+  'log',
+  'ls-files',
+  'ls-tree',
+  'merge-base',
+  'rev-list',
+  'rev-parse',
+  'show-ref',
+  'status',
+  'var',
+])
+const HOOK_CACHE_LIMIT = 64
+/** A bound on top of the files' signatures, for configuration read from where they do not look (an include). */
+const HOOK_CACHE_MAX_AGE_MS = 5_000
+
+interface HookCacheEntry {
+  sig: string
+  at: number
+  args: readonly string[]
+}
+
+/** The Git command `args` run: the first argument after the `-c` pairs and other options before it. */
+function subcommandOf(args: readonly string[]): string | undefined {
+  let index = 0
+  while (index < args.length) {
+    if (args[index] === '-c') index += 2
+    else if (args[index]!.startsWith('-')) index++
+    else return args[index]
+  }
+  return undefined
+}
+
+async function fileSignature(path: string): Promise<string | undefined> {
+  try {
+    // `stat`, not `lstat`: Git follows a symlinked configuration file, and a new target is a new device and inode.
+    const info = await stat(path, { bigint: true })
+    return `${info.dev}:${info.ino}:${info.size}:${info.mtimeNs}:${info.ctimeNs}`
+  } catch (error) {
+    const code = error instanceof Error && 'code' in error ? error.code : undefined
+    // A file that is not there yet changes the signature when it appears; any other failure means no reuse.
+    return code === 'ENOENT' || code === 'ENOTDIR' ? '-' : undefined
+  }
+}
+
 async function indexSignature(gitdir: string): Promise<string | undefined> {
   try {
     const info = await lstat(join(gitdir, 'index'), { bigint: true })
@@ -170,6 +226,7 @@ export class GitReader {
   private readonly timeoutMs: number
   private readonly trackedCache = new Map<string, TrackedCacheEntry>()
   private readonly trackedInflight = new Map<string, Promise<TrackedListing | undefined>>()
+  private readonly hookCache = new Map<string, HookCacheEntry>()
   constructor(private readonly options: GitReaderOptions) {
     this.timeoutMs = options.timeoutMs ?? 10_000
   }
@@ -180,7 +237,8 @@ export class GitReader {
    */
   async run(layout: GitLayout, args: readonly string[], options: RunOptions): Promise<Buffer> {
     if (options.signal?.aborted) throw new GitError('aborted')
-    const disabled = await this.configHooks(layout, options.env, options.signal)
+    const reusable = !options.env && !options.authorize && NO_HOOK_COMMANDS.has(subcommandOf(args) ?? '')
+    const disabled = await this.configHooks(layout, options.env, options.signal, reusable)
     if (options.signal?.aborted) throw new GitError('aborted')
     if (options.authorize) await options.authorize()
     if (options.signal?.aborted) throw new GitError('aborted')
@@ -189,16 +247,69 @@ export class GitReader {
 
   /**
    * `-c hook.<name>.enabled=false` for each configured hook, read from every scope and include as the command will read
-   * them. A name with `=` or a line break cannot be passed that way, so nothing runs.
+   * them. A name with `=` or a line break cannot be passed that way, so nothing runs. With `reusable`, a listing of the
+   * same repository read less than `HOOK_CACHE_MAX_AGE_MS` ago is used again while the configuration files it read
+   * have the same signature; the signature is taken before the listing, so a change during it is seen next time.
    */
-  private async configHooks(layout: GitLayout, env: Readonly<Record<string, string>> | undefined, signal?: AbortSignal): Promise<string[]> {
+  private async configHooks(
+    layout: GitLayout,
+    env: Readonly<Record<string, string>> | undefined,
+    signal: AbortSignal | undefined,
+    reusable: boolean,
+  ): Promise<readonly string[]> {
+    const key = `${layout.gitdir}\0${layout.root}`
+    const sig = reusable ? await this.configSignature(layout) : undefined
+    const at = Date.now()
+    if (sig !== undefined) {
+      const cached = this.hookCache.get(key)
+      if (cached && cached.sig === sig && at - cached.at < HOOK_CACHE_MAX_AGE_MS) return cached.args
+    }
     const listing = await this.spawn(layout, ['config', '--null', '--name-only', '--list'], {
       maxBytes: 4 * 1024 * 1024,
       ...(env ? { env } : {}),
       ...(signal ? { signal } : {}),
       timeoutMs: this.timeoutMs,
     })
-    return configHookArgs(listing.toString('utf8'))
+    const args = configHookArgs(listing.toString('utf8'))
+    if (sig !== undefined) {
+      this.hookCache.delete(key)
+      this.hookCache.set(key, { sig, at, args })
+      while (this.hookCache.size > HOOK_CACHE_LIMIT) {
+        const oldest = this.hookCache.keys().next().value
+        if (oldest === undefined) break
+        this.hookCache.delete(oldest)
+      }
+    }
+    return args
+  }
+
+  /**
+   * The signatures of the configuration files Git reads for this work tree: the repository's (shared by its linked
+   * worktrees) and the worktree's own, the global ones under the Git home, and the system ones where this Git binary
+   * and the usual builds keep them. Undefined when one cannot be read or the common directory cannot be found.
+   */
+  private async configSignature(layout: GitLayout): Promise<string | undefined> {
+    let common = layout.gitdir
+    try {
+      const named = (await readFile(join(layout.gitdir, 'commondir'), 'utf8')).trim()
+      if (named) common = resolve(layout.gitdir, named)
+    } catch (error) {
+      if (!(error instanceof Error && 'code' in error && error.code === 'ENOENT')) return undefined
+    }
+    const home = this.options.home ?? homedir()
+    const prefix = dirname(dirname(this.options.binary))
+    const paths = new Set([
+      join(common, 'config'),
+      join(layout.gitdir, 'config.worktree'),
+      join(home, '.gitconfig'),
+      join(home, '.config', 'git', 'config'),
+      '/etc/gitconfig',
+      join(prefix, 'etc', 'gitconfig'),
+      join(prefix, 'share', 'git-core', 'gitconfig'),
+    ])
+    const signatures = await Promise.all([...paths].map(fileSignature))
+    if (signatures.some(signature => signature === undefined)) return undefined
+    return signatures.join('|')
   }
 
   private spawn(layout: GitLayout, args: readonly string[], options: RunOptions): Promise<Buffer> {

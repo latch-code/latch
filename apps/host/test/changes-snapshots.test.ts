@@ -5,7 +5,7 @@ import { afterEach, describe, expect, it } from 'vitest'
 import { capture, compare, type CaptureContext } from '../src/changes/capture.ts'
 import { ObjectStore, type CloneFile } from '../src/changes/objects.ts'
 import { SessionFiles, privateDirectory, type Manifest } from '../src/changes/records.ts'
-import { ProtectedIndex, fileKey, walkFolders } from '../src/changes/walk.ts'
+import { FsThrottle, ProtectedIndex, fileKey, walkFolders } from '../src/changes/walk.ts'
 
 const cleanup: Array<() => Promise<void>> = []
 afterEach(async () => {
@@ -57,6 +57,36 @@ describe('walking session folders', () => {
     expect([...walk.files.values()].map(file => file.path).toSorted()).toEqual(['.env', 'src/a.ts', 'src/nested/b.ts'])
     expect(walk.files.get(fileKey('main', '.env'))?.secret).toBe(true)
     expect(walk.files.get(fileKey('main', 'src/a.ts'))?.secret).toBe(false)
+    expect(walk.complete.has('main')).toBe(true)
+  })
+
+  it('keeps at most its limit of file-system calls in flight, and gives each result to its own caller', async () => {
+    const throttle = new FsThrottle(3)
+    let active = 0,
+      most = 0
+    const results = await Promise.all(
+      Array.from({ length: 20 }, (_, index) =>
+        throttle.run(async () => {
+          most = Math.max(most, ++active)
+          await new Promise(resolve => setTimeout(resolve, index % 3))
+          active--
+          if (index === 7) throw new Error('failed')
+          return index
+        }).catch(() => -1),
+      ),
+    )
+    expect(most).toBe(3)
+    expect(results).toEqual(Array.from({ length: 20 }, (_, index) => (index === 7 ? -1 : index)))
+    // A failed task gives its place back too.
+    expect(await throttle.run(async () => 'after')).toBe('after')
+  })
+
+  it('lists every file of a directory wider than the walk keeps in flight', async () => {
+    const f = await fixture()
+    const names = Array.from({ length: 150 }, (_, index) => `f${String(index).padStart(3, '0')}.txt`)
+    for (const name of names) await writeFile(join(f.root, name), name)
+    const walk = await f.walk()
+    expect([...walk.files.values()].map(file => file.path).toSorted()).toEqual(names)
     expect(walk.complete.has('main')).toBe(true)
   })
 

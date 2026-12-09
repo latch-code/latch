@@ -668,6 +668,11 @@ const BOARD_WARM_DELAY_MS = 2_000
 const NATIVE_BODY_HOLD_MS = 90_000
 /** Sessions the native replay log keeps states for at once; the oldest without an open stream gives way. */
 const NATIVE_BODIES_MAX = 64
+/**
+ * While no stream reads a held session, its states go into the log at most this often, the latest one last: a phone
+ * that resumes replays only the latest of a burst anyway, so the states in between are read and written for no one.
+ */
+const NATIVE_HELD_STATE_MS = 500
 const L3_WARNINGS = [
   '它可以读写 Latch 的数据和这台 Mac 的身份密钥，也可以在其他电脑上冒充这台 Mac 上的 Latch。',
   '它发起的询问只是提示，Latch 不隔离它。',
@@ -4193,7 +4198,9 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
      * elsewhere, and states left out after it are in no log. Every record that goes leaves an entry in the log first, so
      * a later record's `since` is past every cursor from before it went.
      */
-    const nativeBodies = new Map<string, { open: number; closedAt?: number; since: number; marker?: number }>()
+    const nativeBodies = new Map<string, { open: number; closedAt?: number; since: number; marker?: number; keptAt?: number }>()
+    /** Held sessions whose latest state waits for `NATIVE_HELD_STATE_MS` to pass: each timer queues the session again. */
+    const heldStateTimers = new Map<string, ReturnType<typeof setTimeout>>()
     const nativeReplay = new NativeReplay(instanceId)
     const pendingTasks = new Map<string, number>()
     const summaries = new Map<string, string>()
@@ -4250,6 +4257,26 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
       const marker = nativeReplay.bodyRefresh(instanceId, at, sessionId)
       body.marker = nativeReplay.sequence()
       if (isPrivate) privateHints.add(marker)
+    }
+    /**
+     * Whether a change of a held session without an open stream waits to be kept: its last state was kept less than
+     * `NATIVE_HELD_STATE_MS` ago. Then a timer queues the session again once that has passed, so the latest state is
+     * kept while the session is held, or marked as left out once the hold is over.
+     */
+    const deferHeldState = (sessionId: string): boolean => {
+      const body = nativeBodies.get(sessionId)
+      if (!body || body.open > 0 || !nativeBodyHeld(sessionId) || body.keptAt === undefined) return false
+      const wait = body.keptAt + NATIVE_HELD_STATE_MS - Date.now()
+      if (wait <= 0) return false
+      if (!heldStateTimers.has(sessionId)) {
+        const timer = setTimeout(() => {
+          heldStateTimers.delete(sessionId)
+          if (!closing) queueChange(sessionId)
+        }, wait)
+        timer.unref()
+        heldStateTimers.set(sessionId, timer)
+      }
+      return true
     }
     let pendingGlobal = false
     /** Something only devices with the full data scope may hear of changed (a private 待办): a refresh just for them. */
@@ -13536,10 +13563,18 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
         for (const stream of streams.values()) if (stream.sessionId) watchedSessions.add(stream.sessionId)
         type TaskFlushItem =
           | { kind: 'error'; sessionId: string }
-          | { kind: 'summary'; sessionId: string; summary: TaskSummary; approvals: Approval[] }
+          | { kind: 'summary'; sessionId: string; summary: TaskSummary; approvals: Approval[]; deferred: boolean }
           | { kind: 'detail'; sessionId: string; detail: TaskDetail }
         const readTask = async (sessionId: string): Promise<TaskFlushItem> => {
-          const needsDetail = watchedSessions.has(sessionId) || nativeBodyHeld(sessionId) || !hub!.hasFastSummary(sessionId)
+          const watched = watchedSessions.has(sessionId)
+          const fast = hub!.hasFastSummary(sessionId)
+          // A steer awaiting confirmation is looked for in the detail read here, so the queue reads it only once it is there.
+          const steering = promptQueues.awaitsSteer(sessionId)
+          // Held with no stream open: a state kept less than `NATIVE_HELD_STATE_MS` ago is followed by the latest one
+          // when its timer runs, so this tick reads only the summary. The log keeps every state a resuming phone needs,
+          // only later, and no mark is made, since the session is still held.
+          const deferred = !watched && fast && !steering && deferHeldState(sessionId)
+          const needsDetail = !deferred && (watched || steering || nativeBodyHeld(sessionId) || !fast)
           try {
             if (!needsDetail) {
               const summary = questionSummary(await hub!.summary(sessionId))
@@ -13550,7 +13585,7 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
                 const approvals = rawApprovals.length
                   ? await Promise.all(rawApprovals.map(approval => decorate(approval, level, summary)))
                   : []
-                return { kind: 'summary', sessionId, summary, approvals }
+                return { kind: 'summary', sessionId, summary, approvals, deferred }
               }
             }
             return { kind: 'detail', sessionId, detail: await decoratedDetail(sessionId) }
@@ -13573,9 +13608,13 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
             continue
           }
           if (item.kind === 'summary') {
-            // A native stream opened on the session while it was read: read it again in full for that stream.
-            if (nativeBodyHeld(sessionId)) queueChange(sessionId)
-            else nativeBodyLeftOut(sessionId, globalRevision, privateSession(item.summary) || hub!.agentPrivate(sessionId))
+            // A native stream opened on the session while it was read: read it again in full for that stream. A deferred
+            // state of a session still held without one waits for its timer, which queues the session again.
+            const waits = item.deferred && nativeBodyHeld(sessionId) && nativeBodies.get(sessionId)?.open === 0
+            if (!waits) {
+              if (nativeBodyHeld(sessionId)) queueChange(sessionId)
+              else nativeBodyLeftOut(sessionId, globalRevision, privateSession(item.summary) || hub!.agentPrivate(sessionId))
+            }
             consultationReplies.observed(item.summary)
             const signature = JSON.stringify([listSignature(item.summary), item.approvals])
             const summaryChanged = summaries.get(sessionId) !== signature
@@ -13605,7 +13644,10 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
           }
           const held = nativeBodyHeld(sessionId)
           if (!held) nativeBodyLeftOut(sessionId, globalRevision, privateSession(detail.summary) || hub!.agentPrivate(sessionId))
-          const retained = nativeReplay.publish(full, held)
+          // Wall time, not `now()`: the timer that follows a deferred state runs on it.
+          else nativeBodies.get(sessionId)!.keptAt = Date.now()
+          // `jsonOf` caches the text, so web and desktop readers of `full` below reuse what the log wrote.
+          const retained = nativeReplay.publish(full, held, jsonOf)
           // Keep `full` (with deep-frozen messages) for web/delta readers so `task-delta.ts`'s WeakMap digest cache hits.
           const event = full
           const needsProjection = (scope: 'work' | 'files') =>
@@ -13688,9 +13730,10 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
               : [],
           ),
         )
+        const observed = new Map(results.flatMap(item => (item.kind === 'detail' ? [[item.sessionId, item.detail] as const] : [])))
         for (const [sessionId] of tasks)
           void promptQueues
-            .changed(sessionId, running.has(sessionId))
+            .changed(sessionId, running.has(sessionId), observed.get(sessionId))
             .catch(() => logNoted('queue-update-failed', {}, '排队状态未能更新，请手动检查队列'))
         // What push reads of a session (status, approvals, questions, title, privacy, owner) is in its list signature; a
         // session that could not be read may have gone with its decisions.
