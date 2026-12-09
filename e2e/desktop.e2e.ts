@@ -660,6 +660,7 @@ describe.skipIf(latchEnv(process.env, 'ELECTRON_E2E') !== '1' || process.platfor
           setLoginItem: 'function',
           setKeepAwake: 'function',
           restartHost: 'function',
+          showLog: 'function',
           subscribe: 'function',
           onResume: 'function',
         },
