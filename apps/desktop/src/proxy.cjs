@@ -1383,8 +1383,16 @@ function createShellProxy(options) {
   async function forwardAsset(request, target, route) {
     const instance = options.hostInstance?.()
     const kept = assets.get(instance, target.pathname)
-    if (kept) return new Response(request.method === 'HEAD' ? null : kept.bytes, { status: kept.status, headers: new Headers(kept.headers) })
-    const result = await upstream(request.method, target.path, forwardRequestHeaders(request.headers, undefined), undefined, undefined, request.signal)
+    if (kept)
+      return new Response(request.method === 'HEAD' ? null : kept.bytes, { status: kept.status, headers: new Headers(kept.headers) })
+    const result = await upstream(
+      request.method,
+      target.path,
+      forwardRequestHeaders(request.headers, undefined),
+      undefined,
+      undefined,
+      request.signal,
+    )
     const { response } = result
     if (request.method !== 'GET' || instance === undefined || !assets.keepable(response)) return finish(result, request.method, route)
     /** @type {Buffer[] | undefined} */

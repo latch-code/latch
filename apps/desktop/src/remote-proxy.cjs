@@ -343,17 +343,20 @@ async function httpsRequest(origin, { method = 'GET', path, headers = {}, body, 
   const slot = poolable ? pool.acquire(url.origin, pin) : undefined
   if (slot) {
     try {
-      const result = await exchange(() => {
-        let req
-        try {
-          req = https.request(url, { method, headers: outgoing, agent: slot.agent })
-        } catch (error) {
-          slot.release()
-          throw error
-        }
-        req.once('close', slot.release)
-        return req
-      }, { body, ...rest })
+      const result = await exchange(
+        () => {
+          let req
+          try {
+            req = https.request(url, { method, headers: outgoing, agent: slot.agent })
+          } catch (error) {
+            slot.release()
+            throw error
+          }
+          req.once('close', slot.release)
+          return req
+        },
+        { body, ...rest },
+      )
       const socket = result.request.socket
       const certificate = socket ? fingerprints.get(socket) : undefined
       return { ...result, ...(certificate ? { certificate } : {}) }

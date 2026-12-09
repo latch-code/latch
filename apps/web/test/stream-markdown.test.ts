@@ -244,7 +244,11 @@ describe('streaming Markdown blocks', () => {
       { start: 17, text: '后文' },
     ])
     expect(splitStreamBlocks('[long\nname]: /url')).toEqual([{ start: 0, text: '[long\nname]: /url', definitions: true }])
-    expect(splitStreamBlocks('前文\n\n$$\nx\n\ny\n$$\n\n后文')!.map(block => block.text)).toEqual(['前文\n\n', '$$\nx\n\ny\n$$\n\n', '后文'])
+    expect(splitStreamBlocks('前文\n\n$$\nx\n\ny\n$$\n\n后文')!.map(block => block.text)).toEqual([
+      '前文\n\n',
+      '$$\nx\n\ny\n$$\n\n',
+      '后文',
+    ])
     expect(splitStreamBlocks('$$\nx\n\n后文')).toHaveLength(1)
     expect(splitStreamBlocks(':::note\n\n正文\n\n:::')).toHaveLength(3)
   })

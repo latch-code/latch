@@ -76,10 +76,11 @@ describe('settled Markdown', () => {
   it('bounds its drawings by their estimated bytes, and reading one keeps it', () => {
     const cache = createSettledDrawings({ maxBytes: 1000, maxEntryBytes: 500, bytesPerChar: 10 })
     let draws = 0
-    const draw = (key: string) => cache.draw(key, () => {
-      draws++
-      return key
-    })
+    const draw = (key: string) =>
+      cache.draw(key, () => {
+        draws++
+        return key
+      })
     for (const key of ['a'.repeat(30), 'b'.repeat(30), 'c'.repeat(30)]) draw(key)
     expect(cache.stats()).toEqual({ entries: 3, bytes: 900 })
     draw('a'.repeat(30))

@@ -66,13 +66,15 @@ describe('walking session folders', () => {
       most = 0
     const results = await Promise.all(
       Array.from({ length: 20 }, (_, index) =>
-        throttle.run(async () => {
-          most = Math.max(most, ++active)
-          await new Promise(resolve => setTimeout(resolve, index % 3))
-          active--
-          if (index === 7) throw new Error('failed')
-          return index
-        }).catch(() => -1),
+        throttle
+          .run(async () => {
+            most = Math.max(most, ++active)
+            await new Promise(resolve => setTimeout(resolve, index % 3))
+            active--
+            if (index === 7) throw new Error('failed')
+            return index
+          })
+          .catch(() => -1),
       ),
     )
     expect(most).toBe(3)
