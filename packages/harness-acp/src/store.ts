@@ -34,7 +34,7 @@ import type {
   UsageReport,
 } from '@latch-code/protocol'
 import { AppError } from '@latch-code/sdk'
-import { writeFileAtomic } from '@latch-code/core/node-kit'
+import { SessionFilesError, sessionFiles, type AtomicWriteFs } from '@latch-code/core/node-kit'
 import { ERROR_CODE, runEndSchema } from '@latch-code/core/run-end'
 import type { ConfigSource } from './mapping.ts'
 import { MAX_STEPS } from './subagents.ts'
@@ -557,185 +557,179 @@ const ownCommands = z.object({
   skills: z.custom<SessionSkill[]>(value => readSessionSkills(value) !== undefined).optional(),
   skillsTruncated: z.literal(true).optional(),
 })
-const stateSchema = z.object({
-  version: z.literal(1),
-  tasks: z.record(
-    z.string(),
-    z.object({
-      summary: z.object({
-        id: z.string(),
-        title: z.string(),
-        updatedAt: z.string(),
-        createdAt: z.string().optional(),
-        status: z.enum(['idle', 'running', 'waiting-approval', 'cancelled', 'failed', 'interrupted']),
-        cwd: z.string().optional(),
-        model: z.string().optional(),
-        mode: z.enum(['chat', 'agent']).optional(),
-        usage: usage.optional(),
-        permissionDrift: z.literal(true).optional(),
-        commandsVersion: z.string().uuid().optional(),
-        workspaceId: z.string().optional(),
-        folders: z.array(z.object({ id: z.string(), path: z.string() })).optional(),
-        folderAccess: z.enum(['all', 'primary']).optional(),
-        runId: z.string().min(1).max(128).optional(),
-        runOutcome: z.enum(['completed', 'failed', 'cancelled', 'interrupted']).optional(),
-        runEnd: runEndSchema.optional(),
-        agent: z.strictObject({ customAgentId: z.string().min(1).max(128) }).optional(),
-        agentPrivate: z.literal(true).optional(),
-        account: z.string().min(1).max(128).optional(),
-        modelRoute: z
-          .object({
-            providerId: z.string().min(1).max(128),
-            model: z.string().min(1).max(200),
-            bypassed: z.literal(true).optional(),
-            fallbacks: z
-              .array(z.object({ providerId: z.string().min(1).max(128), model: z.string().min(1).max(200) }))
-              .max(MAX_MODEL_FALLBACKS)
-              .optional(),
-          })
+const taskSchema = z.object({
+  summary: z.object({
+    id: z.string(),
+    title: z.string(),
+    updatedAt: z.string(),
+    createdAt: z.string().optional(),
+    status: z.enum(['idle', 'running', 'waiting-approval', 'cancelled', 'failed', 'interrupted']),
+    cwd: z.string().optional(),
+    model: z.string().optional(),
+    mode: z.enum(['chat', 'agent']).optional(),
+    usage: usage.optional(),
+    permissionDrift: z.literal(true).optional(),
+    commandsVersion: z.string().uuid().optional(),
+    workspaceId: z.string().optional(),
+    folders: z.array(z.object({ id: z.string(), path: z.string() })).optional(),
+    folderAccess: z.enum(['all', 'primary']).optional(),
+    runId: z.string().min(1).max(128).optional(),
+    runOutcome: z.enum(['completed', 'failed', 'cancelled', 'interrupted']).optional(),
+    runEnd: runEndSchema.optional(),
+    agent: z.strictObject({ customAgentId: z.string().min(1).max(128) }).optional(),
+    agentPrivate: z.literal(true).optional(),
+    account: z.string().min(1).max(128).optional(),
+    modelRoute: z
+      .object({
+        providerId: z.string().min(1).max(128),
+        model: z.string().min(1).max(200),
+        bypassed: z.literal(true).optional(),
+        fallbacks: z
+          .array(z.object({ providerId: z.string().min(1).max(128), model: z.string().min(1).max(200) }))
+          .max(MAX_MODEL_FALLBACKS)
           .optional(),
-      }),
-      messages: z.array(message),
-      plan: z.array(planEntry).max(200).optional(),
-      config: z.array(configOption).optional(),
-      skills: z.custom<SessionSkill[]>(value => readSessionSkills(value) !== undefined).optional(),
-      skillsTruncated: z.literal(true).optional(),
-      commands: z.array(sessionCommand).max(200).optional(),
-      usageReport: z
-        .object({
-          contextUsed: z.number().nonnegative().optional(),
-          contextSize: z.number().nonnegative().optional(),
-          contextSource: contextSource.optional(),
-          contextEpoch: contextEpoch.optional(),
-          breakdown: contextBreakdown.optional(),
-          configuredContextSize: z.literal(true).optional(),
-          cost: z.object({ amount: z.number().nonnegative().finite(), currency: z.string().regex(/^[A-Z]{3}$/u) }).optional(),
-          at: z.string(),
-        })
-        .optional(),
-      contextEvents: z.array(contextCompaction).max(CONTEXT_EVENT_LIMIT).optional(),
-      revision: z.number().int().nonnegative(),
-      acp: z.object({
-        acpSessionId: z.string().optional(),
-        cwd: z.string(),
-        commandContext: z.strictObject({ workspaceId: z.string().min(1).max(256).optional() }).optional(),
-        agentVersion: z.string().optional(),
-        turnSeq: z.number().int().nonnegative(),
-        contextEpoch: contextEpoch.optional(),
-        brief: agentBrief.optional(),
-        note: z.object({ key: z.string().regex(/^[0-9a-f]{64}$/u), segments: agentBrief.shape.segments }).optional(),
-        noteSent: z
-          .string()
-          .regex(/^[0-9a-f]{64}$/u)
-          .optional(),
-        configSource: z.enum(['options', 'legacy']).optional(),
-        deletable: z.boolean().optional(),
-        permissionFacts: z.array(z.string().max(300)).max(24).optional(),
-        launchHash: z
-          .string()
-          .regex(/^[0-9a-f]{64}$/)
-          .optional(),
-        definitionHash: z
-          .string()
-          .regex(/^[0-9a-f]{64}$/)
-          .optional(),
-        expectedMode: z.string().optional(),
-        codexMemberTurns: z.record(z.string().regex(/^[0-9a-f]{64}$/u), z.string().regex(/^[0-9a-f]{64}$/u)).optional(),
-        launchMode: z.string().optional(),
-        launchThinking: z.object({ model: z.string(), value: z.string() }).optional(),
-        drift: z.object({ at: z.string(), observed: z.string() }).optional(),
-        profilePresetId: z.string().optional(),
-        folders: z.array(z.string()).optional(),
-        folderVia: z.enum(['acp', 'args']).optional(),
-        skills: z.literal(true).optional(),
-        /** Its agent may propose memories through the skills server; the Host has read this many of its lines. */
-        proposals: z.literal(true).optional(),
-        workProposals: z.literal(true).optional(),
-        teamMember: z.literal(true).optional(),
-        pluginCreation: z.literal(true).optional(),
-        proposalsRead: z.number().int().min(0).max(1000).optional(),
-        proposalsOffset: z.number().int().min(0).max(1_048_576).optional(),
-        proposalsCleared: z.number().int().min(0).max(1000).optional(),
-        roundsRead: z.number().int().min(0).max(1000).optional(),
-        roundsOffset: z.number().int().min(0).max(1_048_576).optional(),
-        roundsCleared: z.number().int().min(0).max(1000).optional(),
-        unattended: z.literal(true).optional(),
-        startConfig: z.array(startChoice).optional(),
+      })
+      .optional(),
+  }),
+  messages: z.array(message),
+  plan: z.array(planEntry).max(200).optional(),
+  config: z.array(configOption).optional(),
+  skills: z.custom<SessionSkill[]>(value => readSessionSkills(value) !== undefined).optional(),
+  skillsTruncated: z.literal(true).optional(),
+  commands: z.array(sessionCommand).max(200).optional(),
+  usageReport: z
+    .object({
+      contextUsed: z.number().nonnegative().optional(),
+      contextSize: z.number().nonnegative().optional(),
+      contextSource: contextSource.optional(),
+      contextEpoch: contextEpoch.optional(),
+      breakdown: contextBreakdown.optional(),
+      configuredContextSize: z.literal(true).optional(),
+      cost: z.object({ amount: z.number().nonnegative().finite(), currency: z.string().regex(/^[A-Z]{3}$/u) }).optional(),
+      at: z.string(),
+    })
+    .optional(),
+  contextEvents: z.array(contextCompaction).max(CONTEXT_EVENT_LIMIT).optional(),
+  revision: z.number().int().nonnegative(),
+  acp: z.object({
+    acpSessionId: z.string().optional(),
+    cwd: z.string(),
+    commandContext: z.strictObject({ workspaceId: z.string().min(1).max(256).optional() }).optional(),
+    agentVersion: z.string().optional(),
+    turnSeq: z.number().int().nonnegative(),
+    contextEpoch: contextEpoch.optional(),
+    brief: agentBrief.optional(),
+    note: z.object({ key: z.string().regex(/^[0-9a-f]{64}$/u), segments: agentBrief.shape.segments }).optional(),
+    noteSent: z
+      .string()
+      .regex(/^[0-9a-f]{64}$/u)
+      .optional(),
+    configSource: z.enum(['options', 'legacy']).optional(),
+    deletable: z.boolean().optional(),
+    permissionFacts: z.array(z.string().max(300)).max(24).optional(),
+    launchHash: z
+      .string()
+      .regex(/^[0-9a-f]{64}$/)
+      .optional(),
+    definitionHash: z
+      .string()
+      .regex(/^[0-9a-f]{64}$/)
+      .optional(),
+    expectedMode: z.string().optional(),
+    codexMemberTurns: z.record(z.string().regex(/^[0-9a-f]{64}$/u), z.string().regex(/^[0-9a-f]{64}$/u)).optional(),
+    launchMode: z.string().optional(),
+    launchThinking: z.object({ model: z.string(), value: z.string() }).optional(),
+    drift: z.object({ at: z.string(), observed: z.string() }).optional(),
+    profilePresetId: z.string().optional(),
+    folders: z.array(z.string()).optional(),
+    folderVia: z.enum(['acp', 'args']).optional(),
+    skills: z.literal(true).optional(),
+    /** Its agent may propose memories through the skills server; the Host has read this many of its lines. */
+    proposals: z.literal(true).optional(),
+    workProposals: z.literal(true).optional(),
+    teamMember: z.literal(true).optional(),
+    pluginCreation: z.literal(true).optional(),
+    proposalsRead: z.number().int().min(0).max(1000).optional(),
+    proposalsOffset: z.number().int().min(0).max(1_048_576).optional(),
+    proposalsCleared: z.number().int().min(0).max(1000).optional(),
+    roundsRead: z.number().int().min(0).max(1000).optional(),
+    roundsOffset: z.number().int().min(0).max(1_048_576).optional(),
+    roundsCleared: z.number().int().min(0).max(1000).optional(),
+    unattended: z.literal(true).optional(),
+    startConfig: z.array(startChoice).optional(),
+    route: storedRoute.optional(),
+    routeModelSet: z.literal(true).optional(),
+    routeThinking: z.string().max(200).optional(),
+    routeMove: z
+      .object({
         route: storedRoute.optional(),
+        launchHash: z.string().regex(/^[0-9a-f]{64}$/),
         routeModelSet: z.literal(true).optional(),
-        routeThinking: z.string().max(200).optional(),
-        routeMove: z
-          .object({
-            route: storedRoute.optional(),
-            launchHash: z.string().regex(/^[0-9a-f]{64}$/),
-            routeModelSet: z.literal(true).optional(),
-            model: z.string().max(1024).optional(),
-            serviceModel: z.string().max(200).optional(),
-          })
-          .optional(),
-        contextCleared: z.literal(true).optional(),
-        outsideRead: z.literal(true).optional(),
-        earlierSessionIds: z.array(z.string()).optional(),
-        fork: z
-          .object({
-            taskId: z.string(),
-            upToMessageId: z.string(),
-            prefixLength: z.number().int().nonnegative(),
-            instead: z.string().optional(),
-            native: z.literal(true).optional(),
-          })
-          .optional(),
-        imported: z.object({ agentSessionId: z.string().min(1).max(512), cwd: z.string().min(1).max(4096) }).optional(),
-        seed: z.string().max(1_000_000).optional(),
-        seedFrom: z.string().max(200).optional(),
+        model: z.string().max(1024).optional(),
+        serviceModel: z.string().max(200).optional(),
+      })
+      .optional(),
+    contextCleared: z.literal(true).optional(),
+    outsideRead: z.literal(true).optional(),
+    earlierSessionIds: z.array(z.string()).optional(),
+    fork: z
+      .object({
+        taskId: z.string(),
+        upToMessageId: z.string(),
+        prefixLength: z.number().int().nonnegative(),
+        instead: z.string().optional(),
+        native: z.literal(true).optional(),
+      })
+      .optional(),
+    imported: z.object({ agentSessionId: z.string().min(1).max(512), cwd: z.string().min(1).max(4096) }).optional(),
+    seed: z.string().max(1_000_000).optional(),
+    seedFrom: z.string().max(200).optional(),
+    account: z.string().min(1).max(128).optional(),
+    sessionAccounts: z.record(z.string().max(512), z.string().min(1).max(128)).optional(),
+    accountBase: z
+      .string()
+      .regex(/^[0-9a-f]{64}$/)
+      .optional(),
+    accountMove: z
+      .object({
         account: z.string().min(1).max(128).optional(),
-        sessionAccounts: z.record(z.string().max(512), z.string().min(1).max(128)).optional(),
+        acpSessionId: z.string().optional(),
+        launchHash: z.string().regex(/^[0-9a-f]{64}$/),
         accountBase: z
           .string()
           .regex(/^[0-9a-f]{64}$/)
           .optional(),
-        accountMove: z
-          .object({
-            account: z.string().min(1).max(128).optional(),
-            acpSessionId: z.string().optional(),
-            launchHash: z.string().regex(/^[0-9a-f]{64}$/),
-            accountBase: z
-              .string()
-              .regex(/^[0-9a-f]{64}$/)
-              .optional(),
-            seed: z.string().max(1_000_000).optional(),
-            seedFrom: z.string().max(200).optional(),
-          })
-          .optional(),
-        leadContext: z.string().max(1_000_000).optional(),
-        leadAttachments: z.array(z.custom<AttachmentRef>(isAttachmentRef)).max(8).optional(),
-        sessionUsage: usage.optional(),
-        sessionOriginUsage: usage.optional(),
-        sessionUnmeasuredOrigin: z.literal(true).optional(),
-        sessionCost: z.object({ amount: z.number().nonnegative().finite(), currency: z.string().regex(/^[A-Z]{3}$/u) }).optional(),
-        priorContextsUsage: usage.optional(),
-        turnSessionTotals: z
-          .record(
-            z.string().max(128),
-            z.object({
-              usage: usage.optional(),
-              cost: z.object({ amount: z.number().nonnegative().finite(), currency: z.string().regex(/^[A-Z]{3}$/u) }).optional(),
-            }),
-          )
-          .optional(),
-      }),
-    }),
-  ),
-  receipts: z.record(
-    z.string(),
-    z.object({
-      taskId: z.string(),
-      payloadHash: z.string(),
-      kind: z.enum(['create', 'prompt', 'steer']),
-      deleted: z.boolean().optional(),
-      steer: z.enum(['sending', 'injected', 'prompt-required']).optional(),
-    }),
-  ),
+        seed: z.string().max(1_000_000).optional(),
+        seedFrom: z.string().max(200).optional(),
+      })
+      .optional(),
+    leadContext: z.string().max(1_000_000).optional(),
+    leadAttachments: z.array(z.custom<AttachmentRef>(isAttachmentRef)).max(8).optional(),
+    sessionUsage: usage.optional(),
+    sessionOriginUsage: usage.optional(),
+    sessionUnmeasuredOrigin: z.literal(true).optional(),
+    sessionCost: z.object({ amount: z.number().nonnegative().finite(), currency: z.string().regex(/^[A-Z]{3}$/u) }).optional(),
+    priorContextsUsage: usage.optional(),
+    turnSessionTotals: z
+      .record(
+        z.string().max(128),
+        z.object({
+          usage: usage.optional(),
+          cost: z.object({ amount: z.number().nonnegative().finite(), currency: z.string().regex(/^[A-Z]{3}$/u) }).optional(),
+        }),
+      )
+      .optional(),
+  }),
+})
+const receiptSchema = z.object({
+  taskId: z.string(),
+  payloadHash: z.string(),
+  kind: z.enum(['create', 'prompt', 'steer']),
+  deleted: z.boolean().optional(),
+  steer: z.enum(['sending', 'injected', 'prompt-required']).optional(),
+})
+// Everything beside the sessions and their receipts.
+const headerFields = {
   // Only a cache: one that does not read back is dropped rather than keeping the sessions from opening.
   catalogue: catalogue.optional().catch(undefined),
   serviceOptions: z.array(serviceOptions).optional().catch(undefined),
@@ -744,31 +738,118 @@ const stateSchema = z.object({
   promptCapabilities: promptCapabilities.optional().catch(undefined),
   customModels: z.array(z.string()).optional(),
   quota: z.object({ definitionHash: hash, value: harnessQuota }).optional().catch(undefined),
+}
+const stateSchema = z.object({
+  version: z.literal(1),
+  tasks: z.record(z.string(), taskSchema),
+  receipts: z.record(z.string(), receiptSchema),
+  ...headerFields,
 })
+/** The index of the per-session layout: every creation receipt, the receipts of removed sessions, and the caches. */
+const headerSchema = z.object({ receipts: z.record(z.string(), receiptSchema), ...headerFields })
+/** One session and its own prompt and steer receipts, which commit with it. */
+const sessionSchema = z.object({ task: taskSchema, receipts: z.record(z.string(), receiptSchema).optional() })
 
 export function emptyAcpState(): AcpState {
   return { version: 1, tasks: {}, receipts: {} }
 }
 
+/** What changed since the last write (`AcpStore.write`). */
+export interface AcpChanges {
+  /** The sessions whose record may have changed, or every one. */
+  sessions: ReadonlySet<string> | 'all'
+  /** Receipts or anything else beside the sessions may have changed. */
+  header: boolean
+}
+
 export interface AcpStore {
   load(): Promise<AcpState>
-  /** Atomically replaces the snapshot with already serialized state. */
-  write(serialized: string): Promise<void>
+  /**
+   * Writes the sessions `changes` names, then the index when it changed (commit order in `sessionFiles`). The state is
+   * serialized before the first await, so whatever changes while the write runs waits for the next one.
+   */
+  write(state: AcpState, changes: AcpChanges): Promise<void>
   close(): Promise<void>
 }
+
+export interface AcpStoreOptions {
+  /** Owner diagnostics: a session file held back at load. */
+  log?: (text: string) => void
+  /** Writes go through these; tests pass their own to stop a commit part way. */
+  fs?: AtomicWriteFs
+}
+
+/** Where the per-session layout lives under the driver's data directory, beside the single file it replaced. */
+export const ACP_STORE_DIRECTORY = 'acp-store'
+export const ACP_LEGACY_FILE = 'acp.json'
 
 function codeOf(error: unknown): string | undefined {
   return error instanceof Error && 'code' in error && typeof error.code === 'string' ? error.code : undefined
 }
 
-/** Single-writer store under the driver's data directory: lock file, temp file, fsync, rename. */
-export function createAcpStore(dataDir: string): AcpStore {
-  const file = join(dataDir, 'acp.json')
+/**
+ * A creation receipt stays in the index with the session's place, so a retried create is answered even while the
+ * session's own file does not read back; so do the receipts of a removed session. Prompt and steer receipts of a session
+ * commit with the session, in its file: the user message and its receipt land together or not at all.
+ */
+function inIndex(receipt: AcpReceipt, tasks: AcpState['tasks']): boolean {
+  return receipt.kind === 'create' || !Object.hasOwn(tasks, receipt.taskId)
+}
+
+function headerText(state: AcpState, receipts: Record<string, AcpReceipt>): string {
+  // `JSON.stringify` leaves the undefined members out.
+  return JSON.stringify({ ...state, version: undefined, tasks: undefined, receipts })
+}
+
+function sessionStateText(task: AcpTask, receipts: string | undefined): string {
+  return `{"task":${JSON.stringify(task)}${receipts === undefined ? '' : `,"receipts":${receipts}`}}`
+}
+
+/** Each session's own receipts and those the index keeps (`inIndex`). */
+function groupReceipts(state: AcpState): { index: Record<string, AcpReceipt>; sessions: Map<string, Record<string, AcpReceipt>> } {
+  const index: Record<string, AcpReceipt> = {}
+  const sessions = new Map<string, Record<string, AcpReceipt>>()
+  for (const [key, receipt] of Object.entries(state.receipts)) {
+    if (inIndex(receipt, state.tasks)) {
+      index[key] = receipt
+      continue
+    }
+    let group = sessions.get(receipt.taskId)
+    if (!group) sessions.set(receipt.taskId, (group = {}))
+    group[key] = receipt
+  }
+  return { index, sessions }
+}
+
+function checkReceipts(state: AcpState, held: ReadonlySet<string>): void {
+  for (const receipt of Object.values(state.receipts)) {
+    if (!state.tasks[receipt.taskId] && !(receipt.kind === 'create' && receipt.deleted) && !held.has(receipt.taskId))
+      throw new Error('Receipt references a missing task')
+  }
+}
+
+/**
+ * Single-writer store under the driver's data directory: a lock file, and one file per session beside an index
+ * (`sessionFiles`), each written atomically. The single `acp.json` of earlier versions is migrated on the first load and
+ * kept as `acp.json.migrated`.
+ */
+export function createAcpStore(dataDir: string, options: AcpStoreOptions = {}): AcpStore {
   const lockFile = join(dataDir, 'acp.lock')
   const token = randomUUID()
+  const log = options.log ?? (text => console.error(`[Latch] ${text}`))
+  const files = sessionFiles({
+    directory: join(dataDir, ACP_STORE_DIRECTORY),
+    legacyFile: join(dataDir, ACP_LEGACY_FILE),
+    prefix: '.acp-',
+    emptyHeader: headerText(emptyAcpState(), {}),
+    ...(options.fs ? { fs: options.fs } : {}),
+  })
   let owned = false
   let loaded = false
   let closed = false
+  /** Each session's receipts as its file has them, and the order of the sessions, as last written or read. */
+  let receiptGroups = new Map<string, string>()
+  let order: string[] = []
 
   async function acquire(): Promise<void> {
     await mkdir(dataDir, { recursive: true, mode: 0o700 })
@@ -822,22 +903,53 @@ export function createAcpStore(dataDir: string): AcpStore {
       if (closed) throw new Error('ACP store is closed')
       if (!owned) await acquire()
       try {
-        const value = stateSchema.parse(JSON.parse(await readFile(file, 'utf8'))) as AcpState
-        for (const [id, task] of Object.entries(value.tasks)) {
-          if (task.summary.id !== id) throw new Error('Task identity mismatch')
+        const read = await files.open({
+          header: value => headerSchema.parse(value),
+          session: (id, value) => {
+            const session = sessionSchema.parse(value) as { task: AcpTask; receipts?: Record<string, AcpReceipt> }
+            if (session.task.summary.id !== id) throw new Error('Task identity mismatch')
+            for (const receipt of Object.values(session.receipts ?? {}))
+              if (receipt.taskId !== id || receipt.kind === 'create') throw new Error('Receipt of another session')
+            return session
+          },
+          legacy: text => {
+            const value = stateSchema.parse(JSON.parse(text)) as AcpState
+            for (const [id, task] of Object.entries(value.tasks)) {
+              if (task.summary.id !== id) throw new Error('Task identity mismatch')
+            }
+            checkReceipts(value, new Set())
+            const groups = groupReceipts(value)
+            return {
+              header: headerText(value, groups.index),
+              sessions: Object.entries(value.tasks).map(([id, task]) => {
+                const own = groups.sessions.get(id)
+                return [id, sessionStateText(task, own && JSON.stringify(own))] as const
+              }),
+            }
+          },
+        })
+        const { receipts, ...rest } = (read.header ?? { receipts: {} }) as Omit<AcpState, 'version' | 'tasks'>
+        const state: AcpState = { ...rest, version: 1, tasks: {}, receipts: { ...receipts } }
+        const groups = new Map<string, string>()
+        for (const [id, session] of read.sessions) {
+          state.tasks[id] = session.task
+          if (!session.receipts) continue
+          Object.assign(state.receipts, session.receipts)
+          groups.set(id, JSON.stringify(session.receipts))
         }
-        for (const receipt of Object.values(value.receipts)) {
-          if (!value.tasks[receipt.taskId] && !(receipt.kind === 'create' && receipt.deleted))
-            throw new Error('Receipt references a missing task')
-        }
+        const held = new Set(read.held.map(({ id }) => id))
+        checkReceipts(state, held)
+        for (const { id, reason } of read.held)
+          log(`Harness 会话 ${id} 的存储文件${reason === 'missing' ? '不存在' : '无法读取'}，已保留原文件，本次不载入这个会话`)
+        if (read.migratedTo) log(`Harness 会话数据已改为每个会话一个文件，原文件保留为 ${read.migratedTo}`)
+        receiptGroups = groups
+        order = Object.keys(state.tasks)
         loaded = true
-        return value
+        return state
       } catch (error) {
-        if (codeOf(error) === 'ENOENT') {
-          loaded = true
-          return emptyAcpState()
-        }
         await this.close()
+        if (error instanceof SessionFilesError && error.reason === 'conflict')
+          throw new AppError(409, 'store-conflict', `Harness 会话数据有两份，没有改动任何一份：${error.message}`)
         throw new AppError(
           500,
           'store-corrupt',
@@ -845,9 +957,32 @@ export function createAcpStore(dataDir: string): AcpStore {
         )
       }
     },
-    async write(serialized) {
+    async write(state, changes) {
       if (!owned || !loaded || closed) throw new Error('ACP store is not open')
-      await writeFileAtomic(file, serialized, { prefix: '.acp-' })
+      const ids = Object.keys(state.tasks)
+      const reordered = ids.length !== order.length || ids.some((id, i) => order[i] !== id)
+      const candidates = new Set(changes.sessions === 'all' ? ids : changes.sessions)
+      let header: string | undefined
+      if (changes.header || reordered || changes.sessions === 'all') {
+        // A receipt changes with a mark of the header (`markMeta` for a steer), which need not name its session.
+        const groups = groupReceipts(state)
+        const next = new Map<string, string>()
+        for (const [id, group] of groups.sessions) {
+          const json = JSON.stringify(group)
+          next.set(id, json)
+          if (receiptGroups.get(id) !== json) candidates.add(id)
+        }
+        for (const id of receiptGroups.keys()) if (!next.has(id)) candidates.add(id)
+        receiptGroups = next
+        header = headerText(state, groups.index)
+      }
+      const sessions: Array<readonly [string, string]> = []
+      for (const id of candidates) {
+        const task = Object.hasOwn(state.tasks, id) ? state.tasks[id] : undefined
+        if (task) sessions.push([id, sessionStateText(task, receiptGroups.get(id))])
+      }
+      order = ids
+      await files.commit({ sessions, order: ids, ...(header === undefined ? {} : { header }) })
     },
     async close() {
       if (closed) return

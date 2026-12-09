@@ -1273,12 +1273,15 @@ export class AgentRuntime implements Bridge {
   private urgentVersion = 0
   private durable = 0
   private waiters: Array<{ version: number; resolve(): void; reject(error: unknown): void }> = []
-  private readonly serializedTasks = new Map<string, string>()
+  /** Sessions changed since the last write began; each has its own file (`createAcpStore`). */
+  private readonly unwritten = new Set<string>()
+  /** A change that names no session (`mark()`): every session is compared with its file at the next write. */
+  private allUnwritten = false
   /**
-   * Everything but the tasks (receipts, catalogue, quota), as last written: kept while only running output changes
-   * (`markProgress`), dropped by any other mark, which every change to those fields makes.
+   * Receipts, catalogue, quota or another field beside the sessions may have changed: every mark but `markProgress`,
+   * which only running output makes, sets it.
    */
-  private serializedHeader?: string
+  private headerUnwritten = false
   /**
    * Sessions whose rows took running output in place: their revision, snapshot and notice wait for `OUTPUT_NOTIFY_MS`.
    * `dirty` is false when the output changed nothing (the notice still reports the session alive).
@@ -1303,7 +1306,7 @@ export class AgentRuntime implements Bridge {
     private readonly limits: ResolvedOptions,
     private readonly onClosed?: () => void,
   ) {
-    this.store = createAcpStore(options.dataDir)
+    this.store = createAcpStore(options.dataDir, { log: text => limits.log(text) })
     this.commandCache = new CommandCache(options.dataDir)
     this.extensionReports = new CommandCache(options.dataDir, 'extensions')
     this.fileTracking = new RunFileTracking({
@@ -1457,20 +1460,20 @@ export class AgentRuntime implements Bridge {
       }
       await Promise.all([this.commandCache.load(), this.extensionReports.load()])
       this.loaded = true
-      let changed = false
+      const changed = new Set<string>()
       for (const task of Object.values(this.state.tasks)) {
         // A restart can interrupt a flag change after ACP reported but before the chosen launch was committed.
         if (this.restoreLaunchFlag(task)) {
           this.touch(task)
-          changed = true
+          changed.add(task.summary.id)
         }
         if (task.acp.accountMove) {
           this.unfinishedAccountMove(task)
-          changed = true
+          changed.add(task.summary.id)
         }
         if (task.acp.routeMove) {
           this.unfinishedMove(task)
-          changed = true
+          changed.add(task.summary.id)
         }
         for (const message of task.messages)
           if (message.outputsPending) {
@@ -1478,13 +1481,13 @@ export class AgentRuntime implements Bridge {
             message.outputsTruncated = true
             message.outputsReason ??= 'interrupted'
             task.revision++
-            changed = true
+            changed.add(task.summary.id)
           }
         for (const event of task.contextEvents ?? []) {
           if (event.status !== 'in_progress') continue
           event.status = 'unknown'
           task.revision++
-          changed = true
+          changed.add(task.summary.id)
         }
         if (task.summary.status !== 'running' && task.summary.status !== 'waiting-approval') continue
         const at = this.now()
@@ -1501,10 +1504,12 @@ export class AgentRuntime implements Bridge {
         // The turn did not settle, so its user message gets no times: its duration is unknown.
         task.messages.push(interruptedNote(this.now()))
         this.touch(task)
-        changed = true
+        changed.add(task.summary.id)
       }
-      if (changed) {
-        this.mark()
+      if (changed.size) {
+        // Only the sessions recovery changed are written again.
+        for (const id of changed) this.invalidateCaches(id)
+        this.markMeta()
         await this.flush()
       }
     })())
@@ -1610,7 +1615,10 @@ export class AgentRuntime implements Bridge {
         fresh.push(index)
         return structuredClone(message)
       })
-      this.markStops(sessionId, fresh.map(index => messages[index]!))
+      this.markStops(
+        sessionId,
+        fresh.map(index => messages[index]!),
+      )
       for (const index of fresh) deepFreeze(messages[index])
       cached = { revision: task.revision, stopsKey, messages }
       this.detailMessagesCache.delete(sessionId)
@@ -5909,7 +5917,7 @@ export class AgentRuntime implements Bridge {
   private touch(task: AcpTask): void {
     task.revision++
     task.summary.updatedAt = this.now()
-    this.serializedTasks.delete(task.summary.id)
+    this.unwritten.add(task.summary.id)
     this.staleDetailMessages(task.summary.id)
     this.detailStaticCache.delete(task.summary.id)
   }
@@ -7185,11 +7193,11 @@ export class AgentRuntime implements Bridge {
 
   private invalidateCaches(taskId?: string): void {
     if (taskId !== undefined) {
-      this.serializedTasks.delete(taskId)
+      this.unwritten.add(taskId)
       this.staleDetailMessages(taskId)
       this.detailStaticCache.delete(taskId)
     } else {
-      this.serializedTasks.clear()
+      this.allUnwritten = true
       this.detailMessagesCache.clear()
       this.detailStaticCache.clear()
     }
@@ -7223,15 +7231,15 @@ export class AgentRuntime implements Bridge {
   /** One task's record changed (`taskId`), or, without one, any task's: only those caches are dropped. */
   private mark(taskId?: string): void {
     this.invalidateCaches(taskId)
-    this.serializedHeader = undefined
+    this.headerUnwritten = true
     this.version++
     this.urgentVersion = this.version
     this.schedulePump()
   }
 
-  /** Marks top-level metadata (receipts, catalogue, quota, custom models) dirty without invalidating cached task JSON. */
+  /** Marks top-level metadata (receipts, catalogue, quota, custom models) dirty without marking a session. */
   private markMeta(): void {
-    this.serializedHeader = undefined
+    this.headerUnwritten = true
     this.version++
     this.urgentVersion = this.version
     this.schedulePump()
@@ -7244,28 +7252,19 @@ export class AgentRuntime implements Bridge {
     this.schedulePump()
   }
 
-  private serializeState(): string {
-    const { tasks, ...rest } = this.state
-    const parts: string[] = []
-    for (const [id, task] of Object.entries(tasks)) {
-      let json = this.serializedTasks.get(id)
-      if (json === undefined) {
-        json = JSON.stringify(task)
-        this.serializedTasks.set(id, json)
-      }
-      parts.push(`${JSON.stringify(id)}:${json}`)
+  /** Writes what changed since the last write began; the store serializes it before its first await. */
+  private writeChanges(): Promise<void> {
+    const sessions = this.allUnwritten ? ('all' as const) : new Set(this.unwritten)
+    const header = this.headerUnwritten
+    this.unwritten.clear()
+    this.allUnwritten = false
+    this.headerUnwritten = false
+    for (const id of this.detailMessagesCache.keys()) {
+      if (Object.hasOwn(this.state.tasks, id)) continue
+      this.detailMessagesCache.delete(id)
+      this.detailStaticCache.delete(id)
     }
-    if (this.serializedTasks.size > parts.length) {
-      for (const id of this.serializedTasks.keys()) {
-        if (!Object.hasOwn(tasks, id)) {
-          this.serializedTasks.delete(id)
-          this.detailMessagesCache.delete(id)
-          this.detailStaticCache.delete(id)
-        }
-      }
-    }
-    const header = (this.serializedHeader ??= JSON.stringify(rest))
-    return `${header.slice(0, -1)},"tasks":{${parts.join(',')}}}\n`
+    return this.store.write(this.state, { sessions, header })
   }
 
   /** Resolves once every change made so far is durable. */
@@ -7292,7 +7291,7 @@ export class AgentRuntime implements Bridge {
     this.writing = (async () => {
       while (this.durable < this.version) {
         const version = this.version
-        await this.store.write(this.serializeState())
+        await this.writeChanges()
         this.durable = version
         const ready = this.waiters.filter(waiter => waiter.version <= version)
         this.waiters = this.waiters.filter(waiter => waiter.version > version)

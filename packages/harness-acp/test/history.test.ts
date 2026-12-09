@@ -25,6 +25,7 @@ import {
 } from '../src/index.ts'
 import { adoptedMessages, CAPTURE_MESSAGES } from '../src/history.ts'
 import { sessionList } from '../src/protocol.ts'
+import { storedState, storedText } from './helpers/stored.ts'
 
 const FAST: AcpAgentOptions = { cancelGraceMs: 300, stopGraceMs: 200, restartDelayMs: 0, requestTimeoutMs: 5_000, log: () => {} }
 const CODEX = {
@@ -391,9 +392,8 @@ describe('bringing in an earlier session of the agent', () => {
     // A new context opens a session Latch owns; removing deletes that one only.
     await bridge.prompt(sessionId, 'echo fresh', `request-${randomUUID()}`, { freshContext: true })
     await settled(bridge, sessionId)
-    const fresh = (
-      JSON.parse(await readFile(join(test.dataDir, 'acp.json'), 'utf8')) as { tasks: Record<string, { acp: { acpSessionId: string } }> }
-    ).tasks[sessionId]!.acp.acpSessionId
+    const fresh = ((await storedState(test.dataDir)) as { tasks: Record<string, { acp: { acpSessionId: string } }> }).tasks[sessionId]!.acp
+      .acpSessionId
     expect(fresh).not.toBe('ext-main')
     await bridge.remove!(sessionId)
     await vi.waitFor(async () => expect(received(await test.log(), 'session/delete').length).toBeGreaterThan(0))
@@ -454,7 +454,7 @@ describe('bringing in an earlier session of the agent', () => {
     const sessionId = newId()
     const web = join(test.main, 'packages', 'web')
     await bridge.adoptExternalSession!({ ...test.place('ext-link', join(test.main, 'link')), sessionId, title: 'Through a link' })
-    const stored = JSON.parse(await readFile(join(test.dataDir, 'acp.json'), 'utf8')) as {
+    const stored = (await storedState(test.dataDir)) as {
       tasks: Record<string, { summary: { cwd: string }; acp: { cwd: string; imported: { cwd: string } } }>
     }
     expect(stored.tasks[sessionId]!.acp).toMatchObject({ cwd: web, imported: { cwd: web } })
@@ -505,7 +505,7 @@ describe('bringing in an earlier session of the agent', () => {
     const sessionId = newId()
     await bridge.adoptExternalSession!({ ...test.place('ext-split'), sessionId, loadId: load.loadId, title: 'Split key' })
     expect(JSON.stringify((await bridge.detail(sessionId)).messages)).not.toContain(secret.slice(14))
-    expect(await readFile(join(test.dataDir, 'acp.json'), 'utf8')).not.toContain(secret.slice(14))
+    expect(await storedText(test.dataDir)).not.toContain(secret.slice(14))
   })
 
   it('counts a tool call’s diffs in what a session keeps', () => {
@@ -663,9 +663,8 @@ describe('bringing in an earlier OpenCode session', () => {
     await bridge.adoptExternalSession!({ ...test.place('ext-main'), sessionId, loadId: load.loadId, title: 'Fix the login bug' })
     await bridge.prompt(sessionId, 'echo fresh', `request-${randomUUID()}`, { freshContext: true })
     await settled(bridge, sessionId)
-    const fresh = (
-      JSON.parse(await readFile(join(test.dataDir, 'acp.json'), 'utf8')) as { tasks: Record<string, { acp: { acpSessionId: string } }> }
-    ).tasks[sessionId]!.acp.acpSessionId
+    const fresh = ((await storedState(test.dataDir)) as { tasks: Record<string, { acp: { acpSessionId: string } }> }).tasks[sessionId]!.acp
+      .acpSessionId
     await bridge.remove!(sessionId)
     await vi.waitFor(async () => expect(received(await test.log(), '_x.ai/session/delete').length).toBeGreaterThan(0))
     await bridge.close()
@@ -730,9 +729,8 @@ describe('bringing in an earlier OpenCode session', () => {
     await bridge.adoptExternalSession!({ ...test.place(importedUuid), sessionId: keptTask, loadId: load.loadId, title: 'Kept' })
     await bridge.prompt(keptTask, 'echo fresh', `request-${randomUUID()}`, { freshContext: true })
     await settled(bridge, keptTask)
-    const freshUuid = (
-      JSON.parse(await readFile(join(test.dataDir, 'acp.json'), 'utf8')) as { tasks: Record<string, { acp: { acpSessionId: string } }> }
-    ).tasks[keptTask]!.acp.acpSessionId
+    const freshUuid = ((await storedState(test.dataDir)) as { tasks: Record<string, { acp: { acpSessionId: string } }> }).tasks[keptTask]!
+      .acp.acpSessionId
     await bridge.remove!(keptTask)
     await vi.waitFor(async () => expect(await readFile(cleaned, 'utf8')).toContain(`conversations clean --yes ${freshUuid}|true`))
     expect(await readFile(cleaned, 'utf8')).not.toContain(importedUuid)

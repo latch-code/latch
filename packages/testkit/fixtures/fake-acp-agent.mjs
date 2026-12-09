@@ -8,7 +8,7 @@
 // Several processes may share FAKE_ACP_STATE (one per session), so every save merges into what is on disk.
 import { spawn, spawnSync } from 'node:child_process'
 import { createHash, randomUUID } from 'node:crypto'
-import { appendFileSync, existsSync, mkdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
+import { appendFileSync, existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { dirname, isAbsolute, join } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { zstdCompressSync } from 'node:zlib'
@@ -1180,14 +1180,25 @@ const denial = (type, reason) => ({
 async function prompt({ sessionId, prompt: blocks }) {
   const session = existing(sessionId)
   if (env.FAKE_ACP_STORE) {
+    // A prompt that carries `durable-<id>` also says whether the client's store held that text when it arrived.
+    const marker = /durable-[0-9a-f-]+/u.exec(blocks.map(block => block.text ?? '').join(''))?.[0]
+    let stored = ''
     const durable = (() => {
       try {
-        return readFileSync(env.FAKE_ACP_STORE, 'utf8').includes(sessionId)
+        // A store directory (one file per session beside an index) is read whole, file by file.
+        const read = path =>
+          statSync(path).isDirectory()
+            ? readdirSync(path)
+                .map(name => read(join(path, name)))
+                .join('\n')
+            : readFileSync(path, 'utf8')
+        stored = read(env.FAKE_ACP_STORE)
+        return stored.includes(sessionId)
       } catch {
         return false
       }
     })()
-    log('prompt-store', { sessionId, durable })
+    log('prompt-store', { sessionId, durable, ...(marker ? { marker: stored.includes(marker) } : {}) })
   }
   if (env.FAKE_ACP_AUTH === 'prompt' || needsLogin()) throw rpcError(-32000, 'Authentication required')
   // What each block was, for a test to assert what reached the agent: no bytes, only their kind and size.

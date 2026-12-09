@@ -796,7 +796,7 @@ Harness 用自己的订阅登录时，Latch 显示它自己的程序报告的额
 - **有人看时。** `POST /link/api/quota/refresh`（`{ ids?, retry? }`）立即回答，结果随 Harness 目录推送。它与开始会话同一道门：要 `run`，等待后再核对设备；只能看的设备不触发，只看到上次的数字。只问已绑定、状态可用、声明能报告的定义，不问预设报价。每个 Harness 同时只有一次读取，第二次共用；数字不到 5 分钟不问；两次开始至少隔 1 分钟（「重试」10 秒）；一次读取连起进程在内 30 秒为限（不超过请求超时）。起的进程在私有空目录、没有会话，读完连临时目录一起停掉删掉。真正开始前先写审计 `agent.quota.requested`（只有 Harness），写不进就不读。它起的是开会话本来就会起的同一个程序，少了会话与提示，所以不比开会话宽：有 `run` 的设备本来就能开这个 Harness 的会话。程序启动时做的事照旧发生，Grok Build 1.0.89 只 `initialize` 时不启动它自己配置的 MCP 服务器（等 5 秒核对过，开会话时才启动）。
 - **读取状态。** `HarnessInfo.quotaRead`：`running` 正在读；`failed` 是上次读取没有数字的原因（`login` 程序说未登录，`no-key` Host 没有可用的密钥，`failed` 其他；固定集合，不带程序的文字），有数字到来就清掉，只在内存；`afterTurn` 只在一轮里报告（Claude Agent 的适配器），或问过而它说这个登录没有套餐额度、没有这个请求（30 分钟内不再问）。「额度」视图据此显示：Host 在读、或这个视图刚请求的读取还没有结果时（以 Host 回答的 `asked` 为准，最多 35 秒）显示上次的数字（悬停是读到的时间）或一个安静的读取标记；失败时上次的数字留着，没有数字时写「未登录」「无 API 密钥」或「读取失败 · 重试」；还没添加的预设写「未添加」，不转圈。
 - **形状。** `HarnessInfo.quota`（`packages/protocol/src/quota.ts`）全部是数字与固定集合里的值，没有厂商写的文字：不认识的窗口种类整个丢掉，不在集合里的套餐名不显示（`packages/harness-acp/src/quota.ts` 的 `harnessQuota`）。Codex 的 `rateLimitUpsell`、`limitName`、`accountId` 与完整邮箱不离开读它的进程；邮箱读到时就遮住。
-- **随会话保存。** 按 Agent 定义保存在驱动的 `acp.json`（`AcpState.quota`，只有数字、固定集合的值与遮住的邮箱），不进日志与审计；Host 重启后照旧显示上次的数字与时间。窗口过了重置时间不再显示；报告它的进程退出后，有重置时间的窗口留到重置为止（额度属于账号），没有的随进程消失。退出登录或定义变化后全部清除。
+- **随会话保存。** 按 Agent 定义保存在驱动的 `acp-store/`（`AcpState.quota`，只有数字、固定集合的值与遮住的邮箱），不进日志与审计；Host 重启后照旧显示上次的数字与时间。窗口过了重置时间不再显示；报告它的进程退出后，有重置时间的窗口留到重置为止（额度属于账号），没有的随进程消失。退出登录或定义变化后全部清除。
 - **谁能看到。** 随 Harness 目录（`catalog.harnesses`）发给能看到这个 Harness 的设备，没有单独的接口与权限；内容变了才推送。
 - **经 Latch 使用模型服务的会话**不读、不问、不显示：订阅的额度不是它的。
 - **到上限**（百分比到 100、Claude 报 `rejected`、Codex 的 `rateLimitReachedType` 不为空）是 `limited`。Latch 不因此拦截发送，被拒的一轮照常显示 Harness 的错误。
@@ -815,7 +815,7 @@ DeepSeek Harness 用 API 密钥时，密钥是 DeepSeek 发给这个人的，Dee
 2. 再读默认或已绑定目录下的 `.credentials.yaml`：目录必须属于本人并且不是链接；文件以 `O_NOFOLLOW` 打开，打开后核对是普通文件、属于本人、其他人不可读、不超过 64 KiB。只认 DeepSeek Harness 写的版本 1 布局里 `refs.DEEPSEEK_API_KEY`，值必须像 DeepSeek 密钥（`sk-…`）；引用里有 `DEEPSEEK_BASE_URL` 也不读。
 3. 审计先写 `agent.quota.read`（只有 Harness 与预设 ID），写不进就不发。
 4. `fetchDeepSeekBalance` 把密钥放进这一次请求的头，地址写死，经 Host 出站策略（不加任何放行）、TLS、不跟随重定向。失败不记日志、不抛出、不重试；401、403 或形状不对就清掉已显示的余额。
-5. 离开这个模块的只有余额（百分之一单位）、币种与能不能用；随会话存进 `acp.json` 的也只有这些。
+5. 离开这个模块的只有余额（百分之一单位）、币种与能不能用；随会话存进 ACP 存储（`acp-store/`）的也只有这些。
 
 **它自己的配置（`dsh-config.ts`）。** 不再在 patch 文件里找关键词，而是运行确认过的程序 `dsh --profile acp --dump-config`：它打印组合好的整棵插件树后退出，不挂载插件、不开会话；每个条目前有 `# == <层>`，被后面的层改过时写 `, patched by <层>…`，bundle 写包名、文件写绝对路径（0.2.2-rc.1 实测，用户层与 `--patch` 都如此）。判定：所问的插件都在、都来自 `@deepseek-ai/dsh-base` 或 `@deepseek-ai/dsh-acp-app`、且只被这两个 bundle 改过，其他层加入的插件既不用所问插件的 ID，它的各行也不提所问的插件、`baseURL`、`apiKey`、`DEEPSEEK`、`credential`、`persist`、`session` 或 `!!js`，才是官方（人为别的用途加的插件，如状态显示的 hooks，不挡余额、轮次 tokens 与真删除）；运行失败、超过 10 秒或 1 MiB 也不算。这样 bundle 自带的 patch、多个或其他扩展名的 patch 文件与 profile 的 bundle 清单都在里面。在私有空文件夹里运行（它会读启动目录的 `.env`），环境只有 `HOME`、`PATH`；它每次也会重写 profile 根的 `cordis.yml`（固定模板，正常启动同样写）。同一个家与程序的结论保留 5 分钟，人的 patch 层或 bundle 清单的修改时间一变就重问。它不求值 `!!js`、不读 `.env`，所以 `.env` 照上面另查。
 
@@ -936,31 +936,31 @@ ACP 没有会话之外的模型接口，模型、思考与模式随 `session/new
 
 **记录。** 每个新会话的 `session/new` 回答记为这个 Harness 的选项列表（`HarnessInfo.catalogue`：`options`、各模型下跟着模型变的 `perModel`、`reportedAt`、`source` 为 `session` 或 `check`）。
 
-- 存在该 Harness 的 `acp.json`，按 `definitionHash` 保存；定义一变就不再下发，读坏时丢弃，不影响会话。
+- 存在该 Harness 的 ACP 存储（`acp-store/`），按 `definitionHash` 保存；定义一变就不再下发，读坏时丢弃，不影响会话。
 - 模式的当前值写成预设每次开始前设好的模式，不是 Agent 碰巧报告的那个。
 - 有上限（总大小 64 KiB，超出时先丢最早见过的模型，再整份不下发）：每份目录都带着它。
 
 **服务模型。** 经网关的会话不记进 `catalogue`；草稿选服务模型时看 `HarnessInfo.serviceOptions`（`providerId`、`model`、跟着模型变的 `options`、`source`），由 Host 每次下发目录时用当前保存的服务设置算出（`Bridge.serviceOptions`，只传协议、模型与声明，不带密钥）：
 
 - `declared`：Codex 直连在 Responses 入口上的思考，按服务为这个模型声明的档位给出「默认」（`~default`）加各档，与 wire 提供、`set_config_option` 接受的完全相同（`gatewayEffortOption`）。没有声明就没有这一项。
-- `session`：其他 Harness 经网关的新会话在 `session/new` 回答里报告的、跟着模型变的选项，按定义 × 服务 × 模型 × 声明摘要（两侧协议与该模型的声明，`serviceDeclarationHash`）存进 `acp.json` 的 `serviceOptions`（最多 32 对，读坏时丢弃）。定义或声明变了就不再下发。
+- `session`：其他 Harness 经网关的新会话在 `session/new` 回答里报告的、跟着模型变的选项，按定义 × 服务 × 模型 × 声明摘要（两侧协议与该模型的声明，`serviceDeclarationHash`）存进 ACP 存储（`acp-store/`）的 `serviceOptions`（最多 32 对，读坏时丢弃）。定义或声明变了就不再下发。
 - Claude Agent（Anthropic 入口，profile 的 `gateway.defaultThinking` 是 `default`）的思考：在转换路线上，或这个模型声明了档位时，只给 Claude 自己的「Default」加服务声明的档位（`gatewayThinkingLevels`、`declaredThinking`，会话与草稿相同）；之前为别的模型选的档位这个模型没有声明时读作 Default，消息记下的思考随之变化。没有可选的档位时没有这一项。同协议转发且没有声明时仍是 Claude 自己的列表。
 - OpenCode、DeepSeek Harness 与 pi 经网关时由 Latch 写入私有配置，但现有录制没有它们经网关时报告的选项 ID 与取值，所以不在 profile 里推导，只用 `session`。
 - 只下发至少有两个取值的项，整份受同样的 64 KiB 上限。开始时所选的值按「不再提供时」处理：拒绝时说出是哪一项（如「思考档位「xhigh」」）。
 
 **读取。** 还没有列表时可以不开始会话读一次：`POST /link/api/agents/:id/catalogue { auto?, model? }`（`HarnessInfo.catalogueRead`）。
 
-- 在 Host 临时目录的新空文件夹里启动 Agent，`session/new` 带空的 `mcpServers`，不发提示；Agent 若在 `session/new` 返回后的下一事件循环才推送 `available_commands_update`，最多等 250 ms 收齐，再按声明用 `session/delete`、profile 的删除请求（Qwen Code 的 `deleteSession`）或 `session/close` 结束空会话，停止进程并删除文件夹，最多 20 秒。同一次读取一并把该定义自身的命令（及空目录里报告的技能）记入 `acp.json`（`AcpState.ownCommands`，`HarnessInfo.commandCatalogue` 的 `checked` 与 `reportedAt`），供草稿 `/` 菜单使用。DeepSeek Harness 不能删会话，连这个空会话也写进它的历史，所以进程停下后由 Host 删掉（见「CLI 自己的存储」）。
+- 在 Host 临时目录的新空文件夹里启动 Agent，`session/new` 带空的 `mcpServers`，不发提示；Agent 若在 `session/new` 返回后的下一事件循环才推送 `available_commands_update`，最多等 250 ms 收齐，再按声明用 `session/delete`、profile 的删除请求（Qwen Code 的 `deleteSession`）或 `session/close` 结束空会话，停止进程并删除文件夹，最多 20 秒。同一次读取一并把该定义自身的命令（及空目录里报告的技能）记入 `acp-store/`（`AcpState.ownCommands`，`HarnessInfo.commandCatalogue` 的 `checked` 与 `reportedAt`），供草稿 `/` 菜单使用。DeepSeek Harness 不能删会话，连这个空会话也写进它的历史，所以进程停下后由 Host 删掉（见「CLI 自己的存储」）。
 - Codex 不开会话：只发 `initialize`、`config/read` 与 `model/list`（最多 5 页）；直连同时记下自身的 `/compact` 命令。经 codex-acp 时用定义的命令加 `cli app-server`。它不报告模式，`catalogueRead.modes` 是 `false`。
 - Grok Build 不开会话：它对 `initialize` 的回答 `_meta.modelState` 已有默认模型、模型列表与每个模型的思考档位（`reasoningEfforts`），Latch 照 `session/new` 报告的样子写成 `model` 与 `reasoning_effort` 两项（`profiles/grok.ts` 的 `grokStartCatalogue`，ID 与取值对真实 1.0.89 核对过），并一并收下 `_meta.availableCommands` 里的命令列表。这个进程不开会话，不启动人配置的 MCP 服务器与钩子（1.0.89 核对）。每个模型的思考都已知，选模型时不再读。`catalogueRead.modes` 是 `false`。
-- **草稿自动预取与按需补读。** 桌面端、浏览器与原生 iOS 在草稿显示或切换 Harness 时读取项目缓存。已确认定义允许 `catalogueRead.when === 'select'` 时，自动读取缺少的模型目录。旧目录已含模型但尚未核对自身命令时，项目缓存未命中也会提前补读一次（`auto: true`，Host 复查），在同一次读取里把模型、思考档位、权限模式与自身斜杠命令全部写入 `acp.json`。Codex、Grok Build 与 Claude Code 直连在首次预取时即记下全部模型的思考档位。请求中的读取由模型面板和斜杠菜单共用。Host 回 `ran: false`（如命令未在这台 Mac 确认）后，同一观测只响应显式打开或读取。声明 `when === 'request'` 的定义（GitHub Copilot：空会话会载入人自己的 MCP、插件与钩子）等打开相应菜单后再读。待添加的预设只在桌面或本机管理员浏览器打开模型面板、草稿 `/` 菜单或开始会话时先保存定义再读取。草稿选中的自管模型缺少思考档位时，为该模型单独预读一次。读取失败可在模型面板重试。
+- **草稿自动预取与按需补读。** 桌面端、浏览器与原生 iOS 在草稿显示或切换 Harness 时读取项目缓存。已确认定义允许 `catalogueRead.when === 'select'` 时，自动读取缺少的模型目录。旧目录已含模型但尚未核对自身命令时，项目缓存未命中也会提前补读一次（`auto: true`，Host 复查），在同一次读取里把模型、思考档位、权限模式与自身斜杠命令全部写入 ACP 存储（`acp-store/`）。Codex、Grok Build 与 Claude Code 直连在首次预取时即记下全部模型的思考档位。请求中的读取由模型面板和斜杠菜单共用。Host 回 `ran: false`（如命令未在这台 Mac 确认）后，同一观测只响应显式打开或读取。声明 `when === 'request'` 的定义（GitHub Copilot：空会话会载入人自己的 MCP、插件与钩子）等打开相应菜单后再读。待添加的预设只在桌面或本机管理员浏览器打开模型面板、草稿 `/` 菜单或开始会话时先保存定义再读取。草稿选中的自管模型缺少思考档位时，为该模型单独预读一次。读取失败可在模型面板重试。
 - **预取照常启动 CLI。** 空文件夹与空的 `mcpServers` 只挡住项目配置和 Latch 的 MCP 服务器，挡不住人自己的全局配置：Claude Agent、Claude Code 直连与 pi 会运行人的会话开始钩子并加载插件或扩展，Antigravity 可能加载人的钩子与插件，Qwen Code 的 `session/new` 连接人配置的 MCP 服务器并触发 `SessionStart` 钩子（0.27.4 源码，没有开关能关），goose 的 `session/new` 启动人在 goose 里启用的全部扩展（含 stdio MCP 程序）并等它们（1.57.0 实测一个不握手的扩展让它等了 20 秒）。这些在每个定义第一次展示草稿时发生一次。
 
 - **命令核对。** 预读发现命令未经确认或已经指向别的程序时，Host 返回 `ran: false`。显式请求遇到相同情况返回原因（如 409 `harness-unconfirmed`）。仅选中待添加的预设不会保存定义或启动进程。
 - **谁能读。** 与开始会话同一道门：`run`，Harness 可以开始。同一定义同时只读一次；同一模型的请求共用结果。启动进程前写 `agent.catalogue.requested`（写不进就不启动），结束后 `agent.catalogue.read`。
 - **结果。** 成功时列表来源为 `check`；失败保存脱敏后的 `last: { ok: false, message }`。Harness 以 ACP 的 `auth_required`（-32000）拒绝时另带 `loginRequired: true`：按错误码判断，不看消息文字。
 
-**自己填的模型 ID。** `PUT /link/api/agents/:id/models { models }`（`run`，最多 32 个，每个最多 256 字符、不能换行，审计 `agent.models.changed` 只记个数）把 Harness 没列出的模型 ID 存进 `acp.json`（`HarnessInfo.customModels`），换定义也保留。只有列表里有模型选项时才能填。Agent 拒绝或没换过去时这一轮失败并说出下一次会用什么。
+**自己填的模型 ID。** `PUT /link/api/agents/:id/models { models }`（`run`，最多 32 个，每个最多 256 字符、不能换行，审计 `agent.models.changed` 只记个数）把 Harness 没列出的模型 ID 存进 `acp-store/`（`HarnessInfo.customModels`），换定义也保留。只有列表里有模型选项时才能填。Agent 拒绝或没换过去时这一轮失败并说出下一次会用什么。
 
 **草稿。**
 
@@ -1046,7 +1046,7 @@ ACP Agent 在 `initialize` 的 `_meta.steering = { supported: true }` 声明后�
 - Latch 放下当前的 Agent 会话（Agent 声明 `session/close` 时关闭它），在同一进程上用 `session/new` 开新的（pi 是 `new_session`）。
 - 人在这个会话里选的模型、思考与其他选项作为开始前的选项重新设置，权限模式照常设置并读回；Agent 不再提供所选模型时这一轮被拒绝。
 - Agent 的指令（`agentBrief`）随新上下文的第一轮再发一次。旧会话的上下文用量、费用与计划不再显示。
-- 从请求到新会话上记下第一条用户消息之前，任务记着上下文已清空（`acp.json` 的 `contextCleared`，`TaskDetail.contextCleared`）：这一轮被拒或进程退出时，下一条消息不论是否要求都在新会话里并带分隔线。重试同一请求不会再开一个会话。
+- 从请求到新会话上记下第一条用户消息之前，任务记着上下文已清空（`acp-store/` 的 `contextCleared`，`TaskDetail.contextCleared`）：这一轮被拒或进程退出时，下一条消息不论是否要求都在新会话里并带分隔线。重试同一请求不会再开一个会话。
 
 ## Codex 的 Agent 团队
 
@@ -1155,7 +1155,7 @@ Latch 只处理 Agent 发来的 `session/request_permission` 与上一节的提�
 
 ## 持久化与恢复
 
-- 数据在 `<数据目录>/harnesses/<agent-id>/acp.json`，与 Standard 相同的原子写入与锁文件，字段由 `packages/harness-acp/src/store.ts` 的 zod schema 校验。请求回执与用户消息在发送 `session/prompt` 之前写入；用户消息保留 `requestId`。
+- 数据在 `<数据目录>/harnesses/<agent-id>/acp-store/`：`index.json` 记会话顺序、目录与额度等缓存和建会话的回执，`sessions/` 下每个会话一个文件；布局、提交顺序、迁移与损坏处理与 Standard 相同（见 `docs/ARCHITECTURE.md` 的数据目录一节），共用 `@latch-code/core/node-kit` 的 `sessionFiles`，锁文件仍是 `acp.lock`。旧版的 `acp.json` 首次启动时迁移，保留为 `acp.json.migrated`。字段由 `packages/harness-acp/src/store.ts` 的 zod schema 按文件校验。用户消息与它的请求回执写在同一个会话文件里，在发送 `session/prompt` 之前落盘；用户消息保留 `requestId`。
 - 其他变化合并在 150 ms 内写入；只有运行中调用的输出（含子 Agent 接着写的回复）变了时最多等 2 秒，随下一次写入一起落盘。重启后这样的调用本来就是结果未知，丢的只是它最后不到 2 秒的输出。
 - Host 重启后，运行中或待审批的会话转为 `interrupted`，不自动重发输入。
 - **继续进程已退出的会话。** 先核对启动指纹（含项目配置），再依次尝试 `session/resume`、`session/load`（丢弃重放的历史，Latch 已保存），然后读回权限模式；都不支持时 409 `harness-session-lost`。没有启动指纹记录的会话是 409 `l3-confirmation-missing`。
@@ -1271,7 +1271,7 @@ AGENTS.md「CLI 目录与配置」允许读 CLI 自己的目录，只是尽量�
 
 **原样接入**（继续用来源 Harness，默认）。
 
-- Host 先选好会话 ID 并把 `imported` 写进 `sessions-meta.json`，会话从存在起就是私有的。Driver 关掉预览进程后记录会话：`acp.json` 记 `imported.agentSessionId`，历史是重放的最新 500 条或 4 MiB，每条带 `imported: true`。
+- Host 先选好会话 ID 并把 `imported` 写进 `sessions-meta.json`，会话从存在起就是私有的。Driver 关掉预览进程后记录会话：ACP 存储（`acp-store/`）记 `imported.agentSessionId`，历史是重放的最新 500 条或 4 MiB，每条带 `imported: true`。
 - 之后照常 `session/resume` 或 `session/load`；第一轮前设回 Latch 的预期模式并读回，不沿用原会话的权限。
 - 会话的 `cwd` 是核对过的真实路径，Agent 从不经符号链接拿到目录。每次启动、恢复与输入都要求它不变且仍在主文件夹的真实路径之内，否则 409 `workspace-changed`。
 - 重放的文字在整条消息拼好后才经 `redactSecrets`，分块到达的密钥也被替换。
@@ -1317,7 +1317,7 @@ AGENTS.md「CLI 目录与配置」允许读 CLI 自己的目录，只是尽量�
 
 **草稿目录（开始前）。**
 
-- 新会话优先读同项目、同真实目录身份、同启动指纹下上次真实会话报告的命令目录（`source=previous-session`，含项目扩展命令），未命中或来源对当前设备不可见时回退到该 Harness 定义在私有空目录读取到的自身命令目录（`source=harness`）。项目缓存是数据目录里的 `harness-commands.json`（0600，最多 64 份、2 MiB），定义自身命令随 `acp.json`（`ownCommands`）按 `definitionHash` 保存，均原子写入；空报告有别于未报告。
+- 新会话优先读同项目、同真实目录身份、同启动指纹下上次真实会话报告的命令目录（`source=previous-session`，含项目扩展命令），未命中或来源对当前设备不可见时回退到该 Harness 定义在私有空目录读取到的自身命令目录（`source=harness`）。项目缓存是数据目录里的 `harness-commands.json`（0600，最多 64 份、2 MiB），定义自身命令随 `acp-store/`（`ownCommands`）按 `definitionHash` 保存，均原子写入；空报告有别于未报告。
 - `POST /agents/:id/commands` 只读已保存的缓存与定义级目录，自身从不启动或探测 CLI，也不读 CLI 自有存储；目录只是建议，不授予执行能力，也不给当前结构化调用提供路径。缓存未命中且当前定义尚未核对自身命令时，走统一的 `POST /agents/:id/catalogue` 预取或按需读取。
 - `POST /agents/:id/commands` 接受正常开始会话的选择项，不接受任意 cwd；要 `view`。命中 `previous-session` 时异步查找后复查设备、项目、来源可见性、真实目录与完整启动指纹；新工作树、独立会话文件夹没有现成项目目录，或上次会话已转为私有时，只返回公开的 `source=harness` 目录，不创建目录、不泄露私有会话命令。
 - 响应只有 `commands`、`reportedAt`、`source`（`previous-session` 或 `harness`）与可选的 `skills`、`skillsTruncated`。删除来源、改变启动配置或失去来源权限后不再返回该来源的项目缓存；定义变化后旧的 `harness` 目录作废。

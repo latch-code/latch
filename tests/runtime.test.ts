@@ -16,8 +16,16 @@ import {
   type FileTrackingResult,
   type WorkProposalInput,
 } from '@latch-code/sdk'
-import { APPROVAL_OPTIONS, HIGH_RISK_APPROVAL_OPTIONS, createRuntime, createSnapshotStore, type RuntimeState } from '@latch-code/core'
+import {
+  APPROVAL_OPTIONS,
+  HIGH_RISK_APPROVAL_OPTIONS,
+  createRuntime,
+  createSnapshotStore,
+  SNAPSHOT_STORE_DIRECTORY,
+  type RuntimeState,
+} from '@latch-code/core'
 import { standardHarnessDriver } from '@latch-code/host/plugins/standard'
+import { storedRuntime, storedRuntimeText } from './helpers/snapshot.ts'
 
 const cleanups: Array<() => Promise<void>> = []
 afterEach(async () => {
@@ -499,8 +507,7 @@ describe('independent harness runtime', () => {
     const bridge = own(createRuntime({ dataDir, workspaceRoot: dataDir, registry: registry(provider, [asking]), providerId: provider.id }))
     const { sessionId } = await bridge.createTask({ prompt: 'ask me', requestId: 'waits-for-user' })
     await waitStatus(bridge, sessionId, 'waiting-approval')
-    const onDisk = async () =>
-      (JSON.parse(await readFile(join(dataDir, 'runtime.json'), 'utf8')) as RuntimeState).tasks[sessionId]!.summary.status
+    const onDisk = async () => ((await storedRuntime(dataDir)) as RuntimeState).tasks[sessionId]!.summary.status
     await vi.waitFor(async () => expect(await onDisk()).toBe('waiting-approval'), { timeout: 3000 })
     answered.resolve({ text: 'yes' })
     await waitStatus(bridge, sessionId, 'idle')
@@ -680,7 +687,7 @@ describe('independent harness runtime', () => {
     const { sessionId } = await bridge.createTask({ prompt: 'original', requestId: 'original' })
     await entered.promise
     await expect(bridge.steer!(sessionId, 'interrupted steer', 'interrupted-steer')).resolves.toBe('injected')
-    const crashImage = JSON.parse(await readFile(join(dataDir, 'runtime.json'), 'utf8')) as RuntimeState
+    const crashImage = (await storedRuntime(dataDir)) as RuntimeState
     await bridge.cancel(sessionId)
     expect((await bridge.detail(sessionId)).messages.at(-1)?.text).toContain('可能还没读到')
     await bridge.close()
@@ -1095,7 +1102,7 @@ describe('independent harness runtime', () => {
       waitsForUser: true,
       execute: () => response.promise,
       resultCommitted: async context => {
-        const stored = JSON.parse(await readFile(join(dataDir, 'runtime.json'), 'utf8')) as RuntimeState
+        const stored = (await storedRuntime(dataDir)) as RuntimeState
         expect(stored.tasks[context.sessionId]?.messages.find(message => message.id === `tool:${context.callId}`)).toMatchObject({
           state: 'completed',
           text: '用户选择了 TypeScript',
@@ -1272,14 +1279,14 @@ describe('independent harness runtime', () => {
     const signatures = (messages: ModelMessage[] | undefined) =>
       messages?.flatMap(message => message.toolCalls?.map(call => call.signature?.value ?? null) ?? [])
     expect(signatures(seen[2])).toEqual(['layout-1', 'thought-2'])
-    expect(await readFile(join(dataDir, 'runtime.json'), 'utf8')).toContain('layout-1')
+    expect(await storedRuntimeText(dataDir)).toContain('layout-1')
     await bridge.close()
     const reopened = own(createRuntime({ dataDir, workspaceRoot: dataDir, registry: backend, providerId: provider.id }))
     await reopened.prompt(sessionId, 'again', 'turn-2')
     await waitStatus(reopened, sessionId, 'idle')
     expect(signatures(seen[3])).toEqual([null, 'thought-2'])
     expect(signatures(seen[4])).toEqual([null, 'thought-2', 'layout-4'])
-    const stored = await readFile(join(dataDir, 'runtime.json'), 'utf8')
+    const stored = await storedRuntimeText(dataDir)
     expect(stored).not.toContain('layout-1')
     expect(stored).toContain('layout-4')
   })
@@ -1549,7 +1556,7 @@ describe('independent harness runtime', () => {
     const live = await bridge.detail(sessionId)
     expect(live.liveText).toBe('partial response')
     expect(live.contextSteps).toMatchObject([{ sequence: 1, status: 'running' }])
-    const crashImage = JSON.parse(await readFile(join(dataDir, 'runtime.json'), 'utf8')) as RuntimeState
+    const crashImage = (await storedRuntime(dataDir)) as RuntimeState
     expect(live.activity?.phase).toBe('model')
     expect(live.liveMessageId).toBeTruthy()
     await bridge.cancel(sessionId)
@@ -1605,7 +1612,7 @@ describe('independent harness runtime', () => {
       if (mode === 'waiting-approval') await waitStatus(original, created.sessionId, 'waiting-approval')
       else await entered.promise
       // Capture bytes that were already durably committed at the simulated crash cut.
-      const crashImage = JSON.parse(await readFile(join(dataDir, 'runtime.json'), 'utf8')) as RuntimeState
+      const crashImage = (await storedRuntime(dataDir)) as RuntimeState
       const oldApproval = original.approvals()[0]?.id
       await original.close()
       const store = createSnapshotStore(dataDir)
@@ -1620,7 +1627,7 @@ describe('independent harness runtime', () => {
       expect(nextRegistry.acquire).not.toHaveBeenCalled()
       expect(restarted.approvals()).toEqual([])
       if (oldApproval) expect(await restarted.decide(oldApproval, 'allow')).toBe(false)
-      const recovered = JSON.parse(await readFile(join(dataDir, 'runtime.json'), 'utf8')) as RuntimeState
+      const recovered = (await storedRuntime(dataDir)) as RuntimeState
       const outcomes = recovered.tasks[created.sessionId]!.history.filter(message => message.role === 'tool')
       expect(outcomes).toHaveLength(1)
       expect(outcomes[0]!.isError).toBe(true)
@@ -2474,7 +2481,7 @@ describe('sessions with chosen models, workspaces, and structured output', () =>
       code: 'task-deleted',
     })
     expect(restartedBackend.acquire).not.toHaveBeenCalled()
-    const stored = JSON.parse(await readFile(join(dataDir, 'runtime.json'), 'utf8')) as RuntimeState
+    const stored = (await storedRuntime(dataDir)) as RuntimeState
     expect(Object.keys(stored.tombstones ?? {})).toEqual([sessionId])
     expect(Object.values(stored.receipts).map(receipt => receipt.taskId)).toEqual([sessionId, sessionId])
     expect(execute).not.toHaveBeenCalled()
@@ -2577,6 +2584,8 @@ describe('sessions with chosen models, workspaces, and structured output', () =>
       { ...state, tombstones: {} },
       { ...state, tombstones: { ...state.tombstones, 'task-1': { deletedAt: requestedAt } } },
     ]) {
+      // Through the single file of earlier versions, which is checked as a whole before it is migrated.
+      await rm(join(dataDir, SNAPSHOT_STORE_DIRECTORY), { recursive: true, force: true })
       await writeFile(join(dataDir, 'runtime.json'), JSON.stringify(broken))
       await expect(createSnapshotStore(dataDir).load()).rejects.toMatchObject({ code: 'store-corrupt' })
     }
@@ -2744,7 +2753,7 @@ describe('sessions in a project of several folders', () => {
       workspaceId: 'default',
       folders: [{ id: 'default', path: p.home }],
     })
-    const stored = JSON.parse(await readFile(join(p.dataDir, 'runtime.json'), 'utf8')) as RuntimeState
+    const stored = (await storedRuntime(p.dataDir)) as RuntimeState
     const hash = (value: unknown) => createHash('sha256').update(JSON.stringify(value)).digest('hex')
     expect(Object.values(stored.receipts)).toContainEqual({
       taskId: single.sessionId,
@@ -2872,7 +2881,7 @@ describe('Host risk classification', () => {
       await waitStatus(bridge, sessionId, 'idle')
     }
     expect(execute).toHaveBeenCalledTimes(3)
-    const stored = JSON.parse(await readFile(join(dataDir, 'runtime.json'), 'utf8')) as RuntimeState
+    const stored = (await storedRuntime(dataDir)) as RuntimeState
     expect(stored.tasks[sessionId]!.allowedTools).toEqual(['write_note'])
   })
 
@@ -2940,7 +2949,7 @@ describe('Host risk classification', () => {
     await original.prompt(sessionId, 'write again', 'pending-r2')
     await waitStatus(original, sessionId, 'waiting-approval')
     const pending = original.approvals()[0]!
-    const stored = JSON.parse(await readFile(join(dataDir, 'runtime.json'), 'utf8')) as RuntimeState
+    const stored = (await storedRuntime(dataDir)) as RuntimeState
     expect(stored.tasks[sessionId]!.approval).toMatchObject({ id: pending.id, risk: 'R2', options: HIGH_RISK_APPROVAL_OPTIONS })
     await original.close()
     // Restore the bytes committed at the crash cut, as a crash would leave them.
@@ -3041,7 +3050,7 @@ describe('what a run is really doing', () => {
     await vi.waitFor(async () => expect((await bridge.detail(sessionId)).summary.status).toBe('idle'))
     expect((await bridge.detail(sessionId)).summary.live).toBeUndefined()
     expect(bridge.liveRuns?.()).toEqual([])
-    const stored = JSON.parse(await readFile(join(dataDir, 'runtime.json'), 'utf8')) as { tasks: Record<string, { summary: object }> }
+    const stored = (await storedRuntime(dataDir)) as { tasks: Record<string, { summary: object }> }
     expect(stored.tasks[sessionId]?.summary).not.toHaveProperty('live')
   })
 
@@ -3352,7 +3361,7 @@ describe('incremental snapshot store serialization', () => {
     await store.commit(first, { immutableTasks: true })
     const second = { ...first, tasks: { a: { ...task, revision: 2 } } }
     await store.commit(second, { immutableTasks: true })
-    const raw = async () => JSON.parse(await readFile(join(dataDir, 'runtime.json'), 'utf8')) as RuntimeState
+    const raw = async () => (await storedRuntime(dataDir)) as RuntimeState
     expect(await raw()).toEqual(second)
     const third = {
       ...second,

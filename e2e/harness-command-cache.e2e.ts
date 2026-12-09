@@ -8,6 +8,7 @@ import type { AppSnapshot, HarnessCommandCatalogue, TaskDetail, WorkspaceInfo } 
 import { FAKE_ACP_AGENT } from '@latch-code/testkit'
 import { browserLaunchOptions, enrollBrowser } from './helpers/browser.ts'
 import { startTestHost, type TestHost } from './helpers/host.ts'
+import { acpStoreIndex } from './helpers/stored-sessions.ts'
 import { noHorizontalOverflow, phoneStartScreen } from './helpers/layout.ts'
 import { promptValue } from './helpers/prompt.ts'
 
@@ -41,11 +42,12 @@ it('warms a legacy Harness’s own commands before the first slash menu and neve
     expect(await owner.json('agents/legacy-agent/catalogue', { method: 'POST', body: { auto: false } })).toMatchObject({ ran: true })
     await host.close()
     host = undefined
-    const file = join(options.dataDir, 'harnesses', 'legacy-agent', 'acp.json')
-    const saved = JSON.parse(await readFile(file, 'utf8')) as { ownCommands?: unknown; catalogue?: unknown }
-    expect(saved.catalogue).toBeDefined()
-    expect(saved.ownCommands).toBeDefined()
-    delete saved.ownCommands
+    // The harness-wide caches sit in its store's index.
+    const file = acpStoreIndex(options.dataDir, 'legacy-agent')
+    const saved = JSON.parse(await readFile(file, 'utf8')) as { state: { ownCommands?: unknown; catalogue?: unknown } }
+    expect(saved.state.catalogue).toBeDefined()
+    expect(saved.state.ownCommands).toBeDefined()
+    delete saved.state.ownCommands
     await writeFile(file, JSON.stringify(saved))
 
     host = await startTestHost(options)

@@ -21,6 +21,7 @@ import {
 import { accountEnvironment } from '../src/environment.ts'
 import { setClaudeQuery, type ClaudeQuery } from '../src/wires/claude.ts'
 import { claudeFixture, line, prompt, uuidOf, type ClaudeFixture } from './helpers/claude-store.ts'
+import { storedState, writeStoredState } from './helpers/stored.ts'
 
 const FAST: AcpAgentOptions = { cancelGraceMs: 2_000, stopGraceMs: 200, restartDelayMs: 0, requestTimeoutMs: 5_000, log: () => {} }
 const cleanups: Array<() => Promise<void> | void> = []
@@ -181,8 +182,7 @@ async function codexComputer(
     const byPid = new Map(entries.filter(entry => entry.event === 'start').map(entry => [entry.pid, entry]))
     return { entries, homeOf: (entry: LogEntry) => byPid.get(entry.pid) }
   }
-  const record$ = async () =>
-    (JSON.parse(await readFile(join(dataDir, 'acp.json'), 'utf8')) as { tasks: Record<string, { acp: Record<string, unknown> }> }).tasks
+  const record$ = async () => ((await storedState(dataDir)) as { tasks: Record<string, { acp: Record<string, unknown> }> }).tasks
   const start = async (bridge: Bridge, prompt: string) => {
     const { launchHash } = await bridge.launchPreview!({ cwd: main })
     const { sessionId } = await bridge.createTask({ prompt, requestId: rid(), cwd: main, expectedLaunchHash: launchHash })
@@ -342,10 +342,10 @@ describe('a session moving to another account of its preset', () => {
     await bridge.setConfig!(id, 'model', await t.model(bridge, id), { account: { id: 'codex-b', sameStore: true } })
     await bridge.close()
     // The record as it is between the move's first write and its end.
-    const file = join(t.root, 'data', 'acp.json')
-    const state = JSON.parse(await readFile(file, 'utf8')) as { tasks: Record<string, { acp: Record<string, unknown> }> }
+    const data = join(t.root, 'data')
+    const state = (await storedState(data)) as { tasks: Record<string, { acp: Record<string, unknown> }> }
     state.tasks[id]!.acp.accountMove = { acpSessionId: before.acpSessionId, launchHash: before.launchHash }
-    await writeFile(file, JSON.stringify(state))
+    await writeStoredState(data, state)
     bridge = await t.open()
     expect((await bridge.detail(id)).summary.account).toBeUndefined()
     await bridge.prompt(id, 'echo two', rid())

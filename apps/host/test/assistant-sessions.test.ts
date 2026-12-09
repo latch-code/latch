@@ -1,11 +1,12 @@
 import { randomUUID } from 'node:crypto'
-import { mkdir, mkdtemp, readdir, readFile, rm, writeFile } from 'node:fs/promises'
+import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, expect, test } from 'vitest'
 import type { AppSnapshot, TaskDetail } from '@latch-code/protocol'
 import type { TestDevice } from '@latch-code/testkit'
 import { startTestHost, type TestHost, type TestHostOptions } from './helpers/host.ts'
+import { editStoredTask } from './helpers/stored-sessions.ts'
 
 const cleanups: Array<() => Promise<unknown>> = []
 afterEach(async () => {
@@ -56,10 +57,9 @@ async function earlierData() {
     { ...meta.sessions.find(entry => entry.id === assistant), id: assistant, personal: { assistantId: `asst_${randomUUID()}` } },
   ]
   await writeFile(metaFile, JSON.stringify(meta))
-  const runtimeFile = (await readdir(options.dataDir, { recursive: true })).find(path => path.endsWith('runtime.json'))!,
-    runtime = JSON.parse(await readFile(join(options.dataDir, runtimeFile), 'utf8'))
-  runtime.tasks[group].summary.personal = { assistantId: `asst_${randomUUID()}`, groupId: `grp_${randomUUID()}` }
-  await writeFile(join(options.dataDir, runtimeFile), JSON.stringify(runtime))
+  await editStoredTask(options.dataDir, group, task => {
+    ;(task.summary as Record<string, unknown>).personal = { assistantId: `asst_${randomUUID()}`, groupId: `grp_${randomUUID()}` }
+  })
 
   const second = await host({ ...options, port: first.host.loopbackPort })
   return { second, owner: await second.enroll({ listener: 'unix' }), assistant, group, ordinary }

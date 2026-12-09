@@ -2853,7 +2853,16 @@ describe('providers', () => {
     expect(JSON.stringify(detail)).not.toContain(mark)
     expect(JSON.stringify(await desktop.json('snapshot'))).not.toContain(mark)
     expect(JSON.stringify(await auditRecords(t))).not.toContain(mark)
-    const stored = () => readFile(join(t.dataDir, 'sessions', 'runtime.json'), 'utf8')
+    // Every file of the Standard store: the index and one file per session.
+    const store = join(t.dataDir, 'sessions', 'runtime-store')
+    const stored = async () =>
+      (
+        await Promise.all(
+          [join(store, 'index.json'), ...(await readdir(join(store, 'sessions'))).map(name => join(store, 'sessions', name))].map(file =>
+            readFile(file, 'utf8'),
+          ),
+        )
+      ).join('\n')
     expect(await stored()).toContain(`${mark}2`)
     await desktop.json(`tasks/${sessionId}/prompt`, { method: 'POST', body: { prompt: 'again', requestId: randomUUID(), model } })
     await idle()

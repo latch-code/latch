@@ -24,6 +24,7 @@ import type { SimulatorStreamEvent, StreamSettings } from '../src/simulator-help
 import { SimulatorLive, liveMessage, type LiveSource } from '../src/simulator-live.ts'
 import type { SimctlResult, SimctlRunner } from '../src/simulators.ts'
 import { startTestHost, type TestHost } from './helpers/host.ts'
+import { storedAcpTasks } from './helpers/stored-sessions.ts'
 
 const cleanups: Array<() => Promise<void> | void> = []
 afterEach(async () => {
@@ -668,8 +669,7 @@ describe('agent input tools', () => {
     expect(text).not.toContain('zebra')
     expect(text).not.toContain('120.5')
     const storedRows = async () => {
-      const stored = await readFile(join(t.dataDir, 'harnesses', 'device-agent', 'acp.json'), 'utf8')
-      const { tasks } = JSON.parse(stored) as { tasks: Record<string, Pick<TaskDetail, 'messages'>> }
+      const tasks = await storedAcpTasks<Pick<TaskDetail, 'messages'>>(t.dataDir, 'device-agent')
       return Object.values(tasks).flatMap(task => task.messages.filter(message => message.role === 'tool'))
     }
     await expect.poll(async () => (await storedRows()).map(message => message.state)).toEqual(toolRows.map(message => message.state))

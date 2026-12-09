@@ -11,6 +11,7 @@ import { FAKE_ACP_AGENT, FAKE_CODEX_APP_SERVER } from '@latch-code/testkit'
 import { createAcpAgentPlugin, type AcpAgentOptions } from '../src/index.ts'
 import { TOOL_TEXT_LIMIT } from '../src/mapping.ts'
 import { CodexWire } from '../src/wires/codex.ts'
+import { storedText } from './helpers/stored.ts'
 
 const FAST: AcpAgentOptions = { cancelGraceMs: 300, stopGraceMs: 200, restartDelayMs: 0, requestTimeoutMs: 5_000, log: () => {} }
 const cleanups: Array<() => Promise<void> | void> = []
@@ -161,7 +162,7 @@ async function running(): Promise<{ bridge: Bridge; id: string; stored: () => Pr
   const { bridge, dataDir, workspace } = await open()
   const id = await start(bridge, workspace, 'endturn')
   await until(bridge, id, detail => toolRow(detail)?.state === 'running')
-  const stored = () => readFile(join(dataDir, 'acp.json'), 'utf8')
+  const stored = () => storedText(dataDir)
   await vi.waitFor(async () => expect(await stored()).toContain('Long job'))
   return { bridge, id, stored }
 }
@@ -273,7 +274,7 @@ it("batches a subagent's reply and its running call's output, and announces anyt
   await bridge.cancel(id)
   const ended = await settled(bridge, id)
   expect(row(ended).steps.at(-1)?.text).toBe('done here and stopped')
-  await vi.waitFor(async () => expect(await readFile(join(dataDir, 'acp.json'), 'utf8')).toContain('done here and stopped'))
+  await vi.waitFor(async () => expect(await storedText(dataDir)).toContain('done here and stopped'))
 })
 
 /** A Codex wire in a turn, and the updates of its command `cmd-1`; `output` feeds that command one delta. */

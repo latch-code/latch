@@ -903,7 +903,8 @@ class HarnessRuntime implements Bridge {
         changed = true
       }
       if (changed) {
-        await this.store.commit(recovered)
+        // Recovery copied each session it changed, so the others are written as they are: not at all.
+        await this.store.commit(recovered, { immutableTasks: true })
         this.state = recovered
       }
     })())
@@ -933,7 +934,7 @@ class HarnessRuntime implements Bridge {
   private commit<T>(operation: (draft: RuntimeState) => T, sessionId?: string, authorize?: () => Promise<void>): Promise<T> {
     return this.persist(
       () => {
-        // Structural sharing keeps untouched tasks' object identity intact so `store.ts` `taskJsonCache` hits on commit.
+        // Structural sharing keeps untouched tasks' object identity intact, so `store.ts` writes only the changed ones.
         const tasks: Record<string, StoredTask> = { ...this.state.tasks }
         if (sessionId !== undefined && Object.hasOwn(tasks, sessionId)) {
           tasks[sessionId] = structuredClone(tasks[sessionId]!)
@@ -955,7 +956,7 @@ class HarnessRuntime implements Bridge {
    * Serializes state commits and their final authorization checks, never model calls, tools, or waiting approvals. A
    * change made `soon` is the state at once and is written with the next write, or after `SOON_WRITE_MS`: it is for a
    * change that nothing outside this runtime acts on before a later write (a run's next record, its settlement) takes it.
-   * Every write is the whole state, so it carries those changes too.
+   * Every write takes each session that differs from the last one written, so it carries those changes too.
    */
   private persist<T>(
     update: () => { draft?: RuntimeState; value: T },

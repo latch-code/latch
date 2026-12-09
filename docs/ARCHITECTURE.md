@@ -879,8 +879,8 @@ iOS 遇到首次发言失去回执时保留原请求。用户点核对后，App 
 | `session-folders.json`、`history-imports.json` | 会话启动请求键的哈希、自有文件夹名与启动目录哈希；Agent 固定家的归属与目录身份（0600） |
 | `general-home.json` | macOS 通用固定家的目录身份与未完成迁移记录（0600） |
 | `project-context.json` | 上次成功启动时用于离线项目校验的目录与 TLS 私钥路径（0600，不含密钥内容） |
-| `sessions/runtime.json`、`runtime.lock` | Standard 的会话、请求回执与删除记录 |
-| `harnesses/<id>/` | 外部 Harness 的私有数据；ACP 为 `acp.json`、`acp.lock`、命令目录缓存与每会话的 `skills/` |
+| `sessions/runtime-store/`、`runtime.lock` | Standard 的会话、请求回执与删除记录：`index.json` 记会话顺序、删除记录和不属于现存会话的回执，`sessions/` 下每个会话一个文件（含它的回执）；旧版的 `runtime.json` 首次启动时迁移，原文件改名为 `runtime.json.migrated` 保留 |
+| `harnesses/<id>/` | 外部 Harness 的私有数据；ACP 为 `acp-store/`（同样是 `index.json` 加每会话一个文件，旧 `acp.json` 迁移后保留为 `acp.json.migrated`）、`acp.lock`、命令目录缓存与每会话的 `skills/` |
 | `queues.json`、`questions.json`、`prompt-templates.json` | 排队输入、Agent 提问、提示模板（见本文同名各节） |
 | `history-imports.json` | 接入已有会话的回执（[HARNESSES.md](HARNESSES.md#接入已有会话)） |
 | `agents/custom.json`、`agents/computer.json`、`agents/plugin-triggers.json`、`agents/avatars/` | 我的 Agent 与「通用」的定义与记忆、电脑的睡眠与停止时段、插件触发的话题会话与回执、图片头像 |
@@ -914,7 +914,7 @@ iOS 遇到首次发言失去回执时保留原请求。用户点核对后，App 
 | 工具已开始但没有结果 | 写入 `TOOL_OUTCOME_UNKNOWN`，要求先核对副作用，不自动重放；被允许的调用即使没有报告运行也算已开始；未开始的调用写入 `TOOL_NOT_STARTED` |
 | 存储提交失败 | 停止接受新操作并取消活跃运行 |
 
-已确认的消息持久化；流式中的文字与思考暂存在内存，崩溃可能丢失尚未结算的部分。快照存储没有历史压缩、分页或自动备份。
+已确认的消息持久化；流式中的文字与思考暂存在内存，崩溃可能丢失尚未结算的部分。会话存储每次只重写变了的会话文件，索引变了才重写索引；先写会话文件并同步目录，再写索引，索引只列出已落盘的会话，所以回执不会先于它所属的会话状态出现。单个会话文件损坏时只扣下这一个会话（不加载、不改写、不删除，日志记下 ID），其余照常；索引或待迁移的旧文件损坏时拒绝启动（500 `store-corrupt`），旧文件与已迁移的新存储内容不一致时也拒绝（409 `store-conflict`），都不改动文件。会话存储没有历史压缩、分页或自动备份。
 
 ## 数据、保留与导出
 
@@ -1236,7 +1236,7 @@ Latch 不再提供个人助手、助手群聊与它们的定时任务，数据�
 
 - **模型服务的协议 `gemini`**（`RETIRED_PROVIDER_KINDS`）。`providers.json` 里这样的服务原样读回、原样写回；它不注册 Provider，`unusableProviders` 以 `unsupported` 列出。给它开会话、改它或读它的模型列表返回 409 `provider-unsupported`，没有请求发往它的地址；只能移除，密钥随之删除。指向它的「出错时改用」与默认模型按已不在的服务处理。设备提交这个协议一律 400。
 - **Harness 预设 `gemini`**（`RETIRED_AGENT_PRESETS`）。`settings.json` 里带这个 `presetId` 的定义保留，Driver 照常挂载以便读取它的会话：会话可以看、可以删，新开或继续返回 409（`harness-retired`），命令不被查找也不被启动，也不按命令名套用别的预设。绑定它的 Agent 与定时任务同样不运行，不换用其他 Harness 或模型。
-- **会话路由的协议 `gemini`**。`acp.json` 里保存过的路由照样读回；继续这样的会话时在打开路由处被拒绝（409 `model-route-unsupported`），网关不为它签发凭据。
+- **会话路由的协议 `gemini`**。ACP 存储里保存过的路由照样读回；继续这样的会话时在打开路由处被拒绝（409 `model-route-unsupported`），网关不为它签发凭据。
 
 回归用例在 `apps/host/test/retired-data.test.ts` 与 `apps/host/test/model-gateway.test.ts`。
 
@@ -1276,7 +1276,7 @@ Latch 不再提供个人助手、助手群聊与它们的定时任务，数据�
 
 尚未在真机上验证：Host 进程遇到 macOS「隐私与安全性」（TCC）时的行为与提示、外接与网络卷上的「在访达中显示」、iCloud「桌面与文稿」文件夹的真实路径。
 
-其他限制：外部 Harness 与 Standard 分别保存历史，会话不能在 Harness 之间迁移；运行中的任务不能迁移到其他电脑；会话详情没有分页或虚拟列表。
+其他限制：外部 Harness 与 Standard 分别保存历史，会话不能在 Harness 之间迁移；运行中的任务不能迁移到其他电脑；会话详情没有分页，长会话只挂载视野附近的轮次（见 STREAMING.md「挂载窗口」）。
 
 ## 会话搜索与批处理
 
