@@ -187,10 +187,13 @@ function wantsSkipped(candidates: readonly Candidate[], limit: number, needle: s
 /** Names are hints only; every returned candidate is resolved and classified again. */
 export class FileSearchIndex {
   /**
-   * @param recursiveWatch One watcher sees a whole folder (macOS), instead of one per directory the scan reads; its
-   * events count only for those directories, as theirs would.
+   * @param recursiveWatch One watcher sees a whole folder (macOS FSEvents, Windows ReadDirectoryChangesW), instead of one
+   * per directory the scan reads; its events count only for those directories, as theirs would. Not on Linux: Node has
+   * no native recursive inotify there and emulates it by reading and stat-ing every entry below the folder synchronously
+   * and opening a watcher per file, ignored folders like node_modules included, which would block the Host and use up
+   * the user's inotify watches.
    */
-  constructor(private readonly recursiveWatch = process.platform === 'darwin') {}
+  constructor(private readonly recursiveWatch = process.platform === 'darwin' || process.platform === 'win32') {}
   private readonly entries = new Map<string, Entry>()
   private readonly operations = new Set<Promise<unknown>>()
   private readonly closing: FSWatcher[] = []

@@ -162,27 +162,45 @@ describe('HTTP response compression invariants', () => {
   })
 })
 
-describe('HTTP response compression of large bodies on the event loop', () => {
-  it('writes the same headers and a lossless body for a body past the fast-level size, in br and gzip', () => {
+describe('HTTP response compression of large bodies off the event loop', () => {
+  it('answers at once with the encoding and sends a lossless chunked body once the thread pool has compressed it', async () => {
     const payload = JSON.stringify({
       messages: Array.from({ length: 4000 }, (_, index) => ({ id: `m-${index}`, text: `streamed text ${index % 97} 工具调用` })),
     })
     expect(Buffer.byteLength(payload, 'utf8')).toBeGreaterThan(64 * 1024)
     for (const encoding of ['br', 'gzip'] as const) {
       const { res, result } = fakeResponse('/link/api/tasks/s1/changes', encoding)
-      const written = jsonText(res, payload, 200)
-      const out = result()
-      expect(out.headers).toEqual({
+      let ended!: () => void
+      const done = new Promise<void>(resolve => (ended = resolve))
+      const end = res.end.bind(res)
+      res.end = ((chunk?: Buffer) => {
+        end(chunk)
+        ended()
+        return res
+      }) as typeof res.end
+      expect(jsonText(res, payload, 200)).toBe(Buffer.byteLength(payload, 'utf8'))
+      // The status and headers are written before the call returns; the body is not, yet.
+      expect(result().status).toBe(200)
+      expect(result().headers).toEqual({
         'content-type': 'application/json; charset=utf-8',
         'cache-control': 'no-store',
         'content-encoding': encoding,
         vary: 'accept-encoding',
-        'content-length': written,
       })
-      const buf = out.body as Buffer
-      expect(buf.length).toBe(written)
+      expect(result().body).toBe('')
+      await done
+      const buf = result().body as Buffer
       expect((encoding === 'br' ? brotliDecompressSync(buf) : gunzipSync(buf)).toString('utf8')).toBe(payload)
     }
+  })
+
+  it('writes nothing more to a response that went away while its body was compressed', async () => {
+    const payload = JSON.stringify({ rows: Array.from({ length: 12_000 }, (_, index) => `row ${index}`) })
+    const { res, result } = fakeResponse('/link/api/tasks/s1', 'gzip')
+    Object.assign(res, { destroyed: true })
+    jsonText(res, payload, 200)
+    await new Promise(resolve => setTimeout(resolve, 50))
+    expect(result().body).toBe('')
   })
 })
 

@@ -421,10 +421,18 @@ export interface SessionMetaOptions {
  * decisions, cancels and configuration changes. Decisions/cancels expire after seven days; config identities remain
  * until session deletion. All receipts share finite device/Host capacities; config insertion fails closed.
  */
+/** One change of a batch: the metadata to write, from `current` with the batch's earlier changes; `undefined` for none. */
+type Change = (current: Map<string, StoredMeta>, unsure: boolean) => Map<string, StoredMeta> | undefined
+
 export class SessionMetaStore implements SessionReceipts {
   private queue: Promise<void> = Promise.resolve()
-  /** A receipt write that is queued and not yet started: receipts recorded meanwhile share it. */
-  private pendingWrite: Promise<void> | undefined
+  /**
+   * The changes and receipt writes asked for since the queued write started: they share the next one (group commit), so
+   * a burst writes and syncs the file once, and each caller's promise still settles only once its change is on disk.
+   */
+  private batch: Array<{ change?: Change; resolve: () => void; reject: (error: unknown) => void }> = []
+  /** The answer of the batch's receipt writes, while that batch is still to start. */
+  private receiptsCommit: Promise<void> | undefined
   /** Insertion order is age order: entries are added with the current time and loaded sorted by it. */
   private readonly entries = new Set<Entry>()
   private readonly approvals = new Map<string, Entry>()
@@ -592,18 +600,63 @@ export class SessionMetaStore implements SessionReceipts {
   }
 
   private change(sessionId: string, change: (meta: StoredMeta) => StoredMeta | undefined, always: boolean): Promise<void> {
-    return this.enqueue(async () => {
-      const previous = this.meta.get(sessionId)
-      const next = new Map(this.meta)
+    return this.commit((current, unsure) => {
+      const previous = current.get(sessionId)
       const meta = change({ ...previous })
       if (meta && Object.keys(meta).length && !sessionEntrySchema.safeParse({ id: sessionId, ...meta }).success)
         throw new AppError(500, 'session-meta-invalid', '会话设置无法保存：内容不符合格式，没有写入。')
       const kept = meta && Object.keys(meta).length ? meta : undefined
+      if (!always && !unsure && JSON.stringify(kept) === JSON.stringify(previous)) return undefined
+      const next = new Map(current)
       if (kept) next.set(sessionId, kept)
       else next.delete(sessionId)
-      if (always || this.unsure || JSON.stringify(kept) !== JSON.stringify(previous)) await this.write(next)
-      this.meta = next
+      return next
     })
+  }
+
+  /**
+   * Joins the next write: `change` (none: the receipts in memory) runs when that write starts, on the metadata with the
+   * batch's earlier changes applied. A change that throws fails alone; a failed write fails every one in the batch.
+   * Memory shows the batch only after the rename, so a failed write leaves the previous metadata visible.
+   */
+  private commit(change?: Change): Promise<void> {
+    // Receipt writes of one batch are one write with one answer.
+    if (!change && this.receiptsCommit) return this.receiptsCommit
+    const joined = new Promise<void>((resolve, reject) => {
+      this.batch.push({ ...(change ? { change } : {}), resolve, reject })
+      if (this.batch.length > 1) return
+      void this.enqueue(async () => {
+        const batch = this.batch
+        this.batch = []
+        this.receiptsCommit = undefined
+        let next = this.meta
+        let write = false
+        const taken: typeof batch = []
+        for (const entry of batch) {
+          try {
+            // No change: the receipts in memory, which the write reads when it starts.
+            const changed = entry.change ? entry.change(next, this.unsure) : next
+            if (changed) {
+              next = changed
+              write = true
+            }
+            taken.push(entry)
+          } catch (error) {
+            entry.reject(error)
+          }
+        }
+        try {
+          if (write) await this.write(next)
+          this.meta = next
+        } catch (error) {
+          for (const entry of taken) entry.reject(error)
+          return
+        }
+        for (const entry of taken) entry.resolve()
+      })
+    })
+    if (!change) this.receiptsCommit = joined
+    return joined
   }
 
   agentPrompt(sessionId: string, requestId: string): AgentPromptRecord | undefined {
@@ -638,11 +691,7 @@ export class SessionMetaStore implements SessionReceipts {
 
   private saveReceipts(): Promise<void> {
     // The write reads the receipts when it starts, so every receipt recorded before then is in it.
-    this.pendingWrite ??= this.enqueue(async () => {
-      this.pendingWrite = undefined
-      await this.write(this.meta)
-    })
-    return this.pendingWrite
+    return this.commit()
   }
 
   config(sessionId: string, deviceId: string, requestId: string): ConfigRecord | undefined {
@@ -659,14 +708,10 @@ export class SessionMetaStore implements SessionReceipts {
     if (!previous && (this.entries.size >= MAX_RECEIPTS || (this.perDevice.get(receipt.deviceId) ?? 0) >= RECEIPTS_PER_DEVICE))
       throw new AppError(409, 'config-receipt-limit', '配置回执已满，请删除不需要的旧会话后再修改。')
     this.insert({ sessionId, receipt })
-    return this.enqueue(async () => {
-      try {
-        await this.write(this.meta)
-      } catch {
-        const current = this.config(sessionId, receipt.deviceId, receipt.requestId)
-        if (current?.payloadHash === receipt.payloadHash) this.insert({ sessionId, receipt: { ...current, state: 'unknown' } })
-        throw new AppError(503, 'config-outcome-unknown', '配置修改结果尚未确认，请查询原请求，不能重复执行。')
-      }
+    return this.commit().catch(() => {
+      const current = this.config(sessionId, receipt.deviceId, receipt.requestId)
+      if (current?.payloadHash === receipt.payloadHash) this.insert({ sessionId, receipt: { ...current, state: 'unknown' } })
+      throw new AppError(503, 'config-outcome-unknown', '配置修改结果尚未确认，请查询原请求，不能重复执行。')
     })
   }
 
@@ -683,7 +728,7 @@ export class SessionMetaStore implements SessionReceipts {
     this.insert(entry)
     this.prune()
     try {
-      await this.enqueue(() => this.write(this.meta))
+      await this.commit()
     } catch (error) {
       // A start that is not on record does not run, so it must not answer a retry either.
       if (receipt.state === 'pending' && this.gits.get(key) === entry) this.delete(entry)

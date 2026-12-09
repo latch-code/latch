@@ -2,7 +2,7 @@
 // strict lines read one at a time, and months removed once they end more than 90 days back. The gateway's ledger and the
 // record of own-login turns both keep their lines this way.
 import { createReadStream } from 'node:fs'
-import { open, readdir, unlink } from 'node:fs/promises'
+import { open, readdir, stat, unlink } from 'node:fs/promises'
 import { join } from 'node:path'
 import { createInterface } from 'node:readline'
 import type { z } from 'zod'
@@ -107,6 +107,158 @@ export async function scanLines<T>(path: string, schema: z.ZodType<T>, each: (li
   return skipped
 }
 
+/** One validated line of `text`, or `undefined` when it cannot be read; the same rules as `scanLines`. */
+function lineOf<T>(text: string, schema: z.ZodType<T>): T | undefined {
+  let parsed: unknown
+  try {
+    parsed = text.length > MAX_LINE_CHARS ? undefined : JSON.parse(text)
+  } catch {
+    return undefined
+  }
+  const line = schema.safeParse(parsed)
+  return line.success ? deepFreeze(line.data) : undefined
+}
+
+function deepFreeze<T>(value: T): T {
+  if (typeof value !== 'object' || value === null || Object.isFrozen(value)) return value
+  Object.freeze(value)
+  for (const child of Object.values(value as Record<string, unknown>)) deepFreeze(child)
+  return value
+}
+
+/**
+ * The lines of a file already read, by path: the files only ever grow by whole lines, so a later read parses only
+ * what was appended since. Kept while the same file (device, inode, creation time) has not shrunk and still ends where
+ * the lines read last ended; anything else reads it again from the start. Lines are frozen, as every reader shares them.
+ */
+interface ReadFile {
+  schema: z.ZodType<unknown>
+  dev: number
+  ino: number
+  birthtimeMs: number
+  /** Bytes up to the end of the last whole line read. */
+  size: number
+  lines: unknown[]
+  skipped: number
+}
+const readFiles = new Map<string, ReadFile>()
+/** Lines kept over all files; past it the files read least recently go first, and a larger one is not kept at all. */
+const READ_CACHE_LINES = 200_000
+/** An unterminated stretch longer than this is no line the records write: it counts once as unreadable, and is dropped. */
+const MAX_PENDING_BYTES = 1 << 20
+
+function cachedLines(): number {
+  let total = 0
+  for (const file of readFiles.values()) total += file.lines.length
+  return total
+}
+
+/** Forgets every file read so far; for tests. */
+export function forgetReadFiles(): void {
+  readFiles.clear()
+}
+
+/**
+ * A file's whole lines that `schema` accepts, with how many could not be read, parsing only what was appended since
+ * the last read of the same file. An unterminated last line (being appended, or cut short) is read every time and
+ * kept with none, as the next read finds it whole or with the newline `closeLastLine` gave it.
+ */
+async function fileLines<T>(path: string, schema: z.ZodType<T>): Promise<{ lines: readonly T[]; skipped: number }> {
+  let info
+  try {
+    info = await stat(path, { bigint: false })
+  } catch (error) {
+    readFiles.delete(path)
+    return { lines: [], skipped: missing(error) ? 0 : 1 }
+  }
+  let known = readFiles.get(path)
+  if (
+    known
+    && (known.schema !== schema
+      || known.dev !== info.dev
+      || known.ino !== info.ino
+      || known.birthtimeMs !== info.birthtimeMs
+      || known.size > info.size)
+  )
+    known = undefined
+  if (known && known.size > 0 && !(await endsLine(path, known.size))) known = undefined
+  const lines = known ? (known.lines as T[]).slice() : []
+  let skipped = known?.skipped ?? 0
+  let size = known?.size ?? 0
+  let tail: T | undefined
+  let tailSkipped = 0
+  if (info.size > size) {
+    const stream = createReadStream(path, { start: size })
+    let pending: Buffer[] = []
+    let pendingBytes = 0
+    // Past `MAX_PENDING_BYTES` without a newline the line's bytes are no longer held, only counted.
+    let dropping = false
+    try {
+      for await (const chunk of stream as AsyncIterable<Buffer>) {
+        let start = 0
+        for (let index = chunk.indexOf(0x0a); index !== -1; index = chunk.indexOf(0x0a, start)) {
+          const piece = chunk.subarray(start, index)
+          if (dropping) skipped++
+          else {
+            const text = (pending.length ? Buffer.concat([...pending, piece]) : piece).toString('utf8').replace(/\r$/u, '')
+            const line = text ? lineOf(text, schema) : undefined
+            if (line !== undefined) lines.push(line)
+            else if (text) skipped++
+          }
+          size += pendingBytes + piece.length + 1
+          pending = []
+          pendingBytes = 0
+          dropping = false
+          start = index + 1
+        }
+        const rest = chunk.subarray(start)
+        pendingBytes += rest.length
+        if (dropping || !rest.length) continue
+        pending.push(rest)
+        if (pendingBytes > MAX_PENDING_BYTES) {
+          dropping = true
+          pending = []
+        }
+      }
+    } catch (error) {
+      readFiles.delete(path)
+      return { lines, skipped: skipped + (missing(error) ? 0 : 1) }
+    } finally {
+      stream.destroy()
+    }
+    if (dropping) tailSkipped = 1
+    else if (pending.length) {
+      const text = Buffer.concat(pending).toString('utf8')
+      tail = lineOf(text, schema)
+      if (tail === undefined && text) tailSkipped = 1
+    }
+  }
+  readFiles.delete(path)
+  if (lines.length <= READ_CACHE_LINES) {
+    readFiles.set(path, { schema, dev: info.dev, ino: info.ino, birthtimeMs: info.birthtimeMs, size, lines, skipped })
+    for (const [oldest] of readFiles) {
+      if (cachedLines() <= READ_CACHE_LINES || oldest === path) break
+      readFiles.delete(oldest)
+    }
+  }
+  return { lines: tail === undefined ? lines : [...lines, tail], skipped: skipped + tailSkipped }
+}
+
+/** Whether the byte just before `offset` is a newline: the file still ends a line where it did. */
+async function endsLine(path: string, offset: number): Promise<boolean> {
+  let handle
+  try {
+    handle = await open(path, 'r')
+    const byte = Buffer.alloc(1)
+    const { bytesRead } = await handle.read(byte, 0, 1, offset - 1)
+    return bytesRead === 1 && byte[0] === 0x0a
+  } catch {
+    return false
+  } finally {
+    await handle?.close()
+  }
+}
+
 /**
  * The lines dated in `[from, to]` (never older than 90 days) of the monthly files `path` names, at most
  * `MAX_READ_LINES`, with how many could not be read.
@@ -121,16 +273,17 @@ export async function readMonths<T extends { at: string }>(
   const start = Math.max(from, now - USAGE_KEEP_DAYS * DAY_MS)
   const result = { lines: [] as T[], skipped: 0, truncated: false }
   for (const month of monthsBetween(start, to)) {
-    result.skipped += await scanLines(path(month), schema, line => {
+    const file = await fileLines(path(month), schema)
+    result.skipped += file.skipped
+    for (const line of file.lines) {
       const at = Date.parse(line.at)
-      if (at < start || at > to) return true
+      if (at < start || at > to) continue
       if (result.lines.length >= MAX_READ_LINES) {
         result.truncated = true
-        return false
+        return result
       }
       result.lines.push(line)
-      return true
-    })
+    }
   }
   return result
 }
