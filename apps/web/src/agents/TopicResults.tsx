@@ -8,6 +8,7 @@ import { WriteNotice } from './AgentForm.tsx'
 import { ResultCard } from './ResultCard.tsx'
 import { useAgentWrites, writeFor, type AgentWrites } from './useAgentWrites.ts'
 import { defineCopy, formatNumber, plural } from '../core/i18n.ts'
+import { reachesHost } from './connection.ts'
 
 const COPY = defineCopy(
   {
@@ -80,7 +81,7 @@ export function ResultStack({
 function nextStepOf(shell: ResultShell, result: ScheduleResult, writes: AgentWrites) {
   if (result.outcome !== 'failed' && result.outcome !== 'interrupted') return undefined
   const action = failureAction(result.failure?.code)
-  const offline = shell.connection === 'offline'
+  const offline = !reachesHost(shell.connection)
   if (action === 'retry') {
     const schedule = shell.snapshot.automations?.find(item => item.id === result.automationId)
     if (!schedule || !shell.access.scopes.has('run') || offline || schedule.state === 'running') return undefined

@@ -12,7 +12,10 @@ export interface DelegatedWorkItem {
 export interface AgentWorkbenchData {
   /** Direct topics of this Agent (personal chat, scheduled runs, plugin threads) waiting on the user. */
   attentionSessions: TaskSummary[]
-  /** Delegated Code handoffs that need user intervention (approval, question, failure, start failure/unknown). */
+  /**
+   * Delegated Code handoffs that need user intervention (approval, question, failure, start failure/unknown, or a result
+   * held for the person's next message).
+   */
   attentionDelegated: DelegatedWorkItem[]
   /** Delegated Code handoffs returned with a delivery draft ready for user confirmation. */
   readyDeliveries: DelegatedWorkItem[]
@@ -24,7 +27,7 @@ export interface AgentWorkbenchData {
   runningSessions: TaskSummary[]
   /** Delegated Code handoffs currently starting or running. */
   runningDelegated: DelegatedWorkItem[]
-  /** Started Code handoffs whose target session is idle/open and not yet returned. */
+  /** Started Code handoffs whose target session is idle/open and not yet returned, or returned and on its way to the Agent. */
   waitingReturn: DelegatedWorkItem[]
   /** Returned Code handoffs without an active delivery draft (already returned history). */
   returnedDelegated: DelegatedWorkItem[]
@@ -47,7 +50,12 @@ function classifyHandoff(
 ): DelegatedWorkItem['bucket'] {
   if (handoff.status === 'start-failed' || handoff.status === 'start-unknown') return 'attention'
   if (handoff.status === 'starting') return 'running'
-  if (handoff.status === 'returned') return handoff.hasDeliveryDraft ? 'delivery' : 'returned'
+  if (handoff.status === 'returned') {
+    // Held for the person's next message: the Agent does not have it until they write in its chat.
+    if (handoff.agentDelivery?.state === 'carry') return 'attention'
+    if (handoff.agentDelivery?.state === 'waiting') return 'waiting-return'
+    return handoff.hasDeliveryDraft ? 'delivery' : 'returned'
+  }
   if (target && !target.archived) {
     if (stopping.has(target.id) && isLive(target)) return 'running'
     if (target.board?.group === 'attention' || waitsOnYou(target)) return 'attention'

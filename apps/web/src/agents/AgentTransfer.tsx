@@ -156,7 +156,16 @@ export function ExportPreview({
  * 导出, in an Agent's 设置: first what the file would hold and what it leaves out; then, if the person goes on, the Host
  * writes the file and this device saves it. Nothing is shown as exported until the Host answered with the file.
  */
-export function AgentExport({ agent, offline }: { agent: Pick<CustomAgent, 'id' | 'name'>; offline: boolean }) {
+export function AgentExport({
+  agent,
+  offline,
+  unreachable,
+}: {
+  agent: Pick<CustomAgent, 'id' | 'name'>
+  offline: boolean
+  /** Why the Host cannot be reached, in place of the plain no-network words. */
+  unreachable?: string | undefined
+}) {
   const [state, setState] = useState<ExportState>({ phase: 'idle' })
   const look = async () => {
     setState({ phase: 'reading' })
@@ -193,7 +202,7 @@ export function AgentExport({ agent, offline }: { agent: Pick<CustomAgent, 'id' 
             icon={DownloadGlyph}
             loading={state.phase === 'reading'}
             disabled={offline || state.phase === 'reading'}
-            title={offline ? CONNECTION_COPY.offline : undefined}
+            title={offline ? (unreachable ?? CONNECTION_COPY.offline) : undefined}
             onClick={() => void look()}>
             {COPY.export}
           </Button>
@@ -253,11 +262,14 @@ function harnessProblem(harness: AgentImportPreview['harness']) {
 export function AgentImport({
   writes,
   offline,
+  unreachable,
   onImported,
   onCancel,
 }: {
   writes: AgentWrites
   offline: boolean
+  /** Why the Host cannot be reached, in place of the plain no-network words. */
+  unreachable?: string | undefined
   onImported: (agent: CustomAgent) => void
   onCancel: () => void
 }) {
@@ -306,7 +318,7 @@ export function AgentImport({
       <Button
         variant={chosen.phase === 'shown' ? 'secondary' : 'primary'}
         disabled={offline || chosen.phase === 'reading' || saving || writes.held}
-        title={offline ? CONNECTION_COPY.offline : undefined}
+        title={offline ? (unreachable ?? CONNECTION_COPY.offline) : undefined}
         onClick={() => input.current?.click()}>
         {chosen.phase === 'shown' ? COPY.chooseAnother : COPY.chooseFile}
       </Button>
@@ -338,6 +350,7 @@ export function AgentImport({
       write={write}
       blocked={offline || writes.held}
       offline={offline}
+      unreachable={unreachable}
       chooser={chooser}
       onImport={() => void create(chosen.file)}
       onRetry={() => void retry()}
@@ -353,6 +366,7 @@ export function ImportPreview({
   write,
   blocked,
   offline,
+  unreachable,
   chooser,
   onImport,
   onRetry,
@@ -364,6 +378,7 @@ export function ImportPreview({
   /** Offline, or another write's result is still unknown. */
   blocked: boolean
   offline: boolean
+  unreachable?: string | undefined
   chooser?: ReactNode
   onImport: () => void
   onRetry: () => void
@@ -477,7 +492,7 @@ export function ImportPreview({
           variant="primary"
           loading={saving}
           disabled={blocked || saving || !preview.harness.ready}
-          title={offline ? CONNECTION_COPY.offline : undefined}
+          title={offline ? (unreachable ?? CONNECTION_COPY.offline) : undefined}
           onClick={onImport}>
           {COPY.import}
         </Button>

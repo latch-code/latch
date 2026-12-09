@@ -269,6 +269,10 @@ export function RightPanel({ shell, stagingWrites }: { shell: ShellState; stagin
                   }}
                   onCompose={canCompose ? compose : undefined}
                   sync={catalog?.features?.gitSync === true}
+                  agentDraft={
+                    shell.handoffs.handoffs.find(item => item.targetSessionId === summary.id && !item.contentRemoved && item.deliveryDraft)
+                      ?.deliveryDraft
+                  }
                 />
               </FillPlace.Provider>
             ),

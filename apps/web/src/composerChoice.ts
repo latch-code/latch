@@ -51,7 +51,7 @@ const CHOICE_COPY = defineCopy(
     newFolder: '在一个新的空文件夹里开始',
     chatsOnly: (name: string) => `${name} 只回复文字，不读写文件`,
     startsInNewFolder: (name: string) => `${name} 在一个新的空文件夹里开始`,
-    oldHost: '这台 Mac 上的 Latch 较旧，不能在这里连接模型服务。',
+    oldHost: 'Latch 服务较旧，不能在这里连接模型服务。',
     oldHostHint: '更新 Latch 并重新启动后再添加。',
     executionDown: '当前模型接口不可用，请检查模型插件状态。',
     noHarness: '没有可用的 Harness。',
@@ -71,7 +71,7 @@ const CHOICE_COPY = defineCopy(
     newFolder: 'Starts in a new empty folder',
     chatsOnly: name => `${name} replies with text only, no files`,
     startsInNewFolder: name => `${name} starts in a new empty folder`,
-    oldHost: 'Latch on this Mac is too old to connect a model service here.',
+    oldHost: 'The Latch service is too old to connect a model service here.',
     oldHostHint: 'Update Latch and restart it, then add one.',
     executionDown: 'The model interface is unavailable. Check the model plugin.',
     noHarness: 'No Harness available.',
@@ -995,4 +995,34 @@ function otherPicks(value: unknown): Record<string, Record<string, string>> | un
 
 export function writeChoice(deviceId: string, choice: ComposerChoice): void {
   storageSet(choiceKey(deviceId), JSON.stringify(choice))
+}
+
+const worktreeHabitKey = (deviceId: string) => `latch.worktree-habit.${location.origin}.${deviceId}`
+/** Projects remembered at most; the oldest choice goes first. */
+const WORKTREE_HABITS = 64
+
+/**
+ * The projects (by ID) whose last new session on this device started in a new worktree: only whether to use one, never
+ * the start point, which names that project's branches. Unreadable or malformed storage remembers none.
+ */
+export function readWorktreeHabit(deviceId: string): string[] {
+  try {
+    const value: unknown = JSON.parse(storageGet(worktreeHabitKey(deviceId)) ?? 'null')
+    if (typeof value !== 'object' || value === null || (value as { version?: unknown }).version !== 1) return []
+    const projects = (value as { projects?: unknown }).projects
+    return Array.isArray(projects)
+      ? projects.filter((id): id is string => typeof id === 'string' && id.length > 0 && id.length <= 128).slice(-WORKTREE_HABITS)
+      : []
+  } catch {
+    return []
+  }
+}
+
+/** Remembers whether the project's last new session started in a new worktree; returns the projects now remembered. */
+export function writeWorktreeHabit(deviceId: string, projectId: string, worktree: boolean): string[] {
+  const projects = readWorktreeHabit(deviceId).filter(id => id !== projectId)
+  if (worktree && projectId.length <= 128) projects.push(projectId)
+  const kept = projects.slice(-WORKTREE_HABITS)
+  storageSet(worktreeHabitKey(deviceId), kept.length ? JSON.stringify({ version: 1, projects: kept }) : null)
+  return kept
 }

@@ -44,7 +44,7 @@ const SECTION_LABELS = defineCopy<Record<SettingsSection, string>>(
   {
     general: '通用',
     appearance: '外观',
-    providers: '模型',
+    providers: '模型服务',
     engines: 'Harness',
     mcp: 'MCP',
     extensions: '扩展',
@@ -60,7 +60,7 @@ const SECTION_LABELS = defineCopy<Record<SettingsSection, string>>(
   {
     general: 'General',
     appearance: 'Appearance',
-    providers: 'Models',
+    providers: 'Model services',
     engines: 'Harness',
     mcp: 'MCP',
     extensions: 'Extensions',

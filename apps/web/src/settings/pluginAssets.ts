@@ -159,7 +159,7 @@ function reach(parts: ReachParts): PluginReach[] {
   return (['page', 'host', 'text'] as const)
     .filter(part => parts[part])
     .map(part => {
-      const copy = PLUGIN_REACH_COPY[part]
+      const copy = PLUGIN_REACH_COPY[part]()
       return part === 'page' && parts.context
         ? { id: part, ...copy, body: copy.body + ' ' + PLUGIN_REACH_COPY.context }
         : { id: part, ...copy }

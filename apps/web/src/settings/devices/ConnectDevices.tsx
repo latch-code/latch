@@ -1,6 +1,7 @@
 import { useEffect, useState, type ReactNode } from 'react'
 import { AppWindow, Link, QrCode } from 'lucide-react'
 import { Button, Icon, InlineNotice, LaptopGlyph, LockGlyph, PhoneGlyph } from '@latch-code/ui'
+import { defineCopy } from '../../core/i18n.ts'
 import { describeFailure, DEVICES_COPY as COPY } from '../../core/securityCopy.ts'
 import type { LatchShell } from '../../core/shell.ts'
 import { IconTile, NoteLine, SettingsGroup, SettingsRow } from '../common.tsx'
@@ -10,6 +11,11 @@ import { WaitingDevices } from './WaitingDevices.tsx'
 const OPENED_NOTE_MS = 15_000
 /** The copied link lives ten minutes; its line goes with it. */
 const COPIED_NOTE_MS = 10 * 60_000
+
+const PHONE_COPY = defineCopy(
+  { pairedNote: '在手机上的 Latch 里扫这台电脑的二维码' },
+  { pairedNote: 'Scan this computer’s QR code in Latch on the phone' },
+)
 
 type ShellAction = NonNullable<LatchShell['openInBrowser']>
 /** Stands in for an action this shell does not have; its row is not drawn, so it is never pressed. */
@@ -98,6 +104,7 @@ export function ConnectNew({
   openInBrowser,
   copyLink,
   pairing,
+  phoneKnown = false,
   onPair,
 }: {
   /** The Latch app on this Mac, with 管理. */
@@ -106,6 +113,8 @@ export function ConnectNew({
   openInBrowser: ShellAction | undefined
   copyLink: ShellAction | undefined
   pairing: boolean
+  /** A phone has paired with this Host before: its person has the iPhone app, so 连接手机 is not shown as unavailable. */
+  phoneKnown?: boolean
   onPair: () => void
 }) {
   if (!local)
@@ -123,7 +132,7 @@ export function ConnectNew({
     )
   return (
     <SettingsGroup title={COPY.connectTitle} secure bare>
-      <ConnectRows openInBrowser={openInBrowser} copyLink={copyLink} onPair={onPair} />
+      <ConnectRows openInBrowser={openInBrowser} copyLink={copyLink} phoneKnown={phoneKnown} onPair={onPair} />
       {!pairing && <WaitingDevices place="page" />}
     </SettingsGroup>
   )
@@ -132,10 +141,12 @@ export function ConnectNew({
 function ConnectRows({
   openInBrowser,
   copyLink,
+  phoneKnown,
   onPair,
 }: {
   openInBrowser: ShellAction | undefined
   copyLink: ShellAction | undefined
+  phoneKnown: boolean
   onPair: () => void
 }) {
   const browser = useShellAction(openInBrowser ?? missing, 'browser-open-failed', OPENED_NOTE_MS)
@@ -179,10 +190,10 @@ function ConnectRows({
         <ConnectRow
           icon={PhoneGlyph}
           title={COPY.phone}
-          note={COPY.phoneNote}
-          dim
+          note={phoneKnown ? PHONE_COPY.pairedNote : COPY.phoneNote}
+          dim={!phoneKnown}
           action={
-            <Button variant="ghost" icon={QrCode} className="device-connect" onClick={onPair}>
+            <Button variant={phoneKnown ? 'secondary' : 'ghost'} icon={QrCode} className="device-connect" onClick={onPair}>
               {COPY.phoneQr}
             </Button>
           }

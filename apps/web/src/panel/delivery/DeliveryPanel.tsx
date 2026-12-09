@@ -1,12 +1,13 @@
 import { useEffect, useRef, useState, type ReactNode } from 'react'
 import { ArrowDownToLine, CircleHelp, GitPullRequest, MessageSquarePlus, RefreshCw, Upload, Webhook } from 'lucide-react'
-import type { GitDeliveryState, TaskSummary } from '@latch-code/protocol'
+import type { GitDeliveryState, HandoffDeliveryDraft, TaskSummary } from '@latch-code/protocol'
 import {
   Button,
   ConfirmDialog,
   Hint,
   ICON_STROKE,
   Spinner,
+  SplitButton,
   StatusWord,
   Switch,
   TextAreaField,
@@ -41,6 +42,8 @@ import {
   canPush,
   changedCount,
   checksSummary,
+  commitParts,
+  draftCommitMessage,
   deliveryStep,
   failureCopy,
   groupRows,
@@ -66,18 +69,18 @@ import { PullRequestSection, prInput, type PrForm } from './PullRequestSection.t
 import { usePullRequest } from './usePullRequest.ts'
 import { useDelivery, type DeliveryFailure, type UnknownWrite } from './useDelivery.ts'
 import { needsRecheck, usePersonEditAt } from '../../preview/personEdits.ts'
+import { runDelivery, type DeliverySteps } from '../../handoffs/deliveryPress.ts'
 import { defineCopy, formatNumber, plural } from '../../core/i18n.ts'
 
 const COPY = defineCopy(
   {
     exitCode: (code: number) => `退出码 ${formatNumber(code)}`,
-    unknownCommit: '提交结果未知',
-    unknownPush: '推送结果未知',
+    /** The conclusion first: what may have happened and that 重试 is safe; the rest behind ⓘ. */
+    unknownCommit: '提交结果未知 · 可能已提交，重试会先核对，不会重复',
+    unknownPush: '推送结果未知 · 可能已推送，重试会先核对，不会重复',
     unknownDetail: (kind: 'commit' | 'push') => {
-      const action = kind === 'commit' ? '提交' : '推送'
-      const fresh =
-        kind === 'commit' ? '新的提交只提交那时暂存的文件，第一次已经提交的不会再提交一次。' : '新的推送照常推送当前分支，从不强制。'
-      return `没有收到答复，这台电脑可能已经${action}。重试沿用同一请求，电脑会先核对结果，不会${action}两次。放弃这次结果只在这个页面上放下它，之后可以发起新的请求；电脑上的记录仍是结果未知。${fresh}`
+      const fresh = kind === 'commit' ? '新的提交只提交那时暂存的文件。' : '新的推送照常推送当前分支，从不强制。'
+      return `没有收到答复。放弃只在这个页面上放下它，电脑上的记录仍是结果未知，之后可以发起新的请求。${fresh}`
     },
     committed: '已提交 ',
     pushedTo: '已推送到 ',
@@ -164,18 +167,26 @@ const COPY = defineCopy(
     diverged: '与上游已分叉',
     handOff: '交给 Agent',
     leave: '保持原样',
+    messagePlaceholder: '第一行写摘要，空一行后写细节',
+    draftMessage: '起草提交信息',
+    draftFromAgent: '用派出这个会话的 Agent 写的草稿',
+    draftFromFiles: '按已暂存的文件写一条，发出前可以改',
+    draftKeeps: '先清空提交信息，才能起草',
+    moreDelivery: '提交后接着推送或开 PR',
+    commitPush: '提交并推送',
+    commitPushPr: '提交、推送并开 PR',
+    noRemote: '没有可推送的远端',
+    prBound: '已有 PR，提交并推送即可',
+    prNotReady: '这个分支不能开 PR',
   },
   {
     exitCode: (code: number) => `Exit code ${formatNumber(code)}`,
-    unknownCommit: 'Commit outcome unknown',
-    unknownPush: 'Push outcome unknown',
+    unknownCommit: 'Commit outcome unknown · It may be done; retrying checks first and never repeats it',
+    unknownPush: 'Push outcome unknown · It may be done; retrying checks first and never repeats it',
     unknownDetail: (kind: 'commit' | 'push') => {
-      const action = kind === 'commit' ? 'commit' : 'push'
       const fresh =
-        kind === 'commit'
-          ? 'A new commit includes the files staged then. Files already committed won’t be committed a second time.'
-          : 'A new push sends the current branch, without forcing.'
-      return `No reply arrived. The computer may already have completed the ${action}. Retrying reuses the request and checks the outcome first. Stopping the wait dismisses the outcome on this page. The computer still records the outcome as unknown. ${fresh}`
+        kind === 'commit' ? 'A new commit includes the files staged then.' : 'A new push sends the current branch, without forcing.'
+      return `No reply arrived. Stopping the wait dismisses the outcome on this page only; the computer still records it as unknown, and a new request can be made. ${fresh}`
     },
     committed: 'Committed ',
     pushedTo: 'Pushed to ',
@@ -264,6 +275,17 @@ const COPY = defineCopy(
     diverged: 'Diverged from upstream',
     handOff: 'Ask agent',
     leave: 'Keep as is',
+    messagePlaceholder: 'A summary on the first line, details after a blank line',
+    draftMessage: 'Draft commit message',
+    draftFromAgent: 'Uses the draft by the Agent that dispatched this session',
+    draftFromFiles: 'Writes one from the staged files; edit it before you commit',
+    draftKeeps: 'Clear the commit message first to draft one',
+    moreDelivery: 'Push or open a PR right after the commit',
+    commitPush: 'Commit and push',
+    commitPushPr: 'Commit, push and open PR',
+    noRemote: 'No remote to push to',
+    prBound: 'A PR is already bound; commit and push',
+    prNotReady: 'This branch cannot open a PR',
   },
 )
 
@@ -290,6 +312,8 @@ export interface DeliveryPanelProps {
   onOutcome?: ((kind: 'committed' | 'pushed') => void) | undefined
   /** The Host fetches, pulls (fast-forward only) and aborts an operation under way (`features.gitSync`). */
   sync?: boolean
+  /** What the Agent that dispatched this session drafted (`draft_delivery`), for 起草提交信息. */
+  agentDraft?: HandoffDeliveryDraft | undefined
 }
 
 /** A hook that refused: its name, exit code and the end of its output, which can go into the draft. */
@@ -421,7 +445,7 @@ export function UnknownLine({
 
 /** The right panel's 交付 tab: stage, commit and push the session's repository. */
 export function DeliveryPanel(props: DeliveryPanelProps) {
-  const { summary, revision, open, canRun, hostName, offline, phone, onOpenFile, onCompose, onOutcome, sync = false } = props
+  const { summary, revision, open, canRun, hostName, offline, phone, onOpenFile, onCompose, onOutcome, sync = false, agentDraft } = props
   const delivery = useDelivery({ sessionId: summary.id, status: summary.status, revision, open, offline })
   const { pending, writing, failure, unknown, outcome, writes } = delivery
   const read = props.canReadFiles ? delivery.read : ({ kind: 'denied' } as const)
@@ -538,6 +562,54 @@ export function DeliveryPanel(props: DeliveryPanelProps) {
     if (wasCommit && (end === 'done' || end === 'failed')) setSkipHooks(false)
   }
 
+  /** 提交并推送 or 提交、推送并开 PR under way: the steps run one by one through the same writes as each button. */
+  const [chained, setChained] = useState<'push' | 'pr'>()
+  const [chainHeld, setChainHeld] = useState<string>()
+  const chain = async (until: 'push' | 'pr') => {
+    const text = message.trim()
+    const parts = commitParts(text)
+    setChainHeld(undefined)
+    setChained(until)
+    let committed = false
+    const steps: DeliverySteps = {
+      readState: () => delivery.reload(),
+      commit: async body => {
+        const end = await writes.commit(body, skipHooks)
+        if (end === 'done' || end === 'failed') setSkipHooks(false)
+        committed = end === 'done'
+        return end
+      },
+      push: () => writes.push(),
+      readPr: () => pull.reload(),
+      createPr: input => pull.create({ ...input, draft: prForm.draft }),
+    }
+    try {
+      // The pull request takes the form's words, else the Host's saved draft, else the commit's subject and body.
+      const form = prInput(prForm, prState)
+      const run = await runDelivery(
+        { commitMessage: text, prTitle: form.title || parts.subject, prBody: prForm.body.trim() ? prForm.body : parts.body },
+        steps,
+        'commit',
+        until,
+      )
+      if (run.kind === 'held') setChainHeld(run.code)
+      if (run.kind === 'done' && until === 'pr') setPrForm({ title: '', body: '', base: '', draft: false })
+    } finally {
+      if (committed) {
+        setMessage('')
+        setShowOutput(false)
+      }
+      setChained(undefined)
+    }
+  }
+  // 起草提交信息: the dispatching Agent's draft where there is one, else a start from the staged files.
+  const draftMessage = (state: GitDeliveryState) => {
+    if (agentDraft) {
+      setMessage(agentDraft.commitMessage)
+      if (!prForm.title.trim() && !prForm.body.trim()) setPrForm({ ...prForm, title: agentDraft.prTitle, body: agentDraft.prBody })
+    } else setMessage(draftCommitMessage(state.staged))
+  }
+
   const computer = computerName(hostName)
   const runningWord = hostRunning ? runningLabel(hostRunning) : writing ? RUNNING_WORD[writing] : undefined
 
@@ -584,6 +656,7 @@ export function DeliveryPanel(props: DeliveryPanelProps) {
           {COPY.agentBusy}
         </Line>
       )}
+      {chainHeld && !failure && !pull.failure && <FailureCopyLine code={chainHeld} />}
       {unknown && (
         <UnknownLine
           unknown={unknown}
@@ -666,6 +739,7 @@ export function DeliveryPanel(props: DeliveryPanelProps) {
         className="delivery-message"
         rows={phone ? 3 : 2}
         value={message}
+        placeholder={COPY.messagePlaceholder}
         readOnly={frozen}
         disabled={!canWrite}
         spellCheck={false}
@@ -674,6 +748,16 @@ export function DeliveryPanel(props: DeliveryPanelProps) {
         }}
       />
       <div className="delivery-hooks">
+        {state && canWrite && (agentDraft || state.staged.length > 0) && (
+          <Button
+            size="xs"
+            variant="ghost"
+            disabled={frozen || !!message.trim()}
+            tooltip={message.trim() ? COPY.draftKeeps : agentDraft ? COPY.draftFromAgent : COPY.draftFromFiles}
+            onClick={() => draftMessage(state)}>
+            {COPY.draftMessage}
+          </Button>
+        )}
         <Hint lead={<Webhook size={12} nonScalingStroke strokeWidth={ICON_STROKE[12]} />} label={skipHooks ? COPY.skipOnce : COPY.runHooks}>
           {state ? hooksDetail(state) : hooksUnlisted()}
         </Hint>
@@ -783,6 +867,7 @@ export function DeliveryPanel(props: DeliveryPanelProps) {
     || (primary?.kind !== 'push' && turnRunning)
     || (primary?.kind === 'commit' && (!message.trim() || state.conflicted.length > 0))
     || unknown?.kind === primary?.kind
+    || chained !== undefined
   const runPrimary = () => {
     if (!primary) return
     if (primary.kind === 'stage') writes.stage(primary.paths)
@@ -937,18 +1022,55 @@ export function DeliveryPanel(props: DeliveryPanelProps) {
         )}
         <span className="delivery-space" />
         {primary?.kind === 'pr' && canWrite && prButton}
-        {primary && primary.kind !== 'pr' && (primary.kind !== 'push' || pushable) && canWrite && (
-          <Button
+        {primary?.kind === 'commit' && canWrite && state.remote && state.branch && !upstreamOther ? (
+          <SplitButton
             variant="primary"
-            {...footSize}
-            icon={primary.kind === 'push' ? Upload : primary.kind === 'commit' ? CommitGlyph : undefined}
-            loading={writing === primary.kind || (primary.kind === 'stage' && pending.size > 0)}
-            loadingLabel={primary.kind === 'stage' ? COPY.staging : RUNNING_WORD[primary.kind]}
+            size={phone ? 'md' : 'sm'}
+            icon={CommitGlyph}
+            loading={writing !== undefined && (writing === 'commit' || chained !== undefined)}
+            loadingLabel={writing ? RUNNING_WORD[writing] : RUNNING_WORD.commit}
             disabled={primaryBlocked}
-            tooltip={primary.kind === 'commit' && !message.trim() ? COPY.messageFirst : primary.kind === 'push' ? pushOff : undefined}
+            tooltip={!message.trim() ? COPY.messageFirst : undefined}
+            menuLabel={COPY.moreDelivery}
+            menuDisabled={primaryBlocked}
+            sections={[
+              {
+                id: 'chain',
+                items: [
+                  { id: 'push', label: COPY.commitPush, onSelect: () => void chain('push') },
+                  {
+                    id: 'pr',
+                    label: COPY.commitPushPr,
+                    ...(prState?.pr
+                      ? { disabledReason: COPY.prBound }
+                      : state.base && state.branch === state.base.name
+                        ? { disabledReason: failureCopy('pr-nothing-ahead')?.label ?? COPY.prNotReady }
+                        : {}),
+                    onSelect: () => void chain('pr'),
+                  },
+                ],
+              },
+            ]}
             onClick={runPrimary}>
             {primary.label}
-          </Button>
+          </SplitButton>
+        ) : (
+          primary
+          && primary.kind !== 'pr'
+          && (primary.kind !== 'push' || pushable)
+          && canWrite && (
+            <Button
+              variant="primary"
+              {...footSize}
+              icon={primary.kind === 'push' ? Upload : primary.kind === 'commit' ? CommitGlyph : undefined}
+              loading={writing === primary.kind || (primary.kind === 'stage' && pending.size > 0)}
+              loadingLabel={primary.kind === 'stage' ? COPY.staging : RUNNING_WORD[primary.kind]}
+              disabled={primaryBlocked}
+              tooltip={primary.kind === 'commit' && !message.trim() ? COPY.messageFirst : primary.kind === 'push' ? pushOff : undefined}
+              onClick={runPrimary}>
+              {primary.label}
+            </Button>
+          )
         )}
       </div>
     </div>

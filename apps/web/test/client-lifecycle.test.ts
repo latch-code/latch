@@ -12,7 +12,7 @@ import {
   type ConnectionFailure,
 } from '../src/core/hostState.ts'
 import { computerLabel } from '../src/core/securityCopy.ts'
-import { hostLine, hostNeedsStart, keepAwakeLine, loginItemNote } from '../src/core/shellLifecycle.ts'
+import { hostDiagnostics, hostLine, hostNeedsStart, hostRetryHelps, keepAwakeLine, loginItemNote } from '../src/core/shellLifecycle.ts'
 import type { ShellLifecycle } from '../src/core/shell.ts'
 
 afterEach(() => {
@@ -45,20 +45,29 @@ describe('host state announcements', () => {
     const notice = (event: Partial<HostStateEvent>) => noticeOf(parseHostState(frame(event))!)!
     expect(noticeOf(parseHostState(frame({ state: 'awake' }))!)).toBeNull()
     expect(hostNoticeCopy(notice({ state: 'sleeping', reason: 'sleep', retryAfter: 10 }))).toEqual({
-      title: `Mac 已休眠（${localTime} 起）`,
+      title: `电脑 已休眠（${localTime} 起）`,
       body: '唤醒后自动重连',
     })
-    expect(hostNoticeCopy(notice({ state: 'stopping', reason: 'restart', retryAfter: 2 })).title).toBe('Mac 上的 Latch 正在重启')
-    expect(hostNoticeCopy(notice({ state: 'stopping', reason: 'update', retryAfter: 10 })).title).toBe('Mac 上的 Latch 正在更新')
+    expect(hostNoticeCopy(notice({ state: 'stopping', reason: 'restart', retryAfter: 2 })).title).toBe('电脑 上的 Latch 正在重启')
+    expect(hostNoticeCopy(notice({ state: 'stopping', reason: 'update', retryAfter: 10 })).title).toBe('电脑 上的 Latch 正在更新')
     expect(hostNoticeCopy(notice({ state: 'stopping', reason: 'shutdown', retryAfter: 15 }))).toEqual({
-      title: `Mac 上的 Latch 已停止（${localTime} 起）`,
+      title: `电脑 上的 Latch 已停止（${localTime} 起）`,
       body: 'Latch 启动后自动重连',
     })
-    // Another device names the computer; the Latch app on it says 这台 Mac.
+    // Another device names the computer; the Latch app on it says 这台 Mac on a Mac and 这台电脑 anywhere else.
     const restart = notice({ state: 'stopping', reason: 'restart', retryAfter: 2 })
     expect(hostNoticeCopy(restart, computerLabel(false, 'studio-mini')).title).toBe('studio-mini 上的 Latch 正在重启')
-    expect(hostNoticeCopy(restart, computerLabel(false, '')).title).toBe('Mac 上的 Latch 正在重启')
+    expect(hostNoticeCopy(restart, computerLabel(false, '')).title).toBe('电脑 上的 Latch 正在重启')
     expect(hostNoticeCopy(restart, computerLabel(true, 'studio-mini')).title).toBe('这台 Mac 上的 Latch 正在重启')
+    vi.stubGlobal('window', {})
+    try {
+      vi.stubGlobal('navigator', { platform: 'MacIntel', userAgent: '' })
+      expect(hostNoticeCopy(restart, computerLabel(true, 'studio-mini')).title).toBe('这台 Mac 上的 Latch 正在重启')
+      vi.stubGlobal('navigator', { platform: 'Linux x86_64', userAgent: '' })
+      expect(hostNoticeCopy(restart, computerLabel(true, 'studio-mini')).title).toBe('这台电脑 上的 Latch 正在重启')
+    } finally {
+      vi.unstubAllGlobals()
+    }
     expect(hostNoticeCopy(notice({ state: 'sleeping', reason: 'sleep', retryAfter: 10 }), 'studio-mini')).toEqual({
       title: `studio-mini 已休眠（${localTime} 起）`,
       body: '唤醒后自动重连',
@@ -176,6 +185,14 @@ describe('desktop lifecycle copy', () => {
     expect(hostNeedsStart(view({ status: 'stopped' }))).toBe(true)
     expect(hostNeedsStart(view({ status: 'crashed', supervised: false }))).toBe(false)
     expect(hostNeedsStart(view())).toBe(false)
+    // 重试 only where reading the Host again can find it; a Host that quit and is not this app's comes back from its terminal.
+    expect(hostRetryHelps(view({ status: 'crashed', supervised: false, reason: 'environment' }))).toBe(false)
+    expect(hostRetryHelps(view({ status: 'unresponsive' }))).toBe(true)
+    expect(hostRetryHelps(undefined)).toBe(true)
+    // 复制诊断 says what main saw and the system, nothing from the log.
+    expect(hostDiagnostics(view({ status: 'crash-loop', crashes: 5 }), { platform: 'linux', build: '' })).toBe(
+      'Latch (development)\nhost: crash-loop\ncrashes in 10 minutes: 5\nsupervised: yes\nplatform: linux',
+    )
   })
 })
 

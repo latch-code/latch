@@ -9,6 +9,7 @@ const COPY = defineCopy(
     oldLabel: '重启 Latch 后才能用新功能',
     restart: (computer: string) =>
       `在 ${computer} 上停止 Latch 服务；开发确认组件更新后运行 ${LATCH_COMMAND} presence repin；再启动 Latch。`,
+    restartHere: '点「重启 Latch」。有会话在运行或等你审批时，要等它们结束才会重启。',
     checking: '正在检查更新…',
     version: (version: string) => `Latch ${version} 可更新`,
     available: 'Latch 有更新',
@@ -29,6 +30,7 @@ const COPY = defineCopy(
     oldLabel: 'Restart Latch to use new features',
     restart: (computer: string) =>
       `Stop the Latch service on ${computer}. If you updated the development confirmation helper, run ${LATCH_COMMAND} presence repin. Then start Latch again.`,
+    restartHere: 'Press Restart Latch. While a session is running or waiting for your approval, the restart waits until it ends.',
     checking: 'Checking for updates…',
     version: (version: string) => `Latch ${version} available`,
     available: 'Latch update available',
@@ -65,12 +67,15 @@ export function hostIsOlder(hostBuild: string | undefined, pageBuild: string = P
   return hostBuild !== pageBuild && hostBuild < pageBuild
 }
 
-/** The notice's words for `computer` (`computerLabel`): what, what to do, and how behind ⓘ. */
-export function oldHostWords(computer: string): { title: string; label: string; detail: string } {
+/**
+ * The notice's words for `computer` (`computerLabel`): what, what to do, and how behind ⓘ. Where the notice carries
+ * 「重启 Latch」 (`canRestart`, the desktop app on that computer) the how is that button; elsewhere, the steps there.
+ */
+export function oldHostWords(computer: string, canRestart = false): { title: string; label: string; detail: string } {
   return {
     title: COPY.oldTitle(computer),
     label: COPY.oldLabel,
-    detail: COPY.restart(computer),
+    detail: canRestart ? COPY.restartHere : COPY.restart(computer),
   }
 }
 

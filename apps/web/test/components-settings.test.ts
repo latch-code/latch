@@ -267,7 +267,7 @@ describe('phone pairing', () => {
   it('never names a flag or a command in the words a person holding a phone reads', () => {
     for (const text of [
       NATIVE_LINK_COPY.scan,
-      NATIVE_LINK_COPY.sameWifi,
+      NATIVE_LINK_COPY.sameWifi(),
       DEVICES_COPY.pairElsewhere(),
       ENROLLMENT_COPY.invitationRequired,
     ]) {
@@ -282,6 +282,9 @@ describe('phone pairing', () => {
     const words = JSON.stringify([
       page,
       NATIVE_LINK_COPY,
+      // The sentences that name the computer are made when read.
+      [NATIVE_LINK_COPY.sameWifi(), NATIVE_LINK_COPY.byCable(), NATIVE_LINK_COPY.drivesAgents()],
+      [NATIVE_LINK_COPY.noNetwork(), NATIVE_LINK_COPY.networkHelp()],
       ENROLLMENT_COPY.waiting,
       ENROLLMENT_COPY.compare,
       ENROLLMENT_COPY.desktopFirst,

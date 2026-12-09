@@ -13,10 +13,10 @@ import { ACTIVITY_WORDS, agentActivity, agentLiveWord, dutyLine, findAgent, read
 import { ActivityWord, IsolationNote, PermissionNote, Unavailable } from './parts.tsx'
 import { helperPermissionBlocked, permissionNote } from './personWords.ts'
 import { MODE_COPY } from '../core/securityCopy.ts'
-import { CONNECTION_COPY } from '../core/hostState.ts'
 import { draftConfig, withLadderMode, type ComposerChoice } from '../composerChoice.ts'
 import { AGENT_SPACE_COPY } from './spaceCopy.ts'
 import { agentNeedsYouCount } from './workbench.ts'
+import { reachesHost, unreachableWords } from './connection.ts'
 
 const COPY = defineCopy(
   {
@@ -102,8 +102,8 @@ export function TopicFrame({
   const topicBusy = current !== null ? (shell.configBusy?.get(current) ?? null) : null
   const topicLocked = !access.scopes.has('run')
     ? COPY.viewOnly
-    : connection === 'offline'
-      ? CONNECTION_COPY.offline
+    : !reachesHost(connection)
+      ? unreachableWords(connection, snapshot.hostName)
       : shell.active
         ? COPY.afterTurn
         : topicBusy

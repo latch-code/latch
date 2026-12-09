@@ -59,6 +59,7 @@ import { fileHash, unansweredCreate, type SessionHandoffs } from './useHandoffs.
 import { CONNECTION_COPY } from '../core/hostState.ts'
 import { defineCopy, formatList, formatNumber, plural } from '../core/i18n.ts'
 import { useWholeHistory } from '../core/sessionHistory.ts'
+import { computerName } from '../core/securityCopy.ts'
 
 const COPY = defineCopy(
   {
@@ -67,8 +68,8 @@ const COPY = defineCopy(
     sendExisting: '交给已有会话',
     sendProject: (value1: string | number) => `交给 ${value1}`,
     sendNew: '交给新会话',
-    missing: 'Mac 上还没有这次交接；重试同一请求不会多建一个会话。',
-    handoffToCode: '交给代码任务',
+    missing: (computer: string) => `${computer} 上还没有这次交接；重试同一请求不会多建一个会话。`,
+    handoffToCode: '交给代码会话',
     send: '交给',
     newSession: '新会话',
     existingSession: '已有会话',
@@ -87,15 +88,15 @@ const COPY = defineCopy(
     addFile: '添加文件',
     noMaterials: '没有选中的材料',
     requirements: '要求',
-    returnLabel: '回传',
-    returnScope: '回传范围',
+    returnLabel: '交回',
+    returnScope: '交回范围',
     failed: '没有交接',
     viewOnly: '这台设备只能查看，不能开始会话',
     useCurrent: '用现在的版本',
     changed: (value1: string | number) => `${value1}在选定之后变化了`,
     unknown: '交接结果未知',
-    unknownDetail: '已发出，Mac 没有回答；重试不会多建一个会话。',
-    offline: 'Mac 不在线',
+    unknownDetail: (computer: string) => `已发出，${computer} 没有回答；重试不会多建一个会话。`,
+    offline: (computer: string) => `${computer} 不在线`,
     afterReconnect: ' · 恢复后再交',
     retrySame: '重试同一请求',
     check: '查询',
@@ -112,7 +113,7 @@ const COPY = defineCopy(
     withdraw: '撤回',
     retry: '重试',
     collapse: '收起',
-    unknownCompact: '已发出，Mac 没有回答；重试不会多建一个会话',
+    unknownCompact: (computer: string) => `已发出，${computer} 没有回答；重试不会多建一个会话`,
   },
   {
     unreadable: "Couldn't read",
@@ -120,7 +121,8 @@ const COPY = defineCopy(
     sendExisting: 'Hand off to existing session',
     sendProject: (value1: string | number) => `Hand off to ${value1}`,
     sendNew: 'Hand off to new session',
-    missing: "The Mac has no record of this handoff. Retrying the same request won't create a duplicate session.",
+    missing: (computer: string) =>
+      `No record of this handoff on ${computer} yet. Retrying the same request won't create a duplicate session.`,
     handoffToCode: 'Hand off to code session',
     send: 'Hand off',
     newSession: 'New session',
@@ -147,8 +149,8 @@ const COPY = defineCopy(
     useCurrent: 'Use current versions',
     changed: (value1: string | number) => `${value1} changed after selection`,
     unknown: 'Handoff outcome unknown',
-    unknownDetail: "The Mac hasn't responded. Retrying won't create a duplicate session.",
-    offline: 'Mac offline',
+    unknownDetail: (computer: string) => `No answer from ${computer}. Retrying won't create a duplicate session.`,
+    offline: (computer: string) => `Can’t reach ${computer}`,
     afterReconnect: ' · Try again when connected',
     retrySame: 'Retry same request',
     check: 'Check status',
@@ -165,11 +167,11 @@ const COPY = defineCopy(
     withdraw: 'Withdraw',
     retry: 'Retry',
     collapse: 'Show less',
-    unknownCompact: "The Mac hasn't responded. Retrying won't create a duplicate session",
+    unknownCompact: (computer: string) => `No answer from ${computer}. Retrying won't create a duplicate session`,
   },
 )
 
-/** 交给代码任务… from a message: which messages, and the text selected in them at the time. */
+/** 交给代码会话… from a message: which messages, and the text selected in them at the time. */
 export interface HandoffRequest {
   nonce: number
   sessionId: string
@@ -344,7 +346,7 @@ export function SourceHandoffDock({
       setOpen(false)
       setChips([])
     } catch (error) {
-      const outcome = writeFailure(error)
+      const outcome = writeFailure(error, snapshot.hostName)
       if (outcome.kind === 'unknown') setUnknown(body)
       else unansweredCreate.set(sourceId, undefined)
       setFailure({
@@ -385,11 +387,11 @@ export function SourceHandoffDock({
         setFailure({
           kind: 'unknown',
           get message() {
-            return COPY.missing
+            return COPY.missing(computerName(snapshot.hostName))
           },
         })
     } catch (error) {
-      setFailure(writeFailure(error))
+      setFailure(writeFailure(error, snapshot.hostName))
     }
   }
   const repin = () => {
@@ -674,12 +676,12 @@ export function SourceHandoffDock({
             )}
             {unknown && (
               <InlineNotice tone="warn" title={COPY.unknown}>
-                {failure?.message ?? COPY.unknownDetail}
+                {failure?.message ?? COPY.unknownDetail(computerName(snapshot.hostName))}
               </InlineNotice>
             )}
             {offline && (
               <p className="handoff-offline">
-                {connection === 'offline' ? CONNECTION_COPY.offline : COPY.offline}
+                {connection === 'offline' ? CONNECTION_COPY.offline : COPY.offline(computerName(snapshot.hostName))}
                 {COPY.afterReconnect}
               </p>
             )}
@@ -826,7 +828,7 @@ function HandoffStatus({
     try {
       await action()
     } catch (error) {
-      setNote(writeFailure(error))
+      setNote(writeFailure(error, shell.snapshot.hostName))
     } finally {
       setBusy(false)
     }
@@ -847,7 +849,7 @@ function HandoffStatus({
         )
         withdrawId.current = undefined
       } catch (error) {
-        if (writeFailure(error).kind !== 'unknown') withdrawId.current = undefined
+        if (writeFailure(error, shell.snapshot.hostName).kind !== 'unknown') withdrawId.current = undefined
         await onReload()
         throw error
       }
@@ -895,7 +897,7 @@ function HandoffStatus({
       </div>
       {handoff.status === 'start-unknown' && (
         <p className="handoff-status-note">
-          {COPY.unknownCompact}
+          {COPY.unknownCompact(computerName(shell.snapshot.hostName))}
           {handoff.failure ? ` · ${handoff.failure.message}` : ''}
         </p>
       )}

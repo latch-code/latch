@@ -882,6 +882,7 @@ if (!REMOTE)
         setLoginItem: enabled => ipcRenderer.invoke('latch:lifecycle:login-item', enabled === true),
         setKeepAwake: enabled => ipcRenderer.invoke('latch:lifecycle:keep-awake', enabled === true),
         restartHost: () => ipcRenderer.invoke('latch:lifecycle:restart-host'),
+        showLog: () => ipcRenderer.invoke('latch:lifecycle:show-log'),
         subscribe: callback => {
           const listener = (_event, value) => callback(value)
           ipcRenderer.on('latch:lifecycle:changed', listener)

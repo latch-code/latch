@@ -61,12 +61,23 @@ export function ActivityWord({ state, live }: { state: AvatarState; live?: { wor
 }
 
 /** Whether a session can start on the Agent now, in a few words; the Host's reason behind ⓘ. */
-export function Availability({ available, reason, offline }: { available: boolean; reason?: string | undefined; offline: boolean }) {
+export function Availability({
+  available,
+  reason,
+  offline,
+  unreachable,
+}: {
+  available: boolean
+  reason?: string | undefined
+  offline: boolean
+  /** Why the Host cannot be reached, in place of the plain no-network words. */
+  unreachable?: string | undefined
+}) {
   if (offline)
     return (
       <span className="agent-availability" data-tone="warn">
         <OfflineGlyph size={12} nonScalingStroke strokeWidth={ICON_STROKE[12]} aria-hidden="true" />
-        <span>{CONNECTION_COPY.offline}</span>
+        <span>{unreachable ?? CONNECTION_COPY.offline}</span>
       </span>
     )
   if (available) return <span className="agent-availability">{COPY.available}</span>

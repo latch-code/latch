@@ -36,6 +36,7 @@ import { HarnessTile } from '../components/BrandTile.tsx'
 import { ModelPicker, ProjectPicker } from '../components/Pickers.tsx'
 import { harnessName } from '../composerChoice.ts'
 import { defineCopy, formatNumber, plural } from '../core/i18n.ts'
+import { computerName } from '../core/securityCopy.ts'
 import type { DeviceAccess } from '../core/permissions.ts'
 import type { AgentCreationToken } from '../core/agentCreation.ts'
 import { AgentAvatar } from './AgentAvatar.tsx'
@@ -64,7 +65,8 @@ const COPY = defineCopy(
     cancel: '取消',
     stopWaiting: '放弃这次创建的等待',
     abandonTitle: '放弃等待创建结果？',
-    abandonDetail: 'Mac 可能已经创建了这个 Agent。这里只放下此设备保存的待确认请求，不会撤销创建；再次创建会是另一个请求。',
+    abandonDetail: (computer: string) =>
+      `${computer} 可能已经创建了这个 Agent。这里只放下此设备保存的待确认请求，不会撤销创建；再次创建会是另一个请求。`,
     abandon: '放弃等待',
     choose: '用哪个 Harness 运行',
     candidates: '候选',
@@ -82,7 +84,7 @@ const COPY = defineCopy(
     cloudEntry: '添加工作电脑上的 Agent',
     entryBrief: '用工作电脑上的配置',
     entryIdentity: '名字和职责显示在这台电脑的名单里。新委托使用工作电脑上所选 Agent 的配置。',
-    localStandby: '选回这台 Mac 后，新委托会使用 Latch 内置和这里的模型设置。',
+    localStandby: '选回这台电脑后，新委托会使用 Latch 内置和这里的模型设置。',
     capabilities: '技能与工具',
     more: '更多',
     model: '用的模型',
@@ -90,17 +92,18 @@ const COPY = defineCopy(
     beforeActing: '新聊天的权限',
     workspace: '工作位置',
     ownFolder: '它自己的文件夹',
-    ownFolderDetail: '不是隔离：它仍能读写这台 Mac 上别处的文件。选了项目，首次聊天就在项目里做。',
+    ownFolderDetail: '不是隔离：它仍能读写这台电脑上别处的文件。选了项目，首次聊天就在项目里做。',
     create: '创建',
     templatesTitle: '从场景模板开始',
     templatesClear: '改用空白',
     powerSection: '核心能力',
-    dispatchCode: '允许派出代码任务',
+    dispatchCode: '允许派出代码会话',
     dispatchCodeBrief: '每轮最多 3 个',
-    dispatchCodeDetail: '你直接发消息时，它可以在已保存的项目中开启独立工作树代码任务，结果自动回传到对话与主页。',
+    dispatchCodeDetail:
+      '你直接发消息时，它可以在已保存的项目中开启独立工作树代码会话，结果交回到对话与主页。Agent 不能自己接着处理时，结果随你的下一条消息交给它，主页会写明。',
     webSearch: '允许联网搜索与读取网页',
     webSearchBrief: '结果标为外部资料',
-    webSearchDetail: '可使用「设置 › 模型」中配置的搜索服务并读取公开网页正文。',
+    webSearchDetail: '可使用「设置 › 模型服务」中配置的搜索服务并读取公开网页正文。',
     scheduleHint: (name: string) => `创建后可在主页一键添加「${name}」（默认关闭，由你确认后才运行）。`,
   },
   {
@@ -115,8 +118,8 @@ const COPY = defineCopy(
     cancel: 'Cancel',
     stopWaiting: 'Stop waiting for this creation request',
     abandonTitle: 'Stop waiting for the creation result?',
-    abandonDetail:
-      'Your Mac may already have created the Agent. This clears the pending request on this device. It does not undo creation. Creating again sends a new request.',
+    abandonDetail: (computer: string) =>
+      `${computer} may already have created the Agent. This clears the pending request on this device. It does not undo creation. Creating again sends a new request.`,
     abandon: 'Stop waiting',
     choose: 'Which Harness should run your Agent?',
     candidates: 'Available Harnesses',
@@ -142,18 +145,18 @@ const COPY = defineCopy(
     beforeActing: 'Permission for new chats',
     workspace: 'Work location',
     ownFolder: 'Its own folder',
-    ownFolderDetail: 'The Agent can still read and write files elsewhere on this Mac. Choose a project to start its first chat there.',
+    ownFolderDetail: 'The Agent can still read and write files elsewhere on this computer. Choose a project to start its first chat there.',
     create: 'Create',
     templatesTitle: 'Start from a template',
     templatesClear: 'Start blank',
     powerSection: 'Core capabilities',
-    dispatchCode: 'Allow dispatching code tasks',
+    dispatchCode: 'Allow dispatching code sessions',
     dispatchCodeBrief: 'Up to 3 per turn',
     dispatchCodeDetail:
-      'When you message this Agent directly, it can start isolated worktree Code sessions and return results to chat and Home.',
+      'When you message this Agent directly, it can start isolated worktree code sessions and return results to chat and Home. When the Agent cannot pick a result up itself, it goes with your next message, and Home says so.',
     webSearch: 'Allow web search and page reading',
     webSearchBrief: 'Marked as external material',
-    webSearchDetail: 'Uses the search service configured in Settings › Models and reads public web pages.',
+    webSearchDetail: 'Uses the search service configured in Settings › Model services and reads public web pages.',
     scheduleHint: (name: string) => `After creating, you can add “${name}” from Home in one click (created paused until you turn it on).`,
   },
 )
@@ -385,8 +388,11 @@ export function HelperCreate({
   onOptionsRead,
   workComputer,
   initialTemplate,
+  hostName,
 }: {
   catalog: HostCatalog
+  /** The Host computer's own name (`snapshot.hostName`), for sentences about where something happened. */
+  hostName?: string
   access: DeviceAccess
   /** The Agents there are, for a hue none of them wears. */
   agents: readonly CustomAgentSummary[]
@@ -524,7 +530,7 @@ export function HelperCreate({
         {abandon && 'creationToken' in state && state.creationToken?.record === abandon.record && (
           <ConfirmDialog
             title={COPY.abandonTitle}
-            message={COPY.abandonDetail}
+            message={COPY.abandonDetail(computerName(hostName))}
             confirmLabel={COPY.abandon}
             onClose={() => setAbandon(undefined)}
             onConfirm={async () => {

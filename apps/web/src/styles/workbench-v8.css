@@ -1748,3 +1748,23 @@ button.overview-agent-line:hover,
   max-height: none;
   padding-inline: var(--gutter);
 }
+/* A worktree session's branch, on a second line under the title: the row grows to hold it. */
+.sidebar .session-item-main:has(.session-branch-line) {
+  height: auto;
+  min-height: max(var(--touch), calc(2 * var(--density-row) + var(--sp-10)));
+}
+.session-branch-line {
+  display: block;
+  min-width: 0;
+  overflow: hidden;
+  padding-inline-start: var(--sp-24);
+  color: var(--muted);
+  font-family: var(--mono);
+  font-size: var(--fs-caption);
+  line-height: var(--lh-caption);
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+.session-branch-line[data-removed] {
+  text-decoration: line-through;
+}

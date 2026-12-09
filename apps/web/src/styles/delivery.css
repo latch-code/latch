@@ -598,3 +598,20 @@
   font-size: var(--fs-mono);
   line-height: var(--lh-mono);
 }
+/* Following a PR: the mode, then one line that says what it does. */
+.delivery-follow {
+  display: grid;
+  gap: var(--sp-4);
+  min-width: 0;
+}
+.delivery-follow-state {
+  color: var(--ink-2);
+  font-size: var(--fs-caption);
+  line-height: var(--lh-caption);
+}
+.delivery-follow-detail {
+  margin: 0;
+  color: var(--muted);
+  font-size: var(--fs-caption);
+  line-height: var(--lh-caption);
+}

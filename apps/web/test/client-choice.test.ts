@@ -652,13 +652,13 @@ describe('composer choice', () => {
     expect(startBlock(snapshot({ catalog: held }), resolveChoice(held, standard))).toEqual({
       kind: 'model-required',
       message: '还没有可用的模型服务。「Ollama\\u{202E}」的地址还没有确认。',
-      hint: '在 host 的 设置 › 模型 里确认地址',
+      hint: '在 host 的 设置 › 模型服务 里确认地址',
       action: '打开模型服务',
     })
     const keyless = catalog({ providers: [], unusableProviders: [{ id: 'deepseek', name: 'DeepSeek', reason: 'key-missing' }] })
     expect(startBlock(snapshot({ catalog: keyless }), resolveChoice(keyless, standard))).toMatchObject({
       message: '还没有可用的模型服务。「DeepSeek」还没有填写密钥。',
-      hint: '在 host 的 设置 › 模型 里填写密钥',
+      hint: '在 host 的 设置 › 模型服务 里填写密钥',
     })
     // Agent harnesses bring their own models.
     expect(

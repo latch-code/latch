@@ -17,7 +17,7 @@ import { storageDeviceCurrent } from '../core/deviceStorageScope.ts'
 import { holdsExcerpt } from '../core/sessionDrafts.ts'
 
 const COPY = defineCopy(
-  { codeSession: 'Code 会话', unanswered: '没有收到电脑的答复' },
+  { codeSession: '代码会话', unanswered: '没有收到电脑的答复' },
   { codeSession: 'Code session', unanswered: 'The computer did not reply' },
 )
 

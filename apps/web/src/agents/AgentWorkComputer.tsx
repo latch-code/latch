@@ -4,7 +4,7 @@ import { Button, InlineNotice, LaptopGlyph, MenuFooterLink, PlusGlyph, ValuePick
 import { useViewport } from '../breakpoints.ts'
 import { computerState, useComputers } from '../core/computers.ts'
 import { defineCopy } from '../core/i18n.ts'
-import { computerLabel, describeFailure } from '../core/securityCopy.ts'
+import { computerLabel, describeFailure, hereComputer } from '../core/securityCopy.ts'
 import { shellComputers } from '../core/shell.ts'
 
 type Target = NonNullable<CustomAgentSummary['workComputer']>
@@ -16,8 +16,8 @@ const COPY = defineCopy(
     pair: '添加云电脑…',
     createThere: '在工作电脑上创建 Agent 后，回到这里选中它。',
     newAgent: '新委托会使用工作电脑上所选 Agent 的配置。',
-    delegate: '新委托会使用工作电脑上所选 Agent 的配置。聊天和记忆留在原电脑，已启用的定时任务会暂停。',
-    localAgain: '选回这台 Mac 后，新委托在这里运行，已暂停的定时任务需手动开启。',
+    delegate: () => '新委托会使用工作电脑上所选 Agent 的配置。聊天和记忆留在原电脑，已启用的定时任务会暂停。',
+    localAgain: () => `选回${hereComputer()}后，新委托在这里运行，已暂停的定时任务需手动开启。`,
     open: (name: string) => `在 ${name} 上打开 Agent`,
     needApp: (name: string) => `请用已与 ${name} 配对的桌面端打开这个 Agent，或直接到那台电脑上继续。`,
     missing: '这台桌面端尚未配对该工作电脑。请在「设置 › 电脑」添加。',
@@ -29,8 +29,8 @@ const COPY = defineCopy(
     pair: 'Add cloud computer…',
     createThere: 'After creating the Agent on the work computer, return here to select it.',
     newAgent: 'New requests use the target Agent’s settings.',
-    delegate: 'New requests use the target Agent’s settings. Chats and memory stay on this Mac. Active schedules pause.',
-    localAgain: 'Switch back to this Mac to run new requests here. Re-enable paused schedules manually.',
+    delegate: () => `New requests use the target Agent’s settings. Chats and memory stay on ${hereComputer()}. Active schedules pause.`,
+    localAgain: () => `Switch back to ${hereComputer()} to run new requests here. Re-enable paused schedules manually.`,
     open: (name: string) => `Open Agent on ${name}`,
     needApp: (name: string) => `Use a desktop app paired with ${name}, or continue directly on that computer.`,
     missing: 'This desktop app has not paired with the work computer. Add it in Settings › Computers.',
@@ -133,7 +133,7 @@ export function AgentWorkComputerField({
         options={options}
         header={{
           title: COPY.workComputer,
-          meta: creating ? COPY.newAgent : target ? `${COPY.newAgent} ${COPY.localAgain}` : COPY.delegate,
+          meta: creating ? COPY.newAgent : target ? `${COPY.newAgent} ${COPY.localAgain()}` : COPY.delegate(),
         }}
         reselect
         disabled={disabled}

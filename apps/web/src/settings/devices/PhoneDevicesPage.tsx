@@ -16,7 +16,7 @@ import { NavigationContext, SettingsPages } from '../navigation.tsx'
 import { AboutConnection, ConnectNew } from './ConnectDevices.tsx'
 import { deviceIcon } from './deviceIcon.ts'
 import { DevicePage, SeenLine } from './DevicePage.tsx'
-import { connectWays, deviceLabel, listedDevices, removeBody, seenText } from './deviceRows.ts'
+import { connectWays, deviceLabel, isPhoneDevice, listedDevices, lockScreenPushWords, removeBody, seenText } from './deviceRows.ts'
 import { PairingSheet } from './PairingSheet.tsx'
 
 const POLL_MS = 5000
@@ -156,6 +156,7 @@ export function PhoneDevicesPage({ snapshot, access, onChanged }: { snapshot: Ap
                 openInBrowser={openInBrowser}
                 copyLink={copyLink}
                 pairing={pairing}
+                phoneKnown={devices?.some(isPhoneDevice) === true}
                 onPair={() => {
                   setPairing(true)
                 }}
@@ -182,6 +183,7 @@ export function PhoneDevicesPage({ snapshot, access, onChanged }: { snapshot: Ap
                       computer={computer}
                       phone={phone}
                       renaming={renaming}
+                      push={lockScreenPushWords(snapshot.host, selected, computer)}
                       onAskRemove={() => {
                         setRemoving(selected)
                       }}

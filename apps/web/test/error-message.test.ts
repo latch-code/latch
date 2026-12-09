@@ -56,15 +56,15 @@ describe('errorMessage', () => {
     expect(errorMessage(new NoAnswerError())).toBe('连不上 这台 Mac 上的 Latch')
   })
 
-  it('calls a bug in the page a bug, with its name, and logs it once', () => {
+  it('calls a bug in the page a bug in plain words, says to reload, and logs it once with its name', () => {
     const log = vi.spyOn(console, 'error').mockImplementation(() => {})
     const bug = new TypeError("Cannot read properties of undefined (reading 'id')")
-    expect(errorMessage(bug)).toBe('页面出错了（TypeError）· 刷新')
-    expect(errorMessage(bug)).toBe('页面出错了（TypeError）· 刷新')
+    expect(errorMessage(bug)).toBe('页面出错了。刷新页面后再试一次。')
+    expect(errorMessage(bug)).toBe('页面出错了。刷新页面后再试一次。')
     expect(log).toHaveBeenCalledTimes(1)
     expect(log.mock.calls[0]![1]).toBe(bug)
-    expect(errorMessage(new RangeError('x'))).toBe('页面出错了（RangeError）· 刷新')
-    expect(errorMessage('text')).toBe('页面出错了（Error）· 刷新')
+    expect(errorMessage(new RangeError('x'))).toBe('页面出错了。刷新页面后再试一次。')
+    expect(errorMessage('text')).toBe('页面出错了。刷新页面后再试一次。')
     expect(errorMessage(new DOMException('aborted', 'AbortError'))).toBe('已取消')
   })
 
@@ -175,5 +175,8 @@ describe('old Host notice', () => {
     expect(hostIsOlder(undefined, '')).toBe(false)
     const words = oldHostWords('这台 Mac')
     expect(`${words.title} · ${words.label}`).toBe('这台 Mac 上的 Latch 还是旧版本 · 重启 Latch 后才能用新功能')
+    expect(words.detail).toContain('presence repin')
+    // Beside the desktop app's own 「重启 Latch」 the how is that button, never the developer's steps.
+    expect(oldHostWords('这台 Mac', true).detail).toBe('点「重启 Latch」。有会话在运行或等你审批时，要等它们结束才会重启。')
   })
 })

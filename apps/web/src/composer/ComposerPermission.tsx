@@ -37,7 +37,7 @@ export function permissionControlTip(view: PermissionView): string {
 
 /**
  * 权限 on the input's line, right after the Harness: the mode's glyph alone, at the line's glyph size, where something
- * asks; the amber glyph with the mode's short name where nothing asks or Latch cannot confirm the mode, under the
+ * asks, or with the mode's short name too on a new session's input (`named`), where nobody has seen it yet; the amber glyph with the mode's short name where nothing asks or Latch cannot confirm the mode, under the
  * product's own tokens whatever the customisation (`data-lock`). It always opens, to the modes as segments
  * (`PermissionPanel`): a row this device may not choose stays, with its reason; a Harness that reports no modes shows the
  * one that is true now. Choosing keeps the popover open, so a write under way and what it came to show where it was made.
@@ -45,9 +45,12 @@ export function permissionControlTip(view: PermissionView): string {
 export function ComposerPermission({
   permission,
   submitted,
+  named = false,
 }: {
   permission: ComposerPermissionState | undefined
   submitted?: { view: PermissionView; hint: string } | undefined
+  /** A session not started yet: the mode is named beside its glyph whatever it is. */
+  named?: boolean
 }) {
   const view = submitted?.view ?? permission?.view
   if (!view)
@@ -75,10 +78,11 @@ export function ComposerPermission({
             className="chip composer-permission"
             data-amber={view.amber ? '' : undefined}
             data-lock={view.amber ? '' : undefined}
+            data-named={named && !view.amber ? '' : undefined}
             aria-label={COPY.current(label)}
             aria-busy={pending || undefined}>
             {pending ? <Spinner size={16} /> : <Glyph size={16} nonScalingStroke strokeWidth={ICON_STROKE[16]} aria-hidden="true" />}
-            {view.amber && <span className="chip-text composer-permission-name">{label}</span>}
+            {(view.amber || named) && <span className="chip-text composer-permission-name">{label}</span>}
           </button>
         </Tooltip>
       )}>

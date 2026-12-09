@@ -464,6 +464,46 @@ a.handoff-delivery-number:focus-visible {
   white-space: nowrap;
 }
 
+/* What 交付 will do, in order, and the files it commits, one press away. */
+.handoff-delivery-plan {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--sp-4) var(--sp-8);
+  min-width: 0;
+  color: var(--ink-2);
+  font-size: var(--fs-caption);
+  line-height: var(--lh-caption);
+}
+.handoff-delivery-steps {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.handoff-delivery-files {
+  display: grid;
+  flex-basis: 100%;
+  gap: var(--sp-2);
+  max-height: 160px;
+  margin: 0;
+  padding: 0;
+  overflow-y: auto;
+  list-style: none;
+  font-family: var(--mono);
+  font-size: var(--fs-mono);
+  line-height: var(--lh-mono);
+}
+.handoff-delivery-files li {
+  display: flex;
+  gap: var(--sp-8);
+  min-width: 0;
+  color: var(--ink);
+}
+.handoff-delivery-file-word {
+  flex-shrink: 0;
+  color: var(--muted);
+  font-family: var(--font);
+}
+
 /* The session list: a return that waits for the person. */
 .session-handoff {
   flex-shrink: 0;

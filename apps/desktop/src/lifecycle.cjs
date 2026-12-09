@@ -15,6 +15,8 @@ const LIFECYCLE_CHANNELS = Object.freeze({
   setLoginItem: 'latch:lifecycle:login-item',
   setKeepAwake: 'latch:lifecycle:keep-awake',
   restartHost: 'latch:lifecycle:restart-host',
+  /** Shows host.log in the file manager, for the crash-loop banner. */
+  showLog: 'latch:lifecycle:show-log',
   changed: 'latch:lifecycle:changed',
   resume: 'latch:lifecycle:resume',
 })

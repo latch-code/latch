@@ -392,7 +392,12 @@ describe('offline command guidance', () => {
     const executable = "/Applications/Owner's Latch.app/Contents/Resources/bin/latch"
     vi.stubGlobal('window', { latchShell: { kind: 'electron', cli: { executable } } })
     const command = String.raw`'/Applications/Owner'\''s Latch.app/Contents/Resources/bin/latch'`
-    expect(ENROLLMENT_COPY.unavailable('本机确认不可用')).toContain(`${command} device enroll --offline`)
+    expect(ENROLLMENT_COPY.offlineSteps().map(step => step.command ?? '')).toEqual([
+      `${command} stop`,
+      `${command} device enroll --offline`,
+      'pnpm desktop',
+      '',
+    ])
     expect(ENROLLMENT_COPY.unavailableRemote('本机确认不可用')).not.toContain(executable)
     expect(PROVIDER_COPY.keyOffline('test-provider')).toContain(`${command} provider set-key test-provider`)
     expect(PROVIDER_COPY.confirmOffline('test-provider')).toContain(`${command} provider confirm test-provider`)
@@ -401,7 +406,13 @@ describe('offline command guidance', () => {
 
   it('keeps the source command without an installed local executable', () => {
     vi.stubGlobal('window', { latchShell: { kind: 'electron' } })
-    expect(ENROLLMENT_COPY.unavailable('本机确认不可用')).toContain('pnpm latch device enroll --offline')
+    const steps = ENROLLMENT_COPY.offlineSteps()
+    expect(steps.map(step => step.text)).toEqual(['停止 Latch', '生成离线连接码', '再启动 Latch', '把离线连接码粘贴到下面，15 分钟内有效'])
+    expect(steps.flatMap(step => (step.command ? [step.command] : []))).toEqual([
+      'pnpm latch stop',
+      'pnpm latch device enroll --offline',
+      'pnpm desktop',
+    ])
     expect(PROVIDER_COPY.keyOffline('test-provider')).toContain('pnpm latch provider set-key test-provider')
   })
 })
@@ -477,24 +488,24 @@ describe('error copy', () => {
     }
   })
 
-  it('names the computer in every go-there sentence on another device, and says Mac where the name is not known', () => {
+  it('names the computer in every go-there sentence on another device, and says 电脑, never Mac, where the name is not known', () => {
     expect(computerName('studio-mini')).toBe('studio-mini')
     expect(computerName(' studio-mini ')).toBe('studio-mini')
-    for (const unknown of [undefined, '', '   ', 'a\u202Eb', 'x'.repeat(200)]) expect(computerName(unknown)).toBe('Mac')
+    for (const unknown of [undefined, '', '   ', 'a\u202Eb', 'x'.repeat(200)]) expect(computerName(unknown)).toBe('电脑')
     const name = computerName('studio-mini')
-    expect(SETUP_COPY.keyElsewhere(name)).toBe('密钥在 studio-mini 的 设置 › 模型 里填写')
+    expect(SETUP_COPY.keyElsewhere(name)).toBe('密钥在 studio-mini 的 设置 › 模型服务 里填写')
     expect(SETUP_COPY.addProjectElsewhere(name)).toBe('在 studio-mini 上的 Latch 里添加项目')
-    expect(SETUP_COPY.confirmAddressElsewhere(name)).toBe('先在 studio-mini 的 设置 › 模型 里确认这个地址')
+    expect(SETUP_COPY.confirmAddressElsewhere(name)).toBe('先在 studio-mini 的 设置 › 模型服务 里确认这个地址')
     expect(SETTINGS_ADMIN_HIDDEN(name)).toBe('其他设置在 studio-mini 上的 Latch 里')
     expect(DEVICES_COPY.pairElsewhere(name)).toBe('在 studio-mini 上的 Latch 里连接')
     expect(DEVICES_COPY.raiseOnMac(name)).toBe('在 studio-mini 上开启')
     expect(FILE_COPY.elsewhere(name)).toBe('在 studio-mini 上的 Latch 里可以快速查看和打开。')
-    expect(PROVIDER_COPY.missingKeyElsewhere('DeepSeek', name)).toBe('在 studio-mini 上的 Latch 里填写密钥：设置 › 模型 › DeepSeek。')
+    expect(PROVIDER_COPY.missingKeyElsewhere('DeepSeek', name)).toBe('在 studio-mini 上的 Latch 里填写密钥：设置 › 模型服务 › DeepSeek。')
     expect(MODEL_MENU_COPY.unconfirmed(name)).toBe('地址还没确认 · 在 studio-mini 上确认')
     // Without a name each reads as it did before names were known.
-    expect(SETUP_COPY.keyElsewhere()).toBe('密钥在 Mac 的 设置 › 模型 里填写')
-    expect(SETTINGS_ADMIN_HIDDEN()).toBe('其他设置在 Mac 上的 Latch 里')
-    expect(PROVIDER_COPY.keyAfterSave()).toBe('保存后在 Mac 上填写密钥')
+    expect(SETUP_COPY.keyElsewhere()).toBe('密钥在 电脑 的 设置 › 模型服务 里填写')
+    expect(SETTINGS_ADMIN_HIDDEN()).toBe('其他设置在 电脑 上的 Latch 里')
+    expect(PROVIDER_COPY.keyAfterSave()).toBe('保存后在 电脑 上填写密钥')
     expect(PROVIDER_COPY.save).toBe('保存')
   })
 
@@ -519,8 +530,8 @@ describe('error copy', () => {
     expect(describeFailure(409, 'workspace-overlap', { host: '该目录与 Latch 的数据目录重叠，不能作为项目' })).toBe(
       '该目录与不能添加到项目的目录重叠。',
     )
-    expect(describeFailure(500, 'whatever', {})).toBe('请求未完成（whatever），请重试。')
-    expect(describeFailure(502, 'request-failed', {})).toBe('请求未完成（502），请重试。')
+    expect(describeFailure(500, 'whatever', {})).toBe('请求没有完成，请重试。')
+    expect(describeFailure(502, 'request-failed', {})).toBe('请求没有完成，请重试。')
   })
 
   it('shows the Host reason for a code outside the catalog and the security class, in Chinese only', () => {
@@ -533,18 +544,16 @@ describe('error copy', () => {
     expect([...long]).toHaveLength(HOST_TEXT_MAX)
     expect(long.endsWith('…')).toBe(true)
     // Text that looks like a credential is never shown, whatever the code.
-    expect(describeFailure(409, 'folder-new-refusal', { host: 'key sk-ant-0123456789abcdefghij' })).toBe('没有完成（folder-new-refusal）。')
+    expect(describeFailure(409, 'folder-new-refusal', { host: 'key sk-ant-0123456789abcdefghij' })).toBe('没有完成，Latch 没有说明原因。')
     // The caller's own words come first.
     expect(describeFailure(409, 'folder-new-refusal', { fallback: '这个文件夹不能添加。', host: reason })).toBe('这个文件夹不能添加。')
     setLocale('en')
     try {
-      expect(describeFailure(409, 'folder-new-refusal', { host: reason })).toBe('Not done (folder-new-refusal).')
+      expect(describeFailure(409, 'folder-new-refusal', { host: reason })).toBe('Not done. Latch gave no reason.')
       expect(describeFailure(409, 'folder-new-refusal', { fallback: 'Cannot add this folder.', host: reason })).toBe(
         'Cannot add this folder.',
       )
-      expect(describeFailure(503, 'folder-new-failure', { host: reason })).toBe(
-        'The request did not finish (folder-new-failure). Try again.',
-      )
+      expect(describeFailure(503, 'folder-new-failure', { host: reason })).toBe('The request did not finish. Try again.')
     } finally {
       setLocale('zh-CN')
     }
@@ -574,7 +583,7 @@ describe('error copy', () => {
       for (const status of [409, 502]) {
         const shown = describeFailure(status, 'folder-new-refusal', { host })
         expect(shown).not.toContain(sample)
-        expect(shown).toBe(status === 409 ? '没有完成（folder-new-refusal）。' : '请求未完成（folder-new-refusal），请重试。')
+        expect(shown).toBe(status === 409 ? '没有完成，Latch 没有说明原因。' : '请求没有完成，请重试。')
       }
       const failure = new ApiError(409, 'folder-new-refusal', () => describeFailure(409, 'folder-new-refusal', { host }), {}, host)
       expect(failure.message).not.toContain(sample)
@@ -588,16 +597,16 @@ describe('error copy', () => {
       expect(describeFailure(403, code, { host: forged })).not.toContain('evil')
     }
     expect(isSecurityErrorCode('change-scope-invalid')).toBe(false)
-    expect(describeFailure(403, 'device-new-thing', { host: forged })).toBe('没有完成（device-new-thing）。')
+    expect(describeFailure(403, 'device-new-thing', { host: forged })).toBe('没有完成，Latch 没有说明原因。')
   })
 
   it('does not suggest trying again after a definite refusal', () => {
-    expect(describeFailure(409, 'folder-new-refusal', {})).toBe('没有完成（folder-new-refusal）。')
-    expect(describeFailure(0, 'shell-new-refusal', {})).toBe('没有完成（shell-new-refusal）。')
+    expect(describeFailure(409, 'folder-new-refusal', {})).toBe('没有完成，Latch 没有说明原因。')
+    expect(describeFailure(0, 'shell-new-refusal', {})).toBe('没有完成，Latch 没有说明原因。')
     // A 5xx that says nothing was accepted is a refusal too; 408 and other 5xx stay unknown.
-    expect(describeFailure(502, 'agent-refused', {})).toBe('没有完成（agent-refused）。')
-    expect(describeFailure(408, 'timeout', {})).toBe('请求未完成（timeout），请重试。')
-    expect(describeFailure(409, 'bad code <b>', {})).toBe('没有完成。')
+    expect(describeFailure(502, 'agent-refused', {})).toBe('没有完成，Latch 没有说明原因。')
+    expect(describeFailure(408, 'timeout', {})).toBe('请求没有完成，请重试。')
+    expect(describeFailure(409, 'bad code <b>', {})).toBe('没有完成，Latch 没有说明原因。')
   })
 
   it('words the review’s daily refusals and the terminal’s refusals from the catalog', () => {

@@ -99,7 +99,7 @@ describe('the composer status line', () => {
     const off = { ...catalog, providers: [] }
     expect(statusRoute(off, codex, { route: { ...route, off: true } })).toMatchObject({
       text: 'OpenAI · 已停用',
-      note: '这个会话开始时用的「OpenAI」已停用，下一轮会失败。在设置 › 模型里重新打开它，或新开一个会话。',
+      note: '这个会话开始时用的「OpenAI」已停用，下一轮会失败。在设置 › 模型服务里重新打开它，或新开一个会话。',
     })
     // A draft says the service it picked, or the Harness with the real name of its own model, as its menu does.
     expect(statusRoute(catalog, codex, { picked: { providerId: 'openai', model: 'gpt-5.5' } })?.text).toBe('OpenAI · 经 Latch 网关')

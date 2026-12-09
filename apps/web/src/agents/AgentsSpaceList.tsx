@@ -34,6 +34,7 @@ import { LockedAgents } from './parts.tsx'
 import { rosterRows, waitingTopic, type RosterRow, type RosterState } from './roster.ts'
 import { whenWords } from './scheduleModel.ts'
 import { AGENT_SPACE_COPY } from './spaceCopy.ts'
+import { reachesHost } from './connection.ts'
 
 const COPY = defineCopy(
   {
@@ -51,7 +52,7 @@ const COPY = defineCopy(
     moreActions: (name: string) => `更多操作：${name}`,
     archivedCount: (count: number) => `已归档的聊天（${formatNumber(count)}）`,
     archived: '已归档',
-    delegatedActive: (count: number) => `派出的代码任务（${formatNumber(count)}）`,
+    delegatedActive: (count: number) => `派出的代码会话（${formatNumber(count)}）`,
   },
   {
     state: { waiting: 'Waiting for you', running: 'Working', failed: 'Failed' },
@@ -283,7 +284,7 @@ export function AgentsSpaceList({ shell, page = false, resume }: { shell: ShellS
   const locked = !readsAgents(snapshot)
   const rows = locked ? [] : shellRoster(shell)
   const canRun = shell.access.scopes.has('run') && !locked
-  const offline = connection === 'offline'
+  const offline = !reachesHost(connection)
   const archived = snapshot.tasks.filter(task => task.archived && topicOwner(task)).length
   const [removal, setRemoving] = useState<Pick<RosterRow, 'id' | 'name'> | null>(null)
   const writes = shell.agentRemovals

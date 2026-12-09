@@ -69,3 +69,16 @@ export function primaryShortcut(
   if (event.repeat || event.isComposing || event.keyCode === 229 || event.altKey || event.shiftKey) return 'swallow'
   return 'act'
 }
+
+/**
+ * Where a key moves a radio group laid out as a column: ↑/← back and ↓/→ on, wrapping, Home and End to the ends;
+ * undefined for any other key, which the group leaves alone.
+ */
+export function radioStep(key: string, current: number, count: number): number | undefined {
+  if (count <= 0) return undefined
+  if (key === 'Home') return 0
+  if (key === 'End') return count - 1
+  const step = key === 'ArrowDown' || key === 'ArrowRight' ? 1 : key === 'ArrowUp' || key === 'ArrowLeft' ? -1 : 0
+  if (step === 0) return undefined
+  return (((current + step) % count) + count) % count
+}

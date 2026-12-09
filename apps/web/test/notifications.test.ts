@@ -7,6 +7,7 @@ import {
   emptyNotificationLedger,
   filterNotificationEntries,
   notificationDescription,
+  remoteWorkItemOf,
 } from '../src/core/notificationCenter.ts'
 
 function createHarness(initialPermission: NotificationPermission = 'granted') {
@@ -380,9 +381,58 @@ describe('browser notifications', () => {
     })
     expect(sounds).toEqual(['ready', 'problem'])
   })
+
+  it('names the project with titles off, nothing of a private session, and words a remote delegation as one', async () => {
+    const harness = createHarness('granted')
+    const controller = createBrowserNotifications('latch.test.titles', harness.env)
+    await controller.set({ approval: true, completion: true, failure: true, title: false, sound: false })
+    controller.observe({ notifications: { sequence: 1, activeIds: [], items: [] } }, { appFocused: false })
+    const item = (seq: number, eventId: string, extra: Record<string, unknown>) => ({
+      seq,
+      eventId,
+      category: 'ready' as const,
+      kind: 'completed' as const,
+      at: '2026-12-01T10:00:00.000Z',
+      active: true,
+      sessionTitle: 'Secret plan',
+      projectName: 'Latch',
+      ...extra,
+    })
+    controller.observe(
+      {
+        notifications: {
+          sequence: 4,
+          activeIds: [],
+          items: [
+            item(2, 'rdy:s1:r1', { sessionId: 's1' }),
+            item(3, 'rdy:s2:r1', { sessionId: 's2', private: true }),
+            item(4, 'rwd:pst_1', { itemId: 'itm_1' }),
+          ],
+        },
+      },
+      { appFocused: false },
+    )
+    expect(harness.shown.map(({ title, body }) => ({ title, body }))).toEqual([
+      { title: 'Latch', body: 'Latch — 一个会话已完成。' },
+      { title: 'Latch', body: '一个会话已完成。' },
+      { title: 'Latch', body: 'Latch — 工作电脑上的委托已完成。' },
+    ])
+  })
 })
 
 describe('notification center model', () => {
+  it('words a delegation on a work computer as such and opens its 待办, never a session', () => {
+    const remote = { eventId: 'rwa:pst_1:2', kind: 'approval' as const, itemId: 'itm_1' }
+    expect(notificationDescription(remote)).toBe('工作电脑上的委托等你审批，请到那台电脑处理')
+    expect(notificationDescription({ ...remote, eventId: 'rwd:pst_1', kind: 'completed' })).toBe('工作电脑上的委托已完成')
+    expect(notificationDescription({ ...remote, eventId: 'rwf:pst_1', kind: 'failed' })).toBe('工作电脑上的委托执行失败')
+    expect(remoteWorkItemOf(remote)).toBe('itm_1')
+    // A session's own row keeps its words and its session.
+    expect(notificationDescription({ ...remote, eventId: 'apr:x', sessionId: 'ses_1' })).toBe('审批等你确认')
+    expect(remoteWorkItemOf({ ...remote, sessionId: 'ses_1' })).toBeUndefined()
+    expect(remoteWorkItemOf({ eventId: 'rdy:ses_1:r', itemId: 'itm_1' })).toBeUndefined()
+  })
+
   const makeTask = (overrides: Partial<TaskSummary> & { id: string }): TaskSummary => ({
     harnessId: 'codex',
     title: 'Fix notifications',

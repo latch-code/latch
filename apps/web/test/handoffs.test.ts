@@ -194,6 +194,8 @@ describe('handoff requests', () => {
     expect(writeFailure(new ApiTimeoutError()).kind).toBe('unknown')
     expect(writeFailure(new TypeError('Failed to fetch')).kind).toBe('unknown')
     expect(writeFailure(new ApiError(503, 'agent-write-unknown', '未知')).kind).toBe('unknown')
+    // The computer is named as the snapshot names it, not always 「Mac」.
+    expect(writeFailure(new ApiTimeoutError(), 'Studio').message).toBe('已发出，Studio 没有回答；重试不会多建一个会话。')
     expect(writeFailure(new ApiError(403, 'file-scope', '不能浏览'))).toEqual({ kind: 'denied', message: '不能浏览', code: 'file-scope' })
     const changed = writeFailure(new ApiError(409, 'handoff-material-changed', '变了', { materials: [1] } as never))
     expect(changed).toEqual({ kind: 'refused', message: '变了', code: 'handoff-material-changed', items: [1] })
@@ -350,11 +352,11 @@ it('updates an already received failure while leaving the quoted summary and has
   const failure = writeFailure(new ApiTimeoutError())
   const quote = quotedSummary('', summary)
   const hash = await sha256Hex(summary)
-  expect(failure.message).toContain('Mac 没有回答')
+  expect(failure.message).toContain('电脑 没有回答')
 
   setLocale('en')
   try {
-    expect(failure.message).toContain("The Mac hasn't responded")
+    expect(failure.message).toContain('No answer from the computer')
     expect(statusWords({ status: 'returned', returnScope: 'summary' }).words).toBe('Returned')
     expect(quotedSummary('', summary)).toBe(quote)
     expect(await sha256Hex(summary)).toBe(hash)

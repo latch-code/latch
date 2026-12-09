@@ -1,8 +1,19 @@
 import { useEffect, useId, useRef, useState, type RefObject } from 'react'
 import { PlugZap } from 'lucide-react'
 import { AGENT_PRESETS, type AgentPresetSettings, type ModelRef } from '@latch-code/protocol'
-import { Button, ChevronDownGlyph, Collapse, CopyButton, Hint, ICON_STROKE, Icon, RefreshGlyph, WarningGlyph } from '@latch-code/ui'
-import { api } from '../core/api.ts'
+import {
+  Button,
+  ChevronDownGlyph,
+  Collapse,
+  CopyButton,
+  Hint,
+  ICON_STROKE,
+  Icon,
+  InlineNotice,
+  RefreshGlyph,
+  WarningGlyph,
+} from '@latch-code/ui'
+import { api, inlineError } from '../core/api.ts'
 import { foundWithoutAdapter, presetsFound } from '../core/agentDetection.ts'
 import type { DeviceAccess } from '../core/permissions.ts'
 import { defineCopy, formatNumber } from '../core/i18n.ts'
@@ -36,11 +47,13 @@ const COPY = defineCopy(
     found: '找到的 Harness',
     foundCount: (count: number) => (
       <>
-        在这台 Mac 上找到 <span className="harness-found-count">{formatNumber(count)}</span> 个 Harness
+        找到 <span className="harness-found-count">{formatNumber(count)}</span> 个 Harness
       </>
     ),
     needsUpgrade: '需要升级',
     needsAdapter: '缺适配器',
+    /** Reading what is installed failed: the lists below may be out of date or empty for that reason alone. */
+    detectFailed: '没能检测 Harness，下面的结果可能不准。',
   },
   {
     filesOnly: 'Latch built-in reads and writes files. It cannot run commands.',
@@ -61,13 +74,49 @@ const COPY = defineCopy(
     found: 'Detected Harnesses',
     foundCount: (count: number) => (
       <>
-        Found <span className="harness-found-count">{formatNumber(count)}</span> {count === 1 ? 'Harness' : 'Harnesses'} on this Mac
+        Found <span className="harness-found-count">{formatNumber(count)}</span> {count === 1 ? 'Harness' : 'Harnesses'}
       </>
     ),
     needsUpgrade: 'Upgrade needed',
     needsAdapter: 'Adapter missing',
+    detectFailed: 'Could not check for Harnesses, so what is shown may be out of date.',
   },
 )
+
+/** The presets as the Host last looked for them, and why the last look failed (empty once one succeeds). */
+export function usePresetLook(initial: AgentPresetSettings[] | null = null) {
+  const [presets, setPresets] = useState<AgentPresetSettings[] | null>(initial)
+  const [failure, setFailure] = useState('')
+  // Reading them makes the Host look again, which is what arriving somewhere or pressing 重新检测 wants.
+  const look = async () => {
+    try {
+      const reply = await api<{ presets: AgentPresetSettings[] }>('agents')
+      setPresets(reply.presets)
+      setFailure('')
+    } catch (cause) {
+      setFailure(inlineError(cause) || COPY.detectFailed)
+    }
+  }
+  return { presets, failure, look }
+}
+
+/** A failed look, said where its results are shown, with a way to look again where no other button there does. */
+export function DetectionFailure({ detail, onRetry, checking }: { detail: string; onRetry?: () => void; checking?: boolean }) {
+  return (
+    <InlineNotice
+      tone="error"
+      title={COPY.detectFailed}
+      action={
+        onRetry && (
+          <Button size="xs" icon={RefreshGlyph} loading={checking} onClick={onRetry}>
+            {COPY.recheck}
+          </Button>
+        )
+      }>
+      {detail === COPY.detectFailed ? undefined : detail}
+    </InlineNotice>
+  )
+}
 
 /**
  * Why a session cannot start and the one thing that fixes it, each said plainly. A missing model service is added right
@@ -188,14 +237,10 @@ export function HarnessInstallCard({
   onSettings: () => void
   onSaved: (model: ModelRef) => void
 }) {
-  const [presets, setPresets] = useState<AgentPresetSettings[]>(AGENT_PRESETS)
+  const { presets: looked, failure, look } = usePresetLook()
+  const presets: AgentPresetSettings[] = looked ?? AGENT_PRESETS
   const [checking, setChecking] = useState(false)
   const [adding, setAdding] = useState(false)
-  // Reading them makes the Host look again, which is what a person pressing the button or arriving here wants.
-  const look = async () => {
-    const reply = await api<{ presets: AgentPresetSettings[] }>('agents').catch(() => undefined)
-    if (reply) setPresets(reply.presets)
-  }
   useEffect(() => {
     void look()
   }, [])
@@ -206,6 +251,7 @@ export function HarnessInstallCard({
       <div className="setup-card-text">
         <strong>{halfway.length ? COPY.almostReady : COPY.noneFound}</strong>
       </div>
+      {failure && <DetectionFailure detail={failure} />}
       {halfway.length > 0 && (
         <ul className="harness-install-list">
           {halfway.map(preset => (
@@ -297,16 +343,11 @@ function HowToInstall({ preset, checking, onRecheck }: { preset: AgentPresetSett
 export function FoundHarnessesCard({ onRecheck }: { onRecheck: () => Promise<void> }) {
   const listId = useId()
   const list = useRef<HTMLUListElement>(null)
-  const [presets, setPresets] = useState<AgentPresetSettings[] | null>(null)
+  const { presets, failure, look } = usePresetLook()
   const [checking, setChecking] = useState(false)
   const [how, setHow] = useState<string | null>(null)
   // Folded to one line unless something found needs a step: the input under it stays the page's subject.
   const [open, setOpen] = useState<boolean | null>(null)
-  // Reading them makes the Host look again, which is what arriving here or pressing 重新检测 wants.
-  const look = async () => {
-    const reply = await api<{ presets: AgentPresetSettings[] }>('agents').catch(() => undefined)
-    if (reply) setPresets(reply.presets)
-  }
   useEffect(() => {
     void look()
   }, [])
@@ -316,7 +357,7 @@ export function FoundHarnessesCard({ onRecheck }: { onRecheck: () => Promise<voi
       setChecking(false)
     })
   }
-  if (!presets) return null
+  if (!presets) return failure ? <DetectionFailure detail={failure} onRetry={recheck} checking={checking} /> : null
   const { found, halfway } = presetsFound(presets)
   // A Harness that is no preset can be what runs here; the card has nothing of its own to say then.
   if (!found.length) return null
@@ -383,6 +424,7 @@ export function FoundHarnessesCard({ onRecheck }: { onRecheck: () => Promise<voi
           {COPY.recheck}
         </Button>
       </div>
+      {failure && <DetectionFailure detail={failure} />}
       <Collapse id={listId} open={shown} className="harness-found-body" inert={!shown} aria-hidden={!shown}>
         <ul ref={list} className="harness-found-list" aria-label={COPY.found} tabIndex={0}>
           {found.map(({ preset, path }) =>

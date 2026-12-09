@@ -27,7 +27,7 @@ export const MESSAGE_COPY = defineCopy(
     more: '显示全部',
     queued: (sent: string, queued: string) => `${sent} · 排队于 ${queued}`,
     copy: '复制',
-    handoff: '交给代码任务…',
+    handoff: '交给代码会话…',
     failedVoice: (voice: string) => `${voice} 没能回复：`,
     retry: '重试',
     live: '正在生成的回复',

@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState, type FormEvent } from 'react'
 
 import { isAcceptableDeviceName, readsProjectFiles, type Device } from '@latch-code/protocol'
-import { Button, Hint, Icon, InlineNotice, SwitchRow, EyeGlyph, LockGlyph } from '@latch-code/ui'
+import { Button, Hint, Icon, InlineNotice, StatusWord, SwitchRow, EyeGlyph, LockGlyph } from '@latch-code/ui'
 import { InlineConfirm } from '../../components/InlineConfirm.tsx'
 import { VisibleText } from '../../components/VisibleText.tsx'
 import { api, errorMessage, inlineError } from '../../core/api.ts'
@@ -12,7 +12,16 @@ import type { DeviceAccess } from '../../core/permissions.ts'
 import { CONNECTION_DETAILS_COPY, DEVICES_COPY as COPY, NOTICE_COPY } from '../../core/securityCopy.ts'
 import { SettingsGroup, SettingsRow } from '../common.tsx'
 import { deviceIcon } from './deviceIcon.ts'
-import { deviceSwitches, filesChange, grantedText, manageChange, privateChange, seenText, type ScopeChange } from './deviceRows.ts'
+import {
+  deviceSwitches,
+  filesChange,
+  grantedText,
+  LOCK_SCREEN_PUSH_TITLE as PUSH_TITLE,
+  manageChange,
+  privateChange,
+  seenText,
+  type ScopeChange,
+} from './deviceRows.ts'
 import { ReservedAttachments } from './ReservedAttachments.tsx'
 
 const FILE_ACCESS_COPY = defineCopy(
@@ -136,6 +145,7 @@ export function DevicePage({
   computer,
   phone,
   renaming,
+  push,
   onAskRemove,
   onChanged,
 }: {
@@ -145,6 +155,8 @@ export function DevicePage({
   computer: string
   phone: boolean
   renaming: number
+  /** 锁屏提醒 for a phone (`lockScreenPushWords`), absent for any other device or an older Host. */
+  push?: { value: string; detail?: string; tone?: 'warn' } | undefined
   onAskRemove: () => void
   onChanged: () => void
 }) {
@@ -210,6 +222,15 @@ export function DevicePage({
               ) : (
                 <span className="settings-row-value">{statusText}</span>
               )
+            }
+          />
+        )}
+        {push && (
+          <SettingsRow
+            title={PUSH_TITLE}
+            description={push.detail}
+            trailing={
+              push.tone ? <StatusWord tone={push.tone}>{push.value}</StatusWord> : <span className="settings-row-value">{push.value}</span>
             }
           />
         )}

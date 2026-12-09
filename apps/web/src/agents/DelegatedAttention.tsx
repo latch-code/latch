@@ -8,8 +8,8 @@ import { readsAgents } from './model.ts'
 
 const COPY = defineCopy(
   {
-    from: (name: string) => `${name}派出的代码任务`,
-    code: '代码任务',
+    from: (name: string) => `${name}派出的代码会话`,
+    code: '代码会话',
     approval: '查看原请求',
     question: '查看问题',
     failed: '查看失败',

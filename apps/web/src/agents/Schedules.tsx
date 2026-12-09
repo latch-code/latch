@@ -628,6 +628,7 @@ export function SchedulesTab({
   automations,
   writes,
   offline,
+  unreachable,
   onOpenSession,
   onReload,
   prefill,
@@ -642,6 +643,8 @@ export function SchedulesTab({
   automations: AutomationSummary[] | undefined
   writes: AgentWrites
   offline: boolean
+  /** Why the Host cannot be reached, in place of the plain no-network words. */
+  unreachable?: string | undefined
   onOpenSession: (id: string) => void
   onReload: () => void
   /** A schedule proposal to open the new-schedule form with; saving it marks the proposal. */
@@ -663,8 +666,8 @@ export function SchedulesTab({
   const [policyError, setPolicyError] = useState<string | null>(null)
   const details = useAutomationDetails(automations ?? [])
   const canRun = access.scopes.has('run')
-  const block = scheduleBlock({ offline, canRun, agent })
-  const runBlock = scheduleBlock({ offline, canRun, agent, trigger: 'manual' })
+  const block = scheduleBlock({ offline, unreachable, canRun, agent })
+  const runBlock = scheduleBlock({ offline, unreachable, canRun, agent, trigger: 'manual' })
   const harness = catalog?.harnesses.find(item => item.id === (agent?.harnessId ?? catalog.defaults.harnessId))
   const canChangeCeiling = access.local && access.admin && !offline && harness?.level === 'L3'
   const reload = () => {
@@ -731,7 +734,13 @@ export function SchedulesTab({
         {block ? (
           <Hint
             label={
-              runBlock ? (canRun && !offline ? COPY.cannotCreate : offline ? CONNECTION_COPY.offline : COPY.viewOnly) : COPY.manualOnly
+              runBlock
+                ? canRun && !offline
+                  ? COPY.cannotCreate
+                  : offline
+                    ? (unreachable ?? CONNECTION_COPY.offline)
+                    : COPY.viewOnly
+                : COPY.manualOnly
             }>
             {block}
           </Hint>
