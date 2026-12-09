@@ -22,6 +22,7 @@ import {
 } from '@latch-code/protocol'
 import { AppError, type ModelMessage, type TeamPlanningRequest, type ToolCall } from '@latch-code/sdk'
 import type { AtomicWriteFs } from './node-kit/atomic.ts'
+import { sha256Hex } from './node-kit/digest.ts'
 import { SessionFilesError, sessionFiles } from './node-kit/session-files.ts'
 import { ERROR_CODE, runEndSchema } from './run-end.ts'
 
@@ -85,6 +86,8 @@ export interface RuntimeStore {
   load(): Promise<RuntimeState>
   /** With `immutableTasks` the caller replaces a task, the receipts or the tombstones it changes, never changing one in place. */
   commit(state: RuntimeState, options?: { immutableTasks?: boolean }): Promise<void>
+  /** Sessions on record whose stored state did not read back at load: not in the state, and not deleted. */
+  held?(): readonly string[]
   close(): Promise<void>
 }
 
@@ -355,7 +358,7 @@ const stateSchema = z.object({
   receipts: z.record(z.string(), receiptSchema),
   tombstones: tombstonesSchema.optional(),
 })
-/** The index of the per-session layout: the deleted sessions and their receipts. */
+/** The index of the per-session layout: the deleted sessions and their receipts, and every session's creation receipt. */
 const headerSchema = z.object({ receipts: z.record(z.string(), receiptSchema), tombstones: tombstonesSchema.optional() })
 /** One session and its receipts, which commit with it. */
 const sessionSchema = z.object({ task: taskSchema, receipts: z.record(z.string(), receiptSchema).optional() })
@@ -379,12 +382,37 @@ export interface SnapshotStoreOptions {
 export const SNAPSHOT_STORE_DIRECTORY = 'runtime-store'
 export const SNAPSHOT_LEGACY_FILE = 'runtime.json'
 
+/** The key of the receipt `HarnessRuntime.create` keeps for a request: the store keeps those in the index. */
+export function createReceiptKey(requestId: string): string {
+  return sha256Hex(JSON.stringify(['create', requestId]))
+}
+
+const createKeysOf = new WeakMap<StoredTask, string | null>()
+
+/** The key of the receipt that created `task`, from the request its first message carries; once per task object. */
+function createKeyOf(task: StoredTask): string | undefined {
+  let key = createKeysOf.get(task)
+  if (key === undefined) {
+    const first = task.messages[0]
+    key = first?.role === 'user' && first.requestId !== undefined ? createReceiptKey(first.requestId) : null
+    createKeysOf.set(task, key)
+  }
+  return key ?? undefined
+}
+
 function headerText(receipts: RuntimeState['receipts'], tombstones: RuntimeState['tombstones']): string {
   return JSON.stringify({ receipts, ...(tombstones ? { tombstones } : {}) })
 }
 
 function sessionStateText(task: StoredTask, receipts: string | undefined): string {
   return `{"task":${JSON.stringify(task)}${receipts === undefined ? '' : `,"receipts":${receipts}`}}`
+}
+
+/** The receipts of `taskId` in `groups`, made on first use: filled one key at a time, never copied. */
+function groupOf(groups: Map<string, RuntimeState['receipts']>, taskId: string): RuntimeState['receipts'] {
+  let group = groups.get(taskId)
+  if (!group) groups.set(taskId, (group = {}))
+  return group
 }
 
 function checkState(state: RuntimeState, held: ReadonlySet<string>): void {
@@ -400,9 +428,10 @@ function checkState(state: RuntimeState, held: ReadonlySet<string>): void {
 
 /**
  * Local single-writer store: a lock file, and one file per session beside an index (`sessionFiles`), each written
- * atomically, so a rename never publishes a partially written session. A session's receipts are in its own file and
- * commit with it; the index keeps the deleted sessions (`tombstones`) and their receipts. The single `runtime.json` of
- * earlier versions is migrated on the first load and kept as `runtime.json.migrated`.
+ * atomically, so a rename never publishes a partially written session. A session's prompt and steer receipts are in its
+ * own file and commit with it. The index keeps every creation receipt, so a retried create is answered even while the
+ * session's own file does not read back, and the deleted sessions (`tombstones`) with their receipts. The single
+ * `runtime.json` of earlier versions is migrated on the first load and deleted once the layout reads back as its migration.
  */
 export function createSnapshotStore(dataDir: string, options: SnapshotStoreOptions = {}): RuntimeStore {
   const lockFile = join(dataDir, 'runtime.lock')
@@ -427,6 +456,19 @@ export function createSnapshotStore(dataDir: string, options: SnapshotStoreOptio
   let lastTombstones: RuntimeState['tombstones']
   /** Each session's receipts as its file has them. */
   const receiptGroups = new Map<string, string>()
+  /** Keys of the creation receipts of sessions on record, which the index keeps (`createKeyOf` finds new ones). */
+  const createKeys = new Set<string>()
+  /** Sessions whose file had their creation receipt (written before the index kept them): the next commit moves it. */
+  let misplaced = new Set<string>()
+  let heldIds: readonly string[] = []
+  /** Whether `receipt`, under `key`, belongs in the index: its session is gone, or it created the session. */
+  const inIndex = (state: RuntimeState, key: string, receipt: RequestReceipt): boolean => {
+    const task = Object.hasOwn(state.tasks, receipt.taskId) ? state.tasks[receipt.taskId] : undefined
+    if (!task || createKeys.has(key)) return true
+    if (key !== createKeyOf(task)) return false
+    createKeys.add(key)
+    return true
+  }
 
   async function acquire(): Promise<void> {
     await mkdir(dataDir, { recursive: true, mode: 0o700 })
@@ -480,6 +522,7 @@ export function createSnapshotStore(dataDir: string, options: SnapshotStoreOptio
       if (closed) throw new Error('Runtime store is closed')
       if (!owned) await acquire()
       try {
+        let state: RuntimeState | undefined
         const read = await files.open({
           header: value => headerSchema.parse(value),
           session: (id, value) => {
@@ -498,8 +541,8 @@ export function createSnapshotStore(dataDir: string, options: SnapshotStoreOptio
             const index: RuntimeState['receipts'] = {}
             const own = new Map<string, RuntimeState['receipts']>()
             for (const [key, receipt] of Object.entries(value.receipts)) {
-              if (!Object.hasOwn(value.tasks, receipt.taskId)) index[key] = receipt
-              else own.set(receipt.taskId, { ...own.get(receipt.taskId), [key]: receipt })
+              if (inIndex(value, key, receipt)) index[key] = receipt
+              else groupOf(own, receipt.taskId)[key] = receipt
             }
             return {
               header: headerText(index, value.tombstones),
@@ -509,24 +552,37 @@ export function createSnapshotStore(dataDir: string, options: SnapshotStoreOptio
               }),
             }
           },
+          // Before opening tidies anything: a receipt in the index whose session is neither listed nor deleted is damage.
+          verify: opened => {
+            const header = opened.header as Pick<RuntimeState, 'receipts' | 'tombstones'>
+            const assembled: RuntimeState = {
+              version: 1,
+              tasks: {},
+              receipts: { ...header.receipts },
+              ...(header.tombstones ? { tombstones: header.tombstones } : {}),
+            }
+            const held = new Set(opened.held.map(({ id }) => id))
+            for (const [key, receipt] of Object.entries(header.receipts))
+              if (!header.tombstones || !Object.hasOwn(header.tombstones, receipt.taskId)) createKeys.add(key)
+            for (const [id, session] of opened.sessions) {
+              assembled.tasks[id] = session.task
+              if (!session.receipts) continue
+              Object.assign(assembled.receipts, session.receipts)
+              receiptGroups.set(id, JSON.stringify(session.receipts))
+            }
+            for (const [id, session] of opened.sessions)
+              for (const [key, receipt] of Object.entries(session.receipts ?? {})) if (inIndex(assembled, key, receipt)) misplaced.add(id)
+            checkState(assembled, held)
+            state = assembled
+            return { removed: Object.keys(header.tombstones ?? {}) }
+          },
         })
-        const header = (read.header ?? { receipts: {} }) as Pick<RuntimeState, 'receipts' | 'tombstones'>
-        const state: RuntimeState = {
-          version: 1,
-          tasks: {},
-          receipts: { ...header.receipts },
-          ...(header.tombstones ? { tombstones: header.tombstones } : {}),
-        }
-        for (const [id, session] of read.sessions) {
-          state.tasks[id] = session.task
-          if (!session.receipts) continue
-          Object.assign(state.receipts, session.receipts)
-          receiptGroups.set(id, JSON.stringify(session.receipts))
-        }
-        checkState(state, new Set(read.held.map(({ id }) => id)))
+        state ??= emptyRuntimeState()
+        heldIds = read.held.map(({ id }) => id)
         for (const { id, reason } of read.held)
           log(`会话 ${id} 的存储文件${reason === 'missing' ? '不存在' : '无法读取'}，已保留原文件，本次不载入这个会话`)
-        if (read.migratedTo) log(`会话数据已改为每个会话一个文件，原文件保留为 ${read.migratedTo}`)
+        for (const path of read.unlisted) log(`会话存储里有一个没有登记的会话文件，已移到 ${path}，没有载入`)
+        if (read.migrated) log('会话数据已改为每个会话一个文件，核对无误后已删除原来的单个文件')
         lastTasks = { ...state.tasks }
         lastReceipts = state.receipts
         lastTombstones = state.tombstones
@@ -552,24 +608,30 @@ export function createSnapshotStore(dataDir: string, options: SnapshotStoreOptio
       const changed = new Set<string>()
       for (const id of ids) if (!immutable || lastTasks[id] !== state.tasks[id]) changed.add(id)
       // Receipts whose session changed hands (a new one, or one whose session is gone) and the index's own share.
-      let indexChanged = reordered || !immutable || state.tombstones !== lastTombstones
-      const regroup = new Set<string>()
+      let indexChanged = reordered || !immutable || state.tombstones !== lastTombstones || misplaced.size > 0
+      const regroup = new Set<string>(misplaced)
+      misplaced = new Set()
+      const mark = (key: string, receipt: RequestReceipt) => {
+        if (inIndex(state, key, receipt)) indexChanged = true
+        else regroup.add(receipt.taskId)
+      }
       if (!immutable || state.receipts !== lastReceipts) {
         for (const [key, receipt] of Object.entries(state.receipts)) {
           const before = Object.hasOwn(lastReceipts, key) ? lastReceipts[key] : undefined
           if (immutable && before === receipt) continue
-          regroup.add(receipt.taskId)
-          if (before) regroup.add(before.taskId)
+          mark(key, receipt)
+          if (before) mark(key, before)
         }
-        for (const key of Object.keys(lastReceipts)) if (!Object.hasOwn(state.receipts, key)) regroup.add(lastReceipts[key]!.taskId)
+        for (const key of Object.keys(lastReceipts)) if (!Object.hasOwn(state.receipts, key)) mark(key, lastReceipts[key]!)
       }
       for (const id of regroup) if (!Object.hasOwn(state.tasks, id)) indexChanged = true
       const index: RuntimeState['receipts'] = {}
       const own = new Map<string, RuntimeState['receipts']>()
       if (regroup.size || indexChanged) {
+        // One assignment per receipt: a session's receipts are never copied as they are gathered.
         for (const [key, receipt] of Object.entries(state.receipts)) {
-          if (!Object.hasOwn(state.tasks, receipt.taskId)) index[key] = receipt
-          else if (regroup.has(receipt.taskId)) own.set(receipt.taskId, { ...own.get(receipt.taskId), [key]: receipt })
+          if (inIndex(state, key, receipt)) index[key] = receipt
+          else if (regroup.has(receipt.taskId)) groupOf(own, receipt.taskId)[key] = receipt
         }
       }
       for (const id of regroup) {
@@ -582,12 +644,16 @@ export function createSnapshotStore(dataDir: string, options: SnapshotStoreOptio
         changed.add(id)
       }
       for (const id of receiptGroups.keys()) if (!Object.hasOwn(state.tasks, id)) receiptGroups.delete(id)
+      for (const key of createKeys) if (!Object.hasOwn(state.receipts, key)) createKeys.delete(key)
       const sessions = [...changed].map(id => [id, sessionStateText(state.tasks[id]!, receiptGroups.get(id))] as const)
       const header = indexChanged ? headerText(index, state.tombstones) : undefined
       lastTasks = { ...state.tasks }
       lastReceipts = state.receipts
       lastTombstones = state.tombstones
       await files.commit({ sessions, order: ids, ...(header === undefined ? {} : { header }) })
+    },
+    held() {
+      return heldIds
     },
     async close() {
       if (closed) return

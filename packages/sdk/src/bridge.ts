@@ -574,6 +574,12 @@ export interface Bridge {
    */
   activityCounts?(): { running: number; waiting: number } | Promise<{ running: number; waiting: number }>
   /**
+   * Optional. Sessions this driver has on record but could not read (a stored file that does not read back): absent from
+   * `listTasks`, yet not deleted. While any is held the driver's list is not whole, so the Host removes nothing tied to a
+   * session for its absence from it. Answers from memory, without awaiting.
+   */
+  heldTaskIds?(): readonly string[]
+  /**
    * Optional, with `TaskDetail.steer`. Adds text to the session's running turn. `requestId` names it as a prompt's does: a
    * retry answers what the first request got, and one whose answer was lost is never sent again (409 `steer-unknown`).
    */

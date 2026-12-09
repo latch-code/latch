@@ -10,6 +10,7 @@ import { AppError, type HarnessPlugin } from '@latch-code/sdk'
 import { FAKE_ACP_AGENT, type TestDevice } from '@latch-code/testkit'
 import { WORK_RECEIPT_TTL_MS, WorkItemStore } from '../src/work-items.ts'
 import { startTestHost, type TestHost } from './helpers/host.ts'
+import { storedSessionFile } from './helpers/stored-sessions.ts'
 
 const hosts: TestHost[] = []
 const folders: string[] = []
@@ -422,6 +423,46 @@ describe('待办 records', () => {
     const viewer = await again.enroll({ listener: 'unix' })
     await expect.poll(async () => (await items(viewer))[0], SLOW).toMatchObject({ id: item.id, sessionIds: [sessionId] })
     await expect.poll(async () => (await listed(viewer, sessionId))?.itemId, SLOW).toBe(item.id)
+  })
+})
+
+describe('待办 of a session whose stored file does not read back', () => {
+  it('keeps the session in its 待办 at start, and has it back once the file is put right', SLOW, async () => {
+    const root = await mkdtemp(join(tmpdir(), 'latch-items-held-'))
+    folders.push(root)
+    const directories = { dataDir: join(root, 'data'), workspaceRoot: join(root, 'workspace') }
+    await mkdir(directories.workspaceRoot, { recursive: true })
+    const { t, owner } = await fixture(directories)
+    const item = await create(owner, { projectId: 'default' })
+    const { sessionId } = (await (await start(owner, item.id)).json()) as WorkItemStartAnswer
+    await expect.poll(async () => (await listed(owner, sessionId))?.status, SLOW).toBe('idle')
+    await t.host.close()
+    const file = await storedSessionFile(directories.dataDir, sessionId)
+    const saved = await readFile(file!, 'utf8')
+    await writeFile(file!, 'not json')
+
+    const again = await startTestHost(directories)
+    hosts.push(again)
+    // The cleanup after start reads the listing once; that read is the one judged here.
+    const read = vi.spyOn(again.host.bridge, 'listTasksProven')
+    const drop = vi.spyOn(WorkItemStore.prototype, 'dropSessions')
+    await expect.poll(() => read.mock.results.length, SLOW).toBeGreaterThan(0)
+    const listing = await read.mock.results[0]!.value
+    expect(listing.tasks.map((task: { id: string }) => task.id)).not.toContain(sessionId)
+    expect([...listing.held]).toEqual([sessionId])
+    expect(listing.complete).toBe(false)
+    await new Promise(resolve => setTimeout(resolve, 50))
+    expect(drop).not.toHaveBeenCalled()
+    const viewer = await again.enroll({ listener: 'unix' })
+    expect((await items(viewer))[0]).toMatchObject({ id: item.id, sessionIds: [sessionId] })
+    await again.host.close()
+
+    await writeFile(file!, saved)
+    const repaired = await startTestHost(directories)
+    hosts.push(repaired)
+    const reader = await repaired.enroll({ listener: 'unix' })
+    await expect.poll(async () => (await listed(reader, sessionId))?.itemId, SLOW).toBe(item.id)
+    expect((await items(reader))[0]).toMatchObject({ id: item.id, sessionIds: [sessionId] })
   })
 })
 

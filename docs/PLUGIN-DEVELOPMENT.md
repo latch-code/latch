@@ -791,6 +791,7 @@ ACP 的 `ToolGatewayCallContext.runId` 由 Driver 在收到工具调用时取自
 | `approvals` / `decide` | 只返回当前有效的审批；并发决定只有一个成功，`optionId` 必须属于该审批，旧审批或重复决定返回 `false`。`via` 记人在哪里决定；`note` 只随拒绝出现，权限回复不能带文字的 Driver 忽略它 |
 | `subscribe` | 状态变化时通知；带 `sessionId` 时 Host 合并通知并推送该会话 |
 | `liveRuns?` | 同步返回内存中活动的运行，开销只随活动运行数增长；Host 据此发现沉默，不提供就没有沉默通知 |
+| `heldTaskIds?` | 同步返回有记录却读不出（存储文件损坏或缺失）的会话 ID：它们不在 `listTasks` 里，也没有删除；有一个时 Host 不把这个 Driver 的列表当作完整，不因会话缺席移除待办等关联 |
 | `remove?` | 删除已结束会话的数据；运行中 409 `task-running`。`{ original: true }`：人为这一次删除选了连接入会话的原会话一起删（Driver 声明 `historyDelete`），Host 已先写审计 |
 | `warm?` | 在下一轮之前启动已结束会话的进程，像那一轮的绑定一样，不发提示。只在进程数低于自己的上限时做，从不为它停掉别的会话；会话忙时不做。`false` 表示什么都没启动（含失败） |
 | `setConfig?` | 从下一轮生效。`options.authorize()` 须在异步准备之后、实际外部修改之前同步调用，抛错即停。只在确定没改时用 409 `task-running` 或 `details.configOutcome`（`not-sent`、`refused`）拒绝；其他错误在回执之后都记为结果未知。模型选项的 `serviceChoice`／`ownChoice` 值让会话换路线，服务的路线由 Host 经 `options.route` 给出；`options.account` 只由 Host 交给声明 `capabilities.models.accountSwitch` 的内置 ACP 驱动（换执行账号，见 [HARNESSES](HARNESSES.md#同一个-harness-的多个账号)），其他驱动不会收到 |

@@ -19939,7 +19939,8 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
     }, BOARD_WARM_DELAY_MS)
     boardWarm.unref()
     // Once after start: sessions deleted while the Host was not running leave their 待办, on a whole listing only, so a
-    // Harness that has not mounted never strips its sessions. Only members held before the listing are judged.
+    // Harness that has not mounted never strips its sessions. Only members held before the listing are judged. A session
+    // a Harness has on record but could not read (`held`) makes the listing not whole, and is never judged gone.
     const itemsPrune = setTimeout(() => {
       void recoverSideQuestionDeletions().catch(() => log('未能核对已删除会话的旁支问题。'))
       const held = new Set(workItems.list().flatMap(item => item.sessionIds))
@@ -19949,7 +19950,7 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
         .then(async listing => {
           if (closing || !wholeListing(listing)) return
           const present = new Set(listing.tasks.map(task => task.id))
-          const gone = new Set([...held].filter(id => !present.has(id)))
+          const gone = new Set([...held].filter(id => !present.has(id) && !listing.held.has(id)))
           if (!gone.size) return
           const changed = await workItems.dropSessions(gone)
           if (closing) return
