@@ -19,6 +19,12 @@ import {
 } from '../src/core/sessionHistory.ts'
 import { ReadingPositionController, type ReadingViewport } from '../src/core/useReadingPosition.ts'
 
+/** A page that joined on, not one refused or found stale. */
+function joinedOf<T>(shown: T | 'stale' | undefined): T {
+  if (shown === undefined || shown === 'stale') throw new Error(`page did not join: ${String(shown)}`)
+  return shown
+}
+
 const time = '2026-12-01T00:00:00.000Z'
 const SESSION = 'session-a'
 const ids = (messages: readonly Message[]) => messages.map(message => message.id)
@@ -80,10 +86,10 @@ describe('paged history in the projection', () => {
 
     // A page that does not end where the shown rows start is refused.
     expect(guard.prepend(ticket, page(all, 2, 6))).toBeUndefined()
-    const second = guard.prepend(ticket, page(all, 4, 8))!
+    const second = joinedOf(guard.prepend(ticket, page(all, 4, 8)))
     expect(ids(second.messages)).toEqual(ids(all.slice(4)))
     expect(second.history).toMatchObject({ start: 4, hasOlder: true, total: 12, previousId: 'm3' })
-    const first = guard.prepend(ticket, page(all, 0, 4))!
+    const first = joinedOf(guard.prepend(ticket, page(all, 0, 4)))
     expect(ids(first.messages)).toEqual(ids(all))
     expect(first.history?.hasOlder).toBe(false)
 
@@ -183,7 +189,7 @@ describe('paged history in the projection', () => {
     guard.select(SESSION)
     const ticket = guard.capture()
     guard.admit(ticket, tail(all, 8, 1))
-    const read = guard.prepend(ticket, page(all, 4, 8))!
+    const read = joinedOf(guard.prepend(ticket, page(all, 4, 8)))
     guard.select('session-b')
     expect(guard.select(SESSION, true)).toBe(read)
   })
