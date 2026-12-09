@@ -594,9 +594,9 @@ struct LatchQuestionWidget: Widget {
         switch status {
         case .approval where hasDetails:
             HStack(spacing: 8) {
-                activityLink("核对并拒绝", icon: "xmark", destination: attributes.link(reject: true), compactHeight: compactHeight)
+                activityLink("核对并拒绝", icon: "xmark", destination: attributes.link(.reject), compactHeight: compactHeight)
                     .accessibilityHint("解锁后查看并确认拒绝")
-                activityLink("核对并批准", icon: "checkmark", destination: attributes.link(), primary: true, compactHeight: compactHeight)
+                activityLink("核对并批准", icon: "checkmark", destination: attributes.link(.approve), primary: true, compactHeight: compactHeight)
                     .accessibilityHint("解锁后查看并确认这条审批")
             }
         case .approval:

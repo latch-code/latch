@@ -140,10 +140,11 @@ struct LatchQuestionAttributes: ActivityAttributes {
     var route: String? = nil
     var ticket: String? = nil
     var approval: Bool? = nil
-    func link(reject: Bool = false) -> URL {
+    /** `view` for a tap on the activity itself; `approve` and `reject` for its 核对并批准 and 核对并拒绝, which only mark that button. */
+    func link(_ intent: PhonePushHint.Intent = .view) -> URL {
         guard let route, let ticket, UUID(uuidString: route) != nil, ticket.count == 32,
               ticket.allSatisfy({ "0123456789abcdef".contains($0) }) else { return Self.link }
-        return Self.link.appendingPathComponent(route).appendingPathComponent(ticket).appendingPathComponent(reject ? "reject" : "review")
+        return Self.link.appendingPathComponent(route).appendingPathComponent(ticket).appendingPathComponent(intent.pathComponent)
     }
     static var link: URL { URL(string: LatchLink.scheme + "://pending")! }
     static var listLink: URL { URL(string: LatchLink.scheme + "://pending/list")! }

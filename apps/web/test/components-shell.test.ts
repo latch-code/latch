@@ -9,7 +9,7 @@ import { scrollMovesAnchor, type MenuSection } from '../src/components/overlays.
 import { SessionHeader } from '../src/shell/ConversationHeader.tsx'
 import { changesClearance } from '../src/shell/Overlays.tsx'
 import { placeName } from '../src/shell/SessionComposers.tsx'
-import { LaunchNotice, launchNoticeText } from '../src/shell/LaunchNotice.tsx'
+import { LaunchNotice, launchNoticeText, stopCommand } from '../src/shell/LaunchNotice.tsx'
 import { reservedLabel } from '../src/settings/devices/ReservedAttachments.tsx'
 import { ComputerChip } from '../src/components/Computers.tsx'
 import { Sidebar } from '../src/components/Sidebar.tsx'
@@ -547,6 +547,16 @@ describe('the notice of a launch that reused the running Host', () => {
       /^这次启动的 --demo、--workspace 和环境变量里的 Latch 服务设置没有生效，/u,
     )
     expect(launchNoticeText({ at: 'a', flags: [], environment: true })).toMatch(/^这次启动时环境变量里的 Latch 服务设置没有生效，/u)
+  })
+
+  it("names the stop of this launch's data directory, so another Latch 服务 beside it keeps running", () => {
+    expect(launchNoticeText({ at: 'a', flags: ['--demo'], dataDir: '/tmp/latch-a' })).toBe(
+      '这次启动的 --demo 没有生效，因为 Latch 服务已经在运行。先运行 pnpm stop -- --data-dir /tmp/latch-a，再启动 Latch，新的设置才会生效。',
+    )
+    expect(stopCommand('/Users/me/My Latch')).toBe("pnpm stop -- --data-dir '/Users/me/My Latch'")
+    expect(stopCommand("/tmp/it's")).toBe("pnpm stop -- --data-dir '/tmp/it'\\''s'")
+    expect(stopCommand('/tmp/$(rm)')).toBe("pnpm stop -- --data-dir '/tmp/$(rm)'")
+    expect(stopCommand(undefined)).toBe('pnpm stop')
   })
 
   it('shows on this computer only, until closed for that launch', () => {

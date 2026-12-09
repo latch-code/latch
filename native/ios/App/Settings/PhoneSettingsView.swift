@@ -71,16 +71,25 @@ struct PhoneSettingsView: View {
                 .onAppear { faceIDAvailable = PhoneFaceID.available }
                 Section {
                     // Always here: a computer without push says so, rather than the row being missing. No field counts as none.
+                    // The computer's current state decides what the row says, also when this phone registered before.
                     let pushOffer = PhonePushOffer(model.snapshot)
                     let pushOffered = pushOffer == .ready
                     let pushRouted = push.route(model.selectedHost) != nil
-                    Toggle("这台电脑的锁屏提醒", isOn: Binding(get: { pushRouted }, set: { next in
+                    let hostKnown = model.snapshot["host"] != .null
+                    let pushOn = pushOffer.on(routed: pushRouted, hostKnown: hostKnown)
+                    let staleRoute = pushOffer.keepsStaleRegistration(routed: pushRouted, hostKnown: hostKnown)
+                    Toggle("这台电脑的锁屏提醒", isOn: Binding(get: { pushOn }, set: { next in
                         Task { await push.toggle(next, model: model) }
-                    })).disabled(push.changing || !model.connected || !pushOffered && !pushRouted)
-                    if !pushRouted && model.snapshot["host"] != .null, let reason = pushOffer.reason(model.currentComputerName) {
+                    })).disabled(push.changing || !model.connected || !pushOffered && !pushOn)
+                    if hostKnown, let reason = pushOffer.reason(model.currentComputerName) {
                         Text(reason).font(PhoneTheme.caption).foregroundStyle(PhoneTheme.muted)
                     }
-                    if pushOffered || pushRouted {
+                    if staleRoute {
+                        // Still registered from before: turning it off here tells the computer to stop, as the switch did.
+                        Button("关掉之前开的锁屏提醒") { Task { await push.toggle(false, model: model, stale: true) } }
+                            .disabled(push.changing || !model.connected)
+                    }
+                    if pushOn {
                         if pushRouted {
                             Toggle("会话完成时锁屏提醒", isOn: Binding(get: { push.completions }, set: { next in
                                 push.setCompletions(next)

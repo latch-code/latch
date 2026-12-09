@@ -88,8 +88,11 @@ export function rejectionNoteFor(text: string): { note?: string; problem?: strin
   return note === null ? { problem: DECISION_COPY.noteInvalid } : note === undefined ? {} : { note }
 }
 
-/** `conflict`: this device had already chosen differently, so the choice just made did not take effect. */
-export type SettledOutcome = { applied: true } | { applied: false; message: string; conflict: boolean }
+/**
+ * `conflict`: this device had already chosen differently, so the choice just made did not take effect. `elsewhere`:
+ * another device's decision was recorded first.
+ */
+export type SettledOutcome = { applied: true } | { applied: false; message: string; conflict: boolean; elsewhere?: true }
 
 const DECISION_LABELS = {
   get allow() {
@@ -170,7 +173,7 @@ export function settledOutcome(
     }
     if (record.kind === 'device') {
       const name = safeDeviceName(record.deviceName)
-      if (name !== undefined) return { applied: false, message: COPY.answered(name), conflict: false }
+      return { applied: false, message: name === undefined ? COPY.closed : COPY.answered(name), conflict: false, elsewhere: true }
     }
   }
   return { applied: false, message: COPY.closed, conflict: false }

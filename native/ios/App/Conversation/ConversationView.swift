@@ -468,7 +468,7 @@ struct ConversationView: View {
                     } else if let record = focus.target.record(in: model.detail) {
                         if focus.target.approval {
                             // The answer chosen on the notification is marked, never sent: the request is read here first.
-                            ApprovalDrawer(approval: record, total: 1, noteHarness: noteHarness, emphasis: focus.reject ? .reject : .allow)
+                            ApprovalDrawer(approval: record, total: 1, noteHarness: noteHarness, emphasis: ApprovalEmphasis(focus.intent))
                                 .id(focus.target.id).transition(.identity)
                         } else {
                             QuestionDrawer(question: record, sessionId: id, total: 1, asker: engine).id(focus.target.id)

@@ -61,6 +61,7 @@ import {
   runningLabel,
   shortSha,
   stageAllPaths,
+  stagedTotal,
   type DeliveryStep,
   type FileGroup,
 } from './model.ts'
@@ -69,7 +70,7 @@ import { PullRequestSection, prInput, type PrForm } from './PullRequestSection.t
 import { usePullRequest } from './usePullRequest.ts'
 import { useDelivery, type DeliveryFailure, type UnknownWrite } from './useDelivery.ts'
 import { needsRecheck, usePersonEditAt } from '../../preview/personEdits.ts'
-import { runDelivery, type DeliverySteps } from '../../handoffs/deliveryPress.ts'
+import { runDelivery, unsettledStep, type DeliveryPress, type DeliverySteps } from '../../handoffs/deliveryPress.ts'
 import { defineCopy, formatNumber, plural } from '../../core/i18n.ts'
 
 const COPY = defineCopy(
@@ -178,6 +179,9 @@ const COPY = defineCopy(
     noRemote: '没有可推送的远端',
     prBound: '已有 PR，提交并推送即可',
     prNotReady: '这个分支不能开 PR',
+    /** A combined press while a step it would run has an unknown result: the retry on its line sends the same request. */
+    unsettled: (step: DeliveryPress) =>
+      `${step === 'commit' ? '提交' : step === 'push' ? '推送' : '创建 PR '}结果未知，先重试同一请求或放弃`,
   },
   {
     exitCode: (code: number) => `Exit code ${formatNumber(code)}`,
@@ -286,6 +290,8 @@ const COPY = defineCopy(
     noRemote: 'No remote to push to',
     prBound: 'A PR is already bound; commit and push',
     prNotReady: 'This branch cannot open a PR',
+    unsettled: (step: DeliveryPress) =>
+      `${step === 'commit' ? 'Commit' : step === 'push' ? 'Push' : 'PR creation'} outcome unknown · Retry the same request or stop waiting first`,
   },
 )
 
@@ -565,7 +571,10 @@ export function DeliveryPanel(props: DeliveryPanelProps) {
   /** 提交并推送 or 提交、推送并开 PR under way: the steps run one by one through the same writes as each button. */
   const [chained, setChained] = useState<'push' | 'pr'>()
   const [chainHeld, setChainHeld] = useState<string>()
+  const unsettledFor = (until: 'push' | 'pr') => unsettledStep({ delivery: unknown?.kind, pr: !!pull.unknown }, until)
   const chain = async (until: 'push' | 'pr') => {
+    // A step with an unknown result is never sent again under a new request ID: its retry is on its own line.
+    if (unsettledFor(until)) return
     const text = message.trim()
     const parts = commitParts(text)
     setChainHeld(undefined)
@@ -587,7 +596,13 @@ export function DeliveryPanel(props: DeliveryPanelProps) {
       // The pull request takes the form's words, else the Host's saved draft, else the commit's subject and body.
       const form = prInput(prForm, prState)
       const run = await runDelivery(
-        { commitMessage: text, prTitle: form.title || parts.subject, prBody: prForm.body.trim() ? prForm.body : parts.body },
+        {
+          commitMessage: text,
+          prTitle: form.title || parts.subject,
+          prBody: prForm.body.trim() ? prForm.body : parts.body,
+          // 合入 as 创建 PR takes it: the form's, else the Host's saved draft's.
+          prBase: form.base,
+        },
         steps,
         'commit',
         until,
@@ -748,7 +763,7 @@ export function DeliveryPanel(props: DeliveryPanelProps) {
         }}
       />
       <div className="delivery-hooks">
-        {state && canWrite && (agentDraft || state.staged.length > 0) && (
+        {state && canWrite && (agentDraft || stagedTotal(state) > 0) && (
           <Button
             size="xs"
             variant="ghost"
@@ -844,7 +859,7 @@ export function DeliveryPanel(props: DeliveryPanelProps) {
   const summaryWord = state?.head && prState?.pr?.headSha === state.head ? checksSummary(prState.checks) : undefined
   const upstreamOther = !!state.upstream && !!state.remote && !!state.branch && state.upstream !== `${state.remote}/${state.branch}`
   const pushable = canPush(state) && !upstreamOther
-  const total = state.staged.length + changedCount(state)
+  const total = stagedTotal(state) + changedCount(state)
   // Known to have diverged: a push would be refused as not a fast-forward, so it waits for the two to be brought together.
   const pushOff = sync && diverged(state) ? REASON.diverged : undefined
   const pushButton = (
@@ -868,6 +883,8 @@ export function DeliveryPanel(props: DeliveryPanelProps) {
     || (primary?.kind === 'commit' && (!message.trim() || state.conflicted.length > 0))
     || unknown?.kind === primary?.kind
     || chained !== undefined
+  const pushUnsettled = unsettledFor('push')
+  const prUnsettled = unsettledFor('pr')
   const runPrimary = () => {
     if (!primary) return
     if (primary.kind === 'stage') writes.stage(primary.paths)
@@ -955,7 +972,7 @@ export function DeliveryPanel(props: DeliveryPanelProps) {
             )}
           </div>
         )}
-        {(state.staged.length > 0 || frozen) && messageBox}
+        {(stagedTotal(state) > 0 || frozen) && messageBox}
         <section className="delivery-section" aria-label={COPY.push}>
           {!state.branch ? (
             <FailureCopyLine code="git-detached" />
@@ -1037,15 +1054,22 @@ export function DeliveryPanel(props: DeliveryPanelProps) {
               {
                 id: 'chain',
                 items: [
-                  { id: 'push', label: COPY.commitPush, onSelect: () => void chain('push') },
+                  {
+                    id: 'push',
+                    label: COPY.commitPush,
+                    ...(pushUnsettled ? { disabledReason: COPY.unsettled(pushUnsettled) } : {}),
+                    onSelect: () => void chain('push'),
+                  },
                   {
                     id: 'pr',
                     label: COPY.commitPushPr,
-                    ...(prState?.pr
-                      ? { disabledReason: COPY.prBound }
-                      : state.base && state.branch === state.base.name
-                        ? { disabledReason: failureCopy('pr-nothing-ahead')?.label ?? COPY.prNotReady }
-                        : {}),
+                    ...(prUnsettled
+                      ? { disabledReason: COPY.unsettled(prUnsettled) }
+                      : prState?.pr
+                        ? { disabledReason: COPY.prBound }
+                        : state.base && state.branch === state.base.name
+                          ? { disabledReason: failureCopy('pr-nothing-ahead')?.label ?? COPY.prNotReady }
+                          : {}),
                     onSelect: () => void chain('pr'),
                   },
                 ],

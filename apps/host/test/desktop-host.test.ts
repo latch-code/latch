@@ -491,7 +491,7 @@ process.exit(3)`,
     })
     const words = reuseNotice('/d', { flags: ['--demo', '--workspace'], environment: true })
     expect(words).toBe(
-      '复用已在运行的 Latch 服务（/d），这次传的 --demo、--workspace 没有应用，环境变量里的 Host 设置没有应用。要改启动配置，请先运行 pnpm stop 停止这个 Latch 服务，或换一个 --data-dir。',
+      '复用已在运行的 Latch 服务（/d），这次传的 --demo、--workspace 没有应用，环境变量里的 Host 设置没有应用。要改启动配置，请先运行 pnpm stop -- --data-dir /d 停止这个 Latch 服务，或换一个 --data-dir。',
     )
     expect(words).not.toContain('/secret')
   })

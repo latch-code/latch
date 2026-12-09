@@ -228,9 +228,31 @@ private func fixtureFailure(_ name: String) -> FixtureStage { FixtureStage(name:
           kept.note(for: "approval-1") == "改用 2.103" else { throw fixtureFailure("draft-archive-adopted") }
     kept.setNote("", for: "approval-1", opening: returning)
     guard kept.note(for: "approval-1") == nil, PhoneDraftArchive.decode(Data("not json".utf8)) == nil else { throw fixtureFailure("draft-archive-note-cleared") }
-    let merged = PhoneDraftArchive.merged(stored: sealed, current: PhoneDraftArchive(drafts: ["second": "mine"], notes: [:]).encoded())
+    // The vault stamps each copy with the Host instance and the device's access, and takes back only what that still admits.
+    func access(_ instance: String = "inst-1", status: String = "active", scopes: [String] = ["view", "run"], dataScope: String = "files") -> PhoneDraftArchive.Access {
+        PhoneDraftArchive.Access(instance: instance, status: status, scopes: scopes, dataScope: dataScope)
+    }
+    let snapshotAccess = PhoneDraftArchive.Access(snapshot: .object(["instanceId": .string("inst-1"),
+        "device": .object(["status": .string("active"), "scopes": .array([.string("run"), .string("view")]), "dataScope": .string("files")])]))
+    guard snapshotAccess == access(), PhoneDraftArchive.Access(snapshot: .object(["device": .object(["status": .string("active")])])) == nil
+    else { throw fixtureFailure("draft-archive-access-read") }
+    guard let stamped = PhoneDraftArchive.merged(stored: nil, current: sealed, access: access()),
+          PhoneDraftArchive.decode(stamped)?.access == access() else { throw fixtureFailure("draft-archive-stamped") }
+    let merged = PhoneDraftArchive.merged(stored: stamped, current: PhoneDraftArchive(drafts: ["second": "mine"], notes: [:]).encoded(), access: access())
     guard let merged, let mergedValue = PhoneDraftArchive.decode(merged), mergedValue.drafts == ["first": "left behind", "second": "mine"],
           mergedValue.notes == ["approval-1": "改用 2.103"] else { throw fixtureFailure("draft-archive-merged") }
+    // Written under wider access: the old copy goes rather than being merged in.
+    guard let narrowedMerge = PhoneDraftArchive.merged(stored: stamped, current: PhoneDraftArchive(drafts: ["second": "mine"], notes: [:]).encoded(),
+              access: access(dataScope: "work")), PhoneDraftArchive.decode(narrowedMerge)?.drafts == ["second": "mine"],
+          PhoneDraftArchive.decode(narrowedMerge)?.notes.isEmpty == true else { throw fixtureFailure("draft-archive-merge-narrowed") }
+    guard PhoneDraftArchive.restorable(stamped, under: access()) != nil,
+          PhoneDraftArchive.restorable(stamped, under: access(scopes: ["view", "run", "approve:standard"], dataScope: "all")) != nil,
+          PhoneDraftArchive.restorable(stamped, under: access("inst-2")) == nil,
+          PhoneDraftArchive.restorable(stamped, under: access(scopes: ["run"])) == nil,
+          PhoneDraftArchive.restorable(stamped, under: access(dataScope: "work")) == nil,
+          PhoneDraftArchive.restorable(stamped, under: access(status: "revoked")) == nil,
+          PhoneDraftArchive.restorable(stamped, under: nil) == nil,
+          PhoneDraftArchive.restorable(sealed, under: access()) == nil else { throw fixtureFailure("draft-archive-access-narrowed") }
     func editor(_ fields: [String: NativeJSON] = [:], permission: NativeJSON = .null, scopes: [String] = ["view", "run"], active: Bool = true, bodyOpen: Bool = true) -> Bool {
         var summary = fields
         summary["id"] = .string("first")
@@ -241,7 +263,8 @@ private func fixtureFailure(_ name: String) -> FixtureStage { FixtureStage(name:
           !editor(["agentPrivate": .bool(true)]), !editor(["agent": .object([:])]), !editor(["personal": .object([:])]),
           !editor(["generalChat": .bool(true)]), !editor(["automationId": .string("auto")]), !editor(["imported": .object([:])]),
           !editor(["permissionDrift": .bool(true)]), !editor(permission: .object(["drift": .object([:])])) else { throw fixtureFailure("draft-offline-editor") }
-    return ["windowHidesText": true, "recreatedFieldKeepsDraft": true, "editingCanClear": true, "resetRejectsOldWriter": true, "onlyPermittedCodeEditsOffline": true]
+    return ["windowHidesText": true, "recreatedFieldKeepsDraft": true, "editingCanClear": true, "resetRejectsOldWriter": true, "onlyPermittedCodeEditsOffline": true,
+        "archiveBoundToAccess": true]
 }
 
 private func reconnectPresentationRules() throws -> [String: Bool] {

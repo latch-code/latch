@@ -331,7 +331,8 @@ describe('HostNotificationHub and notification protocol helpers', () => {
     expect(windowlessNative.items.map(i => i.kind)).toEqual(['unknown-outcome', 'completed'])
 
     // Once `s-unknown` becomes private dynamically, `work` no longer sees it; once checked on board, it retracts.
-    expect(hub.viewFor({ dataScope: 'all' }).items.find(i => i.sessionId === 's-unknown')?.private).toBeUndefined()
+    // A public item says so explicitly, since a client takes a missing marker (an older Host) as private.
+    expect(hub.viewFor({ dataScope: 'all' }).items.find(i => i.sessionId === 's-unknown')?.private).toBe(false)
     dynamicPrivate.add('s-unknown')
     expect(hub.viewFor({ dataScope: 'work' }).items.some(i => i.sessionId === 's-unknown')).toBe(false)
     // A full-scope window still reads it, marked private so a system banner names nothing of it.

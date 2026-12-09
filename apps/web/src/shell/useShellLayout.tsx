@@ -2716,6 +2716,31 @@ export function useShellLayout({ harness, snapshot }: { harness: Harness; snapsh
     openItemPage(snapshot.device.id, id)
     switchWorkView('board')
   })
+  // A delegation on a work computer has no session here: its system notification opens its 待办, as its row in the
+  // notification center does, once this page lists it (the desktop app can be a read ahead of the page).
+  const [notifiedItem, setNotifiedItem] = useState<{ id: string; read: boolean } | null>(null)
+  const markNotificationRead = session.markNotificationRead
+  useEffect(() => {
+    const open = (id: string, eventId?: string) => {
+      if (eventId) markNotificationRead(eventId)
+      setNotifiedItem({ id, read: false })
+      void refresh().finally(() => setNotifiedItem(previous => (previous?.id === id ? { ...previous, read: true } : previous)))
+    }
+    const stops = [
+      currentShell()?.notifications?.subscribeWorkItem?.(open),
+      browserNotificationsFor(snapshot.device.id)?.subscribeWorkItem(open),
+    ]
+    return () => {
+      for (const stop of stops) stop?.()
+    }
+  }, [refresh, snapshot.device.id, markNotificationRead])
+  useEffect(() => {
+    if (notifiedItem === null) return
+    if (snapshot.items?.some(item => item.id === notifiedItem.id)) {
+      setNotifiedItem(null)
+      openWorkItem(notifiedItem.id)
+    } else if (notifiedItem.read) setNotifiedItem(null)
+  }, [notifiedItem, snapshot.items, openWorkItem])
   const openWorkItemSession = useStableCallback((itemId: string, target: WorkItemSessionTarget) => {
     if (!snapshot.items?.some(item => item.id === itemId) || !snapshot.tasks.some(task => task.id === target.sessionId)) return
     const control = document.activeElement instanceof HTMLElement ? document.activeElement : undefined

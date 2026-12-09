@@ -484,6 +484,8 @@ export interface LatchShell {
     ): Promise<NotificationPreferences | undefined>
     subscribeState?(callback: (state: NotificationPreferences) => void): () => void
     subscribe(callback: (sessionId: string, approvalId?: string) => void): () => void
+    /** A remote delegation's notification opens its 待办 (with the event to mark read). Absent on older shells. */
+    subscribeWorkItem?(callback: (itemId: string, eventId?: string) => void): () => void
     /** 「发送测试通知」: main's own fixed words, after a real press; true only says it was handed to the system. */
     test?(): Promise<boolean>
     /** 「打开系统设置」 for notifications, macOS only, after a real press; resolves whether it opened. */

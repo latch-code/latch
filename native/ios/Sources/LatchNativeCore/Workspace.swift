@@ -665,20 +665,30 @@ public actor NativeWorkspace {
     /**
      * Unsent drafts, sealed with this window's lease like a session body: only a later live window of this computer reads
      * them back. `replacing`: the App already took back what was stored, so `data` is everything; otherwise stored drafts it
-     * never read stay, under what it holds now. Nil `data` with `replacing` removes the copy.
+     * never read stay, under what it holds now, when they were written under access this one still admits. Nil `data`
+     * with `replacing` removes the copy. The copy is stamped with this Host instance and the device's access now.
      */
     public func storeDrafts(_ data: Data?, replacing: Bool) async throws {
         guard let lease = await verification.currentLease() else { throw NativeFailure.expired }
         try lease.requireValid()
-        var next = data
-        if !replacing { next = PhoneDraftArchive.merged(stored: try await vault.body(name: "drafts", lease: lease), current: data) }
+        let stored = replacing ? nil : try await vault.body(name: "drafts", lease: lease)
+        let next = PhoneDraftArchive.merged(stored: stored, current: data, access: PhoneDraftArchive.Access(snapshot: metadata))
         if let next { try await vault.storeBody(next, name: "drafts", lease: lease) }
-        else if replacing { try await vault.remove(name: "drafts", body: true) }
+        else if replacing || stored != nil { try await vault.remove(name: "drafts", body: true) }
     }
-    /** What `storeDrafts` kept, read only inside a live window; nil when nothing is kept. */
+    /**
+     * What `storeDrafts` kept, read only inside a live window; nil when nothing is kept. A copy from another Host instance,
+     * or from access since narrowed (a scope or the data scope taken away while the phone was locked), is removed unread.
+     */
     public func storedDrafts() async throws -> Data? {
         guard let lease = await verification.currentLease() else { throw NativeFailure.expired }
-        return try await vault.body(name: "drafts", lease: lease)
+        guard let data = try await vault.body(name: "drafts", lease: lease) else { return nil }
+        if let kept = PhoneDraftArchive.restorable(data, under: PhoneDraftArchive.Access(snapshot: metadata)) {
+            try lease.requireValid()
+            return kept
+        }
+        try await vault.remove(name: "drafts", body: true)
+        return nil
     }
     /** Read-only GETs whose query the Host needs: their path before `?` is fixed and the query only names a scope, file or session. */
     public static func readable(_ path: String) -> Bool {

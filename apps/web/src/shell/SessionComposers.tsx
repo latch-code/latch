@@ -837,9 +837,15 @@ export function SessionComposer({
     ),
     noteLeft && !noting && (
       <Drawer key="note-left" className="note-left-drawer" label={APPROVAL_COPY.noteTitle}>
-        <p role="status">{noteLeft.why === 'settled' ? APPROVAL_COPY.noteLeftSettled : APPROVAL_COPY.noteLeftLocked}</p>
+        <p role="status">
+          {noteLeft.why === 'locked'
+            ? APPROVAL_COPY.noteLeftLocked
+            : noteLeft.why === 'elsewhere'
+              ? APPROVAL_COPY.noteLeftElsewhere
+              : APPROVAL_COPY.noteLeftSettled}
+        </p>
         <span className="banner-actions">
-          {noteLeft.why === 'settled' && (
+          {noteLeft.why !== 'locked' && (
             <Button
               size="xs"
               onClick={() => {

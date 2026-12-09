@@ -148,7 +148,8 @@ struct PhoneActionFeedback: Equatable {
         return computed
     }
     @Published private(set) var questionAttention: PhoneQuestionAttention?
-    @Published var decisionFocus: (target: PhonePushTarget, reject: Bool)?
+    /** The approval or question a notification or a delegated task opened; `intent` is what was chosen there, if anything. */
+    @Published var decisionFocus: (target: PhonePushTarget, intent: PhonePushHint.Intent)?
     @Published var questionTopic: String?
     private enum PendingLinkTarget { case any, running, list }
     private var pendingQuestionLink: (computer: String?, target: PendingLinkTarget, expires: Date)?
@@ -2568,7 +2569,8 @@ struct PhoneActionFeedback: Equatable {
               delegatedAttention(sourceId: sourceId).contains(task) else { return }
         PhoneKeyboard.dismiss()
         showWorkItems(false); reviewTarget = nil; tab = .code
-        decisionFocus = task.approval.map { ($0, false) }
+        // Opened from the list, not from a notification's 核对并批准: nothing is marked as chosen.
+        decisionFocus = task.approval.map { ($0, PhonePushHint.Intent.view) }
         await openSession(task.id, fromInbox: true)
     }
 

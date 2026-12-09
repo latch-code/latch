@@ -91,17 +91,47 @@ import Foundation
 /**
  * Unsent drafts and 拒绝说明 as this phone keeps them across a lock: sealed in the computer's own vault like a session
  * body, so only a later live window of that computer (after Face ID when it is on) reads them, and removing the computer
- * removes them. Bounded on both sides, so a damaged copy cannot grow the composer without limit.
+ * removes them. Bounded on both sides, so a damaged copy cannot grow the composer without limit. Each copy names the Host
+ * instance and the device's access it was written under: a draft can quote a file this device could read then, so a
+ * later window takes it back only from the same instance with nothing narrowed since.
  */
 public struct PhoneDraftArchive: Equatable, Sendable, Codable {
     /** At most about 4 MB in all, half the vault's 8 MB file limit, so a full archive is still written. */
     public static let maximumEntries = 32
     public static let maximumText = 64 * 1024
     public static let maximumKey = 400
+    /** The Host instance and the device's status, scopes and `dataScope` as the list snapshot reports them. */
+    public struct Access: Equatable, Sendable, Codable {
+        /** Narrowest first, as the protocol's `DATA_SCOPES`. */
+        public static let dataScopes = ["work", "files", "all"]
+        public var instance: String
+        public var status: String
+        public var scopes: [String]
+        public var dataScope: String
+        public init(instance: String, status: String, scopes: [String], dataScope: String) {
+            self.instance = instance; self.status = status; self.scopes = Array(Set(scopes)).sorted(); self.dataScope = dataScope
+        }
+        /** Nil when the snapshot does not say all of it: such a copy is never taken back. */
+        public init?(snapshot: NativeJSON) {
+            let device = snapshot["device"]
+            guard let instance = snapshot["instanceId"].string, !instance.isEmpty, let status = device["status"].string,
+                  let dataScope = device["dataScope"].string else { return nil }
+            self.init(instance: instance, status: status, scopes: device["scopes"].array.compactMap(\.string), dataScope: dataScope)
+        }
+        /** Same Host instance, still active, and every scope and the data scope the copy was written under still held. */
+        public func admits(_ saved: Access?) -> Bool {
+            guard let saved, saved.instance == instance, status == "active", saved.status == status,
+                  let then = Self.dataScopes.firstIndex(of: saved.dataScope), let now = Self.dataScopes.firstIndex(of: dataScope),
+                  now >= then else { return false }
+            return Set(saved.scopes).isSubset(of: Set(scopes))
+        }
+    }
     public var drafts: [String: String]
     public var notes: [String: String]
-    public init(drafts: [String: String], notes: [String: String]) {
-        self.drafts = Self.bounded(drafts); self.notes = Self.bounded(notes)
+    /** What the copy was written under; nil only before the vault stamps it, and a nil copy is never taken back. */
+    public var access: Access?
+    public init(drafts: [String: String], notes: [String: String], access: Access? = nil) {
+        self.drafts = Self.bounded(drafts); self.notes = Self.bounded(notes); self.access = access
     }
     public var isEmpty: Bool { drafts.isEmpty && notes.isEmpty }
     public func encoded() -> Data? {
@@ -110,17 +140,24 @@ public struct PhoneDraftArchive: Equatable, Sendable, Codable {
         return try? encoder.encode(self)
     }
     public static func decode(_ data: Data) -> PhoneDraftArchive? {
-        guard data.count <= 2 * maximumEntries * (maximumText + maximumKey) + 64,
+        guard data.count <= 2 * maximumEntries * (maximumText + maximumKey) + 1024,
               let value = try? JSONDecoder().decode(PhoneDraftArchive.self, from: data) else { return nil }
-        return PhoneDraftArchive(drafts: value.drafts, notes: value.notes)
+        return PhoneDraftArchive(drafts: value.drafts, notes: value.notes, access: value.access)
     }
-    /** Stored drafts the App has not read back yet stay; what it holds now wins for the same place. */
-    public static func merged(stored: Data?, current: Data?) -> Data? {
-        let old = stored.flatMap(decode), new = current.flatMap(decode)
-        guard let old else { return new?.encoded() }
-        guard let new else { return old.encoded() }
-        return PhoneDraftArchive(drafts: old.drafts.merging(new.drafts) { _, mine in mine },
-            notes: old.notes.merging(new.notes) { _, mine in mine }).encoded()
+    /**
+     * What goes into the vault, stamped with the access it is written under. Stored drafts the App has not read back yet
+     * stay only when that access admits them; what it holds now wins for the same place.
+     */
+    public static func merged(stored: Data?, current: Data?, access: Access?) -> Data? {
+        let old = stored.flatMap(decode).flatMap { access?.admits($0.access) == true ? $0 : nil }, new = current.flatMap(decode)
+        let drafts = (old?.drafts ?? [:]).merging(new?.drafts ?? [:]) { _, mine in mine }
+        let notes = (old?.notes ?? [:]).merging(new?.notes ?? [:]) { _, mine in mine }
+        return PhoneDraftArchive(drafts: drafts, notes: notes, access: access).encoded()
+    }
+    /** What a later window may take back: nil when the copy is damaged, unstamped, or from another instance or wider access. */
+    public static func restorable(_ data: Data, under access: Access?) -> Data? {
+        guard let saved = decode(data), let access, access.admits(saved.access) else { return nil }
+        return saved.encoded()
     }
     private static func bounded(_ values: [String: String]) -> [String: String] {
         let kept = values.filter { !$0.key.isEmpty && $0.key.utf8.count <= maximumKey && !$0.value.isEmpty && $0.value.utf8.count <= maximumText }

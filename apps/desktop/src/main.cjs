@@ -612,6 +612,22 @@ function openLocalSession(sessionId, targetId) {
   whenLoaded(contents, () => contents.send('latch:notifications:open', sessionId, targetId))
 }
 
+/** A 待办's ID as the Host writes it, and a remote delegation's notification event (`rwa:`, `rwd:`, `rwf:`). */
+const WORK_ITEM_ID = /^itm_[A-Za-z0-9_-]{22}$/u
+const REMOTE_WORK_EVENT_ID = /^rw[adf]:[A-Za-z0-9._:-]{1,300}$/u
+
+/**
+ * Brings forward this Mac's window on a 待办 of this Mac's Host, from the notification of a delegation on a work
+ * computer (it has no session here); as with a session, a message that arrives before the page subscribes waits.
+ */
+function openLocalWorkItem(itemId, eventId) {
+  if (typeof itemId !== 'string' || !WORK_ITEM_ID.test(itemId)) return
+  revealLocalWorkbench()
+  const contents = mainWindow.webContents
+  const readId = typeof eventId === 'string' && REMOTE_WORK_EVENT_ID.test(eventId) ? eventId : undefined
+  whenLoaded(contents, () => contents.send('latch:notifications:open-item', itemId, readId))
+}
+
 /** The Dock's icon, the page's (a development run would show Electron's); setting it takes a while, so not first. */
 function showDockIcon() {
   if (process.platform === 'darwin') app.dock?.setIcon(icon)
@@ -2231,6 +2247,7 @@ async function start() {
       notifications.retractSession('local', id)
       openLocalSession(id, targetId)
     },
+    openItem: (itemId, eventId) => openLocalWorkItem(itemId, eventId),
     openRemote: (hostId, sessionId) => {
       notifications.retractSession(`h-${hostId}`, sessionId)
       void reach?.openComputer(hostId, sessionId)

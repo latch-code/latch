@@ -10,17 +10,26 @@ const COPY = defineCopy(
     flags: (flags: string[]) => `这次启动的 ${flags.join('、')} 没有生效`,
     environment: '这次启动时环境变量里的 Latch 服务设置没有生效',
     both: (flags: string[]) => `这次启动的 ${flags.join('、')} 和环境变量里的 Latch 服务设置没有生效`,
-    why: '，因为 Latch 服务已经在运行。先运行 pnpm stop，再启动 Latch，新的设置才会生效。',
+    why: (stop: string) => `，因为 Latch 服务已经在运行。先运行 ${stop}，再启动 Latch，新的设置才会生效。`,
     close: '关闭提示',
   },
   {
     flags: (flags: string[]) => `${flags.join(', ')} from this launch did not apply`,
     environment: 'Latch service settings from the environment did not apply to this launch',
     both: (flags: string[]) => `${flags.join(', ')} and Latch service settings from the environment did not apply to this launch`,
-    why: ' because the Latch service was already running. Run pnpm stop, then start Latch again to use them.',
+    why: (stop: string) => ` because the Latch service was already running. Run ${stop}, then start Latch again to use them.`,
     close: 'Dismiss notice',
   },
 )
+
+/** One word for a POSIX shell: as it is when it holds nothing the shell reads, otherwise in single quotes. */
+const shellWord = (value: string) => (/^[\w@%+=:,./-]+$/u.test(value) ? value : `'${value.replaceAll("'", `'\\''`)}'`)
+
+/**
+ * The stop that ends this Latch 服务 and no other: by its data directory when the Host names it, since another one
+ * (the default) may run beside it and a bare `pnpm stop` stops that one instead.
+ */
+export const stopCommand = (dataDir: string | undefined) => (dataDir ? `pnpm stop -- --data-dir ${shellWord(dataDir)}` : 'pnpm stop')
 
 /** What the notice says of a launch that reused the running Host; undefined when it brought nothing. */
 export function launchNoticeText(ignored: HostView['ignoredLaunch']): string | undefined {
@@ -32,7 +41,7 @@ export function launchNoticeText(ignored: HostView['ignoredLaunch']): string | u
     : ignored.environment
       ? COPY.environment
       : undefined
-  return head && head + COPY.why
+  return head && head + COPY.why(stopCommand(ignored.dataDir))
 }
 
 /** The launch this device closed the notice for last, by the Host's `at`: each launch is said once. */

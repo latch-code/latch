@@ -678,6 +678,7 @@ export class GitDelivery {
         ...(fetchedAt ? { fetchedAt } : {}),
         ...(base ? { base } : {}),
         staged: status.staged,
+        stagedCount: status.stagedCount,
         unstaged: status.unstaged,
         untracked: status.untracked,
         conflicted: status.conflicted,

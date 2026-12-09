@@ -83,7 +83,7 @@ struct PhoneRootView: View {
         .onOpenURL { url in
             let parts = url.pathComponents.filter { $0 != "/" }
             if url.scheme == LatchLink.scheme && url.host == "pending" && parts.count == 3,
-               parts[2] == "review" || parts[2] == "reject", let hint = PhonePushHint(route: parts[0], ticket: parts[1], reject: parts[2] == "reject") {
+               let intent = PhonePushHint.Intent(pathComponent: parts[2]), let hint = PhonePushHint(route: parts[0], ticket: parts[1], intent: intent) {
                 #if LATCH_SCREENS
                 if model.staged { ScreensStage.notePendingLink(hint) }
                 #endif

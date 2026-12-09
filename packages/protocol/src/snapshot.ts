@@ -46,9 +46,10 @@ export interface HostView {
   /**
    * The latest launch that reused this running Host without applying what it brought: its own flags by name (never
    * their values) and whether Host settings from its environment were left out. `at` tells one launch from the next,
-   * so the page says it once. Only while this Host runs; absent from older Hosts.
+   * so the page says it once. Only while this Host runs; absent from older Hosts. `dataDir` is this Host's own data
+   * directory, given to a device on this computer only, so the notice names the one Latch 服务 to stop.
    */
-  ignoredLaunch?: { at: string; flags: string[]; environment?: true }
+  ignoredLaunch?: { at: string; flags: string[]; environment?: true; dataDir?: string }
 }
 
 /** What a device may choose when it starts a session. */

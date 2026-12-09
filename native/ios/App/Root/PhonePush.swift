@@ -146,11 +146,12 @@ import UserNotifications
     }
     func failed() { message = "无法登记 Apple 推送，请检查通知权限和 App 签名后重试。" }
     static let approvalCategory = "latch.pending.approval"
-    static let declineAction = "latch.review-rejection"
+    static let declineAction = PhonePushHint.Intent.rejectAction
     func launch() {
         let actions = [
-            // Each opens the request in the App to read first; neither decides from the notification.
-            UNNotificationAction(identifier: "latch.review-approval", title: "核对并批准", options: [.foreground, .authenticationRequired]),
+            // Each opens the request in the App to read first; neither decides from the notification. A tap on the
+            // notification itself opens it with neither marked.
+            UNNotificationAction(identifier: PhonePushHint.Intent.approveAction, title: "核对并批准", options: [.foreground, .authenticationRequired]),
             UNNotificationAction(identifier: Self.declineAction, title: "核对并拒绝", options: [.foreground, .authenticationRequired])
         ]
         UNUserNotificationCenter.current().setNotificationCategories([
@@ -178,7 +179,11 @@ import UserNotifications
             tokenUpdates.removeValue(forKey: activity.id)
         }
     }
-    func toggle(_ next: Bool, model: PhoneModel) async {
+    /**
+     * `stale`: turning off a registration this phone kept though the computer cannot send now. That computer may refuse
+     * the change for having no push at all; the registration still goes from this phone, since nothing can come of it.
+     */
+    func toggle(_ next: Bool, model: PhoneModel, stale: Bool = false) async {
         guard !changing, let host = model.selectedHost, let workspace = model.workspace, model.connected else { return }
         changing = true; defer { changing = false }
         do {
@@ -192,7 +197,10 @@ import UserNotifications
                 UIApplication.shared.registerForRemoteNotifications(); listen()
                 await sync(model)
             } else {
-                try await workspace.setAttentionSubscription(.object(["disabled": .bool(true)]))
+                do { try await workspace.setAttentionSubscription(.object(["disabled": .bool(true)])) } catch {
+                    guard stale, PhonePushOffer(model.snapshot) != .ready, model.selectedHost?.id == host.id else { throw error }
+                    message = "\(model.currentComputerName) 现在发不了锁屏提醒，已在这台 \(model.thisDevice) 上关掉。"
+                }
                 let previous = route(host)
                 acknowledged.removeValue(forKey: host.id)
                 remember(nil, for: host)
@@ -319,7 +327,7 @@ import UserNotifications
                 return
             }
             if !target.isSettlement {
-                model.decisionFocus = (target, hint.reject)
+                model.decisionFocus = (target, hint.intent)
             }
         } catch {
             if self.hint == hint { self.hint = nil; message = "暂时无法从电脑核对这条提醒，请重连后再打开。" }
@@ -342,6 +350,14 @@ enum PhonePushOffer: Equatable {
         default: self = native["attentionPush"].bool ? .ready : .notConfigured
         }
     }
+    /**
+     * Whether 这台电脑的锁屏提醒 reads on. The computer's state decides, not this phone's own registration: a registration
+     * kept from before reads on only while the computer can send, or while there is no word from it yet (offline, or a
+     * list without `host`).
+     */
+    func on(routed: Bool, hostKnown: Bool) -> Bool { routed && (self == .ready || !hostKnown) }
+    /** This phone is still registered though the computer cannot send now: the registration can still be turned off. */
+    func keepsStaleRegistration(routed: Bool, hostKnown: Bool) -> Bool { routed && hostKnown && self != .ready }
     /** Why this phone gets no lock-screen reminders from the computer, or nil when it can. */
     func reason(_ computer: String) -> String? {
         switch self {

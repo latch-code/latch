@@ -1691,7 +1691,8 @@ export function useSessionController({
       optionId: string | undefined,
       note?: string,
       retry = false,
-    ): Promise<boolean> => {
+    ): Promise<boolean | 'elsewhere'> => {
+      // True once taken or not known; `elsewhere` when another device's decision was recorded first.
       if (approvalFlights.current.has(approval.id) || (!retry && approvalStatuses.get(approval.id)?.uncertain)) return false
       const requestId = retry
         ? decisions.current.retryId(approval.id, decision, optionId, note)
@@ -1699,6 +1700,7 @@ export function useSessionController({
       if (!requestId) return false
       // False once the choice definitely did not take effect; an unknown outcome keeps its note on the card's retry.
       let taken = true
+      let elsewhere = false
       approvalFlights.current.add(approval.id)
       setApprovalBusy(previous => new Map(previous).set(approval.id, optionId ?? (decision === 'allow' ? 'allow_once' : 'reject_once')))
       clearAction(approval.sessionId)
@@ -1726,6 +1728,7 @@ export function useSessionController({
         const settled = settledOutcome(cause, { decision, ...(optionKind ? { optionKind } : {}) })
         const unknown = settled === undefined && (retryDenied || isUncertain(cause))
         taken = unknown || settled?.applied === true
+        if (settled && !settled.applied && settled.elsewhere) elsewhere = true
         // An unknown outcome stays on the card, which offers to send the same choice again with the same requestId; a
         // reason the card already shows (a confirmation that did not pass) stays too; anything else clears it.
         if (unknown) mark({ uncertain: { decision, optionId, ...(note && decision === 'reject' ? { note } : {}) } })
@@ -1744,7 +1747,7 @@ export function useSessionController({
           return next
         })
       }
-      return taken
+      return elsewhere ? 'elsewhere' : taken
     },
     [refresh, approvalStatuses],
   )
@@ -2363,14 +2366,14 @@ export function useSessionController({
     }
     if (!saved) return false
     const decided = await decide(approval, 'allow', gated.explicit ? allowOnce.id : undefined)
-    if (decided) {
+    if (decided === true) {
       const label = approval.tool?.toolTitle ?? approval.toolName
       setToast({
         text: trust === 'auto' ? COPY.pluginToolTrustAuto(label) : COPY.pluginToolTrustSession(label),
         tone: 'ok',
       })
     }
-    return decided
+    return decided === true
   })
   const statuses = approvalStatuses
   const rejectionNote = rejection.note

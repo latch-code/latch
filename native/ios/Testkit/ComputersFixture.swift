@@ -7,7 +7,14 @@ func phoneComputersFixture(_ input: [String: Any]) throws -> [String: Any] {
     try checkQuestionAttention()
     let subject = NativeJSON.object(["session": .string("same-session"), "kind": .string("approval"), "id": .string("exact-approval")])
     guard let target = PhonePushTarget(subject),
-          PhonePushHint(route: UUID().uuidString, ticket: String(repeating: "b", count: 32), reject: true)?.reject == true,
+          PhonePushHint(route: UUID().uuidString, ticket: String(repeating: "b", count: 32), intent: .reject)?.reject == true,
+          PhonePushHint(route: UUID().uuidString, ticket: String(repeating: "b", count: 32))?.intent == .view,
+          // A tap on the body is a plain view: only the two actions, or their Live Activity links, choose a button.
+          PhonePushHint.Intent(notificationAction: "com.apple.UNNotificationDefaultActionIdentifier") == .view,
+          PhonePushHint.Intent(notificationAction: PhonePushHint.Intent.approveAction) == .approve,
+          PhonePushHint.Intent(notificationAction: PhonePushHint.Intent.rejectAction) == .reject,
+          [PhonePushHint.Intent.view, .approve, .reject].allSatisfy({ PhonePushHint.Intent(pathComponent: $0.pathComponent) == $0 }),
+          PhonePushHint.Intent(pathComponent: "decide") == nil,
           PhonePushHint(route: "unknown", ticket: "other") == nil else { throw NativeFailure.invalidRecord }
     func pushDetail(_ session: String, _ ids: [String]) -> NativeJSON {
         .object(["summary": .object(["id": .string(session)]), "approvals": .array(ids.map { .object(["id": .string($0)]) })])

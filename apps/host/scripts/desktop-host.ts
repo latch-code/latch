@@ -206,8 +206,7 @@ async function rebuildDecision(
   if (record.launch === null && options.repeatable)
     return {
       action: 'keep',
-      reason:
-        '检测到新的构建，但这个 Host 的设置来自环境变量，未重启。请先运行 pnpm stop，再带上这些环境变量，在终端中直接运行 pnpm desktop。',
+      reason: `检测到新的构建，但这个 Host 的设置来自环境变量，未重启。请先运行 pnpm stop -- --data-dir ${options.dataDir}，再带上这些环境变量，在终端中直接运行 pnpm desktop。`,
     }
   const activity = host.info.activity ?? { running: host.info.activeSessions, waiting: 0 }
   if (activity.running + activity.waiting > 0)
@@ -244,7 +243,7 @@ export function reuseNotice(dataDir: string, ignored: { flags: string[]; environ
     ...(ignored.flags.length ? [`这次传的 ${ignored.flags.join('、')} 没有应用`] : []),
     ...(ignored.environment ? ['环境变量里的 Host 设置没有应用'] : []),
   ]
-  return `复用已在运行的 Latch 服务（${dataDir}），${parts.join('，')}。要改启动配置，请先运行 pnpm stop 停止这个 Latch 服务，或换一个 --data-dir。`
+  return `复用已在运行的 Latch 服务（${dataDir}），${parts.join('，')}。要改启动配置，请先运行 pnpm stop -- --data-dir ${dataDir} 停止这个 Latch 服务，或换一个 --data-dir。`
 }
 
 /** Announces a restart, then SIGTERM to the Host just verified over host.sock, and waits for it to exit; never SIGKILL. */

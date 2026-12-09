@@ -55,7 +55,17 @@ private struct CappedHeight: Layout {
 }
 
 /** The answer chosen on a notification, which the card it opens marks and names; the person still presses it here. */
-enum ApprovalEmphasis: Equatable { case allow, reject }
+enum ApprovalEmphasis: Equatable {
+    case allow, reject
+    /** Only 核对并批准 or 核对并拒绝 on the notification marks a button; a plain tap opens the approval as it is. */
+    init?(_ intent: PhonePushHint.Intent) {
+        switch intent {
+        case .view: return nil
+        case .approve: self = .allow
+        case .reject: self = .reject
+        }
+    }
+}
 
 /**
  * Above the composer: what is asked, and the answers this phone really has, as the web offers them: 拒绝 and one allow,

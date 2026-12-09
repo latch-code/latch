@@ -102,6 +102,13 @@ const status = z.enum(['starting', 'started', 'start-unknown', 'start-failed', '
  */
 const deliveryState = z.enum(['pending', 'sending', 'sent', 'carry', 'carried', 'dropped'])
 export type HandoffDeliveryState = z.infer<typeof deliveryState>
+/**
+ * A person's turn takes what is held for it (`carry`) in steps, so it reads as the Agent's only once the chat accepted
+ * that very message: `claim` puts the turn's request ID on record (`turn`, still `carry`, taken by no other turn);
+ * `taken` makes it `carried`; `back` frees it again. A restart finds the claim and asks the chat whether it holds that
+ * message before it says either.
+ */
+export type CarryStep = 'claim' | 'taken' | 'back'
 /** Why a result waits for the person's turn (`carry`) or was dropped, as the snapshot tells the person. */
 const deliveryReason = z.enum(['stale', 'hourly-limit', 'unattended', 'refused', 'gone'])
 export type HandoffDeliveryReason = z.infer<typeof deliveryReason>
@@ -225,12 +232,14 @@ const record = z.strictObject({
    * returns the result itself when the target settles, and hands it to this Agent's chat (`sourceSessionId`).
    */
   agentId: z.string().min(1).max(128).optional(),
-  delivery: z.strictObject({ state: deliveryState, at, reason: deliveryReason.optional() }).optional(),
+  /** `turn`: the request ID of the person's turn that claimed it while `carry` (`CarryStep`). */
+  delivery: z.strictObject({ state: deliveryState, at, reason: deliveryReason.optional(), turn: rid.optional() }).optional(),
   /**
    * PR news for `agentId`, in the same states as `delivery`: at most one not yet sent, a newer notice merged into it.
-   * `next`: a notice that came while this one was `sending`, merged in or sent after it once that settles.
+   * `next`: a notice that came while this one was `sending` or claimed by a turn, merged in or sent after it once that
+   * settles. `turn` as for `delivery`.
    */
-  prNews: z.strictObject({ state: deliveryState, at, news: prNewsSchema, next: prNewsSchema.optional() }).optional(),
+  prNews: z.strictObject({ state: deliveryState, at, news: prNewsSchema, next: prNewsSchema.optional(), turn: rid.optional() }).optional(),
   /** The Agent's draft of this target's delivery: one per handoff, the newest replacing the last; gone when it closes. */
   deliveryDraft: deliveryDraftSchema.optional(),
   /** The first message exactly as sent, kept until the start has an answer, so a retry sends the same. */
@@ -300,6 +309,8 @@ export interface HandoffDelivery {
   state: HandoffDeliveryState
   /** When it entered this state. */
   since: string
+  /** While `carry`: the person's turn that claimed it, not yet known to be accepted (`CarryStep`). */
+  turn?: string
 }
 /** PR news on its way to the Agent whose dispatched Code session it is about. */
 export interface HandoffPrNews extends Omit<HandoffDelivery, 'summary' | 'targetSessionId'> {
@@ -998,6 +1009,7 @@ export class Handoffs {
         summary: item.result!.summary,
         state: item.delivery!.state,
         since: item.delivery!.at,
+        ...(item.delivery!.turn ? { turn: item.delivery!.turn } : {}),
       }))
       .toSorted((a, b) => a.since.localeCompare(b.since))
   }
@@ -1027,6 +1039,29 @@ export class Handoffs {
         draft.sent = [...draft.sent.filter(entry => Date.parse(entry.at) > since), { sessionId: item.sourceSessionId, at: stamp }].slice(
           -MAX_SENT_STAMPS,
         )
+      }
+      return { value: true }
+    })
+    if (moved && source) this.options.changed([source])
+    return moved
+  }
+
+  /** One `CarryStep` of a held result for the person's turn `requestId`; false when it is not in that step's state. */
+  async carryDelivery(id: string, requestId: string, step: CarryStep): Promise<boolean> {
+    handoffId.parse(id)
+    rid.parse(requestId)
+    await this.journal.recover()
+    let source: string | undefined
+    const moved = await this.journal.change(`delivery-carry:${id}`, digest(['delivery-carry', id, requestId, step]), draft => {
+      const item = draft.handoffs.find(entry => entry.id === id)
+      const current = item?.delivery
+      if (!item || !current || current.state !== 'carry' || item.contentRemoved) return { value: false, changed: false }
+      if (step === 'claim' ? current.turn !== undefined : current.turn !== requestId) return { value: false, changed: false }
+      if (step === 'claim') current.turn = requestId
+      else if (step === 'back') delete current.turn
+      else {
+        item.delivery = { state: 'carried', at: this.stamp() }
+        source = item.sourceSessionId
       }
       return { value: true }
     })
@@ -1116,7 +1151,9 @@ export class Handoffs {
       if (seen(current?.news) || seen(current?.next)) return { value: false, changed: false }
       if (!current || current.state === 'sent' || current.state === 'carried' || current.state === 'dropped')
         item.prNews = { state: 'pending', at: this.stamp(), news }
-      else if (current.state === 'sending') current.next = current.next ? mergedNews(current.next, news) : news
+      else if (current.state === 'sending' || current.turn)
+        // On its way, or claimed by a turn: what that turn carries stays what it was built from.
+        current.next = current.next ? mergedNews(current.next, news) : news
       else current.news = mergedNews(current.news, news)
       return { value: true }
     })
@@ -1139,6 +1176,7 @@ export class Handoffs {
         news: item.prNews!.news,
         state: item.prNews!.state,
         since: item.prNews!.at,
+        ...(item.prNews!.turn ? { turn: item.prNews!.turn } : {}),
       }))
       .toSorted((a, b) => a.since.localeCompare(b.since))
   }
@@ -1166,6 +1204,29 @@ export class Handoffs {
       if (next && to === 'sent') item.prNews = { state: 'pending', at: stamp, news: next }
       else if (next && to !== 'dropped') item.prNews = { state: to, at: stamp, news: mergedNews(current.news, next) }
       else item.prNews = { state: to, at: stamp, news: current.news }
+      return { value: true }
+    })
+  }
+
+  /**
+   * One `CarryStep` of held PR news of this notice for the person's turn `requestId`; false when it is another notice's
+   * or not in that step's state. News that came meanwhile (`next`) is sent next once this is `carried`, or joins it.
+   */
+  async carryPrNews(id: string, noticeAt: string, requestId: string, step: CarryStep): Promise<boolean> {
+    handoffId.parse(id)
+    rid.parse(requestId)
+    await this.journal.recover()
+    return this.journal.change(`pr-news-carry:${id}`, digest(['pr-news-carry', id, noticeAt, requestId, step]), draft => {
+      const item = draft.handoffs.find(entry => entry.id === id)
+      const current = item?.prNews
+      if (!item || !current || current.news.noticeAt !== noticeAt || current.state !== 'carry' || item.contentRemoved)
+        return { value: false, changed: false }
+      if (step === 'claim' ? current.turn !== undefined : current.turn !== requestId) return { value: false, changed: false }
+      const { next } = current
+      if (step === 'claim') current.turn = requestId
+      else if (step === 'back') item.prNews = { state: 'carry', at: current.at, news: next ? mergedNews(current.news, next) : current.news }
+      else
+        item.prNews = next ? { state: 'pending', at: this.stamp(), news: next } : { state: 'carried', at: this.stamp(), news: current.news }
       return { value: true }
     })
   }

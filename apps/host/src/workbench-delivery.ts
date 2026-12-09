@@ -31,10 +31,11 @@ export interface WorkbenchDeliveryTarget {
 }
 
 function repository(state: GitDeliveryState): WorkbenchRepository {
-  const { staged, unstaged, untracked, conflicted, hooks: _hooks, filters: _filters, ...rest } = state
+  const { staged, stagedCount, unstaged, untracked, conflicted, hooks: _hooks, filters: _filters, ...rest } = state
   return {
     ...rest,
-    staged: staged.length,
+    // Past the listed 2,000 too: what a commit takes.
+    staged: stagedCount ?? staged.length,
     unstaged: unstaged.length,
     untracked: untracked.length,
     conflicted: conflicted.length,

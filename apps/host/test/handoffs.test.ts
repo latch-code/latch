@@ -861,10 +861,61 @@ describe("an Agent's code result on its way back to the Agent", () => {
     expect(control.sent).toEqual([])
     expect(returns.carryFor('source', 'agt_1').map(entry => entry.item.id)).toEqual([made.value.id])
     expect(returns.carryFor('source', 'agt_other')).toEqual([])
-    // Taken with the person's turn once, and never again.
-    expect(await service.moveDelivery(made.value.id, ['carry'], 'carried')).toBe(true)
+    // Claimed by one person's turn, and by no other; it reads as the Agent's only once that turn is accepted.
+    const shown = () => service.summaries(new Set(['source']))?.find(item => item.id === made.value.id)?.agentDelivery?.state
+    const release = returns.holdCarried(returns.carryFor('source', 'agt_1'))
+    expect(await service.carryDelivery(made.value.id, 'turn-0001', 'claim')).toBe(true)
     expect(returns.carryFor('source', 'agt_1')).toEqual([])
-    expect(await service.moveDelivery(made.value.id, ['carry'], 'carried')).toBe(false)
+    expect(await service.carryDelivery(made.value.id, 'turn-0002', 'claim')).toBe(false)
+    expect(shown()).toBe('carry')
+    // A look meanwhile leaves the claim of a turn still on its way alone.
+    await pass()
+    expect(service.deliveries()).toMatchObject([{ state: 'carry', turn: 'turn-0001' }])
+    expect(await service.carryDelivery(made.value.id, 'turn-0002', 'taken')).toBe(false)
+    expect(await service.carryDelivery(made.value.id, 'turn-0001', 'taken')).toBe(true)
+    release()
+    expect(shown()).toBe('carried')
+    expect(returns.carryFor('source', 'agt_1')).toEqual([])
+    expect(await service.carryDelivery(made.value.id, 'turn-0001', 'claim')).toBe(false)
+  })
+
+  it("puts back what a refused person's turn claimed, for the next one", async () => {
+    const { service, control, returns, settle, pass } = await loop()
+    const made = await service.create(callerOf('dev_owner'), agentBody(1), res, { agentId: 'agt_1' })
+    settle(1)
+    control.refuse = new AppError(403, 'automation-level', '这个 Harness 是 L3，后台运行最高 L1。')
+    await pass()
+    expect(await service.carryDelivery(made.value.id, 'turn-0001', 'claim')).toBe(true)
+    expect(await service.carryDelivery(made.value.id, 'turn-0001', 'back')).toBe(true)
+    expect(service.deliveries()).toEqual([expect.not.objectContaining({ turn: expect.anything() })])
+    expect(service.deliveries()).toMatchObject([{ state: 'carry' }])
+    expect(returns.carryFor('source', 'agt_1')).toHaveLength(1)
+  })
+
+  it('after a restart, a claim reads as carried only when the chat holds that message, else it waits again', async () => {
+    const first = await loop()
+    first.control.refuse = new AppError(403, 'automation-level', '这个 Harness 是 L3，后台运行最高 L1。')
+    const accepted = await first.service.create(callerOf('dev_owner'), agentBody(1), res, { agentId: 'agt_1' })
+    const lost = await first.service.create(callerOf('dev_owner'), agentBody(2), res, { agentId: 'agt_1' })
+    first.settle(1)
+    first.settle(2)
+    await first.pass()
+    // Two person's turns claimed one each; the Host stopped before either answer.
+    expect(await first.service.carryDelivery(accepted.value.id, 'turn-accepted', 'claim')).toBe(true)
+    expect(await first.service.carryDelivery(lost.value.id, 'turn-lost', 'claim')).toBe(true)
+    await first.returns.close()
+    await first.service.close()
+
+    const second = await loop({ state: first.state })
+    // Not received before the look: still waiting for the person.
+    const shown = (id: string) => second.service.summaries(new Set(['source']))?.find(item => item.id === id)?.agentDelivery?.state
+    expect(shown(accepted.value.id)).toBe('carry')
+    second.control.held.add('turn-accepted')
+    await second.pass()
+    expect(shown(accepted.value.id)).toBe('carried')
+    expect(shown(lost.value.id)).toBe('carry')
+    expect(second.returns.carryFor('source', 'agt_1').map(entry => entry.item.id)).toEqual([lost.value.id])
+    expect(second.control.sent).toEqual([])
   })
 
   it(`gives an Agent's chat at most ${MAX_RESULT_TURNS_PER_HOUR} result turns an hour; the rest wait for the person`, async () => {
@@ -1158,6 +1209,20 @@ describe("an Agent's code result on its way back to the Agent", () => {
     }
     expect(control.sent).toEqual([])
     expect(returns.carryFor('source', 'agt_1').map(entry => entry.kind)).toEqual(['result', 'result', 'result', 'news'])
+  })
+
+  it('PR news that comes while a turn carries older news waits behind it, not marked as carried with it', async () => {
+    const { service, control, returns, pass } = await loop()
+    control.refuse = new AppError(403, 'automation-level', '这个 Harness 是 L3，后台运行最高 L1。')
+    const id = await dispatched(service, 1)
+    await service.queuePrNews(id, newsRecord(followed(AT[0]!), undefined))
+    await pass()
+    const [entry] = returns.carryFor('source', 'agt_1')
+    expect(entry?.kind).toBe('news')
+    expect(await service.carryPrNews(id, AT[0]!, 'turn-0001', 'claim')).toBe(true)
+    await service.queuePrNews(id, newsRecord(followed(AT[1]!), undefined))
+    expect(await service.carryPrNews(id, AT[0]!, 'turn-0001', 'taken')).toBe(true)
+    expect(service.prNewsDeliveries()).toMatchObject([{ state: 'pending', news: { noticeAt: AT[1] } }])
   })
 })
 
