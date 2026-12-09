@@ -2136,7 +2136,8 @@ describe('the page’s hashed assets', () => {
       const name = (req.url ?? '').split('/').pop() ?? ''
       res.writeHead(name.startsWith('missing') ? 404 : 200, {
         'content-type': 'text/javascript',
-        'cache-control': control.immutable && (req.url ?? '').startsWith('/link/assets/') ? 'public, max-age=31536000, immutable' : 'no-cache',
+        'cache-control':
+          control.immutable && (req.url ?? '').startsWith('/link/assets/') ? 'public, max-age=31536000, immutable' : 'no-cache',
       })
       res.end(req.method === 'HEAD' ? undefined : `// ${name} ${'x'.repeat(name.startsWith('big') ? 4096 : 10)}`)
     })
@@ -2149,7 +2150,11 @@ describe('the page’s hashed assets', () => {
   }
 
   async function shell(socketPath: string, instance: { id: string | undefined }, assetCache?: AssetCache) {
-    const store = await credentials.openCredentialStore({ directory: join(await directory(), 'd'), hostId: HOST_ID, safeStorage: fakeSafeStorage() })
+    const store = await credentials.openCredentialStore({
+      directory: join(await directory(), 'd'),
+      hostId: HOST_ID,
+      safeStorage: fakeSafeStorage(),
+    })
     return proxy.createShellProxy({
       hostId: HOST_ID,
       store,
