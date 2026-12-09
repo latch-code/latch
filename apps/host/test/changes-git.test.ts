@@ -258,6 +258,38 @@ describe('the Git process', () => {
     ])
   })
 
+  it('lists the configured hooks again for a command a hook can run for, or once the configuration files change', async () => {
+    const out = await directory()
+    const fake = join(out, 'git'),
+      calls = join(out, 'calls')
+    await writeFile(fake, `#!/bin/sh\nprintf '%s\\n' "$*" >> '${calls}'\n`)
+    await chmod(fake, 0o755)
+    const gitdir = join(out, '.git')
+    await mkdir(gitdir)
+    const layout = { root: out, gitdir, head: { branch: 'main' } }
+    const reader = new GitReader({ binary: fake, home: out })
+    const listings = async () =>
+      (await readFile(calls, 'utf8')).split('\n').filter(line => line.endsWith('config --null --name-only --list')).length
+    await reader.run(layout, ['rev-parse', 'HEAD'], { maxBytes: 100 })
+    await reader.run(layout, ['-c', 'core.excludesFile=/dev/null', 'ls-files', '-z'], { maxBytes: 100 })
+    expect(await listings()).toBe(1)
+    // A write lists them every time, and so does a run with its own environment.
+    await reader.run(layout, ['add', '--', 'a.txt'], { maxBytes: 100 })
+    await reader.run(layout, ['rev-parse', 'HEAD'], { maxBytes: 100, env: { GIT_NO_REPLACE_OBJECTS: '1' } })
+    expect(await listings()).toBe(3)
+    await reader.run(layout, ['rev-parse', 'HEAD'], { maxBytes: 100 })
+    expect(await listings()).toBe(3)
+    // The repository's or the global configuration changing lists them again.
+    await writeFile(join(gitdir, 'config'), '[core]\n')
+    await reader.run(layout, ['rev-parse', 'HEAD'], { maxBytes: 100 })
+    expect(await listings()).toBe(4)
+    await writeFile(join(out, '.gitconfig'), '[core]\n')
+    await reader.run(layout, ['rev-parse', 'HEAD'], { maxBytes: 100 })
+    expect(await listings()).toBe(5)
+    await reader.run(layout, ['rev-parse', 'HEAD'], { maxBytes: 100 })
+    expect(await listings()).toBe(5)
+  })
+
   it('stops a Git that prints too much or takes too long', async () => {
     const out = await directory()
     const noisy = join(out, 'noisy'),

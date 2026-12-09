@@ -41,11 +41,12 @@ export class NativeReplay {
   }
   /**
    * Retains `event` and returns the copy readers get. A state is kept only while a native reader may resume its session
-   * (`keep`, see `nativeBodies` in server.ts); otherwise it is returned as is.
+   * (`keep`, see `nativeBodies` in server.ts); otherwise it is returned as is. `json` writes `JSON.stringify(event)`: the
+   * server passes its own cached writer, so a held state is written once for the log and its web and desktop readers.
    */
-  publish(event: Event, keep = true): Event {
+  publish(event: Event, keep = true, json: (event: Event) => string = value => JSON.stringify(value)): Event {
     if (event.type === 'task-state' && !keep) return event
-    let payload = event.type === 'task-state' && taskTextExceeds(event.detail, MAX_EVENT_BYTES) ? undefined : JSON.stringify(event)
+    let payload = event.type === 'task-state' && taskTextExceeds(event.detail, MAX_EVENT_BYTES) ? undefined : json(event)
     // A state the phone's decoder cannot hold is read again as a shaped detail instead.
     let value: Event | undefined
     if (payload === undefined || Buffer.byteLength(payload) > MAX_EVENT_BYTES || (event.type === 'task-state' && !nativeJsonFits(event))) {

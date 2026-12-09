@@ -793,7 +793,10 @@ describe('native Host entry with existing authorization', () => {
     await expect.poll(() => stateWith(first, 'alpha beta ')).toBeDefined()
     await first.close()
     steps[2]!.release()
-    await expect.poll(() => statesOf(sessionId).some(({ event, keep }) => keep && event.detail.liveText.endsWith('gamma '))).toBe(true)
+    // With no stream open, a state that follows a kept one by less than half a second is kept when its timer runs.
+    await expect
+      .poll(() => statesOf(sessionId).some(({ event, keep }) => keep && event.detail.liveText.endsWith('gamma ')), { timeout: 5_000 })
+      .toBe(true)
     const second = await open(sessionId, stateWith(first, 'alpha beta ')!.id)
     await expect.poll(() => stateWith(second, 'alpha beta gamma ')).toBeDefined()
     expect(second.frames.some(frame => frame.value.resumeRequired)).toBe(false)

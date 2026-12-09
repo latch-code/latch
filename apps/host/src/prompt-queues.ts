@@ -765,15 +765,33 @@ export class PromptQueues {
     return true
   }
 
+  /** A steer of this session awaits confirmation from the session's own messages. */
+  awaitsSteer(sessionId: string): boolean {
+    return this.items(sessionId).some(unconfirmedSteer)
+  }
+
   /**
    * The session's run or queue may have moved on. Nothing is read and the lock is not waited for unless the queue can
    * move now: a steer awaits confirmation, or the first item waits for a run that is not going (`active` is what the
    * caller last read of the session). Every write that could make it movable calls `options.changed` once it lands,
-   * which brings the session back here.
+   * which brings the session back here. `observed` is the session's detail the caller read after this change: when
+   * only a steer can move the queue and none of its messages is there yet, nothing is read again, since the message
+   * that confirms it is a change of its own that brings the session back with a newer detail.
    */
-  changed(sessionId: string, active?: boolean): Promise<void> {
+  changed(sessionId: string, active?: boolean, observed?: TaskDetail): Promise<void> {
     const queued = this.items(sessionId)
-    if (this.closed || (!queued.some(unconfirmedSteer) && (queued[0]?.state !== 'waiting' || active))) return Promise.resolve()
+    const waitingMoves = queued[0]?.state === 'waiting' && !active
+    if (this.closed || (!queued.some(unconfirmedSteer) && !waitingMoves)) return Promise.resolve()
+    if (
+      observed
+      && !waitingMoves
+      && !queued.some(
+        item =>
+          unconfirmedSteer(item)
+          && observed.messages.some(message => message.role === 'user' && message.steered && message.requestId === item.sendRequestId),
+      )
+    )
+      return Promise.resolve()
     const waiting = this.waitingChanges.get(sessionId)
     if (waiting) return waiting
     const change = this.lock(async () => {

@@ -92,3 +92,19 @@ it('requires a checkpoint after count or byte compaction and records an explicit
   expect(bytes.resume('boot-a', 3, 'other')).toEqual({ kind: 'events', events: [global] })
   expect(bytes.cursor()).toBe('boot-a:5')
 })
+it('writes a kept state with the given writer, once, so the caller can reuse the same text', () => {
+  const source = event(1, 'shared')
+  const written: string[] = []
+  const json = (value: Parameters<NativeReplay['publish']>[0]) => {
+    const text = JSON.stringify(value)
+    written.push(text)
+    return text
+  }
+  const log = new NativeReplay('boot-a'),
+    retained = log.publish(source, true, json)
+  expect(written).toEqual([JSON.stringify(source)])
+  expect(log.frame(retained)).toBe(`id: boot-a:1\nevent: task-state\ndata: ${written[0]}\n\n`)
+  // A state that is not kept is not written at all.
+  expect(log.publish(event(2), false, json)).toEqual(event(2))
+  expect(written).toHaveLength(1)
+})

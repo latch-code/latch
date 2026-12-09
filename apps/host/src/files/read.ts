@@ -2,7 +2,7 @@ import { constants } from 'node:fs'
 import { lstat, open, realpath } from 'node:fs/promises'
 import type { IncomingMessage, ServerResponse } from 'node:http'
 import { AppError } from '@latch-code/sdk'
-import { chooseEncoding, compressBuffer } from '../http-util.ts'
+import { chooseEncoding, compressBufferAsync } from '../http-util.ts'
 import { hasSecretContent, isSecretPath } from './secrets.ts'
 import { SNIFF_BYTES } from './sniff.ts'
 import { fileEtag } from './metadata.ts'
@@ -159,7 +159,10 @@ export async function sendContent(
       await options.recheck()
       await unchanged()
       if (res.destroyed || res.writableEnded || options.signal?.aborted) return
-      const compressed = compressBuffer(whole, encoding)
+      // Off the event loop: a preview may be half a megabyte. Access is checked again for the time it took.
+      const compressed = await compressBufferAsync(whole, encoding)
+      await options.recheck()
+      if (res.destroyed || res.writableEnded || options.signal?.aborted) return
       const useCompressed = compressed.length + 32 < whole.length
       if (useCompressed) {
         res.setHeader('content-encoding', encoding)

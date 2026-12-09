@@ -54,16 +54,24 @@ export function chooseEncoding(req: IncomingMessage | undefined): ResponseEncodi
   return br ? 'br' : gzip ? 'gzip' : undefined
 }
 
+/**
+ * From this size on, a body compressed on the event loop (`compressBuffer`) gets the fastest level: the time it takes
+ * grows with the body and every other request waits for it. Routes with bodies this large as a rule answer with
+ * `jsonTextAsync`, which compresses off the loop at the usual level.
+ */
+const SYNC_FAST_BYTES = 64 * KIB
+
 export function compressBuffer(raw: Buffer, encoding: ResponseEncoding): Buffer {
+  const fast = raw.length >= SYNC_FAST_BYTES
   if (encoding === 'br') {
     return brotliCompressSync(raw, {
       params: {
-        [zlibConstants.BROTLI_PARAM_QUALITY]: 2,
+        [zlibConstants.BROTLI_PARAM_QUALITY]: fast ? 1 : 2,
         [zlibConstants.BROTLI_PARAM_SIZE_HINT]: raw.length,
       },
     })
   }
-  return gzipSync(raw, { level: 4 })
+  return gzipSync(raw, { level: fast ? 1 : 4 })
 }
 
 export async function compressBufferAsync(raw: Buffer, encoding: ResponseEncoding): Promise<Buffer> {

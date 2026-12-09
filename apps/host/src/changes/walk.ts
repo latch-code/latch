@@ -104,6 +104,30 @@ export async function realRoots(folders: readonly FileRoot[], guard: ProtectedIn
 
 /** Directories read ahead of the one being walked. Their results are taken in walk order, so the walk is the same. */
 const READ_AHEAD = 8
+/**
+ * File-system calls one walk has in flight at most. Without a bound, a directory of thousands of entries queues an
+ * `lstat` for each on libuv's few threads at once, and every other file read the Host makes waits behind them.
+ */
+const FS_IN_FLIGHT = 32
+
+/** Runs at most `limit` tasks at a time, in the order they were asked for; a finished task hands its place on. */
+export class FsThrottle {
+  private active = 0
+  private readonly waiting: Array<() => void> = []
+  constructor(private readonly limit: number) {}
+
+  async run<T>(task: () => Promise<T>): Promise<T> {
+    if (this.active < this.limit) this.active++
+    else await new Promise<void>(resolve => this.waiting.push(resolve))
+    try {
+      return await task()
+    } finally {
+      const next = this.waiting.shift()
+      if (next) next()
+      else this.active--
+    }
+  }
+}
 
 /** One directory read: its entry count and the children kept, each with its `lstat`. */
 type Scan =
@@ -116,10 +140,16 @@ type Scan =
       unsure: boolean
     }
 
-async function scanDirectory(root: FileRoot, directory: string, relative: string, gitIgnore: RootGitIgnore | undefined): Promise<Scan> {
+async function scanDirectory(
+  root: FileRoot,
+  directory: string,
+  relative: string,
+  gitIgnore: RootGitIgnore | undefined,
+  throttle: FsThrottle,
+): Promise<Scan> {
   let names: Dirent[]
   try {
-    names = await readdir(directory, { withFileTypes: true })
+    names = await throttle.run(() => readdir(directory, { withFileTypes: true }))
   } catch (error) {
     return { failed: true, error }
   }
@@ -127,7 +157,8 @@ async function scanDirectory(root: FileRoot, directory: string, relative: string
     .map(entry => ({ entry, path: relative ? `${relative}/${entry.name}` : entry.name }))
     .filter(({ entry, path }) => (entry.isFile() || entry.isDirectory()) && !isIgnoredPath(path) && isFileMention({ root: root.id, path }))
     .toSorted((a, b) => (a.path < b.path ? -1 : a.path > b.path ? 1 : 0))
-  // Each verdict depends only on the path and the rules, so asking them together answers as asking one by one.
+  // Each verdict depends only on the path and the rules, so asking them together answers as asking one by one. They
+  // read at most the directory's own `.gitignore`, once, so only the `lstat`s below go through the throttle.
   const omitted = gitIgnore?.inRepo
     ? await Promise.all(
         candidates.map(({ entry, path }) => (entry.isDirectory() ? gitIgnore.isIgnoredDir(path) : gitIgnore.isIgnored(path))),
@@ -137,10 +168,12 @@ async function scanDirectory(root: FileRoot, directory: string, relative: string
   let unsure = false
   const infos = await Promise.all(
     children.map(({ entry }) =>
-      lstat(join(directory, entry.name), { bigint: true }).catch((error: unknown) => {
-        if (!ABSENT.has(codeOf(error) as string)) unsure = true
-        return undefined
-      }),
+      throttle
+        .run(() => lstat(join(directory, entry.name), { bigint: true }))
+        .catch((error: unknown) => {
+          if (!ABSENT.has(codeOf(error) as string)) unsure = true
+          return undefined
+        }),
     ),
   )
   return { failed: false, names: names.length, children: children.map((child, index) => ({ ...child, info: infos[index] })), unsure }
@@ -158,7 +191,9 @@ export async function walkFolders(
 ): Promise<Walk> {
   const files = new Map<string, WalkedFile>(),
     complete = new Set<string>(),
-    gitScopes = new Map<string, RootGitIgnore>()
+    gitScopes = new Map<string, RootGitIgnore>(),
+    // Shared by every directory read ahead, in every folder, since they run at once.
+    throttle = new FsThrottle(FS_IN_FLIGHT)
   let entries = 0
   for (const root of roots) {
     const gitIgnore = gitOptions?.honourGitignore
@@ -175,7 +210,7 @@ export async function walkFolders(
     let reading = 0
     const read = (item: (typeof stack)[number]): Promise<Scan> => {
       reading++
-      const scan = scanDirectory(root, directoryOf(item.relative), item.relative, gitIgnore)
+      const scan = scanDirectory(root, directoryOf(item.relative), item.relative, gitIgnore, throttle)
       // A read left behind when the walk stops is never awaited.
       scan.then(
         () => reading--,
