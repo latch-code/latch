@@ -46,6 +46,10 @@ export interface BackdropStats {
   idle: boolean
   /** A timer or an animation frame is armed. */
   armed: boolean
+  /** Nobody has touched the window for `REST_AFTER`: the drift is drawn at `REST_INTERVAL`. */
+  resting: boolean
+  /** The time between frames it keeps to now, in milliseconds. */
+  interval: number
   /** Rings still widening from resolved decisions. */
   rings: number
 }
@@ -60,6 +64,8 @@ export interface BackdropEngine {
   ripple(x: number, y: number): void
   /** Where the pointer is over the layer, or null when it left: the field's near points reach for it. */
   setPointer(point: { x: number; y: number } | null): void
+  /** The person moved the pointer, pressed a key or scrolled: the drift goes back to its full rate. */
+  noteInput(): void
   /** The monospace family the field sets its digits in. */
   setFont(family: string): void
   pause(reason: string): void
@@ -79,10 +85,27 @@ export const AMBIENT_INTERVAL = 1000 / 15
 const VSYNC_LEAD = 6
 /** How long the layer keeps moving after the last thing it follows has stopped. */
 export const IDLE_AFTER = 5000
+/**
+ * With no pointer, key or wheel for this long the drift that goes on (an ambient start page, sessions running) is
+ * drawn at `REST_INTERVAL`: nobody is watching it closely, and it moves slowly enough to read the same.
+ */
+export const REST_AFTER = 45_000
+export const REST_INTERVAL = 1000 / 10
 /** How long after the pointer last moved the field still answers it at the quick cadence. */
 const POINTER_QUICK = 800
 
 /** How long to wait, `sinceLast` after the last frame, before asking for the animation frame of the next one. */
+/**
+ * The time between frames: `FRAME_INTERVAL` while something moves quickly, the glow (which only moves while it
+ * arrives) and the grid at it too, the others at `AMBIENT_INTERVAL`; and any drift but the glow's at `REST_INTERVAL`
+ * once nobody has touched the window for `REST_AFTER`.
+ */
+export function cadence(kind: BackdropKind, quick: boolean, sinceInput: number): number {
+  if (quick || kind === 'glow') return FRAME_INTERVAL
+  if (sinceInput >= REST_AFTER) return REST_INTERVAL
+  return kind === 'grid' ? FRAME_INTERVAL : AMBIENT_INTERVAL
+}
+
 export function armDelay(sinceLast: number, interval: number): number {
   return Math.max(0, interval - sinceLast - VSYNC_LEAD)
 }
@@ -213,6 +236,7 @@ export function createBackdropEngine(
   let dirty = true
   let pointer: { x: number; y: number } | null = null
   let pointerMoved = 0
+  let lastInput = performance.now()
   let mono = 'monospace'
   let sheet: { key: string; pattern: CanvasPattern } | null = null
   let mask: {
@@ -676,16 +700,22 @@ export function createBackdropEngine(
     return running > 0 || ripples.length > 0 || Math.abs(to - gather) > 0.01
   }
 
+  /** Whether the field's near points lean toward the pointer there: on the canvas or within reach of it, not in a hole. */
+  function reaches(at: { x: number; y: number }): boolean {
+    if (at.x < -REACH || at.y < -REACH || at.x > width + REACH || at.y > height + REACH) return false
+    return clear(at.x, at.y) > 0.5
+  }
+
   /**
-   * The cadence: 30 frames a second while something moves quickly (a ring widening, the field gathering or letting
-   * go, the pointer moving over the field), 15 for the slow drift that is all the rest.
+   * The cadence (`cadence`): quick while a ring widens, the field gathers or lets go, or the pointer moves where the
+   * field reaches for it; a pointer over a surface or far from the canvas changes nothing drawn.
    */
   function interval(now: number): number {
     const quick =
       ripples.length > 0
       || Math.abs((focus ? 1 : 0) - gather) > 0.01
-      || (kind === 'field' && pointer !== null && now - pointerMoved < POINTER_QUICK)
-    return quick || kind === 'grid' || kind === 'glow' ? FRAME_INTERVAL : AMBIENT_INTERVAL
+      || (kind === 'field' && pointer !== null && now - pointerMoved < POINTER_QUICK && reaches(pointer))
+    return cadence(kind, quick, now - lastInput)
   }
 
   function frame(stamp: number): void {
@@ -747,6 +777,18 @@ export function createBackdropEngine(
       timer = undefined
     }
     schedule()
+  }
+
+  function noteInput(): void {
+    const now = performance.now()
+    const resting = now - lastInput >= REST_AFTER
+    lastInput = now
+    // A timer armed for the resting beat gives way to the full one.
+    if (resting && timer !== undefined) {
+      clearTimeout(timer)
+      timer = undefined
+      schedule()
+    }
   }
 
   /** Something it follows happened: it moves again. */
@@ -822,7 +864,9 @@ export function createBackdropEngine(
       if (kind !== 'field' || (point === null && pointer === null)) return
       pointer = point
       pointerMoved = performance.now()
+      noteInput()
     },
+    noteInput,
     setFont(family) {
       if (family === mono || family === '') return
       mono = family
@@ -837,6 +881,7 @@ export function createBackdropEngine(
     resume(reason) {
       if (!paused.delete(reason) || paused.size > 0) return
       last = 0
+      lastInput = performance.now()
       wake()
     },
     stats() {
@@ -853,6 +898,8 @@ export function createBackdropEngine(
         paused: [...paused],
         idle,
         armed: request !== 0 || timer !== undefined,
+        resting: kind !== 'glow' && performance.now() - lastInput >= REST_AFTER,
+        interval: interval(performance.now()),
         rings: ripples.length,
       }
     },

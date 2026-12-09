@@ -7,7 +7,8 @@ const { defineCopy } = require('./locale.cjs')
 // What binds the credential to that Host is its certificate: the system's trust store must accept it (there is no way
 // to trust one anyway), and every request carrying a credential is made only after the handshake showed the exact
 // certificate (SHA-256) recorded when the computer was added; any other certificate ends the connection before a byte
-// of the request is written. The origin and that pin live in the encrypted credential record (credentials.cjs), never
+// of the request is written. Connections are kept for reuse only per computer and per pinned certificate, each checked
+// before its first request (`createConnectionPool`). The origin and that pin live in the encrypted credential record (credentials.cjs), never
 // only in computers.json. The hostId in the public health answer guards against a different Latch at the address.
 // A new certificate (a renewal) is pinned only when the person asks and the Host proves it serves it: a signature by
 // the Host's identity key, whose SHA-256 is the hostId, over the certificate the Host itself serves on that connection
@@ -84,6 +85,12 @@ const HANDSHAKE_TIMEOUT_MS = 15_000
 /** The error code of a handshake that showed another certificate than the pinned one. */
 const CERTIFICATE_CHANGED = 'ERR_LATCH_CERTIFICATE_CHANGED'
 const FINGERPRINT = /^(?:[0-9A-F]{2}:){31}[0-9A-F]{2}$/u
+/** Requests that may share one computer's kept connections at once. */
+const POOL_MAX_SOCKETS = 6
+/** How long a kept connection waits idle: below the Host's keep-alive (65 s). */
+const POOL_IDLE_MS = 30_000
+const IDEMPOTENT_METHODS = new Set(['GET', 'HEAD', 'OPTIONS'])
+const RETRYABLE_RESET_CODES = new Set(['ECONNRESET', 'EPIPE'])
 
 /** What a remote request failed on, for the computer's state; `message` is for the page. */
 class RemoteError extends Error {
@@ -166,24 +173,200 @@ function certificateFailure(error) {
   return CERTIFICATE_ERROR.test(code)
 }
 
+/** The certificate each socket of ours showed in its handshake, for a request that reuses a pooled one. */
+const fingerprints = new WeakMap()
+
+/**
+ * Opens one TLS connection to `url`'s host and hands it to `done` only after the handshake: with `pin`, a certificate
+ * other than that one ends the connection before anything is written on it. No session is resumed, so every
+ * connection shows its certificate. `reason` names why a connection closed before the hand-off, when the caller knows.
+ * @param {URL} url
+ * @param {string | undefined} pin
+ * @param {(error: Error | null, socket?: import('node:tls').TLSSocket) => void} done
+ * @param {() => Error | undefined} [reason]
+ * @returns {import('node:tls').TLSSocket}
+ */
+function openPinned(url, pin, done, reason = () => undefined) {
+  const options = module.exports.tlsOptions(url.origin)
+  // `URL.hostname` keeps an IPv6 address in brackets; TLS wants it bare, and never as a server name.
+  const host = url.hostname.replace(/^\[(.*)\]$/u, '$1')
+  let settled = false
+  let handed = false
+  const finish = (error, socket) => {
+    if (settled) return
+    settled = true
+    done(error, socket)
+  }
+  const socket = tls.connect({
+    host,
+    port: Number(url.port || 443),
+    ...(isIP(host) ? {} : { servername: host }),
+    ca: options.ca,
+    rejectUnauthorized: true,
+    ALPNProtocols: ['http/1.1'],
+    ...(options.lookup ? { lookup: options.lookup } : {}),
+  })
+  socket.setNoDelay(true)
+  socket.setKeepAlive(true, 15_000)
+  // A handshake that never ends is given up, also for a stream that has no response timeout. The listener goes with the
+  // handshake: a pooled socket's idle timeout must not end it as one.
+  const stalled = () => socket.destroy(Object.assign(new Error('TLS 握手超时'), { code: 'ETIMEDOUT' }))
+  socket.setTimeout(HANDSHAKE_TIMEOUT_MS, stalled)
+  socket.once('error', error => finish(error))
+  // Ended before the hand-off (the request's timeout or abort, or the server): the request learns it now.
+  socket.once('close', () => {
+    if (!handed) finish(reason() ?? Object.assign(new Error('Latch 服务连接中断'), { code: 'ECONNRESET' }))
+  })
+  socket.once('secureConnect', () => {
+    socket.setTimeout(0, stalled)
+    const seen = socket.getPeerCertificate()?.fingerprint256
+    if (pin !== undefined && seen !== pin) {
+      socket.destroy()
+      finish(Object.assign(new Error('证书变了'), { code: CERTIFICATE_CHANGED }))
+      return
+    }
+    if (seen) fingerprints.set(socket, seen)
+    handed = true
+    finish(null, socket)
+  })
+  return socket
+}
+
+/**
+ * The kept connections of one other computer: one keep-alive agent per origin and pinned certificate, whose every new
+ * socket passes `openPinned` before the agent writes a request on it. Each computer's proxy has a pool of its own, so a
+ * socket never carries a request of another computer, and a socket shown one certificate never carries a request pinned
+ * to another. At most `maxSockets` requests use it at once; one more goes over a connection of its own rather than
+ * waiting, so a slow or held response never starves the rest. Idle sockets close after `idleMs`, below the Host's
+ * keep-alive (65 s), so a socket the Host is about to close is rarely picked.
+ * @param {{ maxSockets?: number, idleMs?: number }} [options]
+ */
+function createConnectionPool({ maxSockets = POOL_MAX_SOCKETS, idleMs = POOL_IDLE_MS } = {}) {
+  /** @type {Map<string, import('node:https').Agent>} */
+  let agents = new Map()
+  let busy = 0
+  let closed = false
+
+  function agentFor(origin, pin) {
+    const key = `${origin}\n${pin}`
+    let agent = agents.get(key)
+    if (!agent) {
+      const url = new URL(origin)
+      agent = new https.Agent({ keepAlive: true, keepAliveMsecs: 15_000, maxFreeSockets: maxSockets, timeout: idleMs, scheduling: 'lifo' })
+      // The agent's own connections would resume TLS sessions and check nothing; ours check the pin first.
+      agent.createConnection = /** @type {any} */ (
+        (_options, oncreate) => {
+          openPinned(url, pin, oncreate)
+          return undefined
+        }
+      )
+      agents.set(key, agent)
+    }
+    return agent
+  }
+
+  /** Lets every in-use socket finish its request and close then; idle ones close now. */
+  function retire(agent) {
+    agent.keepAlive = false
+    for (const sockets of Object.values(agent.freeSockets)) for (const socket of [...(sockets ?? [])]) socket.destroy()
+  }
+
+  return {
+    /**
+     * An agent for one request pinned to `pin`, with `release` for when that request closes; undefined when the pool
+     * is closed or full, and the request then takes a connection of its own.
+     * @param {string} origin
+     * @param {string} pin
+     */
+    acquire(origin, pin) {
+      if (closed || busy >= maxSockets) return undefined
+      busy += 1
+      let released = false
+      return {
+        agent: agentFor(origin, pin),
+        release: () => {
+          if (released) return
+          released = true
+          // The socket returns to the agent right after the request's close: the slot frees after that, so the next
+          // request finds the socket idle rather than opening one more.
+          setImmediate(() => {
+            busy -= 1
+          })
+        },
+      }
+    },
+    /** Drops the kept connections, letting requests under way finish (a renewed credential, a failed connection). */
+    retire() {
+      for (const agent of agents.values()) retire(agent)
+      agents = new Map()
+    },
+    /** Ends every connection, also those under way (a new pin). */
+    drop() {
+      for (const agent of agents.values()) agent.destroy()
+      agents = new Map()
+    },
+    /** Ends every connection and keeps none again (a removed computer). */
+    close() {
+      closed = true
+      this.drop()
+    },
+    /** Test view: sockets per state. */
+    sockets() {
+      let active = 0
+      let idle = 0
+      for (const agent of agents.values()) {
+        for (const list of Object.values(agent.sockets)) active += list?.length ?? 0
+        for (const list of Object.values(agent.freeSockets)) idle += list?.length ?? 0
+      }
+      return { active, idle, busy }
+    },
+  }
+}
+
 /**
  * One HTTPS request to `origin` + `path`, resolving once the response headers arrive (like `socketRequest`), with the
  * SHA-256 of the certificate the handshake showed. Main opens the TLS connection itself and hands it to the request only
  * after the handshake: with `pin`, a certificate other than that one ends the connection before the request (and any
- * credential in it) is written. No agent keeps connections, so no connection of one computer is reused for another.
+ * credential in it) is written. With `pool` (the computer's own), a pinned GET, HEAD or OPTIONS that is no event stream
+ * may reuse a connection of that pool that showed the same pin; anything else opens a connection of its own.
  * @param {string} origin
- * @param {{ method?: string, path: string, headers?: Record<string, string>, body?: Buffer, bodyStream?: ReadableStream<Uint8Array>, bodyLimit?: number, check?: () => void, signal?: AbortSignal, timeoutMs?: number, pin?: string }} init
+ * @param {{ method?: string, path: string, headers?: Record<string, string>, body?: Buffer, bodyStream?: ReadableStream<Uint8Array>, bodyLimit?: number, check?: () => void, signal?: AbortSignal, timeoutMs?: number, pin?: string, pool?: ReturnType<typeof createConnectionPool> }} init
  * @returns {Promise<{ request: import('node:http').ClientRequest, response: import('node:http').IncomingMessage, certificate?: string }>}
  */
-async function httpsRequest(origin, { method = 'GET', path, headers = {}, body, pin, ...rest }) {
+async function httpsRequest(origin, { method = 'GET', path, headers = {}, body, pin, pool, ...rest }) {
   const url = new URL(path, origin)
   const outgoing = { ...headers }
   if (body !== undefined) outgoing['content-length'] = String(body.length)
-  const options = module.exports.tlsOptions(url.origin)
+  const accept = Object.entries(outgoing).find(([key]) => key.toLowerCase() === 'accept')?.[1]
+  const stream = typeof accept === 'string' && accept.toLowerCase().includes('text/event-stream')
+  const poolable = pool !== undefined && pin !== undefined && !stream && !rest.bodyStream && IDEMPOTENT_METHODS.has(method.toUpperCase())
+  const slot = poolable ? pool.acquire(url.origin, pin) : undefined
+  if (slot) {
+    try {
+      const result = await exchange(() => {
+        let req
+        try {
+          req = https.request(url, { method, headers: outgoing, agent: slot.agent })
+        } catch (error) {
+          slot.release()
+          throw error
+        }
+        req.once('close', slot.release)
+        return req
+      }, { body, ...rest })
+      const socket = result.request.socket
+      const certificate = socket ? fingerprints.get(socket) : undefined
+      return { ...result, ...(certificate ? { certificate } : {}) }
+    } catch (error) {
+      slot.release()
+      const code = error && typeof error === 'object' ? Reflect.get(error, 'code') : undefined
+      const reused = error && typeof error === 'object' && Reflect.get(error, 'reusedSocket') === true
+      // A kept socket the Host closed as it was picked: the request never reached it, so it goes once more on a new one.
+      if (!(reused && !rest.signal?.aborted && typeof code === 'string' && RETRYABLE_RESET_CODES.has(code))) throw error
+    }
+  }
   /** @type {string | undefined} */
   let certificate
-  // `URL.hostname` keeps an IPv6 address in brackets; TLS wants it bare, and never as a server name.
-  const host = url.hostname.replace(/^\[(.*)\]$/u, '$1')
   /** @type {import('node:tls').TLSSocket | undefined} */
   let handshake
   let handed = false
@@ -191,43 +374,18 @@ async function httpsRequest(origin, { method = 'GET', path, headers = {}, body, 
   let ended
   /** @type {(options: object, done: (error: Error | null, socket?: import('node:net').Socket) => void) => undefined} */
   const connect = (_options, done) => {
-    let settled = false
-    const finish = (error, socket) => {
-      if (settled) return
-      settled = true
-      done(error, socket)
-    }
-    const socket = tls.connect({
-      host,
-      port: Number(url.port || 443),
-      ...(isIP(host) ? {} : { servername: host }),
-      ca: options.ca,
-      rejectUnauthorized: true,
-      ALPNProtocols: ['http/1.1'],
-      ...(options.lookup ? { lookup: options.lookup } : {}),
-    })
-    socket.setNoDelay(true)
-    socket.setKeepAlive(true, 15_000)
-    handshake = socket
-    // A handshake that never ends is given up, also for a stream that has no response timeout.
-    socket.setTimeout(HANDSHAKE_TIMEOUT_MS, () => socket.destroy(Object.assign(new Error('TLS 握手超时'), { code: 'ETIMEDOUT' })))
-    socket.once('error', error => finish(error))
-    // Ended before the hand-off (the request's timeout or abort, or the server): the request learns it now.
-    socket.once('close', () => {
-      if (!handed) finish(ended ?? Object.assign(new Error('Latch 服务连接中断'), { code: 'ECONNRESET' }))
-    })
-    socket.once('secureConnect', () => {
-      socket.setTimeout(0)
-      const seen = socket.getPeerCertificate()?.fingerprint256
-      if (pin !== undefined && seen !== pin) {
-        socket.destroy()
-        finish(Object.assign(new Error('证书变了'), { code: CERTIFICATE_CHANGED }))
-        return
-      }
-      certificate = seen
-      handed = true
-      finish(null, socket)
-    })
+    handshake = openPinned(
+      url,
+      pin,
+      (error, socket) => {
+        if (socket) {
+          handed = true
+          certificate = fingerprints.get(socket)
+        }
+        done(error, socket)
+      },
+      () => ended,
+    )
     return undefined
   }
   const result = await exchange(
@@ -510,6 +668,8 @@ function createRemoteProxy(options) {
   let pin = bound?.certificate
   /** A changed certificate the health answer showed for the right hostId, waiting for the person. */
   let offered
+  /** This computer's kept connections: never another computer's, and only those that showed the current pin. */
+  const pool = createConnectionPool()
   if (!HOST_ID.test(hostId)) throw new Error('hostId 格式不正确')
   if (store.hostId !== hostId) throw new Error('设备凭据不属于这台电脑')
   const home = `h-${hostId}`
@@ -549,6 +709,7 @@ function createRemoteProxy(options) {
         verifiedAt = now()
       } catch (error) {
         verifiedAt = 0
+        pool.retire()
         if (error instanceof RemoteError) report({ kind: error.state })
         throw error
       }
@@ -562,11 +723,12 @@ function createRemoteProxy(options) {
   async function upstream(method, path, headers, body, extra = {}) {
     await verify()
     try {
-      return await request(origin, { method, path, headers, body, ...extra, pin })
+      return await request(origin, { method, path, headers, body, ...extra, pin, pool })
     } catch (error) {
       // A renderer/caller abort is not a remote Host failure; never mark the computer offline or clear verifiedAt.
       if (extra.signal?.aborted) throw new ProxyError(499, 'request-aborted', '请求已取消')
       verifiedAt = 0
+      pool.retire()
       const code = error && typeof error === 'object' ? Reflect.get(error, 'code') : undefined
       if (code === 'body-too-large') throw error
       if (code === CERTIFICATE_CHANGED) {
@@ -589,6 +751,7 @@ function createRemoteProxy(options) {
 
   async function forget(credential) {
     revoked = true
+    pool.retire()
     report({ kind: 'revoked' })
     if (store.current()?.credential !== credential) return
     await store.clear()
@@ -656,6 +819,8 @@ function createRemoteProxy(options) {
       log(`另一台电脑的设备凭据已续期，但保存失败，继续使用原凭据：${error instanceof Error ? error.message : '未知错误'}`)
       return false
     }
+    // Connections kept for the old credential are not reused for the new one.
+    pool.retire()
     const due = Date.parse(result.json?.device?.renewAfter ?? '')
     renewAfter = Number.isFinite(due) ? due : now() + RENEW_INTERVAL_MS
     // The Host drops a renewed credential that stays unused for 10 minutes; present it once now.
@@ -864,7 +1029,8 @@ function createRemoteProxy(options) {
     const cookie = credentialCookie()
     if (!cookie) return { state: 'revoked' }
     try {
-      const result = await upstream('GET', '/link/api/snapshot', { accept: 'application/json', cookie }, undefined, {
+      // Only what main reads of it; an older Host ignores `part` and answers in full.
+      const result = await upstream('GET', '/link/api/snapshot?part=attention', { accept: 'application/json', cookie }, undefined, {
         timeoutMs: CONTROL_TIMEOUT_MS,
       })
       const body = await readBody(result.response, SNAPSHOT_LIMIT, { timeoutMs: 30_000 })
@@ -974,6 +1140,7 @@ function createRemoteProxy(options) {
       return { ok: false, reason: 'offline' }
     }
     pin = candidate
+    pool.drop()
     if (offered === candidate) offered = undefined
     verifiedAt = now()
     report({ kind: 'connecting' })
@@ -993,9 +1160,11 @@ function createRemoteProxy(options) {
     resetRenewalBackoff,
     revokeSelf,
     startRenewalTimer,
+    /** Ends this computer's kept connections for good: it was removed, or main stops. */
+    close: () => pool.close(),
     /** Test and diagnostics view; never contains keys or credentials. */
     state() {
-      return { verified: verifiedAt !== 0, revoked, renewAfter, retryAt, pinned: pin !== undefined }
+      return { verified: verifiedAt !== 0, revoked, renewAfter, retryAt, pinned: pin !== undefined, sockets: pool.sockets() }
     },
   }
 }
@@ -1010,6 +1179,7 @@ module.exports = {
   tlsOptions,
   certificateFailure,
   httpsRequest,
+  createConnectionPool,
   remoteRequestHeaders,
   credentialFromSetCookie,
   createHostStateReader,

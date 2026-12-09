@@ -36,7 +36,8 @@ interface RemoteProxy {
   probe(): Promise<{ state: string; name?: string; version?: string }>
   renew(): Promise<boolean>
   revokeSelf(): Promise<boolean>
-  state(): { verified: boolean; revoked: boolean }
+  state(): { verified: boolean; revoked: boolean; sockets: { active: number; idle: number; busy: number } }
+  close(): void
 }
 interface Enrolled {
   hostId: string
@@ -961,6 +962,8 @@ describe('a computer bound to its certificate', () => {
       onStatus: event => statuses.push(event.kind),
     })
     expect((await proxy.probe()).state).toBe('online')
+    // The snapshot's connection, checked against the pin, is kept for the next read of this computer.
+    await vi.waitFor(() => expect(proxy.state().sockets).toMatchObject({ idle: 1, busy: 0 }))
 
     // Within the minute the hostId check is trusted, another server takes the address (a DNS or port swap) with a
     // certificate this Mac also trusts: the handshake ends before the request, so the credential never reaches it.
@@ -1070,6 +1073,9 @@ describe('a computer bound to its certificate', () => {
     expect((await proxy.probe()).state).toBe('online')
     // Accepting is spent: nothing more to accept.
     expect(await proxy.acceptCertificate()).toMatchObject({ ok: false, reason: 'nothing' })
+    // A removed computer keeps no connection.
+    proxy.close()
+    expect(proxy.state().sockets).toMatchObject({ active: 0, idle: 0 })
   })
 
   it('never trusts a certificate on first sight, and takes the address from the encrypted record, not computers.json', async () => {
@@ -1196,6 +1202,162 @@ describe('a stalled handshake', () => {
     expect((failure as { code?: string }).code).toBe('ETIMEDOUT')
     // No further timer advances: request expiry itself must close the live TLS connection.
     await closed
+  })
+})
+
+describe('kept connections to another computer', () => {
+  interface Pool {
+    retire(): void
+    drop(): void
+    close(): void
+    sockets(): { active: number; idle: number; busy: number }
+  }
+  type PooledInit = Init & { pin?: string; pool?: Pool; signal?: AbortSignal }
+  const pooled = remote as unknown as {
+    createConnectionPool(options?: { maxSockets?: number; idleMs?: number }): Pool
+    httpsRequest(origin: string, init: PooledInit): Promise<Exchange & { certificate?: string }>
+  }
+  const read = async (exchange: Exchange) => {
+    const response = exchange.response as unknown as Readable
+    const chunks: Buffer[] = []
+    for await (const chunk of response) chunks.push(chunk as Buffer)
+    return Buffer.concat(chunks).toString('utf8')
+  }
+
+  /** An HTTPS server for the test certificate that counts its TLS connections and what each request asked. */
+  async function server(handle?: (req: import('node:http').IncomingMessage, res: import('node:http').ServerResponse) => void) {
+    const root = await directory()
+    const tls = await makeTestTls(join(root, 'tls'))
+    const seen: Array<{ method: string; url: string; connection: number }> = []
+    let connections = 0
+    const numbers = new WeakMap<object, number>()
+    const https = createHttpsServer({ cert: await readFile(tls.certPath), key: await readFile(tls.keyPath) }, (req, res) => {
+      seen.push({ method: req.method ?? '', url: req.url ?? '', connection: numbers.get(req.socket) ?? 0 })
+      if (handle) handle(req, res)
+      else res.end('ok')
+    })
+    https.on('secureConnection', socket => {
+      connections += 1
+      numbers.set(socket, connections)
+    })
+    await new Promise<void>(done => https.listen(0, '127.0.0.1', done))
+    const { port } = https.address() as AddressInfo
+    const original = remote.tlsOptions
+    remote.tlsOptions = () => ({ ca: [tls.ca], lookup: localhostLookup })
+    cleanups.push(async () => {
+      remote.tlsOptions = original
+      https.closeAllConnections()
+      await new Promise<void>(done => https.close(() => done()))
+    })
+    const origin = `https://${tls.hostname}:${port}`
+    const pin = (await pooled.httpsRequest(origin, { path: '/pin' }).then(async answer => (await read(answer), answer.certificate)))!
+    seen.length = 0
+    return { origin, pin, seen, connections: () => connections, numbers }
+  }
+
+  it('reuses one checked connection for a computer’s pinned reads, and never one of another computer', async () => {
+    const test = await server()
+    const pool = pooled.createConnectionPool()
+    const before = test.connections()
+    for (const path of ['/a', '/b', '/c']) {
+      const answer = await pooled.httpsRequest(test.origin, { path, pin: test.pin, pool })
+      expect(answer.certificate).toBe(test.pin)
+      expect(await read(answer)).toBe('ok')
+      await new Promise(done => setImmediate(done))
+    }
+    expect(test.connections() - before).toBe(1)
+    expect(pool.sockets()).toMatchObject({ idle: 1, busy: 0 })
+    // Another computer's pool shares nothing, even at the same address.
+    const other = pooled.createConnectionPool()
+    await read(await pooled.httpsRequest(test.origin, { path: '/d', pin: test.pin, pool: other }))
+    expect(test.connections() - before).toBe(2)
+    // Event streams, uploads and writes take a connection of their own, so they never hold the pool.
+    await read(await pooled.httpsRequest(test.origin, { path: '/e', pin: test.pin, pool, headers: { accept: 'text/event-stream' } }))
+    await read(await pooled.httpsRequest(test.origin, { method: 'POST', path: '/f', pin: test.pin, pool, body: Buffer.from('{}') }))
+    expect(test.connections() - before).toBe(4)
+    expect(new Set(test.seen.map(item => item.connection)).size).toBe(4)
+    pool.close()
+    other.close()
+  })
+
+  it('checks the pin on every new connection before writing, and drops kept ones on retire, drop and close', async () => {
+    const test = await server()
+    const pool = pooled.createConnectionPool()
+    await read(await pooled.httpsRequest(test.origin, { path: '/a', pin: test.pin, pool }))
+    await new Promise(done => setImmediate(done))
+    expect(pool.sockets().idle).toBe(1)
+    // Another pin is never served by a connection that showed this one, and its own connection ends before a request.
+    const wrong = Array.from({ length: 32 }, () => 'AB').join(':')
+    const failure = await pooled.httpsRequest(test.origin, { path: '/secret', pin: wrong, pool }).catch((error: unknown) => error)
+    expect((failure as { code?: string }).code).toBe('ERR_LATCH_CERTIFICATE_CHANGED')
+    expect(test.seen.map(item => item.url)).toEqual(['/a'])
+    pool.retire()
+    expect(pool.sockets()).toMatchObject({ idle: 0, active: 0 })
+    const before = test.connections()
+    await read(await pooled.httpsRequest(test.origin, { path: '/b', pin: test.pin, pool }))
+    expect(test.connections() - before).toBe(1)
+    await new Promise(done => setImmediate(done))
+    pool.drop()
+    await read(await pooled.httpsRequest(test.origin, { path: '/c', pin: test.pin, pool }))
+    expect(test.connections() - before).toBe(2)
+    pool.close()
+    await read(await pooled.httpsRequest(test.origin, { path: '/d', pin: test.pin, pool }))
+    await read(await pooled.httpsRequest(test.origin, { path: '/e', pin: test.pin, pool }))
+    expect(test.connections() - before).toBe(4)
+    expect(pool.sockets()).toEqual({ active: 0, idle: 0, busy: 0 })
+  })
+
+  it('lets a retired connection finish the response under way before it closes', async () => {
+    let release!: () => void
+    const held = new Promise<void>(resolve => (release = resolve))
+    const test = await server((req, res) => {
+      if (req.url !== '/slow') return void res.end('ok')
+      res.writeHead(200)
+      res.flushHeaders()
+      void held.then(() => res.end('late'))
+    })
+    const pool = pooled.createConnectionPool()
+    const slow = await pooled.httpsRequest(test.origin, { path: '/slow', pin: test.pin, pool })
+    pool.retire()
+    release()
+    expect(await read(slow)).toBe('late')
+    await new Promise(done => setImmediate(done))
+    expect(pool.sockets()).toMatchObject({ idle: 0, active: 0 })
+  })
+
+  it('sends a request beyond the limit over a connection of its own rather than waiting, and keeps at most the limit', async () => {
+    let release!: () => void
+    const held = new Promise<void>(resolve => (release = resolve))
+    const test = await server((req, res) => (req.url === '/pin' ? res.end('ok') : void held.then(() => res.end('ok'))))
+    const pool = pooled.createConnectionPool({ maxSockets: 2 })
+    const answers = Promise.all(['/1', '/2', '/3'].map(path => pooled.httpsRequest(test.origin, { path, pin: test.pin, pool })))
+    // All three reach the Host while the first two hold the pool's connections.
+    await vi.waitFor(() => expect(test.seen).toHaveLength(3))
+    expect(pool.sockets().busy).toBe(2)
+    release()
+    for (const answer of await answers) expect(await read(answer)).toBe('ok')
+    await vi.waitFor(() => expect(pool.sockets()).toMatchObject({ busy: 0, idle: 2 }))
+    pool.close()
+  })
+
+  it('sends a read once more over a new connection when the Host closed the kept one as it was picked', async () => {
+    const served = new WeakSet<object>()
+    const test = await server((req, res) => {
+      if (served.has(req.socket)) {
+        req.socket.destroy()
+        return
+      }
+      served.add(req.socket)
+      res.end('ok')
+    })
+    const pool = pooled.createConnectionPool()
+    await read(await pooled.httpsRequest(test.origin, { path: '/a', pin: test.pin, pool }))
+    await new Promise(done => setImmediate(done))
+    const before = test.connections()
+    expect(await read(await pooled.httpsRequest(test.origin, { path: '/b', pin: test.pin, pool }))).toBe('ok')
+    expect(test.connections() - before).toBe(1)
+    expect(test.seen.filter(item => item.url === '/b')).toHaveLength(2)
+    pool.close()
   })
 })
 

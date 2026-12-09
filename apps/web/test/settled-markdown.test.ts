@@ -2,7 +2,7 @@
 import { createElement } from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { describe, expect, it, vi } from 'vitest'
-import { MessageContent, ReasoningContent } from '../src/MessageContent.tsx'
+import { createSettledDrawings, MessageContent, ReasoningContent } from '../src/MessageContent.tsx'
 import { observeSize } from '../src/hooks/sharedResize.ts'
 
 const parses = vi.hoisted(() => ({ count: 0 }))
@@ -55,20 +55,47 @@ describe('settled Markdown', () => {
     expect(counted(() => reply(linked, { onOpenFile: () => {} })).parses).toBe(1)
   })
 
-  it('keeps a bounded number of replies, dropping the one drawn longest ago', () => {
+  it('keeps replies up to about 8 MB of drawings, dropping the one drawn longest ago', () => {
     const oldest = '最早的一条回复'
     reply(oldest)
-    for (let index = 0; index < 200; index++) reply(`第 ${index} 条回复`)
-    expect(counted(() => reply('第 199 条回复')).parses).toBe(0)
-    expect(counted(() => reply(oldest)).parses).toBe(1)
-    // And by the length of the text it holds.
+    // Short replies are many before they come near the budget.
+    for (let index = 0; index < 400; index++) reply(`第 ${index} 条回复`)
+    expect(counted(() => reply('第 399 条回复')).parses).toBe(0)
+    expect(counted(() => reply(oldest)).parses).toBe(0)
+    // Long ones (about 2.4 MB each by the estimate) push the oldest out.
     for (let index = 0; index < 9; index++) reply(long(index))
     expect(counted(() => reply(long(8))).parses).toBe(0)
     expect(counted(() => reply(long(0))).parses).toBe(1)
+    expect(counted(() => reply('第 0 条回复')).parses).toBe(1)
     // A reply too long to keep is drawn each time.
     const huge = `超长回复 ${'内容 '.repeat(20_000)}`
     reply(huge)
     expect(counted(() => reply(huge)).parses).toBe(1)
+  })
+
+  it('bounds its drawings by their estimated bytes, and reading one keeps it', () => {
+    const cache = createSettledDrawings({ maxBytes: 1000, maxEntryBytes: 500, bytesPerChar: 10 })
+    let draws = 0
+    const draw = (key: string) => cache.draw(key, () => {
+      draws++
+      return key
+    })
+    for (const key of ['a'.repeat(30), 'b'.repeat(30), 'c'.repeat(30)]) draw(key)
+    expect(cache.stats()).toEqual({ entries: 3, bytes: 900 })
+    draw('a'.repeat(30))
+    expect(draws).toBe(3)
+    // Over the budget: the one read longest ago (b) goes, not the one just read (a).
+    draw('d'.repeat(20))
+    expect(cache.stats()).toEqual({ entries: 3, bytes: 800 })
+    draw('a'.repeat(30))
+    expect(draws).toBe(4)
+    draw('b'.repeat(30))
+    expect(draws).toBe(5)
+    // Over the entry limit: drawn, never kept.
+    expect(draw('e'.repeat(60))).toBe('e'.repeat(60))
+    draw('e'.repeat(60))
+    expect(draws).toBe(7)
+    expect(cache.stats().bytes).toBeLessThanOrEqual(1000)
   })
 })
 

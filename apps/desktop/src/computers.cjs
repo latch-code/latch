@@ -820,6 +820,7 @@ function createComputers(options) {
   async function drop(entry) {
     if (entry.timer !== undefined) clearTimer(entry.timer)
     entry.stopRenewal?.()
+    entry.proxy.close?.()
     entries.delete(entry.record.hostId)
     await entry.store.clear().catch(() => log('无法删除另一台电脑的设备凭据'))
     try {
@@ -937,6 +938,7 @@ function createComputers(options) {
       for (const entry of entries.values()) {
         if (entry.timer !== undefined) clearTimer(entry.timer)
         entry.stopRenewal?.()
+        entry.proxy.close?.()
       }
     },
     /** Resolves once every pending write of the list has finished (tests). */

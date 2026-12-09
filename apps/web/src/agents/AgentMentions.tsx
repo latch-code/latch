@@ -406,7 +406,11 @@ function mentionReplyPreview(text: string) {
   const lineEnd = lines.length > REPLY_PREVIEW_LINES ? lines.slice(0, REPLY_PREVIEW_LINES).join('\n').length : text.length
   const limit = Math.min(REPLY_PREVIEW_CHARS, lineEnd)
   if (text.length <= limit) return undefined
-  const boundary = splitStreamBlocks(text)?.findLast(block => block.start > 0 && block.start <= limit)?.start
+  const blocks = splitStreamBlocks(text)
+  // A cut before a reply's definitions would leave its references unresolved: such a reply is previewed as text.
+  const boundary = blocks?.some(block => block.definitions)
+    ? undefined
+    : blocks?.findLast(block => block.start > 0 && block.start <= limit)?.start
   if (boundary !== undefined) return { text: text.slice(0, boundary).trimEnd(), plain: false }
   // An uninterrupted Markdown block can contain a link or code fence crossing the preview boundary.
   return {
