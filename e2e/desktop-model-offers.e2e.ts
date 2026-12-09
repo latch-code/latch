@@ -25,7 +25,7 @@ async function capture(page: Page, name: string) {
 describe.skipIf(latchEnv(process.env, 'ELECTRON_E2E') !== '1' || process.platform !== 'darwin')(
   'native desktop shell: a model service a plugin offers',
   () => {
-    it('lists the offer under 设置 › 模型, shows the added service with its plugin, and follows a moved address with the key typed again', async () => {
+    it('lists the offer under 设置 › 模型服务, shows the added service with its plugin, and follows a moved address with the key typed again', async () => {
       const root = await mkdtemp(join(tmpdir(), 'latch-electron-model-offers-'))
       const first = await startFakeModels()
       const second = await startFakeModels()
@@ -87,7 +87,7 @@ describe.skipIf(latchEnv(process.env, 'ELECTRON_E2E') !== '1' || process.platfor
 
         // ---- The offer, before anything is added ----
         const settings = await openSettings(page)
-        await openSection(settings, '模型')
+        await openSection(settings, '模型服务')
         const group = settings.getByText('插件提供', { exact: true })
         await group.waitFor()
         const offers = settings.locator('.provider-row', { hasText: '本机运行器' })
@@ -127,7 +127,7 @@ describe.skipIf(latchEnv(process.env, 'ELECTRON_E2E') !== '1' || process.platfor
         await group.waitFor({ state: 'detached' })
         // The saved list is read when the page opens; this service was added outside it.
         await openSection(settings, 'Harness')
-        await openSection(settings, '模型')
+        await openSection(settings, '模型服务')
         const row = offers
         await row.getByText('本机模型', { exact: true }).waitFor()
         await capture(page, 'added-1440')

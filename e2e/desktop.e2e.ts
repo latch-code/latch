@@ -1296,7 +1296,7 @@ describe.skipIf(latchEnv(process.env, 'ELECTRON_E2E') !== '1' || process.platfor
       const models = await localModels()
       try {
         const asked = testHost.presence.requests.length
-        await openSection(computer, '模型')
+        await openSection(computer, '模型服务')
         const addService = computer.getByRole('button', { name: '添加模型服务', exact: true })
         const sheet = page.getByRole('dialog', { name: '添加模型服务', exact: true })
         await addService.click()
@@ -1317,7 +1317,7 @@ describe.skipIf(latchEnv(process.env, 'ELECTRON_E2E') !== '1' || process.platfor
         await computer.getByText('只发往 https://api.deepseek.com/v1', { exact: true }).waitFor()
         await captureThemes(page, 'native-desktop-provider-preset')
 
-        await computer.getByRole('button', { name: '模型', exact: true }).click()
+        await computer.getByRole('button', { name: '模型服务', exact: true }).click()
         await addService.click()
         await sheet.getByRole('button', { name: 'Ollama', exact: true }).click()
         await sheet.getByLabel('地址', { exact: true }).fill(models.baseURL)
@@ -2153,9 +2153,15 @@ describe.skipIf(latchEnv(process.env, 'ELECTRON_E2E') !== '1' || process.platfor
       // way in: its intro points to the code, and nothing on it promises Touch ID.
       await page.getByRole('heading', { name: 'Latch', exact: true }).waitFor()
       await page.getByText('用离线连接码连接', { exact: true }).waitFor()
-      await page
-        .getByText(/^Mac 现在不能确认：.*在 Mac 上运行 pnpm latch device enroll --offline，把生成的离线连接码填在下面。$/u)
-        .waitFor()
+      await page.getByText(/^这台电脑现在不能确认：.*。按下面的步骤用离线连接码连接。$/u).waitFor()
+      // The way to a code, in order: stop Latch, make the code, start Latch again, paste it.
+      expect(await page.locator('.enroll-steps > li > span:first-child').allTextContents()).toEqual([
+        '停止 Latch',
+        '生成离线连接码',
+        '再启动 Latch',
+        '把离线连接码粘贴到下面，15 分钟内有效',
+      ])
+      await page.locator('.enroll-steps code', { hasText: / device enroll --offline$/u }).waitFor()
       expect(await page.getByText(/Touch ID/u).count()).toBe(0)
       expect(await page.getByRole('button', { name: '继续', exact: true }).count()).toBe(0)
       const submit = page.getByRole('button', { name: '使用离线连接码', exact: true })

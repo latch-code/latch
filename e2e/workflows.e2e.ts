@@ -164,7 +164,7 @@ describe('session search and workbench navigation', () => {
         page = await context.newPage()
       await enrollBrowser(page, host, { name: '模型列表', scopes: ['admin'] })
       const settings = await openSettings(page)
-      await openSection(settings, '模型')
+      await openSection(settings, '模型服务')
       const visible = settings.getByRole('switch', { name: /gpt-5\.0-mini/u })
       await visible.click()
       expect(await visible.getAttribute('aria-checked')).toBe('false')

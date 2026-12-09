@@ -349,7 +349,7 @@ describe.skipIf(latchEnv(process.env, 'ELECTRON_E2E') !== '1' || process.platfor
         await page.emulateMedia({ reducedMotion: 'no-preference' })
         await enroll(page)
         const found = page.getByRole('region', { name: '找到的 Harness', exact: true })
-        const summary = `在这台 Mac 上找到 ${AGENT_PRESETS.length} 个 Harness`
+        const summary = `找到 ${AGENT_PRESETS.length} 个 Harness`
         const toggle = found.getByRole('button', { name: summary, exact: true })
         const composer = page.locator('.workbench-home form.composer')
         const list = found.getByRole('list')
@@ -553,7 +553,7 @@ describe.skipIf(latchEnv(process.env, 'ELECTRON_E2E') !== '1' || process.platfor
         expect(await page.locator('.setup-card').count()).toBe(0)
         // The first open lists only what was found, with the file the Host found; what is not installed is in settings.
         const found = page.getByRole('region', { name: '找到的 Harness', exact: true })
-        const toggle = found.getByRole('button', { name: '在这台 Mac 上找到 1 个 Harness', exact: true })
+        const toggle = found.getByRole('button', { name: '找到 1 个 Harness', exact: true })
         await toggle.click()
         expect(await toggle.getAttribute('aria-expanded')).toBe('true')
         const list = found.getByRole('list')

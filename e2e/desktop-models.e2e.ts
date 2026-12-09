@@ -329,7 +329,7 @@ describe.skipIf(latchEnv(process.env, 'ELECTRON_E2E') !== '1' || process.platfor
         await page.keyboard.press('Escape')
 
         const settings = await openSettings(page)
-        await openSection(settings, '模型')
+        await openSection(settings, '模型服务')
         const row = settings.locator('.address-row', { hasText: '127.0.0.1' })
         await row.getByRole('button', { name: '移除', exact: true }).click()
         await page
