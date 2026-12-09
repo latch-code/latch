@@ -460,7 +460,17 @@ export function createSnapshotStore(dataDir: string, options: SnapshotStoreOptio
   const createKeys = new Set<string>()
   /** Sessions whose file had their creation receipt (written before the index kept them): the next commit moves it. */
   let misplaced = new Set<string>()
+  /** Receipt keys the index on disk holds, as last read or written: a receipt leaves a session's file only once in here. */
+  let durableIndex = new Set<string>()
   let heldIds: readonly string[] = []
+  /**
+   * A session created before its first message carried the request (versions before 2026-12) has a creation receipt
+   * nothing identifies. Its receipts read at load that are not steers may be that one, so they stay in the index,
+   * which keeps answering a retried create while the session's own file does not read back.
+   */
+  const keepUnidentified = (task: StoredTask | undefined, key: string, receipt: RequestReceipt): void => {
+    if (task && createKeyOf(task) === undefined && receipt.steer === undefined) createKeys.add(key)
+  }
   /** Whether `receipt`, under `key`, belongs in the index: its session is gone, or it created the session. */
   const inIndex = (state: RuntimeState, key: string, receipt: RequestReceipt): boolean => {
     const task = Object.hasOwn(state.tasks, receipt.taskId) ? state.tasks[receipt.taskId] : undefined
@@ -538,6 +548,8 @@ export function createSnapshotStore(dataDir: string, options: SnapshotStoreOptio
               if (task.summary.id !== id) throw new Error('Task identity mismatch')
             }
             checkState(value, new Set())
+            for (const [key, receipt] of Object.entries(value.receipts))
+              keepUnidentified(Object.hasOwn(value.tasks, receipt.taskId) ? value.tasks[receipt.taskId] : undefined, key, receipt)
             const index: RuntimeState['receipts'] = {}
             const own = new Map<string, RuntimeState['receipts']>()
             for (const [key, receipt] of Object.entries(value.receipts)) {
@@ -562,6 +574,7 @@ export function createSnapshotStore(dataDir: string, options: SnapshotStoreOptio
               ...(header.tombstones ? { tombstones: header.tombstones } : {}),
             }
             const held = new Set(opened.held.map(({ id }) => id))
+            durableIndex = new Set(Object.keys(header.receipts))
             for (const [key, receipt] of Object.entries(header.receipts))
               if (!header.tombstones || !Object.hasOwn(header.tombstones, receipt.taskId)) createKeys.add(key)
             for (const [id, session] of opened.sessions) {
@@ -569,6 +582,7 @@ export function createSnapshotStore(dataDir: string, options: SnapshotStoreOptio
               if (!session.receipts) continue
               Object.assign(assembled.receipts, session.receipts)
               receiptGroups.set(id, JSON.stringify(session.receipts))
+              for (const [key, receipt] of Object.entries(session.receipts)) keepUnidentified(session.task, key, receipt)
             }
             for (const [id, session] of opened.sessions)
               for (const [key, receipt] of Object.entries(session.receipts ?? {})) if (inIndex(assembled, key, receipt)) misplaced.add(id)
@@ -609,6 +623,7 @@ export function createSnapshotStore(dataDir: string, options: SnapshotStoreOptio
       for (const id of ids) if (!immutable || lastTasks[id] !== state.tasks[id]) changed.add(id)
       // Receipts whose session changed hands (a new one, or one whose session is gone) and the index's own share.
       let indexChanged = reordered || !immutable || state.tombstones !== lastTombstones || misplaced.size > 0
+      const moving = misplaced
       const regroup = new Set<string>(misplaced)
       misplaced = new Set()
       const mark = (key: string, receipt: RequestReceipt) => {
@@ -630,8 +645,15 @@ export function createSnapshotStore(dataDir: string, options: SnapshotStoreOptio
       if (regroup.size || indexChanged) {
         // One assignment per receipt: a session's receipts are never copied as they are gathered.
         for (const [key, receipt] of Object.entries(state.receipts)) {
-          if (inIndex(state, key, receipt)) index[key] = receipt
-          else if (regroup.has(receipt.taskId)) groupOf(own, receipt.taskId)[key] = receipt
+          if (inIndex(state, key, receipt)) {
+            index[key] = receipt
+            // Moving out of a session's file: the file keeps it until an index that has it is on disk, since the index
+            // is written after the sessions and a crash between them would otherwise lose it from both.
+            if (moving.has(receipt.taskId) && !durableIndex.has(key) && Object.hasOwn(state.tasks, receipt.taskId)) {
+              groupOf(own, receipt.taskId)[key] = receipt
+              misplaced.add(receipt.taskId)
+            }
+          } else if (regroup.has(receipt.taskId)) groupOf(own, receipt.taskId)[key] = receipt
         }
       }
       for (const id of regroup) {
@@ -651,6 +673,7 @@ export function createSnapshotStore(dataDir: string, options: SnapshotStoreOptio
       lastReceipts = state.receipts
       lastTombstones = state.tombstones
       await files.commit({ sessions, order: ids, ...(header === undefined ? {} : { header }) })
+      if (header !== undefined) durableIndex = new Set(Object.keys(index))
     },
     held() {
       return heldIds

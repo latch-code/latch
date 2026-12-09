@@ -393,4 +393,71 @@ describe('a Standard session whose file does not read back', () => {
     }
     expect(await readFile(join(dataDir, 'runtime-store', sessionPath(sessionId)), 'utf8')).toBe('not json')
   })
+
+  it('keeps the unidentified creation receipts of a session made before messages carried the request in the index', async () => {
+    const dataDir = await directory()
+    // An older runtime.json: the session's first message has no requestId, so nothing says which receipt created it.
+    const old = task('task-old')
+    const key = createReceiptKey('old-request')
+    const state: RuntimeState = {
+      ...emptyRuntimeState(),
+      tasks: { 'task-old': old },
+      receipts: {
+        [key]: { taskId: 'task-old', payloadHash: 'a' },
+        'steer-old': { taskId: 'task-old', payloadHash: 's', steer: 'injected' },
+      },
+    }
+    await writeFile(join(dataDir, 'runtime.json'), JSON.stringify(state))
+    expect(await loaded(dataDir)).toEqual(state)
+    const index = JSON.parse(await readFile(join(dataDir, 'runtime-store', 'index.json'), 'utf8'))
+    expect(Object.keys(index.state.receipts)).toEqual([key])
+    // Its file no longer reads back: the receipt still answers a retried create.
+    await writeFile(join(dataDir, 'runtime-store', sessionPath('task-old')), 'not json')
+    const store = createSnapshotStore(dataDir)
+    try {
+      expect((await store.load()).receipts[key]).toEqual({ taskId: 'task-old', payloadHash: 'a' })
+      expect(store.held!()).toEqual(['task-old'])
+    } finally {
+      await store.close()
+    }
+  })
+
+  it('moves such a receipt out of a session file only once an index that has it is on disk', async () => {
+    const dataDir = await directory()
+    const old = task('task-old')
+    const key = createReceiptKey('old-request')
+    const receipt = { taskId: 'task-old', payloadHash: 'a' }
+    const sessionsDir = join(dataDir, 'runtime-store', 'sessions')
+    const sessionText = async () => JSON.parse(await readFile(join(sessionsDir, sessionFileName('task-old')), 'utf8'))
+    // A layout an earlier version wrote: the receipt is in the session's own file.
+    const first = createSnapshotStore(dataDir)
+    await first.load()
+    await first.commit({ ...emptyRuntimeState(), tasks: { 'task-old': old }, receipts: { [key]: receipt } })
+    await first.close()
+    expect((await sessionText()).state.receipts).toEqual({ [key]: receipt })
+    // A crash before the index: the session's file still has it.
+    const { fs } = recording(dataDir, target => target === 'index.json')
+    const crashing = createSnapshotStore(dataDir, { fs })
+    const loadedState = await crashing.load()
+    const later = { ...loadedState, tasks: { 'task-old': task('task-old', 'later') } }
+    await expect(crashing.commit(later, { immutableTasks: true })).rejects.toThrow('Crashed before index.json')
+    await crashing.close()
+    expect((await sessionText()).state.receipts).toEqual({ [key]: receipt })
+    expect((await loaded(dataDir)).receipts[key]).toEqual(receipt)
+    // Committed: the index has it, and the next write of the session leaves it out of the file.
+    const store = createSnapshotStore(dataDir)
+    try {
+      const current = await store.load()
+      await store.commit({ ...current, tasks: { 'task-old': task('task-old', 'one') } }, { immutableTasks: true })
+      const index = JSON.parse(await readFile(join(dataDir, 'runtime-store', 'index.json'), 'utf8'))
+      expect(index.state.receipts).toEqual({ [key]: receipt })
+      expect((await sessionText()).state.receipts).toEqual({ [key]: receipt })
+      const next = { ...current, tasks: { 'task-old': task('task-old', 'two') } }
+      await store.commit(next, { immutableTasks: true })
+      expect((await sessionText()).state.receipts).toBeUndefined()
+    } finally {
+      await store.close()
+    }
+    expect((await loaded(dataDir)).receipts[key]).toEqual(receipt)
+  })
 })
