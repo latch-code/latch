@@ -142,8 +142,14 @@ interface ReadFile {
   skipped: number
 }
 const readFiles = new Map<string, ReadFile>()
-/** Lines kept over all files; past it the files read least recently go first, and a larger one is not kept at all. */
-const READ_CACHE_LINES = 200_000
+/**
+ * Lines kept over all files; past it the files read least recently go first. A file with more lines, or more bytes, is
+ * not kept at all: it is read as a stream that keeps only the lines a query asks for (`readMonths`).
+ */
+const readCacheLimits = { lines: 200_000, fileBytes: 64 << 20 }
+/** Files found too large to keep, by path, while the same file (device, inode, creation time) has not shrunk. */
+const largeFiles = new Map<string, { dev: number; ino: number; birthtimeMs: number; size: number }>()
+const LARGE_FILES_LIMIT = 64
 /** An unterminated stretch longer than this is no line the records write: it counts once as unreadable, and is dropped. */
 const MAX_PENDING_BYTES = 1 << 20
 
@@ -156,20 +162,52 @@ function cachedLines(): number {
 /** Forgets every file read so far; for tests. */
 export function forgetReadFiles(): void {
   readFiles.clear()
+  largeFiles.clear()
+}
+
+/** Lines kept for later reads, over all files; for tests. */
+export function keptReadLines(): number {
+  return cachedLines()
+}
+
+/** Sets how many lines, and how large a file, are kept for later reads; for tests. Resolves the previous limits. */
+export function setReadCacheLimits(limits: { lines: number; fileBytes: number }): { lines: number; fileBytes: number } {
+  const previous = { ...readCacheLimits }
+  Object.assign(readCacheLimits, limits)
+  return previous
+}
+
+function markLarge(path: string, info: { dev: number; ino: number; birthtimeMs: number; size: number }): void {
+  readFiles.delete(path)
+  largeFiles.delete(path)
+  largeFiles.set(path, { dev: info.dev, ino: info.ino, birthtimeMs: info.birthtimeMs, size: info.size })
+  if (largeFiles.size > LARGE_FILES_LIMIT) largeFiles.delete(largeFiles.keys().next().value!)
 }
 
 /**
  * A file's whole lines that `schema` accepts, with how many could not be read, parsing only what was appended since
  * the last read of the same file. An unterminated last line (being appended, or cut short) is read every time and
- * kept with none, as the next read finds it whole or with the newline `closeLastLine` gave it.
+ * kept with none, as the next read finds it whole or with the newline `closeLastLine` gave it. Undefined for a file
+ * too large to keep (`readCacheLimits`), which the caller reads as a stream instead: it is never held whole.
  */
-async function fileLines<T>(path: string, schema: z.ZodType<T>): Promise<{ lines: readonly T[]; skipped: number }> {
+async function fileLines<T>(path: string, schema: z.ZodType<T>): Promise<{ lines: readonly T[]; skipped: number } | undefined> {
   let info
   try {
     info = await stat(path, { bigint: false })
   } catch (error) {
     readFiles.delete(path)
+    largeFiles.delete(path)
     return { lines: [], skipped: missing(error) ? 0 : 1 }
+  }
+  const large = largeFiles.get(path)
+  if (large) {
+    // The files only grow: one too large stays so until it is replaced or shortened.
+    if (large.dev === info.dev && large.ino === info.ino && large.birthtimeMs === info.birthtimeMs && large.size <= info.size) return
+    largeFiles.delete(path)
+  }
+  if (info.size > readCacheLimits.fileBytes) {
+    markLarge(path, info)
+    return
   }
   let known = readFiles.get(path)
   if (
@@ -202,8 +240,13 @@ async function fileLines<T>(path: string, schema: z.ZodType<T>): Promise<{ lines
           else {
             const text = (pending.length ? Buffer.concat([...pending, piece]) : piece).toString('utf8').replace(/\r$/u, '')
             const line = text ? lineOf(text, schema) : undefined
-            if (line !== undefined) lines.push(line)
-            else if (text) skipped++
+            if (line !== undefined) {
+              lines.push(line)
+              if (lines.length > readCacheLimits.lines) {
+                markLarge(path, info)
+                return
+              }
+            } else if (text) skipped++
           }
           size += pendingBytes + piece.length + 1
           pending = []
@@ -234,12 +277,10 @@ async function fileLines<T>(path: string, schema: z.ZodType<T>): Promise<{ lines
     }
   }
   readFiles.delete(path)
-  if (lines.length <= READ_CACHE_LINES) {
-    readFiles.set(path, { schema, dev: info.dev, ino: info.ino, birthtimeMs: info.birthtimeMs, size, lines, skipped })
-    for (const [oldest] of readFiles) {
-      if (cachedLines() <= READ_CACHE_LINES || oldest === path) break
-      readFiles.delete(oldest)
-    }
+  readFiles.set(path, { schema, dev: info.dev, ino: info.ino, birthtimeMs: info.birthtimeMs, size, lines, skipped })
+  for (const [oldest] of readFiles) {
+    if (cachedLines() <= readCacheLimits.lines || oldest === path) break
+    readFiles.delete(oldest)
   }
   return { lines: tail === undefined ? lines : [...lines, tail], skipped: skipped + tailSkipped }
 }
@@ -261,7 +302,8 @@ async function endsLine(path: string, offset: number): Promise<boolean> {
 
 /**
  * The lines dated in `[from, to]` (never older than 90 days) of the monthly files `path` names, at most
- * `MAX_READ_LINES`, with how many could not be read.
+ * `MAX_READ_LINES`, with how many could not be read. A month small enough to keep parses only what was appended since
+ * the last read; a larger one is streamed, holding only the lines asked for and stopping at the limit.
  */
 export async function readMonths<T extends { at: string }>(
   path: (month: string) => string,
@@ -274,6 +316,20 @@ export async function readMonths<T extends { at: string }>(
   const result = { lines: [] as T[], skipped: 0, truncated: false }
   for (const month of monthsBetween(start, to)) {
     const file = await fileLines(path(month), schema)
+    if (!file) {
+      result.skipped += await scanLines(path(month), schema, line => {
+        const at = Date.parse(line.at)
+        if (at < start || at > to) return true
+        if (result.lines.length >= MAX_READ_LINES) {
+          result.truncated = true
+          return false
+        }
+        result.lines.push(line)
+        return true
+      })
+      if (result.truncated) return result
+      continue
+    }
     result.skipped += file.skipped
     for (const line of file.lines) {
       const at = Date.parse(line.at)

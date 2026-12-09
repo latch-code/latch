@@ -186,6 +186,16 @@ function splitComplete(text: string): { lines: string[]; tail: string } {
   return { lines: complete === '' && end < 0 ? [] : complete.split('\n'), tail: text.slice(end + 1) }
 }
 
+/**
+ * Where the newline-terminated part of `data` ends (the byte offset just past its last newline, 0 without one) and the
+ * bytes after it: a final line that was never acknowledged. Byte offsets only, so a tail cut inside a UTF-8 sequence
+ * is measured as the bytes on disk.
+ */
+export function splitTornTail(data: Buffer): { complete: number; tail: Buffer } {
+  const complete = data.lastIndexOf(0x0a) + 1
+  return { complete, tail: data.subarray(complete) }
+}
+
 /** Read-only verification of an audit file (also used by `pnpm latch audit verify`). A torn final line fails as 'json'. */
 export async function verifyAuditFile(path: string): Promise<{ ok: true; head: { seq: number; hash: string }; records: number } | Failure> {
   const text = await readFile(path, 'utf8')
@@ -281,8 +291,10 @@ export class AuditLog {
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error
     }
-    const text = data.toString('utf8')
-    const { lines, tail } = splitComplete(text)
+    // Split on the raw bytes: a torn tail can end inside a UTF-8 sequence, which decodes to a replacement character of
+    // another length, so a length taken from decoded text would cut into the last acknowledged line.
+    const { complete, tail } = splitTornTail(data)
+    const { lines } = splitComplete(data.toString('utf8', 0, complete))
     const checkpoint = await readCheckpoint(checkpointPath)
     let trusted = 0
     let records: AuditRecord[] | undefined
@@ -303,16 +315,16 @@ export class AuditLog {
     const verified = { head: rest.head, records: records ?? rest.records }
     const now = options.now ?? Date.now
     let tornBytes = 0
-    if (tail !== '') {
-      // A final line without its newline was never acknowledged: keep a copy, then cut it away.
-      tornBytes = Buffer.byteLength(tail)
+    if (tail.length) {
+      // A final line without its newline was never acknowledged: keep a copy of its bytes, then cut it away.
+      tornBytes = tail.length
       await writeFile(join(directory, `${FILE}.torn-${now()}`), tail, { mode: 0o600, flag: 'wx' })
     }
     const handle = await (options.fs ?? defaultFs).open(path)
     if (process.platform !== 'win32' && ((await stat(path)).mode & 0o077) !== 0) await chmod(path, 0o600)
     const log = new AuditLog(handle, now, path, checkpointPath)
     log.checkpointMinBytes = options.checkpointMinBytes ?? CHECKPOINT_MIN_BYTES
-    log.bytes = data.length - tornBytes
+    log.bytes = complete
     log.digest.update(data.subarray(0, log.bytes))
     if (tornBytes) {
       await handle.truncate(log.bytes)

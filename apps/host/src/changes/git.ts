@@ -6,12 +6,12 @@
 import { spawn, type ChildProcessByStdio } from 'node:child_process'
 import { createHash } from 'node:crypto'
 import { accessSync, constants, statSync } from 'node:fs'
-import { lstat, readFile, stat } from 'node:fs/promises'
+import { lstat, stat } from 'node:fs/promises'
 import { homedir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
 import type { Readable, Writable } from 'node:stream'
 import type { GitOperation } from '@latch-code/protocol'
-import type { GitLayout } from '../branch-reader.ts'
+import { readGitMetadataFile, type GitLayout } from '../branch-reader.ts'
 
 /** Every Git process gets these and nothing it could take from the Host's environment or a repository's hooks. */
 const HARDENED = [
@@ -291,7 +291,8 @@ export class GitReader {
   private async configSignature(layout: GitLayout): Promise<string | undefined> {
     let common = layout.gitdir
     try {
-      const named = (await readFile(join(layout.gitdir, 'commondir'), 'utf8')).trim()
+      // Bounded and non-blocking: a huge `commondir` or a FIFO there only costs this command its reuse.
+      const named = (await readGitMetadataFile(join(layout.gitdir, 'commondir'))).text.trim()
       if (named) common = resolve(layout.gitdir, named)
     } catch (error) {
       if (!(error instanceof Error && 'code' in error && error.code === 'ENOENT')) return undefined

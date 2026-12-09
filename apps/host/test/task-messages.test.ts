@@ -239,4 +239,41 @@ describe('message-level changes negotiated with delta-v2', () => {
     expect(fullBytes).toBeGreaterThan(800_000)
     expect(deltaBytes).toBeLessThan(1_024)
   })
+  it('counts all a baseline keeps against its budget, and keeps no message body, however large the tool results', () => {
+    /** Characters reachable from `value` through objects, arrays, maps and strings: what a baseline holds on to. */
+    const retained = (value: unknown, seen = new Set<unknown>()): number => {
+      if (typeof value === 'string') return value.length
+      if (!value || typeof value !== 'object' || seen.has(value)) return 0
+      seen.add(value)
+      let total = 0
+      if (value instanceof Map) for (const [key, item] of value) total += retained(key, seen) + retained(item, seen)
+      else for (const item of Object.values(value)) total += retained(item, seen)
+      return total
+    }
+    const big = (id: string, fill: string) => tool(id, fill.repeat(2 * 1024 * 1024), 'x')
+    // A mutable row too, as a projection may build one: hashed as it is, and still not kept.
+    const mutable: Message = { id: 'mutable', role: 'tool', text: 'm'.repeat(1024 * 1024) }
+    const rows = [...history(20), big('big-1', 'a'), big('big-2', 'b'), big('big-3', 'c'), mutable]
+    const cache = new TaskDeltaCache()
+    const encoder = v2(cache)
+    const first = encoder.encode(state(rows, 1))
+    expect(first.type).toBe('task-state')
+    const baseline = cache.get('subscription-a')
+    expect(baseline).toBeDefined()
+    expect(retained(baseline)).toBeLessThanOrEqual(cache.bytes)
+    expect(cache.bytes).toBeLessThan(64 * 1024)
+    // Still exact: a changed large row is sent alone, and the frozen rows around it cost nothing.
+    const updated = [...rows.slice(0, 21), big('big-2', 'B'), ...rows.slice(22)]
+    const frame = encoder.encode(state(updated, 2))
+    expect(frame.type).toBe('task-messages')
+    const changes = (frame as TaskMessagesEvent).messages
+    expect(changes.update.map(change => change.index)).toEqual([21])
+    expect(changes.append).toEqual([])
+    expect(wire(apply((first as TaskStateEvent).detail, frame as TaskMessagesEvent))).toEqual(wire(state(updated, 2).detail))
+    // A mutable row changed in place is seen by its digest.
+    const edited: Message = { ...mutable, text: 'n'.repeat(1024 * 1024) }
+    const next = encoder.encode(state([...updated.slice(0, -1), edited], 3))
+    expect((next as TaskMessagesEvent).messages.update.map(change => change.index)).toEqual([updated.length - 1])
+    expect(retained(cache.get('subscription-a'))).toBeLessThanOrEqual(cache.bytes)
+  })
 })

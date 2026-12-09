@@ -290,6 +290,42 @@ describe('the Git process', () => {
     expect(await listings()).toBe(5)
   })
 
+  it('reads commondir bounded and without waiting: a FIFO or an oversized one only costs the reuse', async () => {
+    const out = await directory()
+    const fake = join(out, 'git'),
+      calls = join(out, 'calls')
+    await writeFile(fake, `#!/bin/sh\nprintf '%s\\n' "$*" >> '${calls}'\n`)
+    await chmod(fake, 0o755)
+    const gitdir = join(out, '.git')
+    await mkdir(gitdir)
+    const layout = { root: out, gitdir, head: { branch: 'main' } }
+    const reader = new GitReader({ binary: fake, home: out })
+    const listings = async () =>
+      (await readFile(calls, 'utf8')).split('\n').filter(line => line.endsWith('config --null --name-only --list')).length
+    const twice = async () => {
+      await reader.run(layout, ['rev-parse', 'HEAD'], { maxBytes: 100 })
+      await reader.run(layout, ['rev-parse', 'HEAD'], { maxBytes: 100 })
+    }
+    // A FIFO no one writes to: opened without waiting, refused, and the listing runs every time.
+    execFileSync('mkfifo', [join(gitdir, 'commondir')])
+    await twice()
+    expect(await listings()).toBe(2)
+    // More than a pointer can hold is not read at all.
+    await rm(join(gitdir, 'commondir'))
+    await writeFile(join(gitdir, 'commondir'), `${'x'.repeat(64 * 1024)}\n`)
+    await twice()
+    expect(await listings()).toBe(4)
+    // A pointer of the usual size is read and the listing reused, keyed on the common directory's configuration.
+    const common = join(out, 'common')
+    await mkdir(common)
+    await writeFile(join(gitdir, 'commondir'), '../common\n')
+    await twice()
+    expect(await listings()).toBe(5)
+    await writeFile(join(common, 'config'), '[core]\n')
+    await reader.run(layout, ['rev-parse', 'HEAD'], { maxBytes: 100 })
+    expect(await listings()).toBe(6)
+  })
+
   it('stops a Git that prints too much or takes too long', async () => {
     const out = await directory()
     const noisy = join(out, 'noisy'),
