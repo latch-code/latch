@@ -29,12 +29,11 @@ export function canCompressPath(url: string | undefined): boolean {
   return !NO_COMPRESS_PREFIXES.some(prefix => path === prefix || path.startsWith(prefix))
 }
 
-/** Negotiates `br` over `gzip` from `accept-encoding`, ignoring disabled (`q=0`) tokens. */
-export function chooseEncoding(req: IncomingMessage | undefined): ResponseEncoding | undefined {
+/** The encodings `accept-encoding` takes, of the two the Host writes, ignoring disabled (`q=0`) tokens. */
+export function acceptedEncodings(req: IncomingMessage | undefined): ReadonlySet<ResponseEncoding> {
+  const accepted = new Set<ResponseEncoding>()
   const raw = req?.headers['accept-encoding']
-  if (typeof raw !== 'string' || !raw) return undefined
-  let br = false,
-    gzip = false
+  if (typeof raw !== 'string' || !raw) return accepted
   for (const part of raw.split(',')) {
     const [tokenRaw, ...params] = part.split(';')
     const token = tokenRaw?.trim().toLowerCase()
@@ -47,11 +46,15 @@ export function chooseEncoding(req: IncomingMessage | undefined): ResponseEncodi
         if (Number.isFinite(q) && q <= 0) disabled = true
       }
     }
-    if (disabled) continue
-    if (token === 'br') br = true
-    else gzip = true
+    if (!disabled) accepted.add(token)
   }
-  return br ? 'br' : gzip ? 'gzip' : undefined
+  return accepted
+}
+
+/** Negotiates `br` over `gzip` from `accept-encoding`, ignoring disabled (`q=0`) tokens. */
+export function chooseEncoding(req: IncomingMessage | undefined): ResponseEncoding | undefined {
+  const accepted = acceptedEncodings(req)
+  return accepted.has('br') ? 'br' : accepted.has('gzip') ? 'gzip' : undefined
 }
 
 /**
