@@ -15,6 +15,8 @@ export interface AtomicWriteOptions {
    */
   prefix?: string
   fs?: AtomicWriteFs
+  /** `false` leaves the directory fsync to the caller, which renames several files into it and syncs it once. */
+  syncParent?: boolean
 }
 
 const nodeFs: AtomicWriteFs = { open: (path, flags, mode) => open(path, flags, mode), rename }
@@ -36,7 +38,7 @@ export async function syncDirectory(directory: string): Promise<void> {
  * replaces a symlink at `path` instead of following it. The temporary file is removed when a step up to the rename fails.
  */
 export async function writeFileAtomic(path: string, data: string, options: AtomicWriteOptions = {}): Promise<void> {
-  const { prefix = `.${basename(path)}-`, fs = nodeFs } = options
+  const { prefix = `.${basename(path)}-`, fs = nodeFs, syncParent = true } = options
   const directory = dirname(path)
   const temporary = join(directory, `${prefix}${randomUUID()}.tmp`)
   const handle = await fs.open(temporary, 'wx', 0o600)
@@ -55,5 +57,5 @@ export async function writeFileAtomic(path: string, data: string, options: Atomi
     await unlink(temporary).catch(() => {})
     throw error
   }
-  await syncDirectory(directory)
+  if (syncParent) await syncDirectory(directory)
 }

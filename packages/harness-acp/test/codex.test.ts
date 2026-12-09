@@ -1,7 +1,7 @@
 // Codex over its own app-server (`wires/codex.ts`), driven against the fake app-server: no network, no model.
 import { spawn } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
-import { chmod, mkdir, mkdtemp, readFile, realpath, rm, stat, writeFile } from 'node:fs/promises'
+import { chmod, mkdir, mkdtemp, readdir, readFile, realpath, rm, stat, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
@@ -39,6 +39,7 @@ import { MCP_STATUS_METHOD } from '../src/protocol.ts'
 import { IMAGE_NOT_MADE, settleToolMessage } from '../src/mapping.ts'
 import { RequestTimeout, setProcessLister } from '../src/wires/process.ts'
 import { cliTree, seedCliFiles } from './helpers/cli-config.ts'
+import { storedState, storedText, writeStoredState } from './helpers/stored.ts'
 
 const FAST: AcpAgentOptions = { cancelGraceMs: 2_000, stopGraceMs: 200, restartDelayMs: 0, requestTimeoutMs: 5_000, log: () => {} }
 const cleanups: Array<() => Promise<void> | void> = []
@@ -243,7 +244,9 @@ describe('Codex over its app-server', () => {
     ])
     expect(sent(trace, 'config/value/write')).toHaveLength(0)
     expect(sent(trace, 'config/batchWrite')).toHaveLength(0)
-    expect((await stat(join(t.root, 'data', 'acp.json'))).mode & 0o777).toBe(0o600)
+    const store = join(t.root, 'data', 'acp-store')
+    for (const file of [join(store, 'index.json'), ...(await readdir(join(store, 'sessions'))).map(name => join(store, 'sessions', name))])
+      expect((await stat(file)).mode & 0o777).toBe(0o600)
     expect(await Promise.all([cliTree(home), cliTree(t.main), cliTree(t.bin)])).toEqual(before)
   })
 
@@ -2268,7 +2271,7 @@ describe('Codex over its app-server', () => {
         state: call.decision === 'allow' ? 'completed' : 'failed',
       })
     await bridge.close()
-    const saved = await readFile(join(t.root, 'data', 'acp.json'), 'utf8')
+    const saved = await storedText(join(t.root, 'data'))
     noInput(saved)
     expect(saved).toContain('17 个字符')
   })
@@ -2846,13 +2849,13 @@ describe('Codex over its app-server', () => {
       all[two] = { ...all[one], id: two, forkedFrom: one }
       all[three] = { ...all[one], id: three, forkedFrom: two }
       await writeFile(join(t.root, 'threads.json'), JSON.stringify(all))
-      const state = JSON.parse(await readFile(join(t.root, 'data', 'acp.json'), 'utf8')) as {
+      const state = (await storedState(join(t.root, 'data'))) as {
         tasks: Record<string, { acp: Record<string, unknown> }>
       }
       await bridge.close()
       state.tasks[id]!.acp.earlierSessionIds = [one, two]
       state.tasks[id]!.acp.acpSessionId = three
-      await writeFile(join(t.root, 'data', 'acp.json'), JSON.stringify(state))
+      await writeStoredState(join(t.root, 'data'), state)
       const reopened = await t.open()
       await reopened.remove!(id)
       await vi.waitFor(async () => expect(deleted(await t.log())).toEqual([three, two, one]), { timeout: 5_000, interval: 20 })
@@ -2865,10 +2868,10 @@ describe('Codex over its app-server', () => {
       const id = await start(bridge, t.main, 'echo one')
       await settled(bridge, id)
       await bridge.close()
-      const file = join(t.root, 'data', 'acp.json')
-      const state = JSON.parse(await readFile(file, 'utf8')) as { tasks: Record<string, { acp: Record<string, unknown> }> }
+      const data = join(t.root, 'data')
+      const state = (await storedState(data)) as { tasks: Record<string, { acp: Record<string, unknown> }> }
       state.tasks[id]!.acp.deletable = false
-      await writeFile(file, JSON.stringify(state))
+      await writeStoredState(data, state)
       const reopened = await t.open()
       const [thread] = await threadsOf(t)
       await reopened.remove!(id)

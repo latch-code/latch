@@ -1,6 +1,6 @@
 import { execFile } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
-import { mkdtemp, readdir, readFile, realpath, rm, writeFile } from 'node:fs/promises'
+import { mkdtemp, readFile, realpath, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { promisify } from 'node:util'
@@ -11,6 +11,7 @@ import type { ModelProvider } from '@latch-code/sdk'
 import { resultRequestId } from '../src/agent-code-returns.ts'
 import { CONSULT_AGENT, LIST_AGENTS, LIST_CODE_PROJECTS, START_CODE_SESSION } from '../src/agent-consultations.ts'
 import { startTestHost, type TestHost } from './helpers/host.ts'
+import { storedTask } from './helpers/stored-sessions.ts'
 
 const exec = promisify(execFile)
 const cleanups: Array<() => Promise<unknown>> = []
@@ -135,11 +136,8 @@ async function audit(host: TestHost) {
 
 /** Whether the Standard runtime's own record of the session says it read outside content. */
 async function readOutside(host: TestHost, sessionId: string): Promise<boolean> {
-  const files = (await readdir(host.dataDir, { recursive: true })).filter(name => name.endsWith('runtime.json'))
-  for (const file of files) {
-    const saved = JSON.parse(await readFile(join(host.dataDir, file), 'utf8')) as { tasks?: Record<string, { outsideRead?: boolean }> }
-    if (saved.tasks?.[sessionId]) return saved.tasks[sessionId].outsideRead === true
-  }
+  const task = await storedTask<{ outsideRead?: boolean }>(host.dataDir, sessionId)
+  if (task) return task.outsideRead === true
   throw new Error(`no runtime record of ${sessionId}`)
 }
 

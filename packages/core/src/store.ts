@@ -21,7 +21,8 @@ import {
   type RequestContextStep,
 } from '@latch-code/protocol'
 import { AppError, type ModelMessage, type TeamPlanningRequest, type ToolCall } from '@latch-code/sdk'
-import { writeFileAtomic } from './node-kit/atomic.ts'
+import type { AtomicWriteFs } from './node-kit/atomic.ts'
+import { SessionFilesError, sessionFiles } from './node-kit/session-files.ts'
 import { ERROR_CODE, runEndSchema } from './run-end.ts'
 
 export interface StoredHistory extends Omit<ModelMessage, 'attachments'> {
@@ -265,98 +266,99 @@ const historySchema = z.object({
   toolCallId: z.string().optional(),
   isError: z.boolean().optional(),
 })
+const taskSchema = z.object({
+  summary: z.object({
+    id: z.string(),
+    title: z.string(),
+    updatedAt: z.string(),
+    createdAt: z.string().optional(),
+    cwd: z.string().optional(),
+    model: z.string().optional(),
+    effort: z.string().optional(),
+    mode: z.enum(['chat', 'agent']).optional(),
+    status: z.enum(['idle', 'running', 'waiting-approval', 'cancelled', 'failed', 'interrupted']),
+    harnessId: z.string().optional(),
+    providerId: z.string().optional(),
+    pinned: z.boolean().optional(),
+    archived: z.boolean().optional(),
+    usage: usageSchema.optional(),
+    workspaceId: z.string().optional(),
+    folders: z.array(z.object({ id: z.string(), path: z.string() })).optional(),
+    runId: z.string().min(1).max(128).optional(),
+    runOutcome: z.enum(['completed', 'failed', 'cancelled', 'interrupted']).optional(),
+    runEnd: runEndSchema.optional(),
+    skills: z.array(z.string()).optional(),
+    personal: z.strictObject({ assistantId: z.string().min(1).max(128), groupId: z.string().min(1).max(128).optional() }).optional(),
+    agent: z.strictObject({ customAgentId: z.string().min(1).max(128) }).optional(),
+    agentPrivate: z.literal(true).optional(),
+    generalChat: z.literal(true).optional(),
+    pluginIds: z.array(z.string().min(1).max(64)).max(64).optional(),
+  }),
+  messages: z.array(messageSchema),
+  history: z.array(historySchema),
+  plan: z.array(planEntrySchema).max(200).optional(),
+  skillContext: z.string().optional(),
+  requestContext: requestContext.optional(),
+  contextSteps: z.array(contextStep).max(CONTEXT_STEP_LIMIT).optional(),
+  pendingContextStep: contextStep.optional(),
+  contextResetPending: z.literal(true).optional(),
+  revision: z.number().int().nonnegative(),
+  approval: z
+    .object({
+      id: z.string(),
+      sessionId: z.string(),
+      toolName: z.string(),
+      toolCallId: z.string().optional(),
+      reason: z.string(),
+      arguments: z.string().optional(),
+      requestedAt: z.string(),
+      options: z
+        .array(
+          z.object({
+            id: z.string(),
+            label: z.string(),
+            kind: z.enum(['allow_once', 'allow_always', 'reject_once', 'reject_always']),
+          }),
+        )
+        .optional(),
+      tool: toolDetailSchema.optional(),
+      risk: z.enum(['R1', 'R2']).optional(),
+      advisory: z.literal(true).optional(),
+    })
+    .optional(),
+  batch: z.object({ calls: z.array(callSchema), started: z.array(z.string()), completed: z.array(z.string()) }).optional(),
+  pendingSteers: z.array(z.string()).optional(),
+  allowedTools: z.array(z.string()).optional(),
+  permissionMode: z.string().max(16).optional(),
+  teamFileEditsAllowed: z.literal(true).optional(),
+  outsideRead: z.literal(true).optional(),
+  proposals: z.number().int().min(0).max(1000).optional(),
+  workProposals: z.literal(true).optional(),
+  pluginCreation: z.literal(true).optional(),
+  leadContext: z
+    .object({
+      content: z.string(),
+      attachmentRefs: z.array(z.custom<AttachmentRef>(isAttachmentRef)).max(8).optional(),
+    })
+    .optional(),
+})
+const receiptSchema = z.object({
+  taskId: z.string(),
+  payloadHash: z.string(),
+  steer: z.enum(['injected', 'prompt-required']).optional(),
+  teamPlanningRequest: teamPlanningRequestSchema.optional(),
+})
+const tombstonesSchema = z.record(z.string(), z.object({ deletedAt: z.string() }))
 const stateSchema = z.object({
   version: z.literal(1),
-  tasks: z.record(
-    z.string(),
-    z.object({
-      summary: z.object({
-        id: z.string(),
-        title: z.string(),
-        updatedAt: z.string(),
-        createdAt: z.string().optional(),
-        cwd: z.string().optional(),
-        model: z.string().optional(),
-        effort: z.string().optional(),
-        mode: z.enum(['chat', 'agent']).optional(),
-        status: z.enum(['idle', 'running', 'waiting-approval', 'cancelled', 'failed', 'interrupted']),
-        harnessId: z.string().optional(),
-        providerId: z.string().optional(),
-        pinned: z.boolean().optional(),
-        archived: z.boolean().optional(),
-        usage: usageSchema.optional(),
-        workspaceId: z.string().optional(),
-        folders: z.array(z.object({ id: z.string(), path: z.string() })).optional(),
-        runId: z.string().min(1).max(128).optional(),
-        runOutcome: z.enum(['completed', 'failed', 'cancelled', 'interrupted']).optional(),
-        runEnd: runEndSchema.optional(),
-        skills: z.array(z.string()).optional(),
-        personal: z.strictObject({ assistantId: z.string().min(1).max(128), groupId: z.string().min(1).max(128).optional() }).optional(),
-        agent: z.strictObject({ customAgentId: z.string().min(1).max(128) }).optional(),
-        agentPrivate: z.literal(true).optional(),
-        generalChat: z.literal(true).optional(),
-        pluginIds: z.array(z.string().min(1).max(64)).max(64).optional(),
-      }),
-      messages: z.array(messageSchema),
-      history: z.array(historySchema),
-      plan: z.array(planEntrySchema).max(200).optional(),
-      skillContext: z.string().optional(),
-      requestContext: requestContext.optional(),
-      contextSteps: z.array(contextStep).max(CONTEXT_STEP_LIMIT).optional(),
-      pendingContextStep: contextStep.optional(),
-      contextResetPending: z.literal(true).optional(),
-      revision: z.number().int().nonnegative(),
-      approval: z
-        .object({
-          id: z.string(),
-          sessionId: z.string(),
-          toolName: z.string(),
-          toolCallId: z.string().optional(),
-          reason: z.string(),
-          arguments: z.string().optional(),
-          requestedAt: z.string(),
-          options: z
-            .array(
-              z.object({
-                id: z.string(),
-                label: z.string(),
-                kind: z.enum(['allow_once', 'allow_always', 'reject_once', 'reject_always']),
-              }),
-            )
-            .optional(),
-          tool: toolDetailSchema.optional(),
-          risk: z.enum(['R1', 'R2']).optional(),
-          advisory: z.literal(true).optional(),
-        })
-        .optional(),
-      batch: z.object({ calls: z.array(callSchema), started: z.array(z.string()), completed: z.array(z.string()) }).optional(),
-      pendingSteers: z.array(z.string()).optional(),
-      allowedTools: z.array(z.string()).optional(),
-      permissionMode: z.string().max(16).optional(),
-      teamFileEditsAllowed: z.literal(true).optional(),
-      outsideRead: z.literal(true).optional(),
-      proposals: z.number().int().min(0).max(1000).optional(),
-      workProposals: z.literal(true).optional(),
-      pluginCreation: z.literal(true).optional(),
-      leadContext: z
-        .object({
-          content: z.string(),
-          attachmentRefs: z.array(z.custom<AttachmentRef>(isAttachmentRef)).max(8).optional(),
-        })
-        .optional(),
-    }),
-  ),
-  receipts: z.record(
-    z.string(),
-    z.object({
-      taskId: z.string(),
-      payloadHash: z.string(),
-      steer: z.enum(['injected', 'prompt-required']).optional(),
-      teamPlanningRequest: teamPlanningRequestSchema.optional(),
-    }),
-  ),
-  tombstones: z.record(z.string(), z.object({ deletedAt: z.string() })).optional(),
+  tasks: z.record(z.string(), taskSchema),
+  receipts: z.record(z.string(), receiptSchema),
+  tombstones: tombstonesSchema.optional(),
 })
+/** The index of the per-session layout: the deleted sessions and their receipts. */
+const headerSchema = z.object({ receipts: z.record(z.string(), receiptSchema), tombstones: tombstonesSchema.optional() })
+/** One session and its receipts, which commit with it. */
+const sessionSchema = z.object({ task: taskSchema, receipts: z.record(z.string(), receiptSchema).optional() })
 
 export function emptyRuntimeState(): RuntimeState {
   return { version: 1, tasks: {}, receipts: {} }
@@ -366,43 +368,65 @@ function codeOf(error: unknown): string | undefined {
   return error instanceof Error && 'code' in error && typeof error.code === 'string' ? error.code : undefined
 }
 
-/** Local single-writer store. A rename never publishes a partially written snapshot. */
-export function createSnapshotStore(dataDir: string): RuntimeStore {
-  const file = join(dataDir, 'runtime.json')
+export interface SnapshotStoreOptions {
+  /** Owner diagnostics: a session file held back at load. */
+  log?: (text: string) => void
+  /** Writes go through these; tests pass their own to stop a commit part way. */
+  fs?: AtomicWriteFs
+}
+
+/** Where the per-session layout lives in the data directory, beside the single file it replaced. */
+export const SNAPSHOT_STORE_DIRECTORY = 'runtime-store'
+export const SNAPSHOT_LEGACY_FILE = 'runtime.json'
+
+function headerText(receipts: RuntimeState['receipts'], tombstones: RuntimeState['tombstones']): string {
+  return JSON.stringify({ receipts, ...(tombstones ? { tombstones } : {}) })
+}
+
+function sessionStateText(task: StoredTask, receipts: string | undefined): string {
+  return `{"task":${JSON.stringify(task)}${receipts === undefined ? '' : `,"receipts":${receipts}`}}`
+}
+
+function checkState(state: RuntimeState, held: ReadonlySet<string>): void {
+  const tombstones = state.tombstones ?? {}
+  for (const id of Object.keys(tombstones)) {
+    if (Object.hasOwn(state.tasks, id)) throw new Error('Deleted task is still present')
+  }
+  for (const receipt of Object.values(state.receipts)) {
+    if (!Object.hasOwn(state.tasks, receipt.taskId) && !Object.hasOwn(tombstones, receipt.taskId) && !held.has(receipt.taskId))
+      throw new Error('Receipt references a missing task')
+  }
+}
+
+/**
+ * Local single-writer store: a lock file, and one file per session beside an index (`sessionFiles`), each written
+ * atomically, so a rename never publishes a partially written session. A session's receipts are in its own file and
+ * commit with it; the index keeps the deleted sessions (`tombstones`) and their receipts. The single `runtime.json` of
+ * earlier versions is migrated on the first load and kept as `runtime.json.migrated`.
+ */
+export function createSnapshotStore(dataDir: string, options: SnapshotStoreOptions = {}): RuntimeStore {
   const lockFile = join(dataDir, 'runtime.lock')
   const token = randomUUID()
+  const log = options.log ?? (text => console.error(`[Latch] ${text}`))
+  const files = sessionFiles({
+    directory: join(dataDir, SNAPSHOT_STORE_DIRECTORY),
+    legacyFile: join(dataDir, SNAPSHOT_LEGACY_FILE),
+    prefix: '.runtime-',
+    emptyHeader: headerText({}, undefined),
+    ...(options.fs ? { fs: options.fs } : {}),
+  })
   let owned = false
   let loaded = false
   let closed = false
-  const taskJsonCache = new WeakMap<StoredTask, string>()
-  // Receipts and tombstones are replaced, never changed, under `immutableTasks`, like the tasks: the same objects
-  // serialize to the same text, which a write per tool call need not build again from every receipt.
-  let headerCache: { receipts: RuntimeState['receipts']; tombstones: RuntimeState['tombstones']; keys: string; json: string } | undefined
-
-  function serializeHeader(rest: Omit<RuntimeState, 'tasks'>): string {
-    const keys = Object.keys(rest).join(',')
-    const cached = headerCache
-    if (cached && cached.receipts === rest.receipts && cached.tombstones === rest.tombstones && cached.keys === keys) return cached.json
-    const json = JSON.stringify(rest)
-    headerCache = { receipts: rest.receipts, tombstones: rest.tombstones, keys, json }
-    return json
-  }
-
-  function serializeState(state: RuntimeState, immutableTasks: boolean): string {
-    if (!immutableTasks) return `${JSON.stringify(state)}\n`
-    const { tasks, ...rest } = state
-    const parts: string[] = []
-    for (const [id, task] of Object.entries(tasks)) {
-      let json = taskJsonCache.get(task)
-      if (json === undefined) {
-        json = JSON.stringify(task)
-        taskJsonCache.set(task, json)
-      }
-      parts.push(`${JSON.stringify(id)}:${json}`)
-    }
-    const header = serializeHeader(rest)
-    return `${header.slice(0, -1)},"tasks":{${parts.join(',')}}}\n`
-  }
+  /**
+   * What the last commit or the load had, by identity: under `immutableTasks` a task, a receipt or the tombstones that
+   * are the same object are unchanged, so only the others are serialized again.
+   */
+  let lastTasks: Record<string, StoredTask> = {}
+  let lastReceipts: RuntimeState['receipts'] = {}
+  let lastTombstones: RuntimeState['tombstones']
+  /** Each session's receipts as its file has them. */
+  const receiptGroups = new Map<string, string>()
 
   async function acquire(): Promise<void> {
     await mkdir(dataDir, { recursive: true, mode: 0o700 })
@@ -456,27 +480,62 @@ export function createSnapshotStore(dataDir: string): RuntimeStore {
       if (closed) throw new Error('Runtime store is closed')
       if (!owned) await acquire()
       try {
-        const value = stateSchema.parse(JSON.parse(await readFile(file, 'utf8')))
-        for (const [id, task] of Object.entries(value.tasks)) {
-          if (task.summary.id !== id) throw new Error('Task identity mismatch')
+        const read = await files.open({
+          header: value => headerSchema.parse(value),
+          session: (id, value) => {
+            const session = sessionSchema.parse(value) as { task: StoredTask; receipts?: RuntimeState['receipts'] }
+            if (session.task.summary.id !== id) throw new Error('Task identity mismatch')
+            for (const receipt of Object.values(session.receipts ?? {}))
+              if (receipt.taskId !== id) throw new Error('Receipt of another session')
+            return session
+          },
+          legacy: text => {
+            const value = stateSchema.parse(JSON.parse(text)) as RuntimeState
+            for (const [id, task] of Object.entries(value.tasks)) {
+              if (task.summary.id !== id) throw new Error('Task identity mismatch')
+            }
+            checkState(value, new Set())
+            const index: RuntimeState['receipts'] = {}
+            const own = new Map<string, RuntimeState['receipts']>()
+            for (const [key, receipt] of Object.entries(value.receipts)) {
+              if (!Object.hasOwn(value.tasks, receipt.taskId)) index[key] = receipt
+              else own.set(receipt.taskId, { ...own.get(receipt.taskId), [key]: receipt })
+            }
+            return {
+              header: headerText(index, value.tombstones),
+              sessions: Object.entries(value.tasks).map(([id, task]) => {
+                const receipts = own.get(id)
+                return [id, sessionStateText(task, receipts && JSON.stringify(receipts))] as const
+              }),
+            }
+          },
+        })
+        const header = (read.header ?? { receipts: {} }) as Pick<RuntimeState, 'receipts' | 'tombstones'>
+        const state: RuntimeState = {
+          version: 1,
+          tasks: {},
+          receipts: { ...header.receipts },
+          ...(header.tombstones ? { tombstones: header.tombstones } : {}),
         }
-        const tombstones = value.tombstones ?? {}
-        for (const id of Object.keys(tombstones)) {
-          if (Object.hasOwn(value.tasks, id)) throw new Error('Deleted task is still present')
+        for (const [id, session] of read.sessions) {
+          state.tasks[id] = session.task
+          if (!session.receipts) continue
+          Object.assign(state.receipts, session.receipts)
+          receiptGroups.set(id, JSON.stringify(session.receipts))
         }
-        for (const receipt of Object.values(value.receipts)) {
-          if (!Object.hasOwn(value.tasks, receipt.taskId) && !Object.hasOwn(tombstones, receipt.taskId)) {
-            throw new Error('Receipt references a missing task')
-          }
-        }
+        checkState(state, new Set(read.held.map(({ id }) => id)))
+        for (const { id, reason } of read.held)
+          log(`会话 ${id} 的存储文件${reason === 'missing' ? '不存在' : '无法读取'}，已保留原文件，本次不载入这个会话`)
+        if (read.migratedTo) log(`会话数据已改为每个会话一个文件，原文件保留为 ${read.migratedTo}`)
+        lastTasks = { ...state.tasks }
+        lastReceipts = state.receipts
+        lastTombstones = state.tombstones
         loaded = true
-        return value
+        return state
       } catch (error) {
-        if (codeOf(error) === 'ENOENT') {
-          loaded = true
-          return emptyRuntimeState()
-        }
         await this.close()
+        if (error instanceof SessionFilesError && error.reason === 'conflict')
+          throw new AppError(409, 'store-conflict', `运行数据有两份，没有改动任何一份：${error.message}`)
         throw new AppError(
           500,
           'store-corrupt',
@@ -484,9 +543,51 @@ export function createSnapshotStore(dataDir: string): RuntimeStore {
         )
       }
     },
-    async commit(state, options) {
+    async commit(state, commitOptions) {
       if (!owned || !loaded || closed) throw new Error('Runtime store is not open')
-      await writeFileAtomic(file, serializeState(state, options?.immutableTasks === true), { prefix: '.runtime-' })
+      const immutable = commitOptions?.immutableTasks === true
+      const ids = Object.keys(state.tasks)
+      const previousIds = Object.keys(lastTasks)
+      const reordered = ids.length !== previousIds.length || ids.some((id, i) => previousIds[i] !== id)
+      const changed = new Set<string>()
+      for (const id of ids) if (!immutable || lastTasks[id] !== state.tasks[id]) changed.add(id)
+      // Receipts whose session changed hands (a new one, or one whose session is gone) and the index's own share.
+      let indexChanged = reordered || !immutable || state.tombstones !== lastTombstones
+      const regroup = new Set<string>()
+      if (!immutable || state.receipts !== lastReceipts) {
+        for (const [key, receipt] of Object.entries(state.receipts)) {
+          const before = Object.hasOwn(lastReceipts, key) ? lastReceipts[key] : undefined
+          if (immutable && before === receipt) continue
+          regroup.add(receipt.taskId)
+          if (before) regroup.add(before.taskId)
+        }
+        for (const key of Object.keys(lastReceipts)) if (!Object.hasOwn(state.receipts, key)) regroup.add(lastReceipts[key]!.taskId)
+      }
+      for (const id of regroup) if (!Object.hasOwn(state.tasks, id)) indexChanged = true
+      const index: RuntimeState['receipts'] = {}
+      const own = new Map<string, RuntimeState['receipts']>()
+      if (regroup.size || indexChanged) {
+        for (const [key, receipt] of Object.entries(state.receipts)) {
+          if (!Object.hasOwn(state.tasks, receipt.taskId)) index[key] = receipt
+          else if (regroup.has(receipt.taskId)) own.set(receipt.taskId, { ...own.get(receipt.taskId), [key]: receipt })
+        }
+      }
+      for (const id of regroup) {
+        if (!Object.hasOwn(state.tasks, id)) continue
+        const receipts = own.get(id)
+        const json = receipts && JSON.stringify(receipts)
+        if (json === receiptGroups.get(id)) continue
+        if (json === undefined) receiptGroups.delete(id)
+        else receiptGroups.set(id, json)
+        changed.add(id)
+      }
+      for (const id of receiptGroups.keys()) if (!Object.hasOwn(state.tasks, id)) receiptGroups.delete(id)
+      const sessions = [...changed].map(id => [id, sessionStateText(state.tasks[id]!, receiptGroups.get(id))] as const)
+      const header = indexChanged ? headerText(index, state.tombstones) : undefined
+      lastTasks = { ...state.tasks }
+      lastReceipts = state.receipts
+      lastTombstones = state.tombstones
+      await files.commit({ sessions, order: ids, ...(header === undefined ? {} : { header }) })
     },
     async close() {
       if (closed) return

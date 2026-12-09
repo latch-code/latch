@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto'
-import { readdir, readFile } from 'node:fs/promises'
+import { readFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
 import {
@@ -15,6 +15,7 @@ import {
 import type { HarnessPlugin, ModelProvider, PluginAgentBridge } from '@latch-code/sdk'
 import type { TestDevice } from '@latch-code/testkit'
 import { startTestHost, type TestHost } from './helpers/host.ts'
+import { storedTask } from './helpers/stored-sessions.ts'
 
 const cleanups: Array<() => Promise<unknown>> = []
 afterEach(async () => {
@@ -26,13 +27,8 @@ function toolTrustRoute(id: string) {
 }
 
 async function outsideReadOf(host: TestHost, sessionId: string): Promise<boolean> {
-  const files = (await readdir(host.dataDir, { recursive: true })).filter(name => name.endsWith('runtime.json'))
-  for (const file of files) {
-    const saved = JSON.parse(await readFile(join(host.dataDir, file), 'utf8')) as {
-      tasks?: Record<string, { outsideRead?: boolean }>
-    }
-    if (saved.tasks?.[sessionId]) return saved.tasks[sessionId].outsideRead === true
-  }
+  const task = await storedTask<{ outsideRead?: boolean }>(host.dataDir, sessionId)
+  if (task) return task.outsideRead === true
   throw new Error(`no runtime record of ${sessionId}`)
 }
 

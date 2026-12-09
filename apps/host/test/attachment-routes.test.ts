@@ -3,7 +3,7 @@ import { AppError, type CreateTaskInput } from '@latch-code/sdk'
 import { FAKE_ACP_AGENT } from '@latch-code/testkit'
 import { afterEach, describe, it, expect, vi } from 'vitest'
 import { randomUUID } from 'node:crypto'
-import { mkdtemp, readFile, rm, stat } from 'node:fs/promises'
+import { mkdtemp, readdir, readFile, rm, stat } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import type { AttachmentCapabilities, AttachmentRef, HarnessInfo, ReservedAttachments, TaskDetail } from '@latch-code/protocol'
@@ -84,7 +84,9 @@ describe('authenticated attachment routes', () => {
     const detail = await local.json<TaskDetail>(`tasks/${created.sessionId}`)
     expect(detail.messages[0]!.attachments).toEqual([ref])
     expect(JSON.stringify(detail)).not.toContain(png.toString('base64'))
-    expect(await readFile(join(host.dataDir, 'sessions', 'runtime.json'), 'utf8')).not.toContain(png.toString('base64'))
+    const store = join(host.dataDir, 'sessions', 'runtime-store', 'sessions')
+    const saved = await Promise.all((await readdir(store)).map(name => readFile(join(store, name), 'utf8')))
+    expect(saved.join('\n')).not.toContain(png.toString('base64'))
     expect((await stat(join(host.dataDir, 'attachments', created.sessionId, ref.id))).mode & 0o777).toBe(0o600)
     const resolved = await other.json<{ file: { handle: string; source: string } }>(`attachments/${ref.id}/resolve`, { body: {} })
     expect(resolved.file.source).toBe('attachment')

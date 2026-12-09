@@ -1,0 +1,52 @@
+import { readFile, readdir } from 'node:fs/promises'
+import { join } from 'node:path'
+import { sessionFileName } from '@latch-code/core/node-kit'
+import { ACP_STORE_DIRECTORY, createAcpStore, type AcpState } from '../../src/store.ts'
+
+/**
+ * What the driver has on disk, joined back into the shape of the single `acp.json` it replaced: the index's state with
+ * every session (`tasks`) and every receipt. Each file reads whole; while the driver runs, two files may be one write
+ * apart.
+ */
+// oxlint-disable-next-line typescript/no-explicit-any -- tests read whichever fields they check
+export async function storedState(dataDir: string): Promise<any> {
+  const directory = join(dataDir, ACP_STORE_DIRECTORY)
+  const index = JSON.parse(await readFile(join(directory, 'index.json'), 'utf8')) as {
+    order: string[]
+    state: { receipts: Record<string, unknown> } & Record<string, unknown>
+  }
+  const tasks: Record<string, unknown> = {}
+  const receipts = { ...index.state.receipts }
+  for (const id of index.order) {
+    const file = JSON.parse(await readFile(join(directory, 'sessions', sessionFileName(id)), 'utf8')) as {
+      state: { task: unknown; receipts?: Record<string, unknown> }
+    }
+    tasks[id] = file.state.task
+    Object.assign(receipts, file.state.receipts)
+  }
+  return { version: 1, ...index.state, tasks, receipts }
+}
+
+/** Every file of the store, for a check that something was, or never was, written. */
+export async function storedText(dataDir: string): Promise<string> {
+  const directory = join(dataDir, ACP_STORE_DIRECTORY)
+  const sessions = join(directory, 'sessions')
+  const names = await readdir(sessions).catch(() => [])
+  const texts = await Promise.all([
+    readFile(join(directory, 'index.json'), 'utf8'),
+    // A write in progress leaves a temporary file that may be renamed away before it is read; only session files count.
+    ...names.filter(name => name.endsWith('.json')).map(name => readFile(join(sessions, name), 'utf8').catch(() => '')),
+  ])
+  return texts.join('\n')
+}
+
+/** Replaces what is on disk with `state`, through the store itself: the driver must be closed. */
+export async function writeStoredState(dataDir: string, state: unknown): Promise<void> {
+  const store = createAcpStore(dataDir)
+  try {
+    await store.load()
+    await store.write(state as AcpState, { sessions: 'all', header: true })
+  } finally {
+    await store.close()
+  }
+}

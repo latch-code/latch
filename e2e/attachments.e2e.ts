@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto'
 import { chromium, type Browser, type Locator, type Page, type Route } from '@playwright/test'
-import { mkdir, readFile, writeFile } from 'node:fs/promises'
+import { mkdir, readdir, readFile, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 import type { TaskDetail, WorkspaceInfo } from '@latch-code/protocol'
@@ -275,7 +275,9 @@ describe('private attachments through the composer', () => {
           ),
         ).toBe(true)
         expect(JSON.stringify(detail)).not.toContain(image.toString('base64'))
-        expect(await readFile(join(host.dataDir, 'sessions', 'runtime.json'), 'utf8')).not.toContain(image.toString('base64'))
+        const store = join(host.dataDir, 'sessions', 'runtime-store', 'sessions')
+        const saved = await Promise.all((await readdir(store)).map(name => readFile(join(store, name), 'utf8')))
+        expect(saved.join('\n')).not.toContain(image.toString('base64'))
       } finally {
         await context.close()
       }

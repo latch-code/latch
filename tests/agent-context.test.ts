@@ -6,6 +6,7 @@ import { afterEach, expect, test, vi } from 'vitest'
 import { createRuntime, PluginRegistry } from '@latch-code/core'
 import type { ModelMessage } from '@latch-code/sdk'
 import { PLUGIN_CREATION_GUIDE, type AgentExecutionContext } from '@latch-code/protocol'
+import { storedRuntime, storedRuntimeText, writeStoredRuntime } from './helpers/snapshot.ts'
 
 const cleanup: Array<() => Promise<unknown>> = []
 afterEach(async () => {
@@ -89,7 +90,7 @@ test('enforces selected capabilities and keeps private instructions transient ac
   expect(seen[0]?.messages.some(message => message.content.includes('other skill'))).toBe(false)
   expect((await runtime.detail(sessionId)).messages[0]?.text).toBe('hello')
   expect((await runtime.detail(sessionId)).summary).toMatchObject({ agent: owned.agent, pluginIds: ['selected'] })
-  expect(await readFile(join(dir, 'runtime.json'), 'utf8')).not.toContain(owned.instructions)
+  expect(await storedRuntimeText(dir)).not.toContain(owned.instructions)
   expect(
     await runtime.createTask({ ...input, agentContext: { ...owned, instructions: 'new private memory', revision: 'b'.repeat(64) } }),
   ).toEqual({ sessionId })
@@ -112,7 +113,7 @@ test('enforces selected capabilities and keeps private instructions transient ac
   expect(seen[1]?.tools).toEqual([])
   expect(seen[1]?.messages[1]?.content).toBe('NEW PRIVATE MEMORY')
   expect(seen[1]?.messages.some(message => message.content.includes('ONLY PRIVATE MEMORY'))).toBe(false)
-  expect(await readFile(join(dir, 'runtime.json'), 'utf8')).not.toContain('NEW PRIVATE MEMORY')
+  expect(await storedRuntimeText(dir)).not.toContain('NEW PRIVATE MEMORY')
 })
 
 test('fails closed when a selected plugin is removed, without recording or executing the input', async () => {
@@ -172,14 +173,13 @@ test("an assistant's session kept on disk opens to be read and refuses every new
   const { sessionId } = await runtime.createTask({ prompt: 'before', requestId: 'assistant-before' })
   await vi.waitFor(async () => expect((await runtime.detail(sessionId)).summary.status).toBe('idle'))
   await runtime.close()
-  const file = join(dir, 'runtime.json'),
-    state = JSON.parse(await readFile(file, 'utf8'))
-  state.tasks[sessionId].summary.personal = { assistantId: `asst_${randomUUID()}` }
-  await writeFile(file, JSON.stringify(state))
+  const state = (await storedRuntime(dir)) as unknown as { tasks: Record<string, { summary: Record<string, unknown> }> }
+  state.tasks[sessionId]!.summary.personal = { assistantId: `asst_${randomUUID()}` }
+  await writeStoredRuntime(dir, state)
   const restored = createRuntime({ dataDir: dir, workspaceRoot: dir, registry, providerId: 'fixture' })
   cleanup.push(() => restored.close())
   const detail = await restored.detail(sessionId)
-  expect(detail.summary.personal).toEqual(state.tasks[sessionId].summary.personal)
+  expect(detail.summary.personal).toEqual(state.tasks[sessionId]!.summary.personal)
   expect(detail.messages.map(message => message.text)).toEqual(['before', 'Done'])
   const readOnly = { status: 409, code: 'session-read-only' }
   await expect(restored.prompt(sessionId, 'after', 'assistant-after')).rejects.toMatchObject(readOnly)
@@ -256,7 +256,7 @@ test('an agent owns its session, leases exactly its skills and limits tools to i
   expect(seen[0]?.messages.some(message => message.content.includes('other skill instructions'))).toBe(true)
   expect(seen[0]?.messages.some(message => message.content.includes('selected skill instructions'))).toBe(false)
   expect((await runtime.detail(sessionId)).summary).toMatchObject({ agent, pluginIds: ['selected'], skills: ['other:skill'] })
-  expect(await readFile(join(dir, 'runtime.json'), 'utf8')).not.toContain('AGENT INSTRUCTIONS')
+  expect(await storedRuntimeText(dir)).not.toContain('AGENT INSTRUCTIONS')
   await expect(runtime.prompt(sessionId, 'without it', 'agent-missing')).rejects.toMatchObject({ code: 'agent-context-required' })
   await expect(
     runtime.prompt(sessionId, 'another', 'agent-other', { agentContext: { ...context, agent: { customAgentId: `agt_${randomUUID()}` } } }),

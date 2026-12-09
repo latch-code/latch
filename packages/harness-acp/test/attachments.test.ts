@@ -27,7 +27,7 @@ describe('ACP prompt attachments', () => {
         revision: 1,
         acp: { cwd: root, turnSeq: 1 },
       }
-      await store.write(JSON.stringify(state))
+      await store.write(state, { sessions: 'all', header: true })
       await store.close()
       store = createAcpStore(root)
       expect((await store.load()).tasks['task-attachment']!.messages[0]).toMatchObject({ attachments: [ref], fileRefs })

@@ -32,6 +32,7 @@ import {
   maskAccount,
   type QuotaReport,
 } from '../src/quota.ts'
+import { storedState } from './helpers/stored.ts'
 
 const cleanups: Array<() => Promise<void> | void> = []
 afterEach(async () => {
@@ -762,7 +763,7 @@ describe('what a restart restores', () => {
     const withoutReader = await t.open()
     expect(withoutReader.quota!()).toEqual(last)
     await withoutReader.close()
-    const saved = JSON.parse(await readFile(join(t.dataDir, 'acp.json'), 'utf8'))
+    const saved = await storedState(t.dataDir)
     expect(saved.quota?.value).toEqual(last)
 
     const restored = await t.open(async () => undefined)

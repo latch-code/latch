@@ -1,9 +1,8 @@
 import { spawn } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
-import { readFile } from 'node:fs/promises'
-import { join } from 'node:path'
 import { afterAll, beforeAll, expect, it } from 'vitest'
 import { startRealHarnessHost, systemNotes, type RealHarnessHost } from './helpers/real-harnesses.ts'
+import { storedAcpTasks } from './helpers/stored-sessions.ts'
 
 /**
  * Deleting a Codex session for real: the person's own `codex` (`LATCH_CODEX_GATEWAY_BINARY`), signed in, on its own model,
@@ -78,10 +77,8 @@ else
     const done = await live.firstTurn(sessionId, 180_000)
     expect(done.summary.status, systemNotes(done)).toBe('idle')
     // Latch's own record of the session, in its temporary data folder: the thread it opened in Codex.
-    const state = JSON.parse(await readFile(join(live.host.dataDir, 'harnesses', 'codex', 'acp.json'), 'utf8')) as {
-      tasks: Record<string, { acp: { acpSessionId?: string } }>
-    }
-    const thread = state.tasks[sessionId]?.acp.acpSessionId
+    const tasks = await storedAcpTasks<{ acp: { acpSessionId?: string } }>(live.host.dataDir, 'codex')
+    const thread = tasks[sessionId]?.acp.acpSessionId
     expect(typeof thread).toBe('string')
     const before = await codexReads(thread!)
     const removed = await live.owner.request(`tasks/${sessionId}`, { method: 'DELETE' })
