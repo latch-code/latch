@@ -163,6 +163,24 @@ describe('paged history in the projection', () => {
     expect(guard.admit(ticket, tail(all, 8, 7, 5), 'stream', [], true)?.history?.start).toBe(4)
   })
 
+  it('refuses a page that brings a row it already holds, on the first page read and on later ones', () => {
+    const all = rows(12)
+    const guard = new ProjectionGuard()
+    guard.bind('host')
+    guard.select(SESSION)
+    const ticket = guard.capture()
+    guard.admit(ticket, tail(all, 8, 5))
+    const repeat = (start: number, end: number, id: string) => ({
+      ...page(all, start, end),
+      messages: all.slice(start, end).map((row, index) => (index === 0 ? { ...row, id } : row)),
+    })
+    expect(guard.prepend(ticket, repeat(4, 8, 'm9'))).toBeUndefined()
+    joinedOf(guard.prepend(ticket, page(all, 4, 8)))
+    expect(guard.prepend(ticket, repeat(0, 4, 'm6'))).toBeUndefined()
+    expect(guard.prepend(ticket, repeat(0, 4, 'm2'))).toBeUndefined()
+    expect(joinedOf(guard.prepend(ticket, page(all, 0, 4))).messages.map(row => row.id)).toEqual(all.map(row => row.id))
+  })
+
   it('refuses an older page that a change after its read covers, so it is read again', () => {
     const all = rows(12)
     const guard = new ProjectionGuard()

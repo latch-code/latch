@@ -229,6 +229,11 @@ export function useHarness(startAtHome = false) {
   }, [])
   const publishDetail = useCallback(
     (next: TaskDetail | null, cached = false) => {
+      const previous = latestDetail.current.detail
+      // Older rows go in above what is shown, however they came (a page read, or a frame of the stream that joins on
+      // rows read but not yet shown): the transcript keeps the row read in place.
+      if (next && previous?.summary.id === next.summary.id && (next.history?.start ?? 0) < (previous.history?.start ?? 0))
+        announceOlderRows(next.summary.id)
       latestDetail.current = next === null ? EMPTY_DETAIL : { detail: next, cached }
       // Quietly: the transcript takes it with the root's render, never before it, so it cannot show a body with a stale history.
       liveDetail.set(next, false)
@@ -703,7 +708,7 @@ export function useHarness(startAtHome = false) {
    * covers is read again, at most twice.
    */
   const loadOlder = useCallback(
-    (sessionId: string, attempt = 0): Promise<boolean> => {
+    (sessionId: string, attempt = 0, publish = true): Promise<boolean> => {
       const ticket = guard.current.capture()
       const history = guard.current.shown(ticket)?.history
       if (ticket.sessionId !== sessionId || !history?.hasOlder || history.cursor === undefined) return Promise.resolve(false)
@@ -720,11 +725,11 @@ export function useHarness(startAtHome = false) {
           const shown = guard.current.prepend(ticket, page)
           if (shown === 'stale' && attempt < 2) {
             olderRead.current = null
-            return loadOlder(sessionId, attempt + 1)
+            return loadOlder(sessionId, attempt + 1, publish)
           }
           if (shown && shown !== 'stale') {
-            announceOlderRows(sessionId)
-            publishDetail(shown, latestDetail.current.cached)
+            // A reader of every page shows them once, when the last is in (`loadUntil`).
+            if (publish) publishDetail(shown, latestDetail.current.cached)
             setHistoryLoad({ sessionId, loading: false, failed: false })
             return true
           }
@@ -751,18 +756,35 @@ export function useHarness(startAtHome = false) {
     },
     [publishDetail, synchronize],
   )
-  /** Older pages until `until` (a message ID) is held, or all of them for `'all'`. */
+  /**
+   * Older pages until `until` (a message ID) is held, or all of them for `'all'`. The pages go in one after another and
+   * the page shows them once, when the reading stops: a find or a print over a long session lays the transcript out
+   * once rather than once per page.
+   */
   const loadUntil = useCallback(
     async (sessionId: string, until: string): Promise<boolean> => {
-      for (;;) {
-        const shown = guard.current.shown(guard.current.capture())
-        if (!shown || shown.summary.id !== sessionId) return false
-        if (until !== 'all' && holdsMessage(shown, until)) return true
-        if (!shown.history?.hasOlder) return until === 'all'
-        if (!(await loadOlder(sessionId))) return false
+      const ticket = guard.current.capture()
+      let read = false
+      const show = () => {
+        if (!read || !alive.current || !guard.current.current(ticket)) return
+        const shown = guard.current.shown(ticket)
+        if (!shown || shown.summary.id !== sessionId) return
+        publishDetail(shown, latestDetail.current.cached)
+      }
+      try {
+        for (;;) {
+          const shown = guard.current.shown(guard.current.capture())
+          if (!shown || shown.summary.id !== sessionId) return false
+          if (until !== 'all' && holdsMessage(shown, until)) return true
+          if (!shown.history?.hasOlder) return until === 'all'
+          if (!(await loadOlder(sessionId, 0, false))) return false
+          read = true
+        }
+      } finally {
+        show()
       }
     },
-    [loadOlder],
+    [loadOlder, publishDetail],
   )
   useEffect(() => {
     registerHistoryLoader({ older: loadOlder, until: loadUntil })
