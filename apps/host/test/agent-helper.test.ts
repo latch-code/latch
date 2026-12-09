@@ -213,7 +213,7 @@ const digestInput = (results: ScheduleResult[], handoffs: HandoffSummary[] = [])
   results,
   handoffs,
   owns: (id: string) => sessionsOf[id] === AGENT_ID,
-  party: (id: string | undefined) => (id && sessionsOf[id] === OTHER_ID ? '核对助手' : 'Code 会话'),
+  party: (id: string | undefined) => (id && sessionsOf[id] === OTHER_ID ? '核对助手' : '代码会话'),
 })
 
 describe('「它做过什么」: the digest of its own schedules and handoffs', () => {

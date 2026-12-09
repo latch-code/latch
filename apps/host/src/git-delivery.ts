@@ -727,7 +727,7 @@ export class GitDelivery {
     requestId: string,
     work: (running: Running, common: string) => Promise<T>,
   ): Promise<T> {
-    if (this.closing) throw new AppError(503, 'host-closing', '运行节点正在关闭')
+    if (this.closing) throw new AppError(503, 'host-closing', 'Latch 服务正在关闭')
     let common: string
     try {
       common = await commonDirOf(this.git(), layout)
@@ -1977,7 +1977,7 @@ export class GitDelivery {
   private async allowHost(layout: GitLayout, sessionId: string, repo: GhRepo): Promise<void> {
     if (knownGitHub(repo.host)) return
     if ((this.hostLogins.get(repo.host) ?? 0) > this.now()) return
-    if (this.closing) throw new AppError(503, 'host-closing', '运行节点正在关闭')
+    if (this.closing) throw new AppError(503, 'host-closing', 'Latch 服务正在关闭')
     const running: Running = { kind: 'pr', requestId: '', startedAt: new Date(this.now()).toISOString(), sessionId }
     this.reading.add(running)
     try {
@@ -1996,7 +1996,7 @@ export class GitDelivery {
 
   /** A read through your `gh`: its standard output, or the fixed reason it gave none. */
   private async ghRead(layout: GitLayout, sessionId: string, args: string[], timeoutMs = this.timeouts.gh): Promise<string> {
-    if (this.closing) throw new AppError(503, 'host-closing', '运行节点正在关闭')
+    if (this.closing) throw new AppError(503, 'host-closing', 'Latch 服务正在关闭')
     const running: Running = { kind: 'pr', requestId: '', startedAt: new Date(this.now()).toISOString(), sessionId }
     this.reading.add(running)
     try {

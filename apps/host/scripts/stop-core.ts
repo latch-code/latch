@@ -102,11 +102,11 @@ export async function runStop(
   process.kill(state.pid, 'SIGTERM')
   for (let attempt = 0; attempt < 100; attempt++) {
     if (!alive(state.pid)) {
-      out('Latch 运行节点已停止。')
+      out('Latch 服务已停止。')
       return 0
     }
     await delay(100)
   }
-  error('节点仍在清理任务；请检查日志。未强制终止进程。')
+  error('Latch 服务仍在清理任务；请检查日志。未强制终止进程。')
   return 1
 }

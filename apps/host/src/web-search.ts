@@ -327,7 +327,7 @@ export class WebSearchStore {
     const { query, maxResults = 5 } = webSearchCallSchema.parse(rawArgs)
     rejectWebCredentials(query)
     if (!this.ready(options.confirmedAddresses))
-      throw new AppError(409, 'web-search-unavailable', '联网搜索尚未启用或地址未确认，请在「设置 › 模型」中检查联网搜索配置。')
+      throw new AppError(409, 'web-search-unavailable', '联网搜索尚未启用或地址未确认，请在「设置 › 模型服务」中检查联网搜索配置。')
 
     const { presetId, baseURL, apiKey } = this.state
     const bound = canonicalOriginAndPath(searchEndpoint(presetId, baseURL))

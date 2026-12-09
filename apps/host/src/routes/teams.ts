@@ -824,7 +824,7 @@ export function createTeamRoutes(context: RouteContext, deps: TeamRouteDeps, par
     context.recheck(caller, 'run')
     readable()
     const refuse = (message: string) => new AppError(409, 'team-lead', message)
-    if (summary.agent || summary.generalChat || summary.personal || summary.automationId) throw refuse('只有 Code 会话可以带团队。')
+    if (summary.agent || summary.generalChat || summary.personal || summary.automationId) throw refuse('只有代码会话可以带团队。')
     if (hub.pageOriginOf(sessionId)) throw refuse('插件页面开始的会话不能带团队。')
     if (summary.archived) throw refuse('会话已归档，先取消归档再组队。')
     if (store.memberOf(sessionId)) throw refuse('团队的成员不能再带团队。')

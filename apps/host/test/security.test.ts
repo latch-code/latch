@@ -219,7 +219,7 @@ describe('Host process', () => {
     stream.end()
     await waitFor(() => events.text.includes('event: refresh'), child)
     const stopped = await run(TSX, [STOP, '--data-dir', dataDir, '--reason', 'update'], { cwd: root, env: childEnv() })
-    expect(stopped.stdout).toContain('Latch 运行节点已停止。')
+    expect(stopped.stdout).toContain('Latch 服务已停止。')
     await ended
     const announced = /event: host-state\ndata: (.*)\n\n$/u.exec(events.text)
     expect(JSON.parse(announced![1]!)).toMatchObject({
@@ -404,7 +404,7 @@ export default { id: 'gate', name: 'Gate', version: '0.0.1', description: 'Holds
     const state = (await readHostState(dataDir))!
     socketDir = dirname(state.socketPath)
     const stopped = await run(TSX, [STOP, '--data-dir', dataDir], { cwd: root, env: childEnv() })
-    expect(stopped.stdout).toContain('Latch 运行节点已停止。')
+    expect(stopped.stdout).toContain('Latch 服务已停止。')
     expect(child.exitCode ?? (await new Promise(done => child.once('exit', done)))).toBe(0)
     expect(existsSync(lockPath)).toBe(false)
     expect(await verifyAuditFile(join(dataDir, 'audit', 'audit.jsonl'))).toMatchObject({ ok: true })

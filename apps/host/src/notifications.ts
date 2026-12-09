@@ -17,6 +17,7 @@ import {
   type RunEnd,
   type TaskSummary,
   type TeamSummary,
+  type WorkPostRemote,
   type WorkProposalSummary,
 } from '@latch-code/protocol'
 
@@ -35,6 +36,23 @@ export interface PrFollowNoticeInput {
   outcome?: string
 }
 
+/**
+ * One delegation to another computer's Agent, as this Host last recorded it (a 待办 post's `remote`): the desktop app
+ * reads the work computer and writes what it saw back here, in the background too.
+ */
+export interface RemoteWorkNoticeInput {
+  itemId: string
+  postId: string
+  status: WorkPostRemote['status']
+  /** Moves on every recorded change, so one stretch of waiting is one decision. */
+  revision: number
+  /** The 待办's title. */
+  title?: string
+  /** This computer's Agent shortcut that names the work computer's Agent. */
+  agentName?: string
+  private: boolean
+}
+
 export interface HostNotificationInput {
   tasks: readonly TaskSummary[]
   approvals: readonly Approval[]
@@ -49,12 +67,14 @@ export interface HostNotificationInput {
   workspaces?: readonly { id: string; name: string }[]
   harnesses?: readonly { id: string; name: string }[]
   prNotices: readonly PrFollowNoticeInput[]
+  /** Delegations to a work computer's Agent; absent where the Host has none to say. */
+  remoteWork?: readonly RemoteWorkNoticeInput[]
   isPrivateSession: (task: TaskSummary) => boolean
   settledApproval: (approvalId: string) => boolean
   nowIso: () => string
 }
 
-interface StoredNotification extends HostNotificationItem {
+interface StoredNotification extends Omit<HostNotificationItem, 'private'> {
   private: boolean
   requiredScope: DeviceScope
 }
@@ -101,6 +121,7 @@ export class HostNotificationHub {
   private readonly baselineStuck = new Set<string>()
   private readonly baselinePaused = new Set<string>()
   private readonly baselinePrNotices = new Set<string>()
+  private readonly baselineRemote = new Set<string>()
   private readonly teamSettledRounds = new Set<string>()
 
   constructor(private readonly isPrivateNow: (sessionId: string) => boolean) {}
@@ -384,6 +405,31 @@ export class HostNotificationHub {
       changed = true
     }
 
+    // 7b. Delegations on a work computer: its approval waits for the person there; its end is news here. Each is keyed by
+    // the post, so the same receipt read again says nothing new. Without a session here, they carry the 待办's ID.
+    for (const remote of input.remoteWork ?? []) {
+      const base = {
+        at: now,
+        itemId: remote.itemId,
+        ...(sanitizedTitle(remote.title) ? { sessionTitle: sanitizedTitle(remote.title)! } : {}),
+        ...(sanitizedTitle(remote.agentName, 60) ? { agentName: sanitizedTitle(remote.agentName, 60)! } : {}),
+        private: remote.private,
+        requiredScope: 'view' as const,
+      }
+      if (remote.status === 'waiting-approval') {
+        upsertStateful(`rwa:${remote.postId}:${remote.revision}`, this.baselineRemote, () => ({ ...base, kind: 'approval' }))
+        continue
+      }
+      const kind =
+        remote.status === 'completed' ? 'completed' : remote.status === 'failed' || remote.status === 'interrupted' ? 'failed' : undefined
+      if (!kind) continue
+      const eventId = `${kind === 'completed' ? 'rwd' : 'rwf'}:${remote.postId}`
+      stillActive.add(eventId)
+      if (this.baselineRemote.has(eventId) || this.byEventId.has(eventId)) continue
+      this.append({ ...base, kind, eventId, category: notificationCategoryOf(kind), active: true })
+      changed = true
+    }
+
     // 8. Session run settlements: Session Ready (`completed` / `team-ready` / `schedule-result`) and Problems (`unknown-outcome` / `failed`).
     for (const task of input.tasks) {
       const previous = this.tasks.get(task.id)
@@ -552,6 +598,7 @@ export class HostNotificationHub {
     for (const id of [...this.baselineStuck]) if (!stillActive.has(id)) this.baselineStuck.delete(id)
     for (const id of [...this.baselinePaused]) if (!stillActive.has(id)) this.baselinePaused.delete(id)
     for (const id of [...this.baselinePrNotices]) if (!stillActive.has(id)) this.baselinePrNotices.delete(id)
+    for (const id of [...this.baselineRemote]) if (!stillActive.has(id)) this.baselineRemote.delete(id)
 
     for (const item of this.byEventId.values()) {
       if (item.active && !stillActive.has(item.eventId)) {
@@ -574,8 +621,10 @@ export class HostNotificationHub {
 
   /** Projects the notification feed for one caller, hiding private items from narrower data scopes and windowless native reads. */
   viewFor(options: { dataScope: DataScope; nativeWithoutWindow?: boolean }): HostNotificationsView {
+    const privateItem = (item: StoredNotification): boolean =>
+      item.private || (item.sessionId !== undefined && this.isPrivateNow(item.sessionId))
     const canSee = (item: StoredNotification): boolean => {
-      const isPrivate = item.private || (item.sessionId !== undefined && this.isPrivateNow(item.sessionId))
+      const isPrivate = privateItem(item)
       if (isPrivate && (options.dataScope !== 'all' || options.nativeWithoutWindow)) return false
       if (options.nativeWithoutWindow && (item.kind === 'proposal-ready' || item.kind === 'team-ready' || item.kind === 'pr-feedback')) {
         return false
@@ -593,7 +642,7 @@ export class HostNotificationHub {
     const items = this.history
       .filter(canSee)
       .slice(-MAX_RETAINED_ITEMS)
-      .map(item => toPublicItem(item, options.nativeWithoutWindow === true))
+      .map(item => toPublicItem(item, options.nativeWithoutWindow === true, privateItem(item)))
     return {
       sequence: this.seq,
       activeIds,
@@ -694,6 +743,12 @@ export class HostNotificationHub {
     for (const notice of input.prNotices) {
       this.baselinePrNotices.add(`prf:${notice.sessionId}:${notice.at}`)
     }
+    // What a delegation already showed before this Host started is not news.
+    for (const remote of input.remoteWork ?? []) {
+      if (remote.status === 'waiting-approval') this.baselineRemote.add(`rwa:${remote.postId}:${remote.revision}`)
+      else if (remote.status === 'completed') this.baselineRemote.add(`rwd:${remote.postId}`)
+      else if (remote.status === 'failed' || remote.status === 'interrupted') this.baselineRemote.add(`rwf:${remote.postId}`)
+    }
   }
 
   private append(entry: Omit<StoredNotification, 'seq'>): void {
@@ -714,7 +769,7 @@ export class HostNotificationHub {
   }
 }
 
-function toPublicItem(item: StoredNotification, nativeWithoutWindow = false): HostNotificationItem {
+function toPublicItem(item: StoredNotification, nativeWithoutWindow = false, isPrivate = false): HostNotificationItem {
   return {
     seq: item.seq,
     eventId: item.eventId,
@@ -731,6 +786,7 @@ function toPublicItem(item: StoredNotification, nativeWithoutWindow = false): Ho
     ...(item.sessionTitle ? { sessionTitle: item.sessionTitle } : {}),
     ...(!nativeWithoutWindow && item.projectName ? { projectName: item.projectName } : {}),
     ...(!nativeWithoutWindow && item.agentName ? { agentName: item.agentName } : {}),
+    ...(isPrivate ? { private: true as const } : {}),
     ...(item.endReason ? { endReason: item.endReason } : {}),
     ...(item.unknownCount !== undefined ? { unknownCount: item.unknownCount } : {}),
     ...(item.questionCount !== undefined ? { questionCount: item.questionCount } : {}),

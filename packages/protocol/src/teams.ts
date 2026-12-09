@@ -134,6 +134,12 @@ export interface TeamMember {
    * reads its session and project files, as `diff`.
    */
   conflicts?: Array<{ with: string; files: string[]; source: 'record' | 'git' }>
+  /**
+   * Why Git left it out of the last results' check: no branch of its own, no commit of its own, or files left
+   * uncommitted in its worktree (`count`). Only while that check stands for its work, and only to a device that reads
+   * its session and project files, as `diff`.
+   */
+  unchecked?: { reason: 'no-branch' | 'no-commits' | 'uncommitted'; count?: number }
   /** The first line of its last reply, for the lead's page; the whole reply is in its own session. */
   said?: string
   startedAt?: string

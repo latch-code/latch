@@ -595,13 +595,13 @@ export class ChangesEngine {
     const { session, turnId } = input
     checkSession(session)
     if (!RUN_ID.test(turnId)) throw new AppError(400, 'change-turn-invalid', '轮次标识无效。')
-    await this.mutate(session.projectId, async project => {
+    const tidy = await this.mutate(session.projectId, async project => {
       const state = await this.session(project, session.id)
       await this.settleStale(project, state, turnId)
-      if (state.turns.some(turn => turn.turnId === turnId)) return
+      if (state.turns.some(turn => turn.turnId === turnId)) return undefined
       const guard = await this.protectedIndex(session.id, session.folders)
       const roots = await realRoots(session.folders, guard)
-      if (!roots.length) return
+      if (!roots.length) return undefined
       const startedAt = this.now()
       const previous = state.head && sameFolders(state.head.folders, roots) ? state.head : undefined
       const { manifest: head, omittedKeys } = await this.snapshot(project, roots, guard, previous)
@@ -628,8 +628,19 @@ export class ChangesEngine {
       state.running = turnId
       const trimmed = this.trimSession(state)
       await this.save(project, state)
-      if ((await this.enforceCap(project)) || trimmed) await this.collect(project)
+      return trimmed
     })
+    // The turn needs only its start on disk. Making room and removing what no turn refers to wait for nothing, so they
+    // run next under the same lock instead of holding up the turn's first prompt.
+    if (tidy !== undefined && !this.closed)
+      void this.mutate(session.projectId, async project => {
+        if ((await this.enforceCap(project)) || tidy) await this.collect(project)
+      }).catch((error: unknown) => this.log(`改动记录没有整理：${error instanceof Error ? error.message : String(error)}`))
+  }
+
+  /** Waits for the work under way, such as the tidying a turn's start leaves behind. */
+  async idle(): Promise<void> {
+    while (this.busy.size) await Promise.allSettled([...this.busy])
   }
 
   /**

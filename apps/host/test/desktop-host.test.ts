@@ -12,8 +12,10 @@ import {
   desktopShellEnvironment,
   ensureDesktopHost,
   hostSettingsInEnvironment,
+  ignoredLaunch,
   probeDesktopHost,
   REBUILT_NOTICE,
+  reuseNotice,
 } from '../scripts/desktop-host.ts'
 import { queryHostInfo, readHostState } from '../src/host-state.ts'
 import { defaultPolicy } from '../src/policy.ts'
@@ -133,7 +135,8 @@ describe('desktop Host launch', () => {
     // The unknown Harness would make a fresh start fail, so success proves the live instance was reused.
     const reused = await ensureDesktopHost(desktopLaunchOptions(['--data-dir', dataDir, '--harness', 'missing-harness'], cwd, env))
     expect(reused).toMatchObject({ pid: host.pid, hostId: host.hostId, instanceId: host.instanceId, reused: true })
-    expect(reused.notice).toContain('不会重新应用')
+    expect(reused.notice).toContain('这次传的 --harness 没有应用')
+    expect(reused.notice).not.toContain('missing-harness')
 
     // SIGUSR1 is what process._debugProcess sends; the Host ignores it instead of opening an inspector.
     process.kill(host.pid, 'SIGUSR1')
@@ -394,7 +397,7 @@ describe('desktop Host launch', () => {
     const otherData = join(root, 'other')
     await expect(
       ensureDesktopHost(desktopLaunchOptions(['--data-dir', otherData], root, cleanEnvironment()), { script: silent, timeoutMs: 1_000 }),
-    ).rejects.toThrow('节点启动失败')
+    ).rejects.toThrow('Latch 服务启动失败')
     const pid = Number(await readFile(pidFile, 'utf8'))
     await vi.waitFor(() => expect(alive(pid)).toBe(false), { timeout: 5_000 })
 
@@ -429,7 +432,7 @@ process.exit(3)`,
     )
     expect(progress[0]).toBe(0)
     const lines = failure!.split('\n')
-    expect(lines[0]).toBe(`节点启动失败，请查看 ${join(dataDir, 'host.log')}`)
+    expect(lines[0]).toBe(`Latch 服务启动失败，请查看 ${join(dataDir, 'host.log')}`)
     expect(lines[1]).toBe('host.log 最后 20 行：')
     expect(lines.slice(2)).toHaveLength(20)
     expect(lines[2]).toBe('  line 12')
@@ -466,6 +469,31 @@ process.exit(3)`,
     expect(desktopLaunchOptions([], root, { LATCH_DESKTOP_URL: 'http://x/#token=y', PATH: '/bin' }).env).toEqual({ PATH: '/bin' })
     expect(() => desktopLaunchOptions(['--data-dir', '--demo'])).toThrow('requires a value')
     expect(() => desktopLaunchOptions(['--data-dir', 'one', '--data-dir=two'])).toThrow('only be specified once')
+  })
+
+  it('says a reused Host ignored a launch only when its flags or settings really differ, naming flags but not values', () => {
+    const host = { pid: 41, hostId: 'h1' }
+    const args = ['--data-dir', '/d', '--demo', '--workspace=/secret/place']
+    const record = { pid: 41, hostId: 'h1', launch: { args } }
+    // The same launch again: the running Host already has these flags.
+    expect(ignoredLaunch(record, host, { args, repeatable: true })).toBeUndefined()
+    // No flags of its own and no settings from the environment: nothing to say.
+    expect(ignoredLaunch(record, host, { args: ['--data-dir', '/d'], repeatable: true })).toBeUndefined()
+    // Another launch's flags, or a Host this launcher did not start.
+    expect(ignoredLaunch(record, host, { args: ['--data-dir', '/d', '--harness', 'codex'], repeatable: true })).toEqual({
+      flags: ['--harness'],
+      environment: false,
+    })
+    expect(ignoredLaunch(undefined, host, { args, repeatable: true })).toEqual({ flags: ['--demo', '--workspace'], environment: false })
+    expect(ignoredLaunch({ ...record, pid: 7 }, host, { args, repeatable: false })).toEqual({
+      flags: ['--demo', '--workspace'],
+      environment: true,
+    })
+    const words = reuseNotice('/d', { flags: ['--demo', '--workspace'], environment: true })
+    expect(words).toBe(
+      '复用已在运行的 Latch 服务（/d），这次传的 --demo、--workspace 没有应用，环境变量里的 Host 设置没有应用。要改启动配置，请先运行 pnpm stop 停止这个 Latch 服务，或换一个 --data-dir。',
+    )
+    expect(words).not.toContain('/secret')
   })
 
   it('gives the shell no Host settings, model keys or debugging hooks', () => {

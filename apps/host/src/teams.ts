@@ -969,7 +969,13 @@ const checkedSince = (member: TeamMemberRecord | undefined, at: string): boolean
   member !== undefined && memberEnded(member) && (member.endedAt ?? '') <= at
 
 /** A member as a device reads it; `readable`: it may read the member's session; `files`: its dataScope sees file diffs. */
-function memberView(member: TeamMemberRecord, readable: boolean, files: boolean, conflicts: TeamMember['conflicts'] = []): TeamMember {
+function memberView(
+  member: TeamMemberRecord,
+  readable: boolean,
+  files: boolean,
+  conflicts: TeamMember['conflicts'] = [],
+  unchecked?: TeamMember['unchecked'],
+): TeamMember {
   return {
     itemId: member.itemId,
     ...(member.sessionId && readable ? { sessionId: member.sessionId } : {}),
@@ -987,6 +993,7 @@ function memberView(member: TeamMemberRecord, readable: boolean, files: boolean,
     ...(member.diff && readable && files ? { diff: { ...member.diff } } : {}),
     ...(member.outOfBounds && readable && files ? { outOfBounds: member.outOfBounds.map(entry => ({ ...entry })) } : {}),
     ...(conflicts.length && readable && files ? { conflicts } : {}),
+    ...(unchecked && readable && files ? { unchecked } : {}),
     ...(member.stuck && readable ? { stuck: member.stuck } : {}),
     ...(member.refusal ? { refusal: member.refusal } : {}),
     ...(member.said && readable ? { said: member.said } : {}),
@@ -1121,7 +1128,13 @@ export function teamSummary(
           return [{ with: other, files: [...pair.files], source: kind === 'overlaps' ? ('record' as const) : ('git' as const) }]
         }),
       )
-      return memberView(member, sees(member), filesReadable, conflicts)
+      // Why Git left it out of the check, while the check stands for its work.
+      const left = team.merge?.unchecked?.find(entry => entry.itemId === member.itemId)
+      const unchecked =
+        left && checkedSince(member, team.merge!.at)
+          ? { reason: left.reason, ...(left.reason === 'uncommitted' && left.count ? { count: left.count } : {}) }
+          : undefined
+      return memberView(member, sees(member), filesReadable, conflicts, unchecked)
     }),
     ...(team.returnedMessageId ? { returnedMessageId: team.returnedMessageId } : {}),
     createdAt: team.createdAt,

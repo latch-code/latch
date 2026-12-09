@@ -20,7 +20,7 @@ afterEach(async () => {
 })
 
 /** The opening of a result turn; a news turn's opening names the PR instead. */
-const RESULT_INTRO = '以下是你用 start_code_session 派出的代码任务交回的结果'
+const RESULT_INTRO = '以下是你用 start_code_session 派出的代码会话交回的结果'
 const NEWS_INTRO = 'PR 的新消息'
 const CARRIED_NEWS = '不含评论内容'
 const COMMENT = 'Please cover the empty currency list'

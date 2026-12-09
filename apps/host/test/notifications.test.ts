@@ -43,6 +43,56 @@ function makeInput(partial: Partial<HostNotificationInput> = {}): HostNotificati
 }
 
 describe('HostNotificationHub and notification protocol helpers', () => {
+  it('says when a delegation on a work computer waits for approval, finishes or fails, once each, from its 待办', () => {
+    const hub = new HostNotificationHub(() => false)
+    const remote = (postId: string, status: NonNullable<HostNotificationInput['remoteWork']>[number]['status'], revision: number) => ({
+      itemId: 'itm_' + 'a'.repeat(22),
+      postId,
+      status,
+      revision,
+      title: '整理发布说明',
+      agentName: '发布助手',
+      private: true,
+    })
+    const old = 'pst_' + 'o'.repeat(22)
+    const post = 'pst_' + 'p'.repeat(22)
+    // What a delegation showed before this Host started is not news.
+    hub.reconcile(makeInput({ remoteWork: [remote(old, 'completed', 3), remote(post, 'running', 2)] }))
+    expect(hub.viewFor({ dataScope: 'all' }).items).toEqual([])
+
+    expect(hub.reconcile(makeInput({ remoteWork: [remote(old, 'completed', 3), remote(post, 'waiting-approval', 3)] }))).toBe(true)
+    // The same receipt read again says nothing new.
+    expect(hub.reconcile(makeInput({ remoteWork: [remote(old, 'completed', 3), remote(post, 'waiting-approval', 3)] }))).toBe(false)
+    const waiting = hub.viewFor({ dataScope: 'all' })
+    expect(waiting.items).toEqual([
+      expect.objectContaining({
+        eventId: `rwa:${post}:3`,
+        kind: 'approval',
+        category: 'decision',
+        active: true,
+        itemId: 'itm_' + 'a'.repeat(22),
+        sessionTitle: '整理发布说明',
+        agentName: '发布助手',
+        private: true,
+      }),
+    ])
+    expect(waiting.items[0]!.sessionId).toBeUndefined()
+    expect(waiting.activeIds).toContain(`rwa:${post}:3`)
+    // A narrower device never hears of a private 待办's delegation.
+    expect(hub.viewFor({ dataScope: 'work' }).items).toEqual([])
+
+    hub.reconcile(makeInput({ remoteWork: [remote(post, 'completed', 4)] }))
+    const done = hub.viewFor({ dataScope: 'all' })
+    expect(done.items.map(item => [item.eventId, item.kind, item.active])).toEqual([
+      [`rwa:${post}:3`, 'approval', false],
+      [`rwd:${post}`, 'completed', true],
+    ])
+
+    const failing = 'pst_' + 'f'.repeat(22)
+    hub.reconcile(makeInput({ remoteWork: [remote(post, 'completed', 4), remote(failing, 'interrupted', 2)] }))
+    expect(hub.viewFor({ dataScope: 'all' }).items.at(-1)).toMatchObject({ eventId: `rwf:${failing}`, kind: 'failed', category: 'problem' })
+  })
+
   it('seeds existing items silently, emits distinct decision and ready events without swallowing fast transitions, and retracts resolved decisions', () => {
     const privateNow = new Set<string>()
     const hub = new HostNotificationHub(id => privateNow.has(id))
@@ -281,8 +331,11 @@ describe('HostNotificationHub and notification protocol helpers', () => {
     expect(windowlessNative.items.map(i => i.kind)).toEqual(['unknown-outcome', 'completed'])
 
     // Once `s-unknown` becomes private dynamically, `work` no longer sees it; once checked on board, it retracts.
+    expect(hub.viewFor({ dataScope: 'all' }).items.find(i => i.sessionId === 's-unknown')?.private).toBeUndefined()
     dynamicPrivate.add('s-unknown')
     expect(hub.viewFor({ dataScope: 'work' }).items.some(i => i.sessionId === 's-unknown')).toBe(false)
+    // A full-scope window still reads it, marked private so a system banner names nothing of it.
+    expect(hub.viewFor({ dataScope: 'all' }).items.find(i => i.sessionId === 's-unknown')?.private).toBe(true)
     hub.reconcile(
       makeInput({
         tasks: [

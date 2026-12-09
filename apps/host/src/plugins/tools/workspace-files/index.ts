@@ -251,7 +251,7 @@ export function createWorkspacePlugin(options: WorkspacePluginOptions = {}): Har
     id: 'workspace-files',
     name: '项目文件',
     version: '1.2.0',
-    description: '列出、读取和编辑项目文件，按当前权限审批写入。节点私有数据不可访问。',
+    description: '列出、读取和编辑项目文件，按当前权限审批写入。Latch 服务的私有数据不可访问。',
     activate(ctx) {
       ctx.registerTool({
         name: 'list_folders',

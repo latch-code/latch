@@ -22,7 +22,7 @@ export class AgentProbes {
   constructor(private readonly options: { root: string; dataDir: string; now(): number }) {}
 
   async prepare(input: { agent: AgentRecord; definitionHash: string; deviceId: string; requestId: string }): Promise<ProbeAttempt> {
-    if (this.closed) throw new AppError(503, 'host-closing', '运行节点正在关闭')
+    if (this.closed) throw new AppError(503, 'host-closing', 'Latch 服务正在关闭')
     const key = sha256Hex(JSON.stringify([input.deviceId, input.requestId]))
     const cached = this.attempts.get(key)
     if (cached) {
@@ -50,7 +50,7 @@ export class AgentProbes {
       const cwd = await mkdtemp(join(this.options.root, 'probe-'))
       try {
         const preview = await agentProbePreview(input.agent, { dataDir: this.options.dataDir, cwd })
-        if (this.closed) throw new AppError(503, 'host-closing', '运行节点正在关闭')
+        if (this.closed) throw new AppError(503, 'host-closing', 'Latch 服务正在关闭')
         return {
           agent: structuredClone(input.agent),
           definitionHash: input.definitionHash,
@@ -74,7 +74,7 @@ export class AgentProbes {
 
   run(attempt: ProbeAttempt, before: () => Promise<void>, after: (result: AgentProbeResult) => Promise<void>): Promise<AgentProbeResult> {
     if (attempt.flight) return attempt.flight
-    if (this.closed) return Promise.reject(new AppError(503, 'host-closing', '运行节点正在关闭'))
+    if (this.closed) return Promise.reject(new AppError(503, 'host-closing', 'Latch 服务正在关闭'))
     attempt.flight = (async () => {
       try {
         await before()
