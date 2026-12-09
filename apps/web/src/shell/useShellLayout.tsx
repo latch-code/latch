@@ -128,6 +128,7 @@ import { useSessionSearch } from '../hooks/useSessionSearch.ts'
 import { SessionSearchResults } from '../components/SessionSearchResults.tsx'
 import { ArchiveBatch } from '../components/ArchiveBatch.tsx'
 import { offersPluginPanel, surfaceKey, type PanelSurface } from '../components/SessionPanels.tsx'
+import { requestTranscriptRow } from '../components/transcriptWindow.ts'
 import {
   closePanelTab,
   freshPanelMemory,
@@ -1464,6 +1465,7 @@ export function useShellLayout({ harness, snapshot }: { harness: Harness; snapsh
     const { origin, target } = restoringProject
     if (origin.kind === 'chat' && (!conversationVisible || selectedId !== origin.sessionId || current?.summary.id !== selectedId))
       return undefined
+    if (origin.kind === 'chat') requestTranscriptRow(origin.anchor)
     const frame = requestAnimationFrame(() => {
       const selector = `[data-project-session-link="${CSS.escape(target.sessionId)}"]`
       if (origin.kind === 'overview') {
@@ -1767,6 +1769,7 @@ export function useShellLayout({ harness, snapshot }: { harness: Harness; snapsh
       return
     }
     if (current?.summary.id !== computerTurn.id) return
+    requestTranscriptRow(computerTurn.messageId)
     const frame = requestAnimationFrame(() => {
       const row = reading.contentRef.current?.querySelector(`[data-message-id="${CSS.escape(computerTurn.messageId)}"]`)
       if (row) reading.show(computerTurn.id, computerTurn.messageId)
@@ -2600,6 +2603,7 @@ export function useShellLayout({ harness, snapshot }: { harness: Harness; snapsh
     if (!mentionVisit.messageId || current?.summary.id !== mentionVisit.targetSession || revealedMention.current === mentionVisit) return
     // An empty source page can cover an already-selected target. Reveal after that transcript is back on screen.
     const id = mentionVisit.messageId
+    requestTranscriptRow(id)
     const frame = requestAnimationFrame(() => {
       const decision = mentionVisit.approval
       if (decision && current.summary.runId === decision.runId && current.approvals.some(row => row.id === decision.id)) {
@@ -2708,6 +2712,7 @@ export function useShellLayout({ harness, snapshot }: { harness: Harness; snapsh
     )
       return
     const { target } = itemReturn
+    for (const id of [target.userMessageId, target.messageId]) if (id !== undefined) requestTranscriptRow(id)
     const frame = requestAnimationFrame(() => {
       const transcript = document.querySelector('.workspace-view .transcript')
       const ids = [target.messageId, target.userMessageId].filter(id => id !== undefined)
@@ -2737,6 +2742,7 @@ export function useShellLayout({ harness, snapshot }: { harness: Harness; snapsh
   }, [itemReturn, conversationVisible, current])
   useEffect(() => {
     if (!searchTarget || current?.summary.id !== searchTarget.sessionId) return
+    requestTranscriptRow(searchTarget.messageId)
     const frame = requestAnimationFrame(() => {
       revealRow(searchTarget.messageId)
       const row = document.querySelector(`.transcript [data-message-id="${CSS.escape(searchTarget.messageId)}"]`)

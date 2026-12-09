@@ -1,5 +1,7 @@
-import { Fragment, memo, useContext, useEffect, useId, useMemo, useRef, useState, type ReactNode, type RefObject } from 'react'
+import { Fragment, memo, useCallback, useContext, useEffect, useId, useMemo, useRef, useState, type ReactNode, type RefObject } from 'react'
 import { TranscriptHydrationContext, type TranscriptHydration } from './transcriptHydration.ts'
+import { WINDOW_FROM_TURNS, turnHeights, turnIndexOf } from './transcriptWindow.ts'
+import { TurnSlotContext, useTranscriptWindow } from '../hooks/useTranscriptWindow.ts'
 import { Eraser, RotateCcw } from 'lucide-react'
 import {
   type Approval,
@@ -590,6 +592,41 @@ const TurnGroup = memo(function TurnGroup({ rows }: { rows: ReactNode[] }) {
   return rows
 })
 
+/**
+ * A settled turn far from the viewport of a long conversation: an empty box of the height the turn last measured, with
+ * the turn's own spacing, so the scrollbar and everything below stay where they were (`useTranscriptWindow`).
+ */
+const TurnPlaceholder = memo(function TurnPlaceholder({
+  turnKey,
+  height,
+  hasInsert,
+}: {
+  turnKey: string
+  height: number
+  hasInsert: boolean
+}) {
+  const slot = useContext(TurnSlotContext)
+  const ref = useCallback((element: HTMLDivElement | null) => (element && slot ? slot(turnKey, element) : undefined), [slot, turnKey])
+  return (
+    <div
+      ref={ref}
+      className="turn turn-slot"
+      data-turn-slot={turnKey}
+      data-settled=""
+      data-has-insert={hasInsert ? '' : undefined}
+      aria-hidden="true"
+      style={{ blockSize: `${height}px` }}
+    />
+  )
+})
+
+/** Which of a group's turns are mounted, as one character each. */
+function groupMask(start: number, end: number, mounted: (index: number) => boolean): string {
+  let mask = ''
+  for (let index = start; index < end; index++) mask += mounted(index) ? '1' : '0'
+  return mask
+}
+
 /** A line across the conversation where the session itself changed between two turns. */
 function TimelineDivider({ icon: Glyph, text }: { icon?: typeof Eraser; text: string }) {
   return (
@@ -694,6 +731,9 @@ const TurnView = memo(function TurnView({
 }: TurnViewProps) {
   const locale = useLocale()
   const hydration = useContext(TranscriptHydrationContext)
+  const slot = useContext(TurnSlotContext)
+  const turnKey = turn.key
+  const slotRef = useCallback((element: HTMLDivElement | null) => (element && slot ? slot(turnKey, element) : undefined), [slot, turnKey])
   const [tapped, setTapped] = useState(false)
   const [confirming, setConfirming] = useState(false)
   const [foldChoice, setFoldChoice] = useState<boolean | null>(null)
@@ -769,7 +809,12 @@ const TurnView = memo(function TurnView({
   const speaksFailure = turn.replies.some(failedHere)
   const showOutcome = outcome !== undefined && outcome !== 'completed' && !runEnd && !(outcome === 'failed' && speaksFailure)
   return (
-    <div className="turn" data-turn={turn.key} data-settled={latest ? undefined : ''} data-has-insert={hasInsert ? '' : undefined}>
+    <div
+      ref={slotRef}
+      className="turn"
+      data-turn={turn.key}
+      data-settled={latest ? undefined : ''}
+      data-has-insert={hasInsert ? '' : undefined}>
       {turn.user?.freshContext && <TimelineDivider icon={Eraser} text={COPY.cleared} />}
       {switched && !speaker && <TimelineDivider text={switched} />}
       {turn.user && teamReturn ? (
@@ -1252,6 +1297,28 @@ export const Transcript = memo(function Transcript({
     () => ({ forceMount: findOpen, ...(effectiveRevealId ? { revealMessageId: effectiveRevealId } : {}) }),
     [findOpen, effectiveRevealId],
   )
+  // A long conversation mounts the settled turns near the viewport; find needs every turn in the document.
+  const historyKeys = useMemo(() => projection.history.map(turn => turn.key), [projection.history])
+  const indexOfMessage = useMemo(() => turnIndexOf(projection.history), [projection.history])
+  const questions = detail.questions
+  const keepIds = useMemo(() => {
+    const ids = [revealMessageId, contextToolMessageId].filter(id => id !== undefined)
+    for (const approval of approvals) {
+      const row = toolRowId(approval)
+      if (row) ids.push(row)
+      if (approval.subagentId) ids.push(approval.subagentId)
+    }
+    for (const question of questions ?? []) ids.push(`tool:${question.toolCallId}`)
+    return ids
+  }, [revealMessageId, contextToolMessageId, approvals, questions])
+  const windowing = useTranscriptWindow({
+    scroller: replyViewport,
+    sessionId,
+    keys: historyKeys,
+    enabled: !findOpen && historyKeys.length > WINDOW_FROM_TURNS,
+    keepIds,
+    indexOf: indexOfMessage,
+  })
   const statusProps: StatusLineProps = {
     detail,
     messageFacts: projection.messageFacts,
@@ -1401,6 +1468,10 @@ export const Transcript = memo(function Transcript({
         inputs: Record<string, unknown>
         sessionId: string
         grouping: TurnGroups
+        /** Each settled turn's element, drawn the first time it is mounted with these inputs. */
+        elements: ReactNode[]
+        built: Map<number, { start: number; end: number; mask: string; node: ReactNode }>
+        signature?: string
         groups: ReactNode[]
         remainder: ReactNode[]
       }
@@ -1408,13 +1479,37 @@ export const Transcript = memo(function Transcript({
   >(undefined)
   if (!history.current || !sameHistoryInputs(history.current.inputs, historyInputs)) {
     const grouping = groupTurns(projection.turns, history.current?.sessionId === sessionId ? history.current.grouping : undefined)
-    const elements = projection.history.map((turn, index) => renderTurn(turn, index, false))
-    const groups = grouping.starts
-      .slice(0, -1)
-      .map(({ id, index }, group) => <TurnGroup key={id} rows={elements.slice(index, grouping.starts[group + 1]!.index)} />)
-    history.current = { inputs: historyInputs, sessionId, grouping, groups, remainder: elements.slice(grouping.starts.at(-1)?.index ?? 0) }
+    history.current = { inputs: historyInputs, sessionId, grouping, elements: [], built: new Map(), groups: [], remainder: [] }
   }
-  const { groups, remainder, grouping } = history.current
+  const current = history.current
+  if (current.signature !== windowing.signature) {
+    const { elements, built, grouping } = current
+    const row = (index: number) => {
+      const turn = projection.history[index]!
+      if (windowing.mounted(index)) return (elements[index] ??= renderTurn(turn, index, false))
+      const insert = inserts?.get(turn.key)
+      return (
+        <Fragment key={turn.key}>
+          <TurnPlaceholder turnKey={turn.key} height={turnHeights.height(sessionId, turn.key)} hasInsert={Boolean(insert)} />
+          {insert}
+        </Fragment>
+      )
+    }
+    const rows = (start: number, end: number) => Array.from({ length: Math.max(0, end - start) }, (_, offset) => row(start + offset))
+    // A group whose turns are mounted as before keeps its element, so React skips it.
+    current.groups = grouping.starts.slice(0, -1).map(({ id, index: start }, group) => {
+      const end = grouping.starts[group + 1]!.index
+      const mask = groupMask(start, end, windowing.mounted)
+      const kept = built.get(id)
+      if (kept && kept.start === start && kept.end === end && kept.mask === mask) return kept.node
+      const node = <TurnGroup key={id} rows={rows(start, end)} />
+      built.set(id, { start, end, mask, node })
+      return node
+    })
+    current.remainder = rows(grouping.starts.at(-1)?.index ?? 0, projection.history.length)
+    current.signature = windowing.signature
+  }
+  const { groups, remainder, grouping } = current
   const rows = tail
     ? [
         ...groups,
@@ -1445,7 +1540,9 @@ export const Transcript = memo(function Transcript({
               {inserts?.get('')}
               <ProjectSessionContext.Provider value={projectSessionContext}>
                 <TranscriptHydrationContext.Provider value={hydration}>
-                  <TurnEditLocked.Provider value={active}>{rows}</TurnEditLocked.Provider>
+                  <TurnSlotContext.Provider value={windowing.slot}>
+                    <TurnEditLocked.Provider value={active}>{rows}</TurnEditLocked.Provider>
+                  </TurnSlotContext.Provider>
                 </TranscriptHydrationContext.Provider>
               </ProjectSessionContext.Provider>
             </FileReferences>
