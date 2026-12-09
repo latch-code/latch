@@ -4967,7 +4967,8 @@ describe.skipIf(process.platform !== 'darwin')('Swift native core interoperabili
         lastText: 'FINISH',
         first: 'oldest prompt',
         tail: 'FINISH',
-        parts: 61,
+        // 720,006 UTF-16 units in the Host's largest pages, 96,000 each, as the phone asks for them.
+        parts: 8,
         mismatch: 'changedElsewhere',
         cached: true,
         stale: false,

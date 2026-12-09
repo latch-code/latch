@@ -558,11 +558,8 @@ public enum PhoneConversation {
         var object: String?, mono = true
         switch kind {
         case "execute":
-            if let info = commandInfo(message) {
-                object = info.firstLine
-            } else {
-                object = argument(tool["input"], ["command", "cmd"])
-            }
+            // Only a command the call reported is run: a title alone is shown by itself below, as the web does.
+            if reportedCommand(tool).command != nil { object = commandInfo(message)?.firstLine }
         case "read", "edit", "delete", "move":
             object = (tool["locations"].array.first?.string ?? argument(tool["input"], ["path", "file", "file_path", "filePath"])).map(basename); mono = false
         case "search": object = argument(tool["input"], ["query", "pattern", "q"])
@@ -1124,26 +1121,9 @@ public enum PhoneConversation {
     /** Full command metadata for an `execute` tool step, preserving multiline commands, cwd, exit code and duration. */
     public static func commandInfo(_ message: NativeJSON, scope: PhoneFileScope = PhoneFileScope()) -> PhoneCommandInfo? {
         guard toolKind(message) == "execute" else { return nil }
-        let tool = message["tool"]
-        var rawCommand: String? = nil
-        var rawCwd: String? = nil
-        if let text = tool["input"].string, text.utf8.count <= 65_536,
-           let parsed = try? NativeJSON.decode(Data(text.utf8)), case .object = parsed {
-            for key in ["command", "cmd"] {
-                if let value = parsed[key].string, !value.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                    rawCommand = value; break
-                }
-            }
-            for key in ["cwd", "workdir", "directory"] {
-                if let value = parsed[key].string, !value.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty, !value.contains("\n") {
-                    rawCwd = value; break
-                }
-            }
-        }
-        if rawCommand == nil, let title = tool["title"].string, !title.isEmpty, title != message["toolName"].string {
-            rawCommand = title
-        }
-        guard let raw = rawCommand else { return nil }
+        let tool = message["tool"], reported = reportedCommand(tool)
+        let title = tool["title"].string.flatMap { !$0.isEmpty && $0 != message["toolName"].string ? $0 : nil }
+        guard let raw = reported.command ?? title else { return nil }
         let unwrapped = unwrapShell(raw)
         let firstLine = unwrapped
             .replacingOccurrences(of: "\r\n", with: "\n")
@@ -1151,7 +1131,7 @@ public enum PhoneConversation {
             .map { $0.trimmingCharacters(in: .whitespaces) }
             .first(where: { !$0.isEmpty && !$0.hasPrefix("#") }) ?? unwrapped
         let compactFirst = firstLine.count > 160 ? String(firstLine.prefix(160)) + "…" : firstLine
-        let folder = rawCwd.map { shortenFolder($0, scope: scope) }
+        let folder = reported.cwd.map { shortenFolder($0, scope: scope) }
         let exitCode: Int? = {
             if case let .number(value) = tool["exitCode"], value.isFinite, value.rounded() == value { return Int(value) }
             return nil
@@ -1164,6 +1144,17 @@ public enum PhoneConversation {
             return nil
         }()
         return PhoneCommandInfo(rawCommand: raw, command: unwrapped, firstLine: compactFirst, cwd: folder, exitCode: exitCode, durationMs: durationMs)
+    }
+
+    /** The command and folder a call's input reports, on any number of lines. */
+    private static func reportedCommand(_ tool: NativeJSON) -> (command: String?, cwd: String?) {
+        guard let text = tool["input"].string, text.utf8.count <= 65_536,
+              let parsed = try? NativeJSON.decode(Data(text.utf8)), case .object = parsed else { return (nil, nil) }
+        let command = ["command", "cmd"].lazy.compactMap { parsed[$0].string }
+            .first { !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
+        let cwd = ["cwd", "workdir", "directory"].lazy.compactMap { parsed[$0].string }
+            .first { !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && !$0.contains("\n") }
+        return (command, cwd)
     }
 
     private static func shortenFolder(_ cwd: String, scope: PhoneFileScope) -> String {

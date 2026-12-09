@@ -2003,7 +2003,7 @@ public actor NativeWorkspace {
         guard (0...9_999_999_999).contains(index), (0...9_999_999_999).contains(part),
               version.map({ LinkBytes.matches($0, "[a-f0-9]{64}") }) ?? (part == 0) else { throw NativeFailure.invalidRecord }
         let path = "/link/api/tasks/" + reading.sessionId + "?format=reader-v1&row=" + String(index)
-            + "&fields=" + field.rawValue + "&part=" + String(part) + "&pageUnits=96000"
+            + "&fields=" + field.rawValue + "&part=" + String(part) + "&pageUnits=" + String(NativeTranscriptPage.pageUnits)
         let headers = version.map { ["if-match": "\"" + $0 + "\""] } ?? [:]
         let value = try await getJSON(path, body: true, on: installedTransport, headers: headers)
         guard bodyState === state, epoch == current, state.authority.accepts(evidence) else { try bodyUnavailable(reading) }
