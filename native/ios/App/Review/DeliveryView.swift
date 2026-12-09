@@ -65,8 +65,8 @@ struct DeliveryView: View {
         .toolbar {
             ToolbarItem(placement: .principal) {
                 VStack(spacing: 0) {
-                    Text("提交").font(.system(size: 15, weight: .semibold))
-                    Text(PhoneConversation.visible(summary["title"].string ?? "未命名会话")).font(.system(size: 11)).foregroundStyle(PhoneTheme.muted).lineLimit(1)
+                    Text("提交").scaledFont(15, weight: .semibold, relativeTo: .subheadline)
+                    Text(PhoneConversation.visible(summary["title"].string ?? "未命名会话")).scaledFont(11, relativeTo: .caption2).foregroundStyle(PhoneTheme.muted).lineLimit(1)
                 }
             }
             if committed, let leaveReview {
@@ -107,7 +107,7 @@ struct DeliveryView: View {
     // MARK: lines above the groups
 
     @ViewBuilder private var notesLines: some View {
-        if !model.connected { line("\(model.selectedHost?.name ?? "Mac") 不在线 · 恢复后再交付", tone: .warn) }
+        if !model.connected { line("\(model.currentComputerName) 不在线 · 恢复后再交付", tone: .warn) }
         if summary["personal"] != .null { line("这个会话只读", tone: .neutral) }
         if let operation = state?.operation { line(PhoneDelivery.operationNote(operation), tone: .warn) }
         if turnRunning && state?.operation == nil && canWrite, let copy = PhoneDelivery.copy("git-turn-running") { line(copy.label, tone: .neutral, detail: copy.detail) }
@@ -163,7 +163,7 @@ struct DeliveryView: View {
         }.font(PhoneTheme.caption).foregroundStyle(tone == .failed ? PhoneTheme.red : tone == .warn ? PhoneTheme.amber : PhoneTheme.muted)
     }
     private func output(_ text: String, label: String) -> some View {
-        ScrollView { Text(PhoneConversation.visible(text)).font(.system(size: 11.5, design: .monospaced)).foregroundStyle(PhoneTheme.ink2).frame(maxWidth: .infinity, alignment: .leading).padding(8) }
+        ScrollView { Text(PhoneConversation.visible(text)).scaledFont(11.5, design: .monospaced, relativeTo: .caption2).foregroundStyle(PhoneTheme.ink2).frame(maxWidth: .infinity, alignment: .leading).padding(8) }
             .frame(maxHeight: 180).background(PhoneTheme.sunken, in: RoundedRectangle(cornerRadius: 8)).accessibilityLabel(label)
     }
     /** A hook that refused: its name, exit code and the end of its output, which can go into the session's draft. */
@@ -172,9 +172,9 @@ struct DeliveryView: View {
         return VStack(alignment: .leading, spacing: 8) {
             HStack(spacing: 6) {
                 Image(systemName: "exclamationmark.circle").foregroundStyle(PhoneTheme.red)
-                Text(push ? "推送前的钩子没通过" : "提交钩子没通过").font(.system(size: 14, weight: .semibold))
+                Text(push ? "推送前的钩子没通过" : "提交钩子没通过").scaledFont(14, weight: .semibold, relativeTo: .subheadline)
                 Spacer()
-                Text((hook ?? (push ? "pre-push" : "pre-commit")) + (exit.map { " · 退出码 \($0)" } ?? "")).font(.system(size: 12, design: .monospaced)).foregroundStyle(PhoneTheme.muted)
+                Text((hook ?? (push ? "pre-push" : "pre-commit")) + (exit.map { " · 退出码 \($0)" } ?? "")).scaledFont(12, design: .monospaced, relativeTo: .caption).foregroundStyle(PhoneTheme.muted)
             }
             if let tail, !tail.isEmpty { output(tail, label: "钩子输出") }
             HStack {
@@ -200,8 +200,8 @@ struct DeliveryView: View {
                     if !rows.isEmpty || group == .staged {
                         VStack(alignment: .leading, spacing: 0) {
                             HStack {
-                                Text(group.title).font(.system(size: 13, weight: .medium)).foregroundStyle(PhoneTheme.muted)
-                                Spacer(); Text("\(rows.count)").font(.system(size: 12)).foregroundStyle(PhoneTheme.faint)
+                                Text(group.title).scaledFont(13, weight: .medium, relativeTo: .footnote).foregroundStyle(PhoneTheme.muted)
+                                Spacer(); Text("\(rows.count)").scaledFont(12, relativeTo: .caption).foregroundStyle(PhoneTheme.faint)
                             }.padding(.vertical, 6)
                             if rows.isEmpty { Text("还没有暂存的文件").font(PhoneTheme.caption).foregroundStyle(PhoneTheme.faint).padding(.vertical, 6) }
                             ForEach(rows) { row in
@@ -211,7 +211,7 @@ struct DeliveryView: View {
                                         guard fileWrites, wanted == nil else { return }
                                         enqueue([row.path], unstage: row.staged)
                                     } label: {
-                                        Image(systemName: (wanted ?? row.staged) ? "checkmark.square.fill" : "square").font(.system(size: 20))
+                                        Image(systemName: (wanted ?? row.staged) ? "checkmark.square.fill" : "square").scaledFont(20, relativeTo: .title3)
                                             .foregroundStyle((wanted ?? row.staged) ? PhoneTheme.accent : PhoneTheme.muted).frame(width: 44, height: 44)
                                             .contentShape(Rectangle())
                                     }.buttonStyle(.plain).disabled(!fileWrites || wanted != nil)
@@ -244,11 +244,11 @@ struct DeliveryView: View {
     private func messageBox(_ state: PhoneGitState?) -> some View {
         let frozen = writing == "commit" || unknown?.path.hasSuffix("/commit") == true
         return VStack(alignment: .leading, spacing: 8) {
-            Text("提交信息").font(.system(size: 13, weight: .medium)).foregroundStyle(PhoneTheme.muted)
-            TextField("提交信息", text: $message, axis: .vertical).lineLimit(3...6).textFieldStyle(.roundedBorder).font(.system(size: 14, design: .monospaced))
+            Text("提交信息").scaledFont(13, weight: .medium, relativeTo: .footnote).foregroundStyle(PhoneTheme.muted)
+            TextField("提交信息", text: $message, axis: .vertical).lineLimit(3...6).textFieldStyle(.roundedBorder).scaledFont(14, design: .monospaced, relativeTo: .subheadline)
                 .disabled(frozen || !canWrite).autocorrectionDisabled().textInputAutocapitalization(.never)
             HStack(spacing: 6) {
-                Image(systemName: "point.3.connected.trianglepath.dotted").font(.system(size: 12)).foregroundStyle(PhoneTheme.muted)
+                Image(systemName: "point.3.connected.trianglepath.dotted").scaledFont(12, relativeTo: .caption).foregroundStyle(PhoneTheme.muted)
                 Text(skipHooks ? "这次不运行提交钩子" : "运行仓库钩子").font(PhoneTheme.caption).foregroundStyle(PhoneTheme.ink2)
                 InfoHint(text: PhoneDelivery.hooksDetail(state))
                 Spacer()
@@ -258,18 +258,18 @@ struct DeliveryView: View {
     }
     @ViewBuilder private func pushSection(_ state: PhoneGitState) -> some View {
         VStack(alignment: .leading, spacing: 6) {
-            Text("推送").font(.system(size: 13, weight: .medium)).foregroundStyle(PhoneTheme.muted)
+            Text("推送").scaledFont(13, weight: .medium, relativeTo: .footnote).foregroundStyle(PhoneTheme.muted)
             if state.branch == nil, let copy = PhoneDelivery.copy("git-detached") { line(copy.label, tone: .neutral, detail: copy.detail) }
             else if state.head == nil, let copy = PhoneDelivery.copy("git-no-commit") { line(copy.label, tone: .neutral) }
             else if state.remote == nil, let copy = PhoneDelivery.copy("git-no-remote") { line(copy.label, tone: .neutral) }
             else if let remote = state.remote, let branch = state.branch {
                 HStack(spacing: 6) {
-                    Image(systemName: "arrow.up.circle").font(.system(size: 13))
-                    Text(PhoneConversation.visible(remote)).font(.system(size: 13, design: .monospaced)); Image(systemName: "chevron.right").font(.system(size: 10))
-                    Text(PhoneConversation.visible(branch)).font(.system(size: 13, design: .monospaced)).lineLimit(1)
+                    Image(systemName: "arrow.up.circle").scaledFont(13, relativeTo: .footnote)
+                    Text(PhoneConversation.visible(remote)).scaledFont(13, design: .monospaced, relativeTo: .footnote); Image(systemName: "chevron.right").scaledFont(10, relativeTo: .caption2)
+                    Text(PhoneConversation.visible(branch)).scaledFont(13, design: .monospaced, relativeTo: .footnote).lineLimit(1)
                     Spacer()
                     Text(state.aheadBehind)
-                        .font(.system(size: 12)).foregroundStyle(PhoneTheme.muted)
+                        .scaledFont(12, relativeTo: .caption).foregroundStyle(PhoneTheme.muted)
                 }.foregroundStyle(PhoneTheme.ink2)
                 if state.upstreamOther, let copy = PhoneDelivery.copy("git-upstream-other-branch") { line(copy.label, tone: .neutral, detail: (copy.detail ?? "") + " 上游：" + (state.upstream ?? "")) }
             }
@@ -281,7 +281,7 @@ struct DeliveryView: View {
             VStack(spacing: 8) {
                 Image(systemName: "lock").foregroundStyle(PhoneTheme.muted)
                 Text("这台设备看不到会话文件夹里的文件").font(PhoneTheme.body)
-                Text("在 \(model.selectedHost?.name ?? "Mac") 上开启「可以看项目文件」").font(PhoneTheme.caption).foregroundStyle(PhoneTheme.muted)
+                Text("在 \(model.currentComputerName) 上开启「可以看项目文件」").font(PhoneTheme.caption).foregroundStyle(PhoneTheme.muted)
             }.frame(maxWidth: .infinity).padding(.vertical, 24)
             if canWrite { messageBox(nil) }
         }

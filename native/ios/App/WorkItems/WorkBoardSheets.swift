@@ -39,7 +39,7 @@ struct WorkItemStartSheet: View {
             standard: model.canApproveStandard, elevated: model.canApproveElevated)
     }
     private var blocker: String? {
-        if !model.connected { return "Mac 不在线，连上后可开始。" }
+        if !model.connected { return "\(model.currentComputerName) 不在线，连上后可开始。" }
         return PhoneStart.blocker(catalog, choice: choice) ?? PhoneConversation.promptLengthIssue(prompt)
     }
     private var canSubmit: Bool {
@@ -589,7 +589,7 @@ struct WorkJoinSessionSheet: View {
                     Text(failure).font(.footnote).foregroundStyle(PhoneTheme.red)
                 }
                 if matches.isEmpty {
-                    PhoneStateView(title: candidates.isEmpty ? "没有可加入的 Code 会话" : "没有匹配的会话", symbol: "bubble.left", fill: false)
+                    PhoneStateView(title: candidates.isEmpty ? "没有可加入的代码会话" : "没有匹配的会话", symbol: "bubble.left", fill: false)
                         .listRowSeparator(.hidden)
                 } else {
                     ForEach(matches, id: \.id) { task in

@@ -314,6 +314,8 @@ public enum NativeDiscoveryWire {
     public var onChange: (@MainActor () -> Void)?
     public init() {}
     public var browsing: Bool { browser != nil }
+    /** This network has a service that answers for the browsed computer; a hint only, never an address to trust. */
+    public var hasResults: Bool { !found.isEmpty }
     /** Starts browsing for this key; a running browser for the same key keeps its results. A network change stops it first. */
     public func start(key: Data) throws {
         _ = try LinkBytes.fixed(key, 32)

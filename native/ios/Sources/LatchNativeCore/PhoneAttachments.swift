@@ -835,6 +835,12 @@ extension PhoneAttachments {
     public static let newSessionKey = "\u{0}new"
     public static func topicKey(_ owner: String) -> String { "\u{0}topic:" + owner }
     public static let lockedWords = "这条消息正在发送，附件确认前不能更改。"
+    /** Under rows still uploading: leaving the App ends the upload, as its staged copy goes with the content. */
+    public static let stayWords = "传完前请留在 Latch，切出会中断上传。"
+    /** After coming back: what leaving took away, so the person adds it again rather than sending without it. */
+    public static func interruptedWords(_ count: Int) -> String { "切出 Latch 时有 \(max(1, count)) 个附件没传完，已移除，请重新添加。" }
+    /** Rows that do not survive leaving the App: everything the Host has not kept yet. */
+    public static func interrupted(_ tray: PhoneAttachTray) -> Int { tray.items.count - tray.readyOnly().items.count }
     public static func key(of write: NativePendingWrite) -> String? {
         switch PhonePending.kind(write) {
         case .start: newSessionKey

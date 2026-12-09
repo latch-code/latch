@@ -54,6 +54,9 @@ private struct CappedHeight: Layout {
     }
 }
 
+/** The answer chosen on a notification, which the card it opens marks and names; the person still presses it here. */
+enum ApprovalEmphasis: Equatable { case allow, reject }
+
 /**
  * Above the composer: what is asked, and the answers this phone really has, as the web offers them: 拒绝 and one allow,
  * the other choices under 更多. What this phone's scopes do not cover says so plainly.
@@ -67,9 +70,14 @@ struct ApprovalDrawer: View {
     var context: PhoneDecisionContext? = nil
     /** The open session's Harness, given only where this phone may type into that session: 拒绝 may then carry a note. */
     var noteHarness: NativeJSON? = nil
+    /** Opened from a notification's 核对并批准 or 核对并拒绝: that button is the filled one, with a line saying so. */
+    var emphasis: ApprovalEmphasis? = nil
     @State private var details = false
     @State private var stopTaps = 0
-    /** Written here on the approval, never taken from the input's draft; gone with the approval. */
+    /**
+     * Written here on the approval, never taken from the input's draft; gone with the approval. A copy waits with the
+     * drafts (`keepNote`), so leaving the App or this session does not lose it.
+     */
     @State private var note = PhoneRejectionNote()
     @State private var noteFocused = false
     @State private var noteSending: String?
@@ -200,7 +208,7 @@ struct ApprovalDrawer: View {
                     }
                 }
             }
-            if !model.connected { Text("Mac 不在线，连上后可以处理").font(PhoneTheme.caption).foregroundStyle(PhoneTheme.muted) }
+            if !model.connected { Text("\(model.currentComputerName) 不在线，连上后可以处理").font(PhoneTheme.caption).foregroundStyle(PhoneTheme.muted) }
             else {
                 if let line = gate.refusal { Text(line).font(PhoneTheme.caption).foregroundStyle(PhoneTheme.muted) }
                 if noting {
@@ -208,7 +216,7 @@ struct ApprovalDrawer: View {
                         HStack {
                             Text("拒绝说明").font(PhoneTheme.caption).foregroundStyle(PhoneTheme.muted)
                             Spacer()
-                            Button("取消") { note.end() }.font(.subheadline).foregroundStyle(PhoneTheme.ink2)
+                            Button("取消") { if let open = note.approvalId { forgetNote(open) }; note.end() }.font(.subheadline).foregroundStyle(PhoneTheme.ink2)
                                 .frame(minHeight: 44).contentShape(Rectangle()).buttonStyle(.plain).disabled(rejecting)
                         }
                         ZStack(alignment: .topLeading) {
@@ -223,6 +231,11 @@ struct ApprovalDrawer: View {
                         }
                         if let problem = note.problem(for: id) { Text(problem).font(PhoneTheme.caption).foregroundStyle(PhoneTheme.amber) }
                     }
+                }
+                if let emphasis, planText == nil, emphasis == .reject || gate.canAllow && !gate.hidden {
+                    Label(emphasis == .reject ? "你在通知里选了拒绝，核对后点下方「拒绝」。" : "你在通知里选了批准，核对后点下方「\(gate.allowLabel)」。",
+                          systemImage: "hand.point.down")
+                        .font(PhoneTheme.caption).foregroundStyle(PhoneTheme.ink2).fixedSize(horizontal: false, vertical: true)
                 }
                 let actions = typeSize.isAccessibilitySize ? AnyLayout(VStackLayout(alignment: .leading, spacing: 8))
                     : AnyLayout(HStackLayout(spacing: 8))
@@ -249,18 +262,20 @@ struct ApprovalDrawer: View {
                     // A stop on its way answers this request too, so a rejection could only be told it came second.
                     let rejectLabel = rejecting ? "正在拒绝…" : planText != nil ? "继续规划" : carried != nil ? "拒绝并发送" : "拒绝"
                     let allowLabel = planText != nil ? "按计划执行" : gate.allowLabel
-                    button(rejectLabel, prominent: false) {
+                    button(rejectLabel, prominent: emphasis == .reject && planText == nil) {
                         guard let id else { return }
                         // The note goes only while it is open for this approval and can go; otherwise this is a plain 拒绝.
                         if let carried {
                             noteSending = id
+                            forgetNote(id)
                             Task { await model.reject(id, note: carried, context: context); if noteSending == id { noteSending = nil } }
                         } else {
                             Task { await model.reject(id, context: context) }
                         }
                     }.disabled(rejecting || stopping || carried != nil && !model.pending.isEmpty)
                     if gate.canAllow {
-                        button(allowLabel, prominent: !gate.hidden) { if let id { Task { await model.allow(id, option: gate.allowOption, context: context) } } }
+                        // Marked characters keep allow unfilled even when the notification chose it.
+                        button(allowLabel, prominent: !gate.hidden && (emphasis != .reject || planText != nil)) { if let id { Task { await model.allow(id, option: gate.allowOption, context: context) } } }
                             .accessibilityLabel(gate.riskClause.map { allowLabel + "，" + $0 } ?? allowLabel)
                             .disabled(stopping)
                     } else {
@@ -275,8 +290,11 @@ struct ApprovalDrawer: View {
         .task(id: diffValue) { counted = (diffValue, PhoneConversation.diffStat(tool, requireComplete: true)) }
         .task(id: id) { details = gate.hidden }
         .onChange(of: gate.hidden) { _, hidden in if hidden { details = true } }
-        .onChange(of: id) { _, showing in note.follow(showing: showing, offered: offersNote) }
-        .onChange(of: offersNote) { _, offered in note.follow(showing: id, offered: offered) }
+        .onChange(of: id) { _, showing in note.follow(showing: showing, offered: offersNote); restoreNote(showing, offered: offersNote) }
+        .onChange(of: offersNote) { _, offered in note.follow(showing: id, offered: offered); restoreNote(id, offered: offered) }
+        .onChange(of: note) { _, next in keepNote(next) }
+        .onAppear { restoreNote(id, offered: offersNote) }
+        .onReceive(model.heldDrafts.adopted) { restoreNote(id, offered: offersNote) }
         #if LATCH_SCREENS
         .onAppear {
             if model.staged, ScreensStage.scene == "approval-note", offersNote, let id { openNote(id, hidden: gate.hidden); note.text = "改用 2.103，别动 Package.resolved" }
@@ -291,6 +309,21 @@ struct ApprovalDrawer: View {
             Text(title).fixedSize(horizontal: false, vertical: true).frame(maxWidth: .infinity)
         }.buttonStyle(PhoneActionStyle(prominent ? .primary : .secondary))
     }
+    /** A note written for this approval before, kept with the drafts, opens again as it was left. */
+    private func restoreNote(_ id: String?, offered: Bool) {
+        guard offered, let id, !note.isOpen(for: id), noteSending != id,
+              let saved = model.heldDrafts.note(for: id), !saved.isEmpty else { return }
+        note.begin(id); note.text = saved
+    }
+    /**
+     * The open note's text waits with the drafts. Only 取消 and sending it take that copy away: the mode also closes while
+     * offline or with the content withdrawn, and the note comes back once it is offered again.
+     */
+    private func keepNote(_ next: PhoneRejectionNote) {
+        guard let open = next.approvalId else { return }
+        model.heldDrafts.setNote(next.text, for: open, opening: model.heldDrafts.opening)
+    }
+    private func forgetNote(_ id: String) { model.heldDrafts.setNote("", for: id, opening: model.heldDrafts.opening) }
     /** 拒绝并说明…: an empty note of its own, focused once its editor is in place. */
     private func openNote(_ id: String, hidden: Bool) {
         note.begin(id)
@@ -356,7 +389,7 @@ struct QuestionDrawer: View {
                 }
             }
             if !model.connected {
-                Text("Mac 不在线，连上后可以提交").font(PhoneTheme.caption).foregroundStyle(PhoneTheme.muted)
+                Text("\(model.currentComputerName) 不在线，连上后可以提交").font(PhoneTheme.caption).foregroundStyle(PhoneTheme.muted)
                     .fixedSize(horizontal: false, vertical: true)
             } else if !mayEditAnswers {
                 Text("回答需要运行权限").font(PhoneTheme.caption).foregroundStyle(PhoneTheme.muted)

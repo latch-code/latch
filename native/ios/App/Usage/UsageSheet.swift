@@ -133,7 +133,7 @@ private struct QuotaBlockView: View {
                 }
                 .font(PhoneTheme.caption)
             }
-            if let observed = block.observed { Text(observed).font(.system(size: 12)).foregroundStyle(PhoneTheme.faint) }
+            if let observed = block.observed { Text(observed).scaledFont(12, relativeTo: .caption).foregroundStyle(PhoneTheme.faint) }
         }
         .padding(.vertical, 16)
         .accessibilityElement(children: .contain)
@@ -151,7 +151,7 @@ private struct QuotaWindowRow: View {
                     Spacer()
                     Text(window.used).foregroundStyle(window.state == .ok ? PhoneTheme.ink2 : tone).monospacedDigit()
                 }
-                .font(.system(size: 14))
+                .scaledFont(14, relativeTo: .subheadline)
                 GeometryReader { proxy in
                     ZStack(alignment: .leading) {
                         Capsule().fill(PhoneTheme.line)
@@ -173,7 +173,7 @@ private struct QuotaWindowRow: View {
                 Spacer()
                 Text([window.status, window.reset].compactMap { $0 }.joined(separator: " · ")).foregroundStyle(window.state == .ok ? PhoneTheme.muted : tone)
             }
-            .font(.system(size: 14))
+            .scaledFont(14, relativeTo: .subheadline)
             .accessibilityElement(children: .combine)
         }
     }
@@ -272,7 +272,7 @@ private struct SpendSummary: View {
         VStack(alignment: .leading, spacing: 20) {
             VStack(alignment: .leading, spacing: 6) {
                 HStack(alignment: .firstTextBaseline, spacing: 6) {
-                    Text(summary.tokensText).font(.system(size: 34, weight: .semibold)).monospacedDigit().foregroundStyle(PhoneTheme.ink)
+                    Text(summary.tokensText).monospacedDigit().scaledFont(34, weight: .semibold, relativeTo: .largeTitle).foregroundStyle(PhoneTheme.ink)
                     Text("tokens").font(PhoneTheme.caption).foregroundStyle(PhoneTheme.muted)
                 }
                 if !summary.facts.isEmpty {
@@ -281,11 +281,11 @@ private struct SpendSummary: View {
                 if !summary.costs.isEmpty {
                     HStack(spacing: 6) {
                         if summary.estimated {
-                            Text("估算").font(.system(size: 11, weight: .medium)).foregroundStyle(PhoneTheme.muted)
+                            Text("估算").scaledFont(11, weight: .medium, relativeTo: .caption2).foregroundStyle(PhoneTheme.muted)
                                 .padding(.horizontal, 5).padding(.vertical, 1)
                                 .overlay(RoundedRectangle(cornerRadius: 4).stroke(PhoneTheme.lineStrong, lineWidth: 0.5))
                         }
-                        Text(summary.costs.joined(separator: " + ")).font(.system(size: 15, weight: .medium)).foregroundStyle(PhoneTheme.ink2).monospacedDigit()
+                        Text(summary.costs.joined(separator: " + ")).monospacedDigit().scaledFont(15, weight: .medium, relativeTo: .subheadline).foregroundStyle(PhoneTheme.ink2)
                     }
                 }
                 if summary.truncated { Text("记录太多，只算了读到的部分").font(PhoneTheme.caption).foregroundStyle(PhoneTheme.amber) }
@@ -327,7 +327,7 @@ private struct TokenChart: View {
                 AxisMarks { value in
                     AxisValueLabel(collisionResolution: .disabled) {
                         if let index = value.as(String.self).flatMap({ Int($0) }), buckets.indices.contains(index), index % step == 0 {
-                            Text(buckets[index].label).font(.system(size: 10)).foregroundStyle(PhoneTheme.muted)
+                            Text(buckets[index].label).scaledFont(10, relativeTo: .caption2).foregroundStyle(PhoneTheme.muted)
                         }
                     }
                 }
@@ -336,7 +336,7 @@ private struct TokenChart: View {
                 AxisMarks(position: .trailing, values: .automatic(desiredCount: 3)) { value in
                     AxisGridLine(stroke: StrokeStyle(lineWidth: 0.5)).foregroundStyle(PhoneTheme.line)
                     AxisValueLabel {
-                        if let tokens = value.as(Int.self) { Text(PhoneUsage.tokens(tokens)).font(.system(size: 10)).foregroundStyle(PhoneTheme.muted) }
+                        if let tokens = value.as(Int.self) { Text(PhoneUsage.tokens(tokens)).scaledFont(10, relativeTo: .caption2).foregroundStyle(PhoneTheme.muted) }
                     }
                 }
             }
@@ -354,13 +354,13 @@ private struct SpendRow: View {
             HStack(alignment: .firstTextBaseline, spacing: 8) {
                 if let harness = row.harnessId { EngineTile(mark: model.engineMark(harness), size: 16).alignmentGuide(.firstTextBaseline) { $0[.bottom] - 3 } }
                 VStack(alignment: .leading, spacing: 2) {
-                    Text(row.name).font(.system(size: 15)).foregroundStyle(PhoneTheme.ink).lineLimit(1).truncationMode(.middle)
-                    if let detail = row.detail { Text(detail).font(.system(size: 12)).foregroundStyle(PhoneTheme.muted).lineLimit(1) }
+                    Text(row.name).scaledFont(15, relativeTo: .subheadline).foregroundStyle(PhoneTheme.ink).lineLimit(1).truncationMode(.middle)
+                    if let detail = row.detail { Text(detail).scaledFont(12, relativeTo: .caption).foregroundStyle(PhoneTheme.muted).lineLimit(1) }
                 }
                 Spacer(minLength: 8)
                 VStack(alignment: .trailing, spacing: 2) {
-                    Text(row.tokensText).font(.system(size: 15, weight: .medium)).foregroundStyle(PhoneTheme.ink).monospacedDigit()
-                    if let cost = row.cost { Text(cost).font(.system(size: 12)).foregroundStyle(PhoneTheme.muted).monospacedDigit() }
+                    Text(row.tokensText).monospacedDigit().scaledFont(15, weight: .medium, relativeTo: .subheadline).foregroundStyle(PhoneTheme.ink)
+                    if let cost = row.cost { Text(cost).monospacedDigit().scaledFont(12, relativeTo: .caption).foregroundStyle(PhoneTheme.muted) }
                 }
             }
             GeometryReader { proxy in

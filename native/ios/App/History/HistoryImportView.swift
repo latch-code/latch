@@ -16,7 +16,7 @@ struct HistoryEntryRow: View {
             HStack(spacing: 6) {
                 Image(systemName: "lock").font(.system(size: 12))
                 Text(PhoneHistory.entryWords).font(PhoneTheme.caption)
-                HintButton(label: "为什么不能接入", text: PhoneHistory.lockedWords(computer: model.selectedHost?.name ?? "Mac"))
+                HintButton(label: "为什么不能接入", text: PhoneHistory.lockedWords(computer: model.currentComputerName))
                 Spacer()
             }.foregroundStyle(PhoneTheme.faint).padding(.horizontal, 4)
         case .open:

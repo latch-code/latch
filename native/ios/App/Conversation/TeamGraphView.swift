@@ -198,7 +198,7 @@ struct TeamGraphView: View {
     private var lead: some View {
         HStack(spacing: 6) {
             EngineTile(mark: leadMark, size: 16)
-            Text(PhoneConversation.visible(leadName)).font(.system(size: 14, weight: .medium)).foregroundStyle(PhoneTheme.ink).lineLimit(1)
+            Text(PhoneConversation.visible(leadName)).scaledFont(14, weight: .medium, relativeTo: .subheadline).foregroundStyle(PhoneTheme.ink).lineLimit(1)
         }
         .padding(.horizontal, 10).frame(minHeight: TeamRail.node)
         .background(PhoneTheme.raised, in: Capsule())
@@ -287,8 +287,8 @@ struct TeamGraphView: View {
     private var addRow: some View {
         Button { addingMember = true } label: {
             HStack(spacing: 6) {
-                Image(systemName: "plus").font(.system(size: 12, weight: .semibold))
-                Text("加成员").font(.system(size: 13, weight: .medium))
+                Image(systemName: "plus").scaledFont(12, weight: .semibold, relativeTo: .caption)
+                Text("加成员").scaledFont(13, weight: .medium, relativeTo: .footnote)
             }
             .foregroundStyle(PhoneTheme.ink2)
             .padding(.horizontal, 12).frame(minHeight: TeamRail.node)
@@ -304,14 +304,14 @@ struct TeamGraphView: View {
         let word = HStack(spacing: 6) {
             switch card.end {
             case .members: ProgressView().controlSize(.mini).tint(PhoneTheme.accent)
-            case .returned: Image(systemName: "checkmark").font(.system(size: 11, weight: .semibold))
+            case .returned: Image(systemName: "checkmark").scaledFont(11, weight: .semibold, relativeTo: .caption2)
             default: EmptyView()
             }
             Text(card.endWords).foregroundStyle(endTone)
             if let count = card.endCount { Text(count).foregroundStyle(PhoneTheme.muted).monospacedDigit() }
             if let kept = card.kept { Text("· " + kept).foregroundStyle(PhoneTheme.muted).lineLimit(1) }
         }
-        .font(.system(size: 13)).foregroundStyle(endTone)
+        .scaledFont(13, relativeTo: .footnote).foregroundStyle(endTone)
         .padding(.horizontal, 10).frame(minHeight: TeamRail.node)
         .background(card.end == .returned ? PhoneTheme.accent.opacity(0.08) : Color.clear, in: Capsule())
         .background(PhoneTheme.raised, in: Capsule())
@@ -371,21 +371,21 @@ private struct MemberPill: View {
         VStack(alignment: .leading, spacing: 2) {
             HStack(spacing: 8) {
                 EngineTile(mark: model.engineMark(member.harnessId), size: 16)
-                Text(PhoneConversation.visible(member.name)).font(.system(size: 15, weight: .medium)).foregroundStyle(PhoneTheme.ink).lineLimit(1)
+                Text(PhoneConversation.visible(member.name)).scaledFont(15, weight: .medium, relativeTo: .subheadline).foregroundStyle(PhoneTheme.ink).lineLimit(1)
                 Spacer(minLength: 6)
                 if let diff = member.diff, diff.hasChanges {
                     TeamDiffView(diff: diff)
                 }
                 if !member.atWork && member.conflicts > 0 {
-                    Text("冲突 \(member.conflicts)").font(.system(size: 12, weight: .medium)).foregroundStyle(PhoneTheme.red).monospacedDigit()
+                    Text("冲突 \(member.conflicts)").monospacedDigit().scaledFont(12, weight: .medium, relativeTo: .caption).foregroundStyle(PhoneTheme.red)
                 }
                 if !member.atWork && member.overlaps > 0 {
-                    Text("同改 \(member.overlaps)").font(.system(size: 12, weight: .medium)).foregroundStyle(PhoneTheme.amber).monospacedDigit()
+                    Text("同改 \(member.overlaps)").monospacedDigit().scaledFont(12, weight: .medium, relativeTo: .caption).foregroundStyle(PhoneTheme.amber)
                 }
                 HStack(spacing: 4) {
                     if member.held {
                         Text("已停下")
-                            .font(.system(size: 12, weight: .medium))
+                            .scaledFont(12, weight: .medium, relativeTo: .caption)
                             .foregroundStyle(PhoneTheme.amber)
                             .padding(.horizontal, 6).padding(.vertical, 1)
                             .background(PhoneTheme.amberIcon.opacity(0.12), in: Capsule())
@@ -395,21 +395,21 @@ private struct MemberPill: View {
                     if member.state == "running", let started = PhoneTime.parse(member.startedAt.map(NativeJSON.string) ?? .null) {
                         TimelineView(.periodic(from: .now, by: 1)) { _ in
                             Text(PhoneTime.runClock(seconds: model.hostNow().timeIntervalSince(started)))
-                                .font(.system(size: 13)).foregroundStyle(PhoneTheme.accent).monospacedDigit()
+                                .monospacedDigit().scaledFont(13, relativeTo: .footnote).foregroundStyle(PhoneTheme.accent)
                         }
                     }
                 }
             }
             if let blocker = member.blocker {
-                Text("需要决定：" + PhoneConversation.visible(blocker)).font(.system(size: 13))
+                Text("需要决定：" + PhoneConversation.visible(blocker)).scaledFont(13, relativeTo: .footnote)
                     .foregroundStyle(PhoneTheme.amber).lineLimit(1)
                     .padding(.leading, 24)
             } else if let stuck = member.stuck {
-                Text(stuck == "failing" ? "可能卡住：同一个调用连续失败" : "可能卡住：很久没有新动静").font(.system(size: 13))
+                Text(stuck == "failing" ? "可能卡住：同一个调用连续失败" : "可能卡住：很久没有新动静").scaledFont(13, relativeTo: .footnote)
                     .foregroundStyle(PhoneTheme.amber).lineLimit(1)
                     .padding(.leading, 24)
             } else if let line = member.line {
-                Text(PhoneConversation.visible(line)).font(.system(size: 13))
+                Text(PhoneConversation.visible(line)).scaledFont(13, relativeTo: .footnote)
                     .foregroundStyle(member.refused ? PhoneTheme.red.opacity(0.85) : member.holding ? PhoneTheme.amber : PhoneTheme.muted).lineLimit(1)
                     .padding(.leading, 24)
             }
@@ -447,7 +447,7 @@ private struct TeamAcceptanceSheet: View {
                 Text("结果交回带队会话时附上这段要求；留空则恢复默认提示。")
                     .font(PhoneTheme.caption).foregroundStyle(PhoneTheme.muted)
                 TextEditor(text: $text)
-                    .font(.system(size: 15))
+                    .scaledFont(15, relativeTo: .subheadline)
                     .scrollContentBackground(.hidden)
                     .padding(8)
                     .frame(minHeight: 120, maxHeight: 220)
@@ -507,11 +507,11 @@ private struct TeamMemberPromptSheet: View {
                     .font(PhoneTheme.caption).foregroundStyle(PhoneTheme.muted).lineLimit(1)
                 ZStack(alignment: .topLeading) {
                     if text.isEmpty {
-                        Text(placeholder).font(.system(size: 15)).foregroundStyle(PhoneTheme.faint)
+                        Text(placeholder).scaledFont(15, relativeTo: .subheadline).foregroundStyle(PhoneTheme.faint)
                             .padding(.horizontal, 13).padding(.vertical, 16)
                     }
                     TextEditor(text: $text)
-                        .font(.system(size: 15))
+                        .scaledFont(15, relativeTo: .subheadline)
                         .scrollContentBackground(.hidden)
                         .padding(8)
                 }
@@ -574,11 +574,11 @@ private struct TeamMemberSpeakSheet: View {
                 .pickerStyle(.segmented)
                 ZStack(alignment: .topLeading) {
                     if text.isEmpty {
-                        Text("写给「\(PhoneConversation.visible(member.name))」的话").font(.system(size: 15)).foregroundStyle(PhoneTheme.faint)
+                        Text("写给「\(PhoneConversation.visible(member.name))」的话").scaledFont(15, relativeTo: .subheadline).foregroundStyle(PhoneTheme.faint)
                             .padding(.horizontal, 13).padding(.vertical, 16)
                     }
                     TextEditor(text: $text)
-                        .font(.system(size: 15))
+                        .scaledFont(15, relativeTo: .subheadline)
                         .scrollContentBackground(.hidden)
                         .padding(8)
                 }
@@ -635,7 +635,7 @@ private struct TeamAddMemberSheet: View {
         NavigationStack {
             VStack(alignment: .leading, spacing: 12) {
                 HStack {
-                    Text("Harness").font(.system(size: 14)).foregroundStyle(PhoneTheme.muted)
+                    Text("Harness").scaledFont(14, relativeTo: .subheadline).foregroundStyle(PhoneTheme.muted)
                     Spacer()
                     Picker("Harness", selection: $harnessId) {
                         ForEach(readyHarnesses, id: \.id) { item in
@@ -646,11 +646,11 @@ private struct TeamAddMemberSheet: View {
                 }
                 ZStack(alignment: .topLeading) {
                     if prompt.isEmpty {
-                        Text("这个成员要做的事").font(.system(size: 15)).foregroundStyle(PhoneTheme.faint)
+                        Text("这个成员要做的事").scaledFont(15, relativeTo: .subheadline).foregroundStyle(PhoneTheme.faint)
                             .padding(.horizontal, 13).padding(.vertical, 16)
                     }
                     TextEditor(text: $prompt)
-                        .font(.system(size: 15))
+                        .scaledFont(15, relativeTo: .subheadline)
                         .scrollContentBackground(.hidden)
                         .padding(8)
                 }

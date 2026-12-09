@@ -162,7 +162,7 @@ struct ConversationView: View {
                 }
                 .tint(PhoneTheme.amber).foregroundStyle(PhoneTheme.amber)
                 .disabled(model.busy)
-                .accessibilityLabel("Mac 不在线，重试连接")
+                .accessibilityLabel("\(model.currentComputerName) 不在线，重试连接")
             }
         }
         ToolbarItemGroup(placement: .topBarTrailing) {
@@ -215,7 +215,7 @@ struct ConversationView: View {
                 action: (PhoneUnlock.reopenWords(faceID: faceID), { Task { await model.openSession(id) } }), prominent: true)
         } else { macAway }
     }
-    private var macAway: some View { PhoneStateView(title: "Mac 不在线", detail: "连上后可以查看内容", symbol: "wifi.slash") }
+    private var macAway: some View { PhoneStateView(title: "\(model.currentComputerName) 不在线", detail: "连上后可以查看内容", symbol: "wifi.slash") }
     private var unreadable: some View {
         PhoneStateView(title: "没能读取这个会话", symbol: "exclamationmark.triangle", action: ("重试", { Task { await model.openSession(id) } }), tone: .failure)
     }
@@ -326,7 +326,7 @@ struct ConversationView: View {
                     RunEndView(end: runEnd, offersComputerCheck: offersComputerCheck)
                 }
                 if model.detailCached && !model.revalidatingDetail {
-                    Text("这是之前读到的内容，连上 Mac 后更新").font(PhoneTheme.caption).foregroundStyle(PhoneTheme.muted)
+                    Text("这是之前读到的内容，连上 \(model.currentComputerName) 后更新").font(PhoneTheme.caption).foregroundStyle(PhoneTheme.muted)
                 }
                 if model.detail["permission"]["drift"] != .null || summary["permissionDrift"].bool {
                     Text("这个会话的权限被改变了，已停止接受输入。").font(PhoneTheme.caption).foregroundStyle(PhoneTheme.amber)
@@ -467,8 +467,9 @@ struct ConversationView: View {
                         Text("连接并验证电脑后才能处理这条提醒。").font(PhoneTheme.caption)
                     } else if let record = focus.target.record(in: model.detail) {
                         if focus.target.approval {
-                            if focus.reject { Text("核对请求后，可在下方拒绝这次操作。").font(PhoneTheme.caption) }
-                            ApprovalDrawer(approval: record, total: 1, noteHarness: noteHarness).id(focus.target.id).transition(.identity)
+                            // The answer chosen on the notification is marked, never sent: the request is read here first.
+                            ApprovalDrawer(approval: record, total: 1, noteHarness: noteHarness, emphasis: focus.reject ? .reject : .allow)
+                                .id(focus.target.id).transition(.identity)
                         } else {
                             QuestionDrawer(question: record, sessionId: id, total: 1, asker: engine).id(focus.target.id)
                         }

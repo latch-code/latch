@@ -826,7 +826,7 @@ private struct WorkItemHeading: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 7) {
-            let computer = model.selectedHost.map(model.computerName) ?? "Mac"
+            let computer = model.currentComputerName
             let project = projectName(item.projectId, snapshot: model.snapshot)
             Label(PhoneConversation.visible([computer, project].compactMap { $0 }.joined(separator: " · ")), systemImage: "desktopcomputer")
                 .font(.subheadline).foregroundStyle(PhoneTheme.muted)
@@ -992,11 +992,11 @@ struct WorkConnectionLine: View {
         if !model.connected {
             VStack(alignment: .leading, spacing: 4) {
                 if model.offline {
-                    Label((model.selectedHost.map(model.computerName) ?? "Mac") + " 不在线", systemImage: "wifi.slash")
+                    Label(model.currentComputerName + " 不在线", systemImage: "wifi.slash")
                         .font(.subheadline).foregroundStyle(PhoneTheme.amber)
                     if let detail { Text(detail).font(.subheadline).foregroundStyle(PhoneTheme.muted) }
                 } else {
-                    WorkLoading(label: "正在连接 \(model.selectedHost.map(model.computerName) ?? "Mac")…")
+                    WorkLoading(label: "正在连接 \(model.currentComputerName)…")
                 }
             }
         }

@@ -189,7 +189,7 @@ private struct NoAgents: View {
 struct AgentsAway: View {
     @EnvironmentObject private var model: PhoneModel
     var body: some View {
-        PhoneStateView(title: "Mac 不在线", detail: "连上后可以查看", symbol: "wifi.slash",
+        PhoneStateView(title: "\(model.currentComputerName) 不在线", detail: "连上后可以查看", symbol: "wifi.slash",
             action: model.offline ? ("重试", { model.retryConnection() }) : nil)
     }
 }
@@ -302,7 +302,7 @@ struct AgentReadState: View {
             case .loading, .ready: ProgressView().controlSize(.small).tint(PhoneTheme.muted)
             case .locked: LockedAgents()
             case .confirming: ConfirmingAgents()
-            case .offline: Text("Mac 不在线，连上后可以查看").font(PhoneTheme.body).foregroundStyle(PhoneTheme.muted)
+            case .offline: Text("\(model.currentComputerName) 不在线，连上后可以查看").font(PhoneTheme.body).foregroundStyle(PhoneTheme.muted)
             case .closed:
                 Button(PhoneUnlock.reopenWords(faceID: faceID)) { Task { await model.openAgents(); retry() } }
                     .buttonStyle(PhoneActionStyle(.secondary)).disabled(!model.connected || model.verifying)

@@ -15,7 +15,7 @@ enum PhonePairingFailure: Equatable {
     var title: String {
         switch self {
         case .unreachable: "连不上这台 Mac"
-        case .notNearby: "当前网络未通过配对检查"
+        case .notNearby: "没能确认两台设备在同一网络"
         case .localNetworkDenied: "需要“本地网络”权限"
         case .expired: "二维码已过期"
         case .contended: "这个二维码已被另一台设备使用"
@@ -30,11 +30,13 @@ enum PhonePairingFailure: Equatable {
     var message: String? {
         switch self {
         case .unreachable: "请确认两台设备能在局域网内互访，或用数据线连接并打开这台设备的个人热点，再扫一次。"
-        case .notNearby: "已连上 Mac，但未能验证当前网络。如果两端在不同子网，请确认两端的 Latch 都已更新。也可以用数据线连接并打开个人热点，再扫一次。"
+        case .notNearby: "已连上 Mac，但没能确认它和这台设备在同一网络。请让两台设备连同一个无线网络，并确认两端的 Latch 都已更新。也可以用数据线连接并打开个人热点，再扫一次。"
         case .localNetworkDenied: "在“设置”里允许 Latch 访问本地网络。"
         case .expired: "Mac 上会自动显示新的二维码，再扫一次。"
         case .contended: "为安全起见已取消。你可以在 Mac 的「设置 › 设备」中查看已连接的设备。"
         case .blocked: "Mac 上有完全访问的会话在运行，结束后再扫一次。"
+        case .cancelled: "如果是误点，在 Mac 的「设置 › 设备」中点「显示二维码」，再扫一次。"
+        case .timedOut: "等了太久没有确认。在 Mac 上重新显示二维码，扫码后在 Mac 的系统窗口中允许。"
         case .pendingCompletion: "请在上一次配对的 Mac 上显示新的二维码，再扫码用已保存的设备身份连接。"
         case .unknown: "再扫一次 Mac 上的二维码。"
         default: nil
@@ -160,6 +162,7 @@ extension PhoneModel {
                 rememberPairingAddress(address, invitation: parsed, host: saved)
                 await connection.close(); pairingConnection = nil
                 pairing = .connected(name)
+                pushMentionAfterPairing = saved.id
                 clearPastedPairing()
                 try await Task.sleep(for: .seconds(1))
                 guard current == generation else { return }

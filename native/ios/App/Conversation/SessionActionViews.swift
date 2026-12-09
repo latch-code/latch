@@ -316,7 +316,7 @@ struct TurnActionBar: View {
             if canHandOff || end != nil {
                 Menu {
                     if canHandOff, let id = model.sessionId {
-                        Button("交给代码任务…", systemImage: "arrow.turn.down.right") { model.handoffDraft = PhoneHandoffDraft(sourceSessionId: id, materials: PhoneHandoffs.materials(turn)) }
+                        Button("交给代码会话…", systemImage: "arrow.turn.down.right") { model.handoffDraft = PhoneHandoffDraft(sourceSessionId: id, materials: PhoneHandoffs.materials(turn)) }
                     }
                     if let end {
                         Button("复制到这里为止的记录", systemImage: "doc.on.doc") {

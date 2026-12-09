@@ -253,7 +253,12 @@ struct InboxView: View {
             ToolbarItem(placement: .topBarTrailing) { PhoneNotificationBellButton() }
             ToolbarItem(placement: .topBarTrailing) {
                 if !model.workItemsShown {
-                    Button("新会话", systemImage: "square.and.pencil") { model.openNewSession() }.labelStyle(.iconOnly).disabled(!model.connected)
+                    // Offline it still answers a tap, with why, rather than going grey without a word.
+                    let offlineWords = "\(model.currentComputerName) 不在线，连上后才能新建会话"
+                    Button("新会话", systemImage: "square.and.pencil") {
+                        if model.connected { model.openNewSession() } else { model.inform(offlineWords) }
+                    }.labelStyle(.iconOnly).opacity(model.connected ? 1 : 0.4)
+                        .accessibilityHint(model.connected ? "" : offlineWords)
                         .keyboardShortcut("n", modifiers: .command)
                 } else if model.offersWorkCreation {
                     Button("新建待办", systemImage: "plus") {
@@ -730,7 +735,7 @@ struct CodeConnectionRow: View {
     var body: some View {
         Group {
             if let notice = model.hostNotice {
-                HostNoticeBanner(words: notice.words(computer: model.selectedHost.map(model.computerName) ?? "Mac")).plainRow()
+                HostNoticeBanner(words: notice.words(computer: model.currentComputerName)).plainRow()
             } else if model.offline {
                 let host = model.selectedHost
                 let lan = ways?.lan == true, noRelay = ways?.noRelay == true
@@ -740,7 +745,8 @@ struct CodeConnectionRow: View {
                         VStack(alignment: .leading, spacing: 2) {
                             Text((host.map(model.computerName) ?? "Mac") + " 不在线")
                                 .font(.subheadline.weight(.medium)).foregroundStyle(PhoneTheme.ink)
-                            if noRelay { Text("未配置中继").font(.caption).foregroundStyle(PhoneTheme.amber) }
+                            // No book makes no claim about relays; the network here can still be the reason.
+                            if let reason = model.offlineReason(hasRelay: !noRelay) { Text(reason).font(.caption).foregroundStyle(PhoneTheme.amber) }
                             if direct == .failed {
                                 Text("局域网地址没有连上").font(.caption).foregroundStyle(PhoneTheme.muted)
                             } else if let at = model.lastConfirmed {
@@ -757,7 +763,7 @@ struct CodeConnectionRow: View {
                             direct = .working
                             Task { direct = await model.reconnectUsingBook(host) ? nil : .failed }
                         } label: {
-                            Text("用 Mac 的局域网地址重连").font(.subheadline).frame(minHeight: 44, alignment: .leading).contentShape(Rectangle())
+                            Text("用\(model.computerName(host))的局域网地址重连").font(.subheadline).frame(minHeight: 44, alignment: .leading).contentShape(Rectangle())
                         }.buttonStyle(.borderless).foregroundStyle(PhoneTheme.ink).disabled(direct == .working)
                             .padding(.leading, 30)
                     }

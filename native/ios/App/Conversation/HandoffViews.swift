@@ -13,7 +13,7 @@ struct DelegatedTaskRow: View {
             PhoneNavigationLabel {
                 VStack(alignment: .leading, spacing: 3) {
                     Text(PhoneConversation.visible(task.title)).font(.subheadline.weight(.medium)).foregroundStyle(PhoneTheme.ink)
-                    Text(PhoneConversation.visible(task.ownerName) + "派出的代码任务").font(.caption).foregroundStyle(PhoneTheme.muted)
+                    Text(PhoneConversation.visible(task.ownerName) + "派出的代码会话").font(.caption).foregroundStyle(PhoneTheme.muted)
                     Text(task.action).font(.caption.weight(.medium)).foregroundStyle(PhoneTheme.amber)
                 }.padding(.vertical, 4)
             }
@@ -157,11 +157,11 @@ struct HandoffSheet: View {
                     }
                 }
                 Section {
-                    Picker("回传", selection: $scope) { ForEach(PhoneHandoffs.scopes, id: \.value) { Text($0.label).tag($0.value) } }.pickerStyle(.segmented)
-                } header: { HStack { Text("回传"); InfoHint(text: PhoneHandoffs.scopeFacts[scope] ?? "") } }
+                    Picker("交回", selection: $scope) { ForEach(PhoneHandoffs.scopes, id: \.value) { Text($0.label).tag($0.value) } }.pickerStyle(.segmented)
+                } header: { HStack { Text("交回"); InfoHint(text: PhoneHandoffs.scopeFacts[scope] ?? "") } }
                 if let failure { Text(failure).font(PhoneTheme.caption).foregroundStyle(PhoneTheme.amber) }
             }
-            .navigationTitle("交给代码任务").navigationBarTitleDisplayMode(.inline)
+            .navigationTitle("交给代码会话").navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) { Button("取消") { dismiss() } }
                 ToolbarItem(placement: .confirmationAction) {

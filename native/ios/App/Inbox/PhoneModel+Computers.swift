@@ -24,6 +24,10 @@ extension PhoneModel {
     /** Names as the phone shows them: one that could pass for another carries its hostId. */
     var computerNames: [String: String] { PhoneComputers.names(hosts.map { ($0.id, $0.device.hostId, $0.name) }) }
     func computerName(_ host: RegisteredHost) -> String { computerNames[host.id] ?? host.name }
+    /** The selected computer by the name the phone shows; 「Mac」 only before one is chosen. */
+    var currentComputerName: String { selectedHost.map(computerName) ?? "Mac" }
+    /** This device as copy names it. */
+    var thisDevice: String { UIDevice.current.userInterfaceIdiom == .pad ? "iPad" : "iPhone" }
     var computerRows: [PhoneComputerRow] {
         let names = computerNames
         return hosts.map { host in

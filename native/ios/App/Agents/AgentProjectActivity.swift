@@ -324,7 +324,7 @@ struct AgentProjectActivityView: View {
         let result = PhoneProjectActivity.view(model.snapshot, project: project, filter: filter,
             hostNow: model.hostNow(), page: selection.page, mark: mark)
         if result.rows.isEmpty {
-            notice(filter == .all ? "这个项目暂时没有可见的 Code 会话" : "这个项目没有符合筛选条件的会话")
+            notice(filter == .all ? "这个项目暂时没有可见的代码会话" : "这个项目没有符合筛选条件的会话")
         }
         let groups: [PhoneProjectActivity.Group?] = filter.chronological ? [nil] : PhoneProjectActivity.Group.allCases.map { $0 }
         ForEach(groups, id: \.self) { group in

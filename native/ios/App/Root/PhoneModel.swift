@@ -605,8 +605,20 @@ struct PhoneActionFeedback: Equatable {
     @Published var attachSending: [String: UUID] = [:]
     /** A start's text the Host proved was not delivered (its attachments were released), by the place that takes it back. */
     @Published var returnedText: [String: String] = [:]
-    /** Unsent text the composer took off the screen with a closed window, back when the next window opens. In memory only. */
+    /**
+     * Unsent text the composer took off the screen with a closed window, back when the next window opens. Leaving the App
+     * seals it into this computer's vault (`archiveDrafts`); only a later live window of that computer reads it back.
+     */
     let heldDrafts = PhoneConversationDrafts()
+    private struct DraftArchiveState { let opening: UUID; var restored: Bool; var stored: Bool }
+    /** The vault copy of the drafts: whether this opening took it back yet, and whether it wrote one since. */
+    private var draftArchive: DraftArchiveState?
+    /** Writes and reads of that copy, one after another, so a removal never overtakes a save. */
+    private var draftArchiveTail: Task<Void, Never>?
+    /** Uploads that leaving the App cut short, by place; said beside that place's composer once content opens again. */
+    private var interruptedUploads: [String: Int] = [:]
+    /** The App is coming back after a lock: the list's outline shows while the store opens, not a blank screen. */
+    @Published private(set) var reopening = false
     /** Text put into a session's draft from the commit page or a returned result, not yet in its composer. In memory only. */
     @Published var draftInserts: [String: String] = [:]
     /** Where a pending file save's text was meant to go, for 核对并放下. In memory only. */
@@ -624,6 +636,8 @@ struct PhoneActionFeedback: Equatable {
     private var hostClockOffset: TimeInterval = 0
     /** Where to come back to after the App returns from the background: within this process only. */
     private var resumeSession: String?
+    /** A session was open when the App locked and reopens by itself: its outline stands in while the store opens. */
+    var resumingSessionAfterLock: Bool { resumeSession != nil }
     var resumeAfterListing: PhoneResumingSession?
     func visibleSessionIntent(requiresRetainedLease: Bool = true) -> PhoneResumingSession? {
         guard let sessionId, storageAvailable, !hold.holding, !requiresRetainedLease || (hasContentWindow && connected),
@@ -723,6 +737,18 @@ struct PhoneActionFeedback: Equatable {
     private var monitor: NWPathMonitor?
     private var monitorGeneration = UUID()
     private(set) var currentNetworkPath: NWPath?
+    /** The computer just paired, until its first live list says whether it has lock-screen push. */
+    var pushMentionAfterPairing: String?
+    /**
+     * Why the selected computer is offline as far as this phone can tell (`PhoneComputers.offlineReason`). Nearby counts
+     * as unknown while nothing browses, so the row never says it looked when it did not.
+     */
+    func offlineReason(hasRelay: Bool) -> String? {
+        let path = currentNetworkPath
+        let local = path.map { $0.usesInterfaceType(.wifi) || $0.usesInterfaceType(.wiredEthernet) } ?? false
+        return PhoneComputers.offlineReason(networkDown: path.map { $0.status != .satisfied } ?? false, onLocalNetwork: local,
+                                            seenNearby: !discovery.browsing || discovery.hasResults, hasRelay: hasRelay, device: thisDevice)
+    }
     private var proximityTask: Task<Void, Never>?
     private var bookRefresher: NativeBookRefresher?
 
@@ -766,7 +792,7 @@ struct PhoneActionFeedback: Equatable {
             if pending == nil && pendingOther == nil, let host = defaultHost {
                 selectedHost = host
             }
-            storeState = .ready
+            storeState = .ready; reopening = false
             timeline.record(.storeReady)
             // Browsing starts before the vault opens, so the first round can already see the Mac on this network.
             if pending == nil, let host = defaultHost { try? startDiscovery(host) }
@@ -783,7 +809,7 @@ struct PhoneActionFeedback: Equatable {
             }
         } catch {
             await provisional?.lock()
-            if canOpenStore(current) { storeState = .unavailable(NativeStoreFailure(error)) }
+            if canOpenStore(current) { storeState = .unavailable(NativeStoreFailure(error)); reopening = false }
         }
     }
     /** The Mac this phone last used, or the first saved one. */
@@ -811,6 +837,9 @@ struct PhoneActionFeedback: Equatable {
         if holdTask == .invalid { hold.expired() }
     }
     private func withdrawForHold() {
+        // The process may not come back from the background: unsent text goes to the vault while the window is open.
+        archiveDrafts(to: workspace)
+        rememberInterruptedUploads()
         withdrawCachedSelection()
         questionAttention = nil; questionTopic = nil
         if let sessionId, !workPath.contains(where: { $0.openedSession == sessionId }) { resumeSession = sessionId }
@@ -857,6 +886,7 @@ struct PhoneActionFeedback: Equatable {
                 if let stashedAttachments, lease.sameWindow(as: stashedAttachments.lease) {
                     for (key, tray) in stashedAttachments.trays where attachTrays[key] == nil { attachTrays[key] = tray }
                 }
+                noteInterruptedUploads()
             }
             if kept, let resume, sessionId == resume, contentGeneration == selected { resumeAfterListing = visibleSessionIntent() }
             // Resume the list stream while a partial first checkpoint still lacks the selected session.
@@ -927,6 +957,10 @@ struct PhoneActionFeedback: Equatable {
         }
     }
     func lock() {
+        // Before the connection and its window close: what is unsent goes to this computer's vault.
+        let savingDrafts = archiveDrafts(to: workspace)
+        rememberInterruptedUploads()
+        if !hosts.isEmpty { reopening = true }
         heldReadyAttachments = nil
         withdrawCachedSelection()
         questionAttention = nil; questionTopic = nil; pendingQuestionLink = nil
@@ -941,6 +975,7 @@ struct PhoneActionFeedback: Equatable {
         let previous = workspace, link = pairingConnection, previousStore = store, previousHost = selectedHost?.id
         if previous != nil || link != nil || previousStore != nil {
             storageOpening.close {
+                await savingDrafts?.value
                 await self.closeConnection(previous, hostId: previousHost)
                 await link?.close()
                 await previousStore?.lock()
@@ -968,7 +1003,10 @@ struct PhoneActionFeedback: Equatable {
         eventTask?.cancel(); expiryTask?.cancel(); initialListTask?.cancel(); cancelReconnect()
         resetBookRefresh()
         let previous = workspace, previousHost = selectedHost?.id
-        storageOpening.close { await self.closeConnection(previous, hostId: previousHost) }
+        // The drafts of the computer being left stay in its own vault; they never follow to another computer.
+        let savingDrafts = archiveDrafts(to: previous)
+        if previousHost != host.id { interruptedUploads = [:]; ConversationScrollMemory.shared.clear() }
+        storageOpening.close { await savingDrafts?.value; await self.closeConnection(previous, hostId: previousHost) }
         workspace = nil; installedTransport = nil
         clearPrivateContent(); resetWorkItems(); resetSessionActions(); resetReview(); snapshot = .null; sessionId = nil; newSessionDraft = nil; agentPath = []; appPath = []; controlPending = .null; controlsInFlight = []; controlTail = nil; heldDrafts.clear(); draftInserts = [:]; verifiedUntil = nil; connected = false; offline = false
         let resume = resumePreviousSession ? resumeSession : nil, initialSelection = contentGeneration; resumeSession = nil
@@ -1160,6 +1198,69 @@ struct PhoneActionFeedback: Equatable {
             guard !Task.isCancelled, current == generation else { return }
             closeBodyWindow(lease, current: current)
         }
+        restoreArchivedDrafts(current)
+        // Back from the short hold, its own merge of the kept attachments says this afterwards.
+        if !resumingHold { noteInterruptedUploads() }
+    }
+    /**
+     * Drafts and 拒绝说明 are sealed into this computer's vault with the window still open, so a lock, a long absence or
+     * an offline stretch does not lose them; only a later live window of the same computer reads them back, after Face ID
+     * when it is on, and removing the computer removes the vault with them.
+     */
+    @discardableResult private func archiveDrafts(to workspace: NativeWorkspace?) -> Task<Void, Never>? {
+        guard let workspace else { return draftArchiveTail }
+        let opening = heldDrafts.opening, data = heldDrafts.archive()
+        let restored = draftArchive?.opening == opening && draftArchive?.restored == true
+        // Nothing written and nothing taken back yet: a copy this opening never read stays as it is.
+        guard data != nil || restored else { return draftArchiveTail }
+        if draftArchive?.opening == opening { draftArchive?.stored = data != nil }
+        let previous = draftArchiveTail
+        let task = Task { await previous?.value; try? await workspace.storeDrafts(data, replacing: restored) }
+        draftArchiveTail = task
+        return task
+    }
+    /** Once a window opens: what an earlier opening of this computer kept comes back where nothing is written, and the copy goes. */
+    private func restoreArchivedDrafts(_ current: UUID) {
+        guard let workspace else { return }
+        let opening = heldDrafts.opening
+        if let state = draftArchive, state.opening == opening {
+            // Taken back already. Back from the short hold everything is in memory again, so the copy made on leaving goes.
+            guard state.restored, state.stored else { return }
+            draftArchive?.stored = false
+            let previous = draftArchiveTail
+            draftArchiveTail = Task { await previous?.value; try? await workspace.storeDrafts(nil, replacing: true) }
+            return
+        }
+        draftArchive = DraftArchiveState(opening: opening, restored: false, stored: false)
+        let previous = draftArchiveTail
+        draftArchiveTail = Task { [weak self] in
+            await previous?.value
+            let saved: Data?
+            do { saved = try await workspace.storedDrafts() } catch {
+                // No window to read it with after all: the next one tries again.
+                if let self, self.draftArchive?.opening == opening, self.draftArchive?.restored == false { self.draftArchive = nil }
+                return
+            }
+            guard let self, self.generation == current, self.workspace === workspace, self.heldDrafts.opening == opening else { return }
+            if let saved { self.heldDrafts.adopt(saved, opening: opening) }
+            self.draftArchive = DraftArchiveState(opening: opening, restored: true, stored: false)
+            if saved != nil { try? await workspace.storeDrafts(nil, replacing: true) }
+        }
+    }
+    /** Rows the Host has not kept yet do not survive leaving the App; how many is remembered by place. */
+    private func rememberInterruptedUploads() {
+        for (key, tray) in attachTrays {
+            let count = PhoneAttachments.interrupted(tray)
+            if count > 0 { interruptedUploads[key] = max(interruptedUploads[key] ?? 0, count) }
+        }
+    }
+    /** Said once, beside the composer the uploads were in, so the message does not go without them unnoticed. */
+    private func noteInterruptedUploads() {
+        guard !interruptedUploads.isEmpty else { return }
+        for (key, count) in interruptedUploads where attachTrays[key]?.note == nil {
+            attachTrays[key, default: PhoneAttachTray()].note = PhoneAttachments.interruptedWords(count)
+        }
+        interruptedUploads = [:]
     }
     private func closeBodyWindow(_ lease: BodyLease, current: UUID) {
         guard current == generation, bodyLease?.sameWindow(as: lease) == true else { return }
@@ -2238,6 +2339,7 @@ struct PhoneActionFeedback: Equatable {
             clearPrivateContent(); resetWorkItems(); resetSessionActions(); resetReview()
             controlPending = .null; snapshot = .null; verifiedUntil = nil; selectedHost = nil; connected = false; offline = false
             sessionId = nil; newSessionDraft = nil; resumeSession = nil; lastHostId = nil; agentPath = []; appPath = []; heldDrafts.clear()
+            interruptedUploads = [:]; ConversationScrollMemory.shared.clear()
             returnedText = [:]; openAfterDismiss = nil
             controlsInFlight = []; controlTail = nil; discovery.stop()
             workspace = nil; installedTransport = nil; busy = false
@@ -2309,6 +2411,14 @@ struct PhoneActionFeedback: Equatable {
             })
         }))
     }
+    /** A plain fact in a passing notice, where nothing failed. */
+    func inform(_ words: String) { notices.show(PhoneNotice(kind: .info, words: words)) }
+    /** A list read from the computer just paired says once whether it can reach this phone with the App in the background. */
+    private func mentionPushAfterPairing(_ value: NativeJSON) {
+        guard let hostId = pushMentionAfterPairing, selectedHost?.id == hostId, value["host"] != .null else { return }
+        pushMentionAfterPairing = nil
+        if let reason = PhonePushOffer(value).reason(currentComputerName) { inform(reason) }
+    }
     /** A change to the list just made, with 撤销 for five seconds; on another computer, or after a reconnect, it does nothing. */
     func offerUndo(_ words: String, undo: @escaping @MainActor () async -> Void) {
         let current = generation
@@ -2339,7 +2449,8 @@ struct PhoneActionFeedback: Equatable {
         cancelPreview()
         submittingPromptId = nil
         startingSessionPreview = nil
-        detail = .null; detailFailed = nil; pending = []; contentGeneration = UUID(); PreviewFiles.clear(); clearAttachments(); clearSessionBodyCaches(); MarkdownCache.clear(); MarkdownStyle.clearCache(); ConversationScrollMemory.shared.clear()
+        detail = .null; detailFailed = nil; pending = []; contentGeneration = UUID(); PreviewFiles.clear(); clearAttachments(); clearSessionBodyCaches(); MarkdownCache.clear(); MarkdownStyle.clearCache()
+        // Reading positions are offsets by session, not content: they stay for this computer, so a session reopens where it was read.
         contentSearch = PhoneContentSearch(); forkDraft = nil; draftInserts = [:]; editPaths = [:]
         // Diffs, notes and handoffs are content: they go with the window, and the review page with them.
         reviewTarget = nil; sessionHandoffs = nil; handoffSignature = ""; handoffDraft = nil
@@ -2384,6 +2495,7 @@ struct PhoneActionFeedback: Equatable {
             updateQuestionAttention()
             refreshReviewShortcuts()
             if resumeAfterListing != nil { Task { await restoreListedSession() } }
+            mentionPushAfterPairing(value)
         }
         if let hostTime = PhoneTime.parse(value["hostTime"]) {
             // A cached list is old by definition: it says when it was true, not what the Host's clock reads now.
