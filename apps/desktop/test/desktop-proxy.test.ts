@@ -132,9 +132,17 @@ const proxy = require('../src/proxy.cjs') as {
     socketGeneration?(): number
     invalidateSocket?(expectedGeneration?: number): void
     hostTransitioning?(): boolean
+    hostInstance?(): string | undefined
+    assetCache?: AssetCache
     log?(text: string): void
     now?(): number
   }): ShellProxy
+  createAssetCache(options?: { maxBytes?: number; maxEntryBytes?: number }): AssetCache
+}
+interface AssetCache {
+  get(instance: string | undefined, path: string): { bytes: Buffer } | undefined
+  put(instance: string | undefined, path: string, entry: { status: number; headers: Array<[string, string]>; bytes: Buffer }): void
+  stats(): { entries: number; bytes: number }
 }
 const credentials = require('../src/credentials.cjs') as {
   NO_SECURE_STORAGE: string
@@ -2116,6 +2124,102 @@ describe('desktop shell proxy', () => {
     time += 20_000
     expect(await ask()).toBe(502)
     expect(lines).toHaveLength(2)
+  })
+})
+
+describe('the page’s hashed assets', () => {
+  async function assetHost(control: { immutable: boolean } = { immutable: true }) {
+    const socketPath = join(await directory(), 'host.sock')
+    const asked: string[] = []
+    const server = createServer((req, res) => {
+      asked.push(`${req.method} ${req.url}`)
+      const name = (req.url ?? '').split('/').pop() ?? ''
+      res.writeHead(name.startsWith('missing') ? 404 : 200, {
+        'content-type': 'text/javascript',
+        'cache-control': control.immutable && (req.url ?? '').startsWith('/link/assets/') ? 'public, max-age=31536000, immutable' : 'no-cache',
+      })
+      res.end(req.method === 'HEAD' ? undefined : `// ${name} ${'x'.repeat(name.startsWith('big') ? 4096 : 10)}`)
+    })
+    await new Promise<void>(resolve => server.listen(socketPath, resolve))
+    cleanups.push(async () => {
+      server.closeAllConnections()
+      await new Promise<void>(resolve => server.close(() => resolve()))
+    })
+    return { socketPath, asked }
+  }
+
+  async function shell(socketPath: string, instance: { id: string | undefined }, assetCache?: AssetCache) {
+    const store = await credentials.openCredentialStore({ directory: join(await directory(), 'd'), hostId: HOST_ID, safeStorage: fakeSafeStorage() })
+    return proxy.createShellProxy({
+      hostId: HOST_ID,
+      store,
+      log: () => {},
+      resolveSocket: async () => socketPath,
+      hostInstance: () => instance.id,
+      ...(assetCache ? { assetCache } : {}),
+    })
+  }
+  const asset = 'latch://app/link/assets/index-AbCdEf12.js'
+
+  it('answers an immutable hashed asset from main once the Host served it whole, per Host instance', async () => {
+    const host = await assetHost()
+    const instance: { id: string | undefined } = { id: randomUUID() }
+    const handler = await shell(host.socketPath, instance)
+    const first = await handler.handle(new Request(asset))
+    const text = await first.text()
+    expect(first.headers.get('cache-control')).toContain('immutable')
+    const second = await handler.handle(new Request(asset))
+    expect(await second.text()).toBe(text)
+    expect(second.headers.get('content-type')).toBe('text/javascript')
+    expect((await handler.handle(new Request(asset, { method: 'HEAD' }))).status).toBe(200)
+    expect(host.asked).toEqual(['GET /link/assets/index-AbCdEf12.js'])
+    // A restarted Host is a new instance: its assets are read from it again.
+    instance.id = randomUUID()
+    expect(await (await handler.handle(new Request(asset))).text()).toBe(text)
+    expect(host.asked).toHaveLength(2)
+    // While the instance is unknown (the Host is being verified again), nothing is answered from main's copy.
+    instance.id = undefined
+    await (await handler.handle(new Request(asset))).text()
+    await (await handler.handle(new Request(asset))).text()
+    expect(host.asked).toHaveLength(4)
+  })
+
+  it('keeps only immutable, hashed, whole 200 answers to plain requests', async () => {
+    const control = { immutable: false }
+    const host = await assetHost(control)
+    const handler = await shell(host.socketPath, { id: randomUUID() })
+    const twice = async (url: string, init?: RequestInit) => {
+      for (let i = 0; i < 2; i++) await (await handler.handle(new Request(url, init))).text()
+    }
+    await twice(asset)
+    control.immutable = true
+    await twice('latch://app/link/assets/missing-AbCdEf12.js')
+    await twice('latch://app/link/assets/index.js')
+    await twice('latch://app/link/assets/index-AbCdEf12.js?v=1')
+    await twice('latch://app/link/assets/other-AbCdEf12.js', { headers: { range: 'bytes=0-1' } })
+    await twice('latch://app/link/index.html')
+    expect(host.asked).toHaveLength(12)
+    // Cancelled part way: nothing kept.
+    const cancelled = await handler.handle(new Request('latch://app/link/assets/big-AbCdEf12.js'))
+    await cancelled.body?.cancel()
+    await twice('latch://app/link/assets/big-AbCdEf12.js')
+    expect(host.asked.filter(line => line.includes('big-'))).toHaveLength(2)
+  })
+
+  it('bounds main’s copy by bytes, dropping the least recently used first', () => {
+    const cache = proxy.createAssetCache({ maxBytes: 10, maxEntryBytes: 6 })
+    const entry = (size: number) => ({ status: 200, headers: [] as Array<[string, string]>, bytes: Buffer.alloc(size) })
+    cache.put('i', '/a', entry(4))
+    cache.put('i', '/b', entry(4))
+    expect(cache.get('i', '/a')).toBeDefined()
+    cache.put('i', '/c', entry(4))
+    expect(cache.get('i', '/b')).toBeUndefined()
+    expect(cache.get('i', '/a')).toBeDefined()
+    cache.put('i', '/big', entry(7))
+    expect(cache.get('i', '/big')).toBeUndefined()
+    expect(cache.stats()).toEqual({ entries: 2, bytes: 8 })
+    expect(cache.get('j', '/a')).toBeUndefined()
+    expect(cache.stats()).toEqual({ entries: 0, bytes: 0 })
   })
 })
 

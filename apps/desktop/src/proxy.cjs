@@ -861,6 +861,91 @@ function streamedResponse({ request: upstreamRequest, response }, method, observ
 
 const JSON_HEADERS = Object.freeze({ 'content-type': 'application/json', accept: 'application/json' })
 
+/** A page asset whose name carries its content hash (Vite's `/link/assets/<name>-<hash>.<ext>`). */
+const HASHED_ASSET = /^\/link\/assets\/[A-Za-z0-9][A-Za-z0-9._-]*-[A-Za-z0-9_-]{6,}\.[A-Za-z0-9]{1,8}$/u
+const ASSET_CACHE_BYTES = 32 * 1024 * 1024
+const ASSET_ENTRY_BYTES = 8 * 1024 * 1024
+
+/**
+ * Main's copy of the page's content-hashed assets. A `protocol.handle` answer never reaches Chromium's HTTP cache, so
+ * without it every load asks the Host again for files that cannot change. Only answers the Host itself marks
+ * `immutable` are kept, per Host instance (a restarted Host starts empty), least recently used first out, within
+ * `maxBytes` in all.
+ * @param {{ maxBytes?: number, maxEntryBytes?: number }} [options]
+ */
+function createAssetCache({ maxBytes = ASSET_CACHE_BYTES, maxEntryBytes = ASSET_ENTRY_BYTES } = {}) {
+  /** @type {Map<string, { status: number, headers: Array<[string, string]>, bytes: Buffer }>} */
+  const entries = new Map()
+  /** @type {string | undefined} */
+  let instance
+  let total = 0
+
+  function clear() {
+    entries.clear()
+    total = 0
+  }
+
+  /** Whether `id` is the instance the entries belong to; another one empties the cache first. */
+  function use(id) {
+    if (id === undefined) return false
+    if (id !== instance) {
+      clear()
+      instance = id
+    }
+    return true
+  }
+
+  return {
+    maxEntryBytes,
+    /** Whether a request may be answered or kept: a plain GET or HEAD of a hashed asset. */
+    eligible(method, target, headers) {
+      return (
+        (method === 'GET' || method === 'HEAD')
+        && target.path === target.pathname
+        && HASHED_ASSET.test(target.pathname)
+        && !target.pathname.includes('..')
+        && !headers.has('range')
+      )
+    },
+    /** Whether the Host's answer may be kept: a full 200 the Host marks immutable, setting no cookie. */
+    keepable(response) {
+      const control = String(response.headers['cache-control'] ?? '').toLowerCase()
+      return (
+        response.statusCode === 200
+        && /(?:^|,)\s*immutable\s*(?:,|$)/u.test(control)
+        && !/no-store|private/u.test(control)
+        && response.headers['set-cookie'] === undefined
+        && response.headers['content-range'] === undefined
+      )
+    },
+    get(id, path) {
+      if (!use(id)) return undefined
+      const entry = entries.get(path)
+      if (!entry) return undefined
+      entries.delete(path)
+      entries.set(path, entry)
+      return entry
+    },
+    put(id, path, entry) {
+      if (!use(id) || entry.bytes.length > maxEntryBytes || entry.bytes.length > maxBytes) return
+      const old = entries.get(path)
+      if (old) {
+        entries.delete(path)
+        total -= old.bytes.length
+      }
+      entries.set(path, entry)
+      total += entry.bytes.length
+      for (const [key, value] of entries) {
+        if (total <= maxBytes) break
+        entries.delete(key)
+        total -= value.bytes.length
+      }
+    },
+    clear,
+    stats: () => ({ entries: entries.size, bytes: total }),
+  }
+}
+
 /**
  * @param {object} options
  * @param {string} options.hostId
@@ -868,6 +953,8 @@ const JSON_HEADERS = Object.freeze({ 'content-type': 'application/json', accept:
  * @param {(expectedGeneration?: number) => void} [options.invalidateSocket]  called after a connection error so the next request re-verifies the Host
  * @param {() => number} [options.socketGeneration]  monotonically incremented whenever a Host socket is verified
  * @param {() => boolean} [options.hostTransitioning]  whether the Host is being stopped or started on purpose right now
+ * @param {() => string | undefined} [options.hostInstance]  the verified Host's instance ID; hashed assets are kept per instance
+ * @param {ReturnType<typeof createAssetCache>} [options.assetCache]
  * @param {Awaited<ReturnType<typeof import('./credentials.cjs').openCredentialStore>>} options.store
  * @param {(message: string) => void} [options.log]
  * @param {() => number} [options.now]
@@ -876,6 +963,7 @@ const JSON_HEADERS = Object.freeze({ 'content-type': 'application/json', accept:
 function createShellProxy(options) {
   const { hostId, store, log = () => {}, now = Date.now, generateKey = generateDeviceKey } = options
   const pending = new Map()
+  const assets = options.assetCache ?? createAssetCache()
   let renewing
   /** When the current credential should be rotated; 0 = unknown (renew at the next opportunity). */
   let renewAfter = 0
@@ -1239,6 +1327,7 @@ function createShellProxy(options) {
       await discardRequestBody(request)
       return errorResponse(401, 'unauthorized', NOT_ENROLLED)
     }
+    if (route.public && assets.eligible(request.method, target, request.headers)) return forwardAsset(request, target, route)
     const pluginDraft =
       (request.method === 'POST' && target.pathname === '/link/api/plugin-packages')
       || (request.method === 'PUT' && /^\/link\/api\/plugin-packages\/[A-Za-z0-9_-]{1,64}$/u.test(target.pathname))
@@ -1288,6 +1377,32 @@ function createShellProxy(options) {
       return bufferedResponse(failure, request.method)
     }
     return finish(result, request.method, route)
+  }
+
+  /** A hashed asset: from main's copy for the Host instance that served it, else from the Host, keeping a full answer. */
+  async function forwardAsset(request, target, route) {
+    const instance = options.hostInstance?.()
+    const kept = assets.get(instance, target.pathname)
+    if (kept) return new Response(request.method === 'HEAD' ? null : kept.bytes, { status: kept.status, headers: new Headers(kept.headers) })
+    const result = await upstream(request.method, target.path, forwardRequestHeaders(request.headers, undefined), undefined, undefined, request.signal)
+    const { response } = result
+    if (request.method !== 'GET' || instance === undefined || !assets.keepable(response)) return finish(result, request.method, route)
+    /** @type {Buffer[] | undefined} */
+    let chunks = []
+    let size = 0
+    response.once('end', () => {
+      // Only a whole body, from the instance it was asked of, is kept.
+      if (!chunks || !response.complete || options.hostInstance?.() !== instance) return
+      const headers = /** @type {Array<[string, string]>} */ ([...forwardResponseHeaders(response.headers)])
+      assets.put(instance, target.pathname, { status: response.statusCode, headers, bytes: Buffer.concat(chunks, size) })
+      chunks = undefined
+    })
+    return streamedResponse(result, request.method, chunk => {
+      if (!chunks) return
+      size += chunk.length
+      if (size > assets.maxEntryBytes) chunks = undefined
+      else chunks.push(Buffer.from(chunk))
+    })
   }
 
   async function finish(result, method, route) {
@@ -1511,6 +1626,7 @@ function createShellProxy(options) {
 
 module.exports = {
   APP_ORIGIN,
+  createAssetCache,
   LOCAL_NETWORK_SETTINGS,
   NOTIFICATION_SETTINGS,
   LOCAL_HOME,

@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import type { WorkbenchDeliveryEntry } from '@latch-code/protocol'
-import { deliveryChecks, deliveryCheckSummary, hasDelivery, sameDelivery } from '../src/shell/useWorkbenchEvidence.ts'
+import { deliveryChecks, deliveryCheckSummary, hasDelivery, liveDeliveryDelay, sameDelivery } from '../src/shell/useWorkbenchEvidence.ts'
 import { itemCheckWords } from '../src/board/ItemEvidence.tsx'
 
 const entry = (id: string, extra: Partial<WorkbenchDeliveryEntry> = {}): WorkbenchDeliveryEntry => ({
@@ -88,5 +88,8 @@ describe('workbench delivery evidence', () => {
     expect(sameDelivery(shown, later({ state: { ...entry('a').state!, files: 2 } }))).toBe(false)
     expect(sameDelivery(shown, new Map())).toBe(false)
     expect(sameDelivery(shown, new Map([['b', entry('b')]]))).toBe(false)
+  })
+  it('reads a running session every 1.5 s, slowing to 10 s while reads in a row say nothing new', () => {
+    expect([0, 1, 2, 3, 4, 5, 50].map(liveDeliveryDelay)).toEqual([1500, 1500, 3000, 6000, 10_000, 10_000, 10_000])
   })
 })

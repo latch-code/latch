@@ -795,6 +795,9 @@ app.on('web-contents-created', (_event, contents) => {
   contents.on('will-attach-webview', event => event.preventDefault())
 })
 
+/** What main reads of a Host's snapshot: sessions, approvals, notifications, Agents and project names. */
+const ATTENTION_SNAPSHOT = '/link/api/snapshot?part=attention'
+
 /** A Host API call of main's own, through the proxy with the shell's credential (never one the page made). */
 async function hostRequest(proxy, method, path, body, { timeoutMs = 30_000 } = {}) {
   const response = await proxy.handle(
@@ -2024,6 +2027,8 @@ async function start() {
       return verifying
     },
     socketGeneration: () => socketGeneration,
+    // Main's copy of the page's hashed assets belongs to the verified Host instance; none while it is unknown.
+    hostInstance: () => (socketPath ? socketInstanceId : undefined),
     invalidateSocket(expectedGen) {
       if (expectedGen !== undefined && expectedGen !== socketGeneration) return
       socketPath = undefined
@@ -2159,8 +2164,9 @@ async function start() {
     changed: value => {
       if (mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.send('latch:notifications:state', value)
     },
+    // The part of the snapshot notifications, the tray and the computer list read; an older Host answers in full.
     snapshot: async () => {
-      const response = await hostRequest(proxy, 'GET', '/link/api/snapshot')
+      const response = await hostRequest(proxy, 'GET', ATTENTION_SNAPSHOT)
       return response.status === 200 ? response.json : undefined
     },
     onSnapshot: (source, snapshot) => tray.observe(source, snapshot),
@@ -2222,7 +2228,7 @@ async function start() {
   reach = startComputers({
     localHostId: state.hostId,
     localRequest: (method, path, body) => proxy.shellRequest(method, path, body),
-    localSnapshot: async () => (await hostRequest(proxy, 'GET', '/link/api/snapshot')).json,
+    localSnapshot: async () => (await hostRequest(proxy, 'GET', ATTENTION_SNAPSHOT)).json,
     localState: () => (['running', 'unresponsive'].includes(supervisor.view().status) ? 'online' : 'offline'),
     onSnapshot: (hostId, name, snapshot) => void notifications.observeRemote(hostId, name, snapshot),
     onChange: updateBadge,

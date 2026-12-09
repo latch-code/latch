@@ -926,33 +926,40 @@ export function replyComponents(id: string, onOpenFile: ((reference: string) => 
 /**
  * Settled replies and reasoning already drawn, by their source and how they were drawn, so a conversation opened again
  * is not parsed again. The elements keep no state: what a row reads (its files, its session) it reads when it draws.
- * Bounded by count and by the length of the text they came from (a drawing holds about 100 bytes per character of its
- * source, its syntax tree included), the oldest drawn going first; a reply over an eighth of the budget is not kept.
+ * Bounded by an estimate of the memory the drawings hold (about 100 bytes per character of their source, the syntax
+ * tree included), the one drawn or read longest ago going first; a drawing over half the budget is not kept.
  */
-const SETTLED_ENTRIES = 200
-const SETTLED_CHARS = 200_000
-const settledDrawings = new Map<string, { result: ReactNode | null; size: number }>()
-let settledChars = 0
-
-function settledDrawing(key: string, draw: () => ReactNode | null): ReactNode | null {
-  const kept = settledDrawings.get(key)
-  if (kept) {
-    settledDrawings.delete(key)
-    settledDrawings.set(key, kept)
-    return kept.result
+export function createSettledDrawings(options: { maxBytes: number; maxEntryBytes: number; bytesPerChar?: number }) {
+  const perChar = options.bytesPerChar ?? 100
+  const drawings = new Map<string, { result: ReactNode | null; bytes: number }>()
+  let held = 0
+  return {
+    draw(key: string, draw: () => ReactNode | null): ReactNode | null {
+      const kept = drawings.get(key)
+      if (kept) {
+        drawings.delete(key)
+        drawings.set(key, kept)
+        return kept.result
+      }
+      const result = draw()
+      const bytes = key.length * perChar
+      if (bytes > options.maxEntryBytes) return result
+      drawings.set(key, { result, bytes })
+      held += bytes
+      for (const [oldest, entry] of drawings) {
+        if (held <= options.maxBytes) break
+        drawings.delete(oldest)
+        held -= entry.bytes
+      }
+      return result
+    },
+    stats: () => ({ entries: drawings.size, bytes: held }),
   }
-  const result = draw()
-  const size = key.length
-  if (size > SETTLED_CHARS / 8) return result
-  settledDrawings.set(key, { result, size })
-  settledChars += size
-  for (const [oldest, entry] of settledDrawings) {
-    if (settledDrawings.size <= SETTLED_ENTRIES && settledChars <= SETTLED_CHARS) break
-    settledDrawings.delete(oldest)
-    settledChars -= entry.size
-  }
-  return result
 }
+
+const SETTLED_BYTES = 8 * 1024 * 1024
+const settledDrawings = createSettledDrawings({ maxBytes: SETTLED_BYTES, maxEntryBytes: SETTLED_BYTES / 2 })
+const settledDrawing = (key: string, draw: () => ReactNode | null) => settledDrawings.draw(key, draw)
 
 /** One source of a reply (or, `document`, of a file's preview) as Markdown elements: the whole of it or one block. */
 export function renderReplyMarkdown(

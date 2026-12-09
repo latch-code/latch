@@ -13,6 +13,7 @@ export type BackdropLevel = 'off' | 'light' | 'standard'
 const HARD_HOLES = '[data-secure]'
 const SOFT_HOLES = '[data-backdrop-clear]'
 const HOLES = `${HARD_HOLES}, ${SOFT_HOLES}`
+const INPUT_EVENTS = ['pointermove', 'pointerdown', 'keydown', 'wheel', 'touchstart'] as const
 const HOLE_ATTRIBUTES = ['data-secure', 'data-backdrop-clear', 'data-backdrop-hidden', 'data-backdrop-scroll']
 
 interface BatteryLike extends EventTarget {
@@ -160,7 +161,6 @@ export function Backdrop({
     const host = element.parentElement
     const regions = new Set<Element>()
     let affectsHoles = new WeakMap<Element, boolean>()
-    let floatingSecurity = false
     let frame = 0
 
     const sizes = new ResizeObserver(entries => {
@@ -193,14 +193,12 @@ export function Backdrop({
       const holes: Hole[] = []
       const found = new Set<Element>()
       const soft = host?.querySelectorAll(`${SOFT_HOLES}:not(${HARD_HOLES})`) ?? []
-      floatingSecurity = false
       for (const region of [...document.querySelectorAll(HARD_HOLES), ...soft]) {
         if (region.contains(element) || region.closest('[data-backdrop-hidden]')) continue
         const hard = region.matches(HARD_HOLES)
         found.add(region)
         const at = region.getBoundingClientRect()
         if (at.width === 0 || at.height === 0) continue
-        if (hard && (!host?.contains(region) || region.closest('dialog[open], [popover]'))) floatingSecurity = true
         if (at.right < box.left || at.left > box.right || at.bottom < box.top || at.top > box.bottom) continue
         holes.push({ ...place(at), hard })
       }
@@ -278,6 +276,11 @@ export function Backdrop({
       window.addEventListener('pointermove', moved, { passive: true })
       document.documentElement.addEventListener('pointerleave', left)
     }
+    // Someone at the window: the drift keeps its full rate (it slows after a while with none).
+    const touched = () => {
+      created.noteInput()
+    }
+    for (const type of INPUT_EVENTS) window.addEventListener(type, touched, { capture: true, passive: true })
     window.addEventListener('scroll', onScroll, { capture: true, passive: true })
     window.addEventListener('resize', schedule)
 
@@ -343,6 +346,7 @@ export function Backdrop({
         window.removeEventListener('pointermove', moved)
         document.documentElement.removeEventListener('pointerleave', left)
       }
+      for (const type of INPUT_EVENTS) window.removeEventListener(type, touched, { capture: true })
       window.removeEventListener('scroll', onScroll, { capture: true })
       window.removeEventListener('resize', schedule)
       window.removeEventListener('blur', blurred)

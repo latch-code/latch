@@ -63,6 +63,15 @@ export function sameDelivery(
   return true
 }
 
+/**
+ * How long after a read of a running session the next one goes: 1.5 s, and longer the more reads in a row came back
+ * with nothing new (up to 10 s). A change of run state, a refresh or a return to the window starts at 1.5 s again.
+ */
+export function liveDeliveryDelay(unchanged: number): number {
+  if (unchanged < 2) return 1500
+  return Math.min(10_000, 1500 * 2 ** (unchanged - 1))
+}
+
 export interface DeliveryRead {
   entries: ReadonlyMap<string, WorkbenchDeliveryEntry>
   loading: boolean
@@ -128,6 +137,8 @@ export function useWorkbenchDelivery(
     const controller = new AbortController()
     let timer: ReturnType<typeof setTimeout> | undefined
     let busy = false
+    let shown: ReadonlyMap<string, WorkbenchDeliveryEntry> | undefined
+    let unchanged = 0
     /** A read that says nothing new keeps the state shown, so nothing draws again. */
     const settle = (entries: ReadonlyMap<string, WorkbenchDeliveryEntry>) =>
       setReadState(previous =>
@@ -138,6 +149,7 @@ export function useWorkbenchDelivery(
     // `background`: the follow-up poll. Only the first read of a scope, a return to the page or a refresh may show loading.
     const read = async (background = false) => {
       clearTimeout(timer)
+      timer = undefined
       if (busy || controller.signal.aborted || document.visibilityState === 'hidden') return
       const currentCandidates = candidatesRef.current
       if (!currentCandidates.length) {
@@ -156,6 +168,8 @@ export function useWorkbenchDelivery(
         const nextEntries = new Map(response.entries.map(entry => [entry.sessionId, entry]))
         for (const [sessionId, entry] of nextEntries) workbenchDeliveryCache.set(`${scope}\0${sessionId}`, entry)
         settle(nextEntries)
+        unchanged = shown && sameDelivery(shown, nextEntries) ? unchanged + 1 : 0
+        shown = nextEntries
         const live =
           currentCandidates.some(task => task.status === 'running' || task.status === 'waiting-approval')
           || response.entries.some(entry => entry.state?.running)
@@ -165,7 +179,7 @@ export function useWorkbenchDelivery(
             () => {
               void read(true)
             },
-            live ? 1500 : 30_000,
+            live ? liveDeliveryDelay(unchanged) : 30_000,
           )
       } catch (cause) {
         if (!controller.signal.aborted) {
@@ -187,15 +201,27 @@ export function useWorkbenchDelivery(
       }
     }
     const foreground = () => {
+      unchanged = 0
       if (document.visibilityState !== 'hidden') void read()
       else clearTimeout(timer)
     }
+    // Back at the window: a poll that had slowed down reads at once and goes on at the quick rate.
+    const focused = () => {
+      if (timer === undefined || unchanged < 2) {
+        unchanged = 0
+        return
+      }
+      unchanged = 0
+      void read(true)
+    }
     document.addEventListener('visibilitychange', foreground)
+    window.addEventListener('focus', focused)
     void read()
     return () => {
       controller.abort()
       clearTimeout(timer)
       document.removeEventListener('visibilitychange', foreground)
+      window.removeEventListener('focus', focused)
     }
   }, [enabled, scope, signature, revision])
   // A narrower device scope must not expose the previous read for even one render.
