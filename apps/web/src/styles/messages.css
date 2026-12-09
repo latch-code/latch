@@ -16,6 +16,10 @@
   content-visibility: auto;
   contain-intrinsic-block-size: auto 400px;
 }
+/*
+ * A long conversation stands far turns in as empty `.turn-slot`s of their measured height (useTranscriptWindow); a turn
+ * mounted out of view takes the same height through an inline `contain-intrinsic-block-size`.
+ */
 /* Skipping far turns contains their paint, so keep the gap for an overlay footer inside the turn. */
 .turn[data-settled]:not([data-has-insert]) {
   padding-bottom: var(--sp-32);

@@ -119,6 +119,7 @@ import {
   projectOf,
 } from '../sessions.ts'
 import { useReadingPosition } from '../core/useReadingPosition.ts'
+import { useWindowedReading } from '../hooks/useWindowedReading.ts'
 import { currentShell, shellFolders } from '../core/shell.ts'
 import { useEarlierDraft } from '../composer/useEarlierDraft.ts'
 import { useRejectionNote } from '../composer/useRejectionNote.ts'
@@ -643,12 +644,15 @@ export function useSessionController({
     },
   })
   const startingFromHome = inputTarget === 'new' && catalog?.features?.messageIdentity && submission.startingMessage !== null
-  const reading = useReadingPosition({
-    sessionId: selectedId,
-    // The pending start temporarily owns the transcript space. Reconnect the reading observer when the session returns.
-    ready: current !== null && !startingFromHome,
-    contentVersion: `${current?.cursor ?? 0}:${current?.liveText.length ?? 0}:${current?.liveReasoning?.length ?? 0}:${approvals.length}:${submission.sendingMessage?.submission.requestId ?? ''}`,
-  })
+  // A jump to a row of a turn the long transcript has windowed out mounts that turn first.
+  const reading = useWindowedReading(
+    useReadingPosition({
+      sessionId: selectedId,
+      // The pending start temporarily owns the transcript space. Reconnect the reading observer when the session returns.
+      ready: current !== null && !startingFromHome,
+      contentVersion: `${current?.cursor ?? 0}:${current?.liveText.length ?? 0}:${current?.liveReasoning?.length ?? 0}:${approvals.length}:${submission.sendingMessage?.submission.requestId ?? ''}`,
+    }),
+  )
   // Fade the content, not the masked scroller: animating the latter can leave Chromium's hit-test region empty.
   // Skip the switch fade when transitioning seamlessly from a just-submitted Home start into that accepted session.
   const seamlessAccepted = current !== null && justAcceptedSessionId.current === current.summary.id
