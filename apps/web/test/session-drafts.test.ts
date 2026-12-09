@@ -49,6 +49,17 @@ describe('session text drafts', () => {
     expect(drafts.save('larger', 'z'.repeat(256_001), false)).toBe(false)
     expect(drafts.read('larger', true)).toHaveLength(100_000)
   })
+  it('peeks at a draft without touching it, and without dropping private text it may not show', () => {
+    const drafts = new SessionDrafts()
+    for (let i = 0; i < 20; i++) drafts.save(String(i), 'draft ' + i, i === 1)
+    expect(drafts.peek('0', false)).toBe('draft 0')
+    expect(drafts.peek('1', false)).toBe('')
+    expect(drafts.peek('1', true)).toBe('draft 1')
+    // A peek does not count as use: the oldest draft still gives way first.
+    drafts.save('last', 'Newest', false)
+    expect(drafts.read('0', true)).toBe('')
+    expect(drafts.read('1', true)).toBe('draft 1')
+  })
 })
 
 describe('session text drafts kept in browser storage', () => {

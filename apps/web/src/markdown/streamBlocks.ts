@@ -37,11 +37,11 @@ function definitionAt(source: string, at: number): boolean {
   return limit < source.length
 }
 
-/** Where a run of `size` backticks starting before `from` closes on this line: the next run of exactly that size. */
-function closingRun(line: string, size: number, from: number): number {
-  for (let index = line.indexOf('`', from); index >= 0; index = line.indexOf('`', index)) {
+/** Where a run of `size` backticks (or dollar signs) starting before `from` closes on this line: the next run of exactly that size. */
+function closingRun(line: string, size: number, from: number, mark = '`'): number {
+  for (let index = line.indexOf(mark, from); index >= 0; index = line.indexOf(mark, index)) {
     let end = index + 1
-    while (line[end] === '`') end++
+    while (line[end] === mark) end++
     if (end - index === size) return index
     index = end
   }
@@ -90,18 +90,27 @@ function linkTail(line: string, open: number): number {
  * reading cannot tell which characters are code (a run left open, a pipe in a table, a dollar sign that may open math, a
  * link destination holding backticks), every later `<` of the paragraph counts as HTML. On the source's unfinished last
  * line a run left open is one whose end has not arrived yet: nothing follows it to be read differently.
+ *
+ * Inline math pairs dollar runs the same way and reads no code inside, so a run that may close is a dollar sign that may
+ * open math. One with no partner later on its line is text there (「$5」), and the line reads on; only a dollar sign on a
+ * later line of the paragraph could still close it, and from that line on nothing is certain. Whatever math that late
+ * close makes of the lines before it holds no HTML, so what they were read as stands.
  */
 class InlineHtml {
   private uncertain = false
+  /** A dollar run of an earlier line of this paragraph that found no partner on its own line. */
+  private dollar = false
   constructor(private readonly tables: boolean) {}
 
   /** A blank line or a fence ends the paragraph. */
   reset(): void {
     this.uncertain = false
+    this.dollar = false
   }
 
   found(line: string, last: boolean): boolean {
     if (this.uncertain) return HTML.test(line)
+    if (this.dollar && line.includes('$')) return this.lost(line, 0)
     for (let index = 0; index < line.length;) {
       const char = line[index]
       if (char === '\\') index += 2
@@ -115,8 +124,13 @@ class InlineHtml {
         if (close < 0 && last) return false
         if (close < 0 || (this.tables && cellEnd(line.slice(end, close)))) return this.lost(line, end)
         index = close + end - index
-      } else if (char === '$') return this.lost(line, index + 1)
-      else if (char === ']' && line[index + 1] === '(') {
+      } else if (char === '$') {
+        let end = index + 1
+        while (line[end] === '$') end++
+        if (closingRun(line, end - index, end, '$') >= 0) return this.lost(line, end)
+        if (!last) this.dollar = true
+        index = end
+      } else if (char === ']' && line[index + 1] === '(') {
         const tail = linkTail(line, index + 1)
         if (tail < 0) index++
         else {
@@ -134,6 +148,15 @@ class InlineHtml {
     this.uncertain = true
     return HTML.test(line.slice(from))
   }
+}
+
+/**
+ * `source` as the splitter can read it, for the same document: the parser takes CRLF and a lone CR as line ends, as it
+ * does LF, and drops a byte order mark at the very start. Offsets into the result are not offsets into `source`.
+ */
+export function streamSource(source: string): string {
+  const text = source.charCodeAt(0) === 0xfeff ? source.slice(1) : source
+  return text.includes('\r') ? text.replace(/\r\n?/gu, '\n') : text
 }
 
 /**

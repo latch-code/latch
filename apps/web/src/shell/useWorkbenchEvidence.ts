@@ -10,6 +10,7 @@ import {
 import { api, ApiError, errorMessage } from '../core/api.ts'
 import { describeFailure } from '../core/securityCopy.ts'
 import { workbenchDeliveryCache } from '../core/sessionCache.ts'
+import { sameJson } from '../core/structuralShare.ts'
 import { spaceOf } from '../sessions.ts'
 import type { ConnectionStatus } from '../core/useHarness.ts'
 import { defineCopy, formatNumber, plural } from '../core/i18n.ts'
@@ -41,6 +42,26 @@ const COPY = defineCopy(
 
 export type { WorkbenchDeliveryEntry } from '@latch-code/protocol'
 const EMPTY_ENTRIES: ReadonlyMap<string, WorkbenchDeliveryEntry> = new Map()
+
+/** Stamps are shown to the minute (「上次看到」), so a read a few seconds newer with the same facts is no change. */
+const minuteOf = (at: string | undefined) => at?.slice(0, 16)
+
+/** Whether a read says what the shown one says: a running session is read every 1.5 s, and usually nothing moved. */
+export function sameDelivery(
+  before: ReadonlyMap<string, WorkbenchDeliveryEntry>,
+  after: ReadonlyMap<string, WorkbenchDeliveryEntry>,
+): boolean {
+  if (before.size !== after.size) return false
+  for (const [id, next] of after) {
+    const previous = before.get(id)
+    if (!previous) return false
+    const { observedAt, prObservedAt, ...facts } = previous
+    const { observedAt: nextAt, prObservedAt: nextPrAt, ...nextFacts } = next
+    if (minuteOf(observedAt) !== minuteOf(nextAt) || minuteOf(prObservedAt) !== minuteOf(nextPrAt) || !sameJson(facts, nextFacts))
+      return false
+  }
+  return true
+}
 
 export interface DeliveryRead {
   entries: ReadonlyMap<string, WorkbenchDeliveryEntry>
@@ -107,16 +128,24 @@ export function useWorkbenchDelivery(
     const controller = new AbortController()
     let timer: ReturnType<typeof setTimeout> | undefined
     let busy = false
-    const read = async () => {
+    /** A read that says nothing new keeps the state shown, so nothing draws again. */
+    const settle = (entries: ReadonlyMap<string, WorkbenchDeliveryEntry>) =>
+      setReadState(previous =>
+        previous?.scope === scope && previous.error === undefined && sameDelivery(previous.entries, entries)
+          ? previous
+          : { scope, entries },
+      )
+    // `background`: the follow-up poll. Only the first read of a scope, a return to the page or a refresh may show loading.
+    const read = async (background = false) => {
       clearTimeout(timer)
       if (busy || controller.signal.aborted || document.visibilityState === 'hidden') return
       const currentCandidates = candidatesRef.current
       if (!currentCandidates.length) {
-        setReadState({ scope, entries: EMPTY_ENTRIES })
+        settle(EMPTY_ENTRIES)
         return
       }
       busy = true
-      setLoading(true)
+      if (!background) setLoading(true)
       try {
         const response = await api<WorkbenchDelivery>('workbench/delivery', {
           method: 'POST',
@@ -126,7 +155,7 @@ export function useWorkbenchDelivery(
         if (controller.signal.aborted) return
         const nextEntries = new Map(response.entries.map(entry => [entry.sessionId, entry]))
         for (const [sessionId, entry] of nextEntries) workbenchDeliveryCache.set(`${scope}\0${sessionId}`, entry)
-        setReadState({ scope, entries: nextEntries })
+        settle(nextEntries)
         const live =
           currentCandidates.some(task => task.status === 'running' || task.status === 'waiting-approval')
           || response.entries.some(entry => entry.state?.running)
@@ -134,7 +163,7 @@ export function useWorkbenchDelivery(
         if (live || prs)
           timer = setTimeout(
             () => {
-              void read()
+              void read(true)
             },
             live ? 1500 : 30_000,
           )
@@ -154,7 +183,7 @@ export function useWorkbenchDelivery(
         }
       } finally {
         busy = false
-        if (!controller.signal.aborted) setLoading(false)
+        if (!background && !controller.signal.aborted) setLoading(false)
       }
     }
     const foreground = () => {

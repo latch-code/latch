@@ -68,8 +68,11 @@ export function previousState(diff: Pick<FileDiff, 'oldText' | 'previous'>): Pre
 /** Whether the old side of the diff is known (included or known to be empty), so its line numbers mean something. */
 export const knowsOldSide = (state: PreviousState) => state === 'text' || state === 'none'
 
-/** Above this many LCS cells the changed middle is shown as a full replacement. */
-const MAX_CELLS = 1_000_000
+/**
+ * Above this many LCS cells the changed middle is shown as a full replacement. The table is filled on the main thread
+ * when a diff opens (and for each edit's counts), so it stays within a frame or two: 500 changed lines against 500.
+ */
+const MAX_CELLS = 250_000
 
 export function splitLines(text: string): string[] {
   if (text === '') return []

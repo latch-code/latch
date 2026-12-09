@@ -73,8 +73,12 @@ function inkOf(element: Element): string | null {
   return parts ? `${parts[1]}, ${parts[2]}, ${parts[3]}` : null
 }
 
-/** Whether a node that joined or left the document is, or holds, a region the layer must keep clear. */
-const holdsHole = (node: Node): boolean => node instanceof Element && (node.matches(HOLES) || node.querySelector(HOLES) !== null)
+/**
+ * Whether a node that joined or left the document is, or holds, a region the layer must keep clear. A streaming reply
+ * adds text and leaf elements by the hundred: text is never a region, and an element with no element inside holds none.
+ */
+const holdsHole = (node: Node): boolean =>
+  node instanceof Element && (node.matches(HOLES) || (node.firstElementChild !== null && node.querySelector(HOLES) !== null))
 
 /**
  * The background layer: 点阵 (`grid`: a fine dot grid that drifts, with a slow band of light), 粒子 (`field`: points at
