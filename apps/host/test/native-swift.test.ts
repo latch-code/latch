@@ -4632,6 +4632,7 @@ describe.skipIf(process.platform !== 'darwin')('Swift native core interoperabili
         editingCanClear: true,
         resetRejectsOldWriter: true,
         onlyPermittedCodeEditsOffline: true,
+        archiveBoundToAccess: true,
       },
       presentation: {
         boundedRelayRetry: true,

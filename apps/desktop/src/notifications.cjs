@@ -353,6 +353,21 @@ function dockBadgeCount(snapshot) {
 
 /** A delegation followed on a work computer (`rwa:`, `rwd:`, `rwf:` from the Host) has no session here. */
 const REMOTE_WORK_EVENT = /^rw[adf]:/u
+const WORK_ITEM_ID = /^itm_[A-Za-z0-9_-]{22}$/u
+
+/**
+ * The 待办 a remote delegation's banner opens, as its row in the notification center does (`remoteWorkItemOf` in the
+ * page's notificationCenter.ts); undefined for any other item. Main hands a page nothing but a well-formed item ID.
+ */
+function remoteWorkItemOf(item) {
+  return typeof item.eventId === 'string'
+    && REMOTE_WORK_EVENT.test(item.eventId)
+    && !item.sessionId
+    && typeof item.itemId === 'string'
+    && WORK_ITEM_ID.test(item.itemId)
+    ? item.itemId
+    : undefined
+}
 
 function feedBody(item) {
   if (REMOTE_WORK_EVENT.test(item.eventId) && !item.sessionId)
@@ -497,6 +512,17 @@ function createNotifications(options) {
       }
     }
   }
+  const retractEvent = (sourceKey, eventId) => {
+    const key = `${sourceKey}\u0000${eventId}`
+    const entry = activeHandles.get(key)
+    if (!entry) return
+    activeHandles.delete(key)
+    try {
+      entry.handle.close()
+    } catch {
+      /* Closing an already-dismissed OS notification is a no-op. */
+    }
+  }
   const retractSession = (sourceKey, sessionId) => {
     if (typeof sessionId !== 'string' || !SESSION_ID.test(sessionId)) return
     const prefix = `${sourceKey}\u0000`
@@ -516,10 +542,12 @@ function createNotifications(options) {
     const named = state.preferences.title ? attentionTitle(sessionTitle, 120) || COPY.untitled : 'Latch'
     const title = source.name ? `${source.name} · ${named}` : named
     // With titles off the banner still says which project it is about, so five running sessions are told apart; a
-    // private session's names nothing beyond Latch.
-    const subtitle = state.preferences.title || meta.private !== true ? meta.subtitle : undefined
+    // private session's names nothing beyond Latch. Only an item the Host marked `private: false` counts as public: an
+    // older Host sends no marker, even on a private session's item.
+    const subtitle = state.preferences.title || meta.public === true ? meta.subtitle : undefined
     const validSession = typeof sessionId === 'string' && SESSION_ID.test(sessionId) ? sessionId : undefined
     const validTarget = typeof meta.targetId === 'string' && SESSION_ID.test(meta.targetId) ? meta.targetId : undefined
+    const workItem = !validSession && typeof meta.itemId === 'string' && WORK_ITEM_ID.test(meta.itemId) ? meta.itemId : undefined
     const payload = {
       title,
       ...(subtitle ? { subtitle } : {}),
@@ -531,6 +559,10 @@ function createNotifications(options) {
           retractSession(source.key, validSession)
           if (validTarget) source.open(validSession, validTarget)
           else source.open(validSession)
+        } else if (workItem && source.openItem) {
+          // A delegation on a work computer has no session here: 「去处理」 and 「查看」 open its 待办.
+          if (eventId) retractEvent(source.key, eventId)
+          source.openItem(workItem, meta.readId)
         }
       },
     }
@@ -614,22 +646,26 @@ function createNotifications(options) {
       if (ready > 0) parts.push(COPY.batchReady(ready))
       const top = primary.item
       const targetId = top.kind === 'approval' || top.kind === 'plan-approval' ? top.targetId : undefined
+      const batchItem = remoteWorkItemOf(top)
       showFormatted(source, undefined, COPY.batchSummary(parts), top.sessionId, `batch:${source.key}:${feed.sequence}`, {
         stateful: false,
         category: top.category,
         targetId,
+        ...(batchItem ? { itemId: batchItem, readId: top.eventId } : {}),
       })
       return
     }
     for (const { item, stateful, burstKey } of eligible) {
       last.set(burstKey, now())
       const targetId = item.kind === 'approval' || item.kind === 'plan-approval' ? item.targetId : undefined
+      const workItem = remoteWorkItemOf(item)
       showFormatted(source, item.sessionTitle, feedBody(item), item.sessionId, item.eventId, {
         stateful,
         category: item.category,
         subtitle: feedSubtitle(item),
-        private: item.private === true,
+        public: item.private === false,
         targetId,
+        ...(workItem ? { itemId: workItem, readId: item.eventId } : {}),
       })
     }
   }
@@ -752,6 +788,7 @@ function createNotifications(options) {
           const localSource = {
             key: 'local',
             open: (id, targetId) => (targetId ? options.open(id, targetId) : options.open(id)),
+            ...(options.openItem ? { openItem: (itemId, eventId) => options.openItem(itemId, eventId) } : {}),
           }
           options.badge?.(dockBadgeCount(snapshot))
           options.onSnapshot?.(localSource, snapshot)

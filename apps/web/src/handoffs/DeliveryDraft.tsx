@@ -8,7 +8,16 @@ import { FailureLine, HookCard, UnknownLine } from '../panel/delivery/DeliveryPa
 import { PrFailureLine, PrUnknownLine } from '../panel/delivery/PullRequestSection.tsx'
 import { PrFollowControl } from '../panel/delivery/PrFollow.tsx'
 import { Line } from '../panel/delivery/parts.tsx'
-import { canPush, changedCount, failureCopy, prAvailable, PR_STATE_WORD, stageAllPaths, STATUS_WORD } from '../panel/delivery/model.ts'
+import {
+  canPush,
+  changedCount,
+  failureCopy,
+  prAvailable,
+  PR_STATE_WORD,
+  stageAllPaths,
+  stagedTotal,
+  STATUS_WORD,
+} from '../panel/delivery/model.ts'
 import { useDelivery } from '../panel/delivery/useDelivery.ts'
 import { usePullRequest } from '../panel/delivery/usePullRequest.ts'
 import {
@@ -43,6 +52,12 @@ const COPY = defineCopy(
     keepMine: '保留我的',
     /** What 交付 will do, in order, before anything is public. */
     planCommit: (count: number) => `提交 ${formatNumber(count)} 个文件`,
+    /** An older computer cut its list and gave no count: at least this many. */
+    planCommitAtLeast: (count: number) => `提交至少 ${formatNumber(count)} 个文件`,
+    /** The list below names only part of what the commit takes. */
+    filesListed: (count: number) => `（只列出 ${formatNumber(count)} 个）`,
+    filesUnlisted: (count: number) => `还有 ${formatNumber(count)} 个没有列出，提交时一并提交`,
+    filesMaybeUnlisted: '列表不全，提交时暂存的文件一并提交',
     planPush: (target: string) => `推送到 ${target}`,
     planPr: (base: string) => `向 ${base} 开 PR`,
     planUpdate: (number: number) => `更新 PR #${formatNumber(number)}`,
@@ -77,6 +92,11 @@ const COPY = defineCopy(
     useNewer: 'Use new draft',
     keepMine: 'Keep mine',
     planCommit: (count: number) => `Commit ${plural(count, { one: '1 file', other: '{n} files' })}`,
+    planCommitAtLeast: (count: number) => `Commit at least ${plural(count, { one: '1 file', other: '{n} files' })}`,
+    filesListed: (count: number) => ` (${formatNumber(count)} listed)`,
+    filesUnlisted: (count: number) =>
+      plural(count, { one: '1 more file isn’t listed; it’s committed too', other: '{n} more files aren’t listed; they’re committed too' }),
+    filesMaybeUnlisted: 'The list is incomplete; every staged file is committed',
     planPush: (target: string) => `push to ${target}`,
     planPr: (base: string) => `open a PR into ${base}`,
     planUpdate: (number: number) => `update PR #${formatNumber(number)}`,
@@ -97,7 +117,9 @@ const ACTIVE = new Set(['running', 'waiting-approval'])
 
 const planWords = (step: DeliveryPlanStep): string =>
   step.kind === 'commit'
-    ? COPY.planCommit(step.files)
+    ? `${step.atLeast ? COPY.planCommitAtLeast(step.files) : COPY.planCommit(step.files)}${
+        step.listed !== undefined ? COPY.filesListed(step.listed) : ''
+      }`
     : step.kind === 'push'
       ? COPY.planPush(step.target)
       : step.kind === 'pr'
@@ -321,8 +343,10 @@ function LiveDraft({
   const hold = state ? deliveryHold(state) : undefined
   // The repository could not be read, or this device may not read its files: nothing can be pressed, and this says why.
   const unread = delivery.read.kind === 'denied' ? 'file-scope' : delivery.read.kind === 'failed' ? delivery.read.code : undefined
-  const needsMessage = !!state && state.staged.length > 0
+  const staged = state ? stagedTotal(state) : 0
+  const needsMessage = staged > 0
   const plan = state ? deliveryPlan(state, pr, prState?.draft?.base || state.base?.name) : []
+  const commitStep = plan.find((step): step is Extract<DeliveryPlanStep, { kind: 'commit' }> => step.kind === 'commit')
   const [showFiles, setShowFiles] = useState(false)
   // The first thing that keeps 交付 from being pressed, said on its tooltip; the lines below say the rest.
   const why = offline
@@ -415,7 +439,7 @@ function LiveDraft({
     </>
   )
   // Delivered: the pull request is there and nothing is left to commit or push into it.
-  const work = !!state && (state.staged.length > 0 || changedCount(state) > 0 || canPush(state))
+  const work = !!state && (staged > 0 || changedCount(state) > 0 || canPush(state))
   if (pr && !work && !locked && !delivery.failure && !pull.failure)
     return (
       <div className="handoff-delivery" role="group" aria-label={COPY.delivery}>
@@ -437,12 +461,12 @@ function LiveDraft({
       {state && plan.length > 0 && (
         <div className="handoff-delivery-plan">
           <span className="handoff-delivery-steps">{plan.map(planWords).join(' → ')}</span>
-          {state.staged.length > 0 && (
+          {staged > 0 && (
             <Button size="xs" variant="ghost" aria-expanded={showFiles} onClick={() => setShowFiles(value => !value)}>
               {showFiles ? COPY.hideFiles : COPY.showFiles}
             </Button>
           )}
-          {showFiles && state.staged.length > 0 && (
+          {showFiles && staged > 0 && (
             <ul className="handoff-delivery-files" aria-label={COPY.stagedFiles}>
               {state.staged.map(file => (
                 <li key={file.path}>
@@ -452,6 +476,13 @@ function LiveDraft({
                   </bdi>
                 </li>
               ))}
+              {commitStep?.listed !== undefined && (
+                <li>
+                  <span className="handoff-delivery-file-word">
+                    {commitStep.atLeast ? COPY.filesMaybeUnlisted : COPY.filesUnlisted(commitStep.files - commitStep.listed)}
+                  </span>
+                </li>
+              )}
             </ul>
           )}
         </div>

@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { useRef, useState } from 'react'
 import type { Approval } from '@latch-code/protocol'
 import { rejectionNoteFor } from '../core/approvalDecision.ts'
 import { removeAgentAnswers } from '../core/sessionDrafts.ts'
@@ -9,7 +9,10 @@ import { createDraftStore, useDraftSelect, type DraftStore } from '../hooks/draf
  * the note, in a text of its own, so the input's draft is never a note, never sent with a rejection and never cleared by
  * one. The mode belongs to the approval it was opened for and closes when that approval stops showing; Esc or 取消 close
  * it too, and the draft is still there. When it closes without the person (the approval settled elsewhere or expired, or
- * this device may no longer type), what they wrote is kept for that session with why (`left`), to put back or copy. A note that cannot go (too long, hidden characters) never stands in the way of
+ * this device may no longer type), what they wrote is kept for that session with why (`left`), to put back or copy. A
+ * refusal sent from here counts as the person's own only once the Host took it: until `decide` answers, the approval
+ * going away says nothing yet; when it did not take effect (another device decided first, or the approval ended), the
+ * note is kept the same way. A note that cannot go (too long, hidden characters) never stands in the way of
  * refusing: 拒绝 stays 拒绝, and only the note's own send says why. An agent's ask cannot carry text, and neither can an
  * older Host: there the mode is not offered. Nothing here decides anything the person did not press; the Host checks the
  * note.
@@ -39,10 +42,13 @@ export interface RejectionNoteMode {
   submit: () => string | undefined
 }
 
-/** A note whose mode closed without the person, kept for its session: why, and the words, until put back or dismissed. */
+/**
+ * A note whose mode closed without the person, kept for its session: why, and the words, until put back or dismissed.
+ * `elsewhere`: the refusal sent with it did not take effect, since another device decided first.
+ */
 export interface LeftNote {
   text: string
-  why: 'settled' | 'locked'
+  why: 'settled' | 'locked' | 'elsewhere'
   dismiss: () => void
 }
 
@@ -83,8 +89,11 @@ export function useRejectionNote(
     approval: Approval | undefined
     /** Every approval still waiting in the open session, the shown one among them. */
     waiting?: readonly string[] | undefined
-    /** Resolves false when the rejection definitely did not take effect. */
-    decide: (approval: Approval, optionId: string | undefined, note: string | undefined) => Promise<boolean>
+    /**
+     * Resolves false when the rejection definitely did not take effect, `elsewhere` when that is because another
+     * device's decision was recorded first; true when it took effect or that is not known (the card offers it again).
+     */
+    decide: (approval: Approval, optionId: string | undefined, note: string | undefined) => Promise<boolean | 'elsewhere'>
     /** The option 拒绝 sends for this approval. */
     rejectOption: (approval: Approval) => string | undefined
   },
@@ -98,15 +107,22 @@ export function useRejectionNote(
   const [store] = useState(createDraftStore)
   const [openFor, setOpenFor] = useState<{ id: string; sessionId: string } | null>(null)
   const [kept, setKept] = useState<{ sessionId: string; text: string; why: LeftNote['why'] }>()
-  /** The approval a refusal was sent for from here: its going away is that refusal, not someone else's decision. */
+  /**
+   * The approval a decision was sent for from here: its going away is that decision, not someone else's. A refusal
+   * whose answer says it did not take effect lets go of it again.
+   */
   const [decided, setDecided] = useState<string>()
   const { approval } = context
   const offered = approval !== undefined && takesNote(approval, context)
   const open = offered && openFor?.id === approval.id
+  /** The approval whose note's mode is open now, as the last render left it: read when a refusal's answer comes. */
+  const openNow = useRef<string | undefined>(undefined)
+  openNow.current = open ? approval.id : undefined
   // Another approval showing, another session, or a device that may no longer type: the mode does not come back with it.
   // What was written stays the person's: kept with why, unless they went to another session themselves.
   if (openFor !== null && !open) {
     const text = store.get()
+    // A decision from here, answered or still on its way (its answer keeps the note if it did not take effect).
     const why =
       decided === openFor.id
         ? undefined
@@ -122,11 +138,26 @@ export function useRejectionNote(
   }
   // Only while the mode is open does the note's text render this hook, and then only as it turns sendable or not.
   const ready = useDraftSelect(store, text => open && approval !== undefined && noteOf(approval, text) !== undefined)
+  /**
+   * Sends the refusal; handled here only once the Host took it. When it did not, what was written is the person's
+   * still: the mode stays open while the approval shows, and once it has gone the words are kept, with why.
+   */
+  const refuse = (target: Approval, optionId: string | undefined, note: string | undefined) => {
+    const text = note === undefined ? '' : store.get()
+    setDecided(target.id)
+    const letGo = () => setDecided(previous => (previous === target.id ? undefined : previous))
+    void context.decide(target, optionId, note).then(outcome => {
+      if (outcome === true) return
+      letGo()
+      // Gone already (the answer reads the approvals again first): the words are kept, saying who decided.
+      if (text.trim() !== '' && openNow.current !== target.id)
+        setKept({ sessionId: target.sessionId, text, why: outcome === 'elsewhere' ? 'elsewhere' : 'settled' })
+    }, letGo)
+  }
   /** 拒绝 from the drawer (its button or Esc): with the note only while the mode is open for this approval. */
   const reject = (target: Approval, optionId: string | undefined) => {
     const note = openFor?.id === target.id && takesNote(target, context) ? noteOf(target, store.get()) : undefined
-    setDecided(target.id)
-    void context.decide(target, optionId, note)
+    refuse(target, optionId, note)
   }
   const decidedHere = (approvalId: string) => {
     setDecided(approvalId)
@@ -153,10 +184,7 @@ export function useRejectionNote(
         if (!open) return undefined
         const rejection = rejectionFor(approval, context.rejectOption(approval), store.get(), context)
         if ('problem' in rejection) return rejection.problem
-        if (rejection.note) {
-          setDecided(approval.id)
-          void context.decide(approval, rejection.optionId, rejection.note)
-        }
+        if (rejection.note) refuse(approval, rejection.optionId, rejection.note)
         return undefined
       },
     },

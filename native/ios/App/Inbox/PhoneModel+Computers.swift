@@ -193,7 +193,7 @@ final class PhoneNoticeDelegate: NSObject, UNUserNotificationCenterDelegate {
     func userNotificationCenter(_ center: UNUserNotificationCenter, didReceive response: UNNotificationResponse) async {
         if response.notification.request.trigger is UNPushNotificationTrigger {
             let info = response.notification.request.content.userInfo
-            if let route = info["route"] as? String, let ticket = info["ticket"] as? String, let hint = PhonePushHint(route: route, ticket: ticket, reject: response.actionIdentifier == "latch.review-rejection") {
+            if let route = info["route"] as? String, let ticket = info["ticket"] as? String, let hint = PhonePushHint(route: route, ticket: ticket, intent: PhonePushHint.Intent(notificationAction: response.actionIdentifier)) {
                 await PhonePush.shared.visit(hint)
             }
             return

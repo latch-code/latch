@@ -669,7 +669,7 @@ describe.skipIf(latchEnv(process.env, 'ELECTRON_E2E') !== '1' || process.platfor
         dictation: ['available', 'start', 'stop', 'cancel', 'subscribe'],
         editors: ['protocolVersion', 'list', 'choose'],
         harnessAccounts: ['chooseConfigDirectory'],
-        notifications: ['get', 'set', 'test', 'openSettings', 'subscribeState', 'subscribe'],
+        notifications: ['get', 'set', 'test', 'openSettings', 'subscribeState', 'subscribe', 'subscribeWorkItem'],
         onboarding: ['get', 'finish'],
         updates: ['get', 'check', 'download', 'install', 'cancelWaiting', 'setAutoDownload', 'onChange', 'onShow'],
         computers: [

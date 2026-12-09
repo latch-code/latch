@@ -1259,21 +1259,25 @@ describe('approval decisions (idempotent retries)', () => {
       applied: false,
       message: '已由「我的手机」处理',
       conflict: false,
+      elsewhere: true,
     })
     expect(settledOutcome(settled({ kind: 'device', self: false, deviceName: 'x\u202Eevil', decision: 'reject', at: '' }), allow)).toEqual({
       applied: false,
       message: '该审批已结束',
       conflict: false,
+      elsewhere: true,
     })
     expect(settledOutcome(settled({ kind: 'device', self: false, deviceName: '👨‍💻 Mac', decision: 'reject', at: '' }), allow)).toEqual({
       applied: false,
       message: '已由「👨‍💻 Mac」处理',
       conflict: false,
+      elsewhere: true,
     })
     expect(settledOutcome(settled({ kind: 'device', self: false, deviceName: 'a\u200Bb', decision: 'reject', at: '' }), allow)).toEqual({
       applied: false,
       message: '该审批已结束',
       conflict: false,
+      elsewhere: true,
     })
     expect(settledOutcome(settled({ kind: 'system' }), allow)).toEqual({ applied: false, message: '该审批已结束', conflict: false })
     expect(settledOutcome(new ApiError(403, 'local-only', 'x'), allow)).toBeUndefined()

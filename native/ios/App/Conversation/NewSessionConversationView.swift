@@ -256,7 +256,9 @@ struct NewSessionConversationView: View {
                 choice.model = PhoneStart.newSessionModel(catalog, harnessId: choice.harnessId, workspaceId: new)
             }
         }
-        .onChange(of: prompt) { _, value in slash.changed(value) }
+        .onChange(of: prompt) { _, value in slash.changed(value); holdTyped(value) }
+        // A start that did not go gives its text back to the field; it is held again from there.
+        .onChange(of: starting) { _, now in if !now { holdTyped(prompt) } }
         .onChange(of: model.contentGeneration) { _, _ in dictation.cancel() }
         .onChange(of: model.privateSnapshot.epoch) { _, _ in
             dictation.cancel()
@@ -266,6 +268,11 @@ struct NewSessionConversationView: View {
             if !model.hasContentWindow || model.generation != openedHost {
                 modelPicker = false
                 slashPicker = nil
+            }
+            // Nothing written under the old window (the iPad home canvas stays up across one): the page now goes with
+            // this window, so what is typed next is held with it.
+            if initialized, model.generation == openedHost, prompt.isEmpty, model.tray(attachKey).isEmpty {
+                openedContent = model.privateSnapshot.epoch
             }
         }
         .onChange(of: mentions.context) { _, _ in mentionState.clearSearch() }
@@ -348,6 +355,17 @@ struct NewSessionConversationView: View {
                 openedContent = model.privateSnapshot.epoch
             }
         }
+    }
+
+    /**
+     * The text goes to the held drafts as it is typed, not only when the page goes: locking the phone seals the held
+     * drafts into this computer's vault and ends the window before the page disappears, so a first draft typed just
+     * before a lock is kept too. Only for the window the page opened in, and never while a start is on its way.
+     */
+    private func holdTyped(_ value: String) {
+        guard initialized, isVisible, !delivered, !starting, model.generation == openedHost, model.privateSnapshot.epoch == openedContent,
+              model.verifiedUntil.map({ $0 > Date() }) == true else { return }
+        model.holdDraft(value, for: draftKey)
     }
 
     #if LATCH_SCREENS

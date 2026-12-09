@@ -7239,18 +7239,22 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
         log(`PR 的新消息没有记下：${errorText(error)}`)
       }
     }
+    /** What a person's turn took with it (`carryResults`), until `settleCarried` says how that turn ended. */
+    interface CarriedTurn {
+      items: CarriedItem[]
+      guide: string
+      requestId: string
+      release: () => void
+    }
     /**
      * Results and PR news that wait for the person's next turn in this chat, given to it execution-side (never in the
-     * person's message): on record first, marked taken before the send so they go once, and the session marked as
-     * holding outside content. PR news goes as facts only: this turn has the person's authority, and comments are
-     * written by others. A turn that is a retry, or meets a chat that is busy, takes none.
+     * person's message): on record first, claimed by this turn's request ID before the send so they go once, and the
+     * session marked as holding outside content. They read as the Agent's (`carried`) only once the chat accepted the
+     * message (`settleCarried`); a claim a restart leaves is settled by whether the chat holds that message. PR news
+     * goes as facts only: this turn has the person's authority, and comments are written by others. A turn that is a
+     * retry, or meets a chat that is busy, takes none.
      */
-    async function carryResults(
-      caller: DeviceCaller,
-      id: string,
-      owner: string,
-      requestId: string,
-    ): Promise<{ items: CarriedItem[]; guide: string } | undefined> {
+    async function carryResults(caller: DeviceCaller, id: string, owner: string, requestId: string): Promise<CarriedTurn | undefined> {
       const waiting = agentCodeReturns.carryFor(id, owner)
       if (!waiting.length) return undefined
       const turnKey = `${id}:${caller.device.id}:${requestId}`
@@ -7258,6 +7262,8 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
       if (!(await chatTakesTurn(id))) return undefined
       const taken: CarriedItem[] = []
       const parts: string[] = []
+      // Held before any claim is on record, so a look meanwhile never takes this turn's claim for a stale one.
+      const release = agentCodeReturns.holdCarried(waiting)
       try {
         for (const entry of waiting) {
           if (entry.kind === 'result') {
@@ -7268,7 +7274,7 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
               target: id,
               detail: { handoffId: item.id, sessionId: id, via: 'person', promptHash: sha256Hex(resultText(item)) },
             })
-            if (!(await handoffs.moveDelivery(item.id, ['carry'], 'carried'))) continue
+            if (!(await handoffs.carryDelivery(item.id, requestId, 'claim'))) continue
             taken.push(entry)
             parts.push(resultText(item, CARRIED_CHARS))
             continue
@@ -7279,25 +7285,40 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
           if (live !== 'ready') continue
           const text = carriedNewsText(item.locale, item.targetSessionId, newsFacts(item.news))
           await audited(prNewsAudit(item, 'person', actorOf(caller), text))
-          if (!(await handoffs.movePrNews(item.id, item.news.noticeAt, ['carry'], 'carried'))) continue
+          if (!(await handoffs.carryPrNews(item.id, item.news.noticeAt, requestId, 'claim'))) continue
           taken.push(entry)
           parts.push(text)
         }
         if (taken.length) await hub!.markOutsideContent(id)
       } catch (error) {
         log(`交回的结果没有随这一轮交给 Agent：${errorText(error)}`)
-        await uncarry(taken)
+        await settleCarried({ items: taken, guide: '', requestId, release }, 'back')
         return undefined
       }
-      return taken.length ? { items: taken, guide: parts.join('\n\n') } : undefined
+      if (!taken.length) {
+        release()
+        return undefined
+      }
+      return { items: taken, guide: parts.join('\n\n'), requestId, release }
     }
-    async function uncarry(items: readonly CarriedItem[]): Promise<void> {
-      for (const entry of items)
-        await (
-          entry.kind === 'result'
-            ? handoffs.moveDelivery(entry.item.id, ['carried'], 'carry')
-            : handoffs.movePrNews(entry.item.id, entry.item.news.noticeAt, ['carried'], 'carry')
-        ).catch(error => log(`交回的结果没有放回：${errorText(error)}`))
+    /**
+     * How the turn that carried these ended: `taken` once the chat accepted its message, `back` when it was refused
+     * before that, nothing when it is not known (the chat's record says, on the next look). Never throws: a step that
+     * is not written stays a claim, settled the same way.
+     */
+    async function settleCarried(carried: CarriedTurn, step: 'taken' | 'back' | undefined): Promise<void> {
+      try {
+        if (step)
+          for (const entry of carried.items)
+            await (
+              entry.kind === 'result'
+                ? handoffs.carryDelivery(entry.item.id, carried.requestId, step)
+                : handoffs.carryPrNews(entry.item.id, entry.item.news.noticeAt, carried.requestId, step)
+            ).catch(error => log(`交回的结果没有${step === 'taken' ? '记为已交给 Agent' : '放回'}：${errorText(error)}`))
+      } finally {
+        carried.release()
+        if (step !== 'back') agentCodeReturns.poke()
+      }
     }
     lifecycleListeners.on('runSettled', ({ sessionId, runId }) => {
       unattendedRuns.settled(sessionId, runId)
@@ -16984,9 +17005,12 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
             input.prompt,
           )
         } catch (error) {
-          if (carried && error instanceof AppError && refusedBeforeAccepting(error.status, error.code)) await uncarry(carried.items)
+          if (carried)
+            await settleCarried(carried, error instanceof AppError && refusedBeforeAccepting(error.status, error.code) ? 'back' : undefined)
           throw error
         }
+        // Accepted: only now does the Agent have what this turn carried.
+        if (carried) await settleCarried(carried, 'taken')
         // A queued message proposes when it is sent from the queue, not now.
         const refused =
           input.prompt && typeof sent !== 'object' && sent !== 'replayed' && sent !== 'replayed-steered'
@@ -19162,7 +19186,11 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
           instanceId,
           revision: snapshotRevision,
           device: snapshotDevice,
-          host: hostInfo,
+          // Only a device on this computer hears which data directory this Host uses, for the stop the notice names.
+          host:
+            hostInfo.ignoredLaunch && isLocalListener(caller.connection.listener)
+              ? { ...hostInfo, ignoredLaunch: { ...hostInfo.ignoredLaunch, dataDir } }
+              : hostInfo,
           tasks,
           ...(whole ? { tasksComplete: true as const, tasksAsOf } : {}),
           approvals,

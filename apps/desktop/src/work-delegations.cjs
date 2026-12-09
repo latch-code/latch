@@ -283,7 +283,7 @@ function createWorkDelegationHandler({ senderOf, gestureOf, localRequest, proxyF
 
 /** How often main reads the work computers for delegations still running or waiting, with no page open. */
 const FOLLOW_EVERY_MS = 30_000
-/** At most this many receipts in one round; the rest wait for the next. */
+/** At most this many receipts in one round; the rest wait for the next, which starts where this one stopped. */
 const FOLLOW_LIMIT = 20
 
 /**
@@ -291,18 +291,36 @@ const FOLLOW_LIMIT = 20
  * computer may still move on (running, waiting for approval, unconfirmed), and each is read as 刷新 reads it. What the
  * receipt says is recorded on the local Host, whose notifications then say 等你审批, 已完成 or 执行失败 here, in the
  * notification center and as a system notification. Nothing is sent or retried: a write still needs the person.
+ * With more than `limit` listed, each round goes on past the last one read, wrapping around, so a delegation behind
+ * twenty that stay offline or waiting is still read within a few rounds.
  */
-function followDelegations(handler, { localRequest, everyMs = FOLLOW_EVERY_MS, setTimer = setTimeout, clearTimer = clearTimeout }) {
+function followDelegations(
+  handler,
+  { localRequest, everyMs = FOLLOW_EVERY_MS, limit = FOLLOW_LIMIT, setTimer = setTimeout, clearTimer = clearTimeout },
+) {
   let stopped = false
   let timer
+  /** Delegations already read in this pass over the list; a round reads the others first. */
+  let seen = new Set()
   const round = async () => {
     timer = undefined
     try {
       const listed = await localRequest('GET', '/link/api/work/remote-posts')
-      const posts = listed?.status === 200 && Array.isArray(listed.json?.posts) ? listed.json.posts.slice(0, FOLLOW_LIMIT) : []
-      for (const entry of posts) {
+      const posts = (listed?.status === 200 && Array.isArray(listed.json?.posts) ? listed.json.posts : []).filter(
+        entry => matches(ITEM, entry?.itemId) && matches(POST, entry?.postId),
+      )
+      const ids = new Set(posts.map(entry => entry.postId))
+      for (const id of seen) if (!ids.has(id)) seen.delete(id)
+      let batch = posts.filter(entry => !seen.has(entry.postId)).slice(0, limit)
+      if (batch.length < limit) {
+        // The pass is complete: a new one starts from the top with what is left of this round's budget.
+        const picked = new Set(batch.map(entry => entry.postId))
+        const restart = posts.filter(entry => !picked.has(entry.postId)).slice(0, limit - batch.length)
+        batch = [...batch, ...restart]
+        seen = new Set(restart.map(entry => entry.postId))
+      } else for (const entry of batch) seen.add(entry.postId)
+      for (const entry of batch) {
         if (stopped) break
-        if (!matches(ITEM, entry?.itemId) || !matches(POST, entry?.postId)) continue
         await handler.refresh(entry.itemId, entry.postId, () => !stopped).catch(() => undefined)
       }
     } catch {

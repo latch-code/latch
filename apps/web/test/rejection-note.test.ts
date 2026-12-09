@@ -47,7 +47,7 @@ describe('text written before a request arrived', () => {
 describe('refusing with a note', () => {
   type Probe = ReturnType<typeof useRejectionNote>
   /** The hook in a live root, so what it opens and closes renders again; `show` changes the approval the drawer shows. */
-  const mount = (options: { taken?: boolean; ctx?: Partial<NoteContext> } = {}) => {
+  const mount = (options: { taken?: boolean; answer?: () => Promise<boolean | 'elsewhere'>; ctx?: Partial<NoteContext> } = {}) => {
     vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
     const decided: Array<[string | undefined, string | undefined]> = []
     let latest: Probe | undefined
@@ -58,7 +58,7 @@ describe('refusing with a note', () => {
         approval: shown,
         decide: (_approval, optionId, note) => {
           decided.push([optionId, note])
-          return Promise.resolve(options.taken ?? true)
+          return options.answer ? options.answer() : Promise.resolve(options.taken ?? true)
         },
         rejectOption: () => 'reject_once',
       })
@@ -194,6 +194,56 @@ describe('refusing with a note', () => {
       probe.act(() => probe.hook.note!.begin())
       probe.show(undefined)
       expect(probe.hook.left).toBeUndefined()
+    } finally {
+      probe.done()
+    }
+  })
+
+  it('counts a refusal as handled here only once the Host took it', async () => {
+    let answer!: (outcome: boolean | 'elsewhere') => void
+    const probe = mount({ answer: () => new Promise(resolve => (answer = resolve)) })
+    try {
+      probe.act(() => probe.hook.note!.begin())
+      probe.act(() => probe.hook.note!.store.set('改写到 docs/'))
+      probe.act(() => void probe.hook.note!.submit())
+      // The approval goes before the answer: nothing is said yet, and nothing is lost.
+      probe.show(undefined)
+      expect(probe.hook.left).toBeUndefined()
+      await act(async () => answer(true))
+      expect(probe.hook.left).toBeUndefined()
+    } finally {
+      probe.done()
+    }
+  })
+
+  it('keeps the note, saying another device decided first, when its refusal lost to that decision', async () => {
+    for (const [outcome, why] of [
+      ['elsewhere', 'elsewhere'],
+      [false, 'settled'],
+    ] as const) {
+      let answer!: (outcome: boolean | 'elsewhere') => void
+      const probe = mount({ answer: () => new Promise(resolve => (answer = resolve)) })
+      try {
+        probe.act(() => probe.hook.note!.begin())
+        probe.act(() => probe.hook.note!.store.set('改写到 docs/'))
+        probe.act(() => void probe.hook.note!.submit())
+        // Another device's 允许 came first: the approval is gone by the time the Host answers this one.
+        probe.show(undefined)
+        await act(async () => answer(outcome))
+        expect(probe.hook.left).toMatchObject({ text: '改写到 docs/', why })
+      } finally {
+        probe.done()
+      }
+    }
+    // From 拒绝 on the drawer as well, while the note's mode is open.
+    const probe = mount({ answer: () => Promise.resolve('elsewhere') })
+    try {
+      probe.act(() => probe.hook.note!.begin())
+      probe.act(() => probe.hook.note!.store.set('改写到 docs/'))
+      probe.hook.reject(approval(), 'reject_once')
+      probe.show(undefined)
+      await act(async () => Promise.resolve())
+      expect(probe.hook.left).toMatchObject({ text: '改写到 docs/', why: 'elsewhere' })
     } finally {
       probe.done()
     }

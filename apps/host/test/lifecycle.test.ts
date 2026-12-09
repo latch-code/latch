@@ -122,6 +122,9 @@ describe('host state announcements', () => {
     expect((await hostState(t, report)).status).toBe(200)
     const view = (await device.json<AppSnapshot>('snapshot')).host.ignoredLaunch
     expect(view).toEqual({ at: expect.any(String), flags: ['--demo', '--workspace'], environment: true })
+    // A device on this computer also hears this Host's own data directory, for the stop that ends this one only.
+    const local = await t.enroll({ listener: 'unix', scopes: ['view'] })
+    expect((await local.json<AppSnapshot>('snapshot')).host.ignoredLaunch).toEqual({ ...view, dataDir: t.dataDir })
     // A launch that brought nothing clears it.
     expect((await hostState(t, { state: 'launch-ignored', flags: [] })).status).toBe(200)
     expect((await device.json<AppSnapshot>('snapshot')).host.ignoredLaunch).toBeUndefined()

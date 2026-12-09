@@ -276,4 +276,42 @@ describe('following delegations without the 待办 page', () => {
     await fire()
     expect(timers).toHaveLength(0)
   })
+
+  it('reads at most twenty a round and goes on past the last one read, so none behind them is left out', async () => {
+    const timers: Array<() => void> = []
+    const fire = async () => {
+      timers.shift()!()
+      await new Promise(done => setTimeout(done, 0))
+    }
+    const setTimer = vi.fn((run: () => void) => {
+      timers.push(run)
+      return timers.length
+    })
+    const post = (n: number) => 'pst_' + String(n).padStart(22, '0')
+    let listed = Array.from({ length: 25 }, (_, n) => ({ itemId, postId: post(n) }))
+    const localRequest = vi.fn(async () => ({ status: 200, json: { posts: listed } }))
+    const read: string[] = []
+    const refresh = vi.fn(async (_item: string, id: string) => {
+      read.push(id)
+      return { ok: false }
+    })
+    const follow = followDelegations({ refresh }, { localRequest, everyMs: 1000, setTimer, clearTimer: vi.fn() })
+    const round = async () => {
+      read.length = 0
+      await fire()
+      return [...read]
+    }
+    const range = (from: number, to: number) => Array.from({ length: to - from }, (_, n) => post(from + n))
+    expect(await round()).toEqual(range(0, 20))
+    // The five behind the first twenty come first next round, then it wraps around within the same budget.
+    expect(await round()).toEqual([...range(20, 25), ...range(0, 15)])
+    expect(await round()).toEqual([...range(15, 25), ...range(0, 10)])
+    // The last one read is no longer listed (it finished): the round starts at the same place in the list.
+    listed = listed.filter(entry => entry.postId !== post(9))
+    expect(await round()).toEqual([...range(10, 25), ...range(0, 5)])
+    // Twenty or fewer are all read every round, in order.
+    listed = listed.slice(0, 3)
+    expect(await round()).toEqual(range(0, 3))
+    follow.stop()
+  })
 })

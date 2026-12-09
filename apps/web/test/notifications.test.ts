@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 import { decideNotificationPresentation, type HostNotificationsView, type TaskSummary } from '@latch-code/protocol'
 import { createBrowserNotifications, type BrowserNotificationEnv } from '../src/core/browserNotifications.ts'
 import {
@@ -404,9 +404,11 @@ describe('browser notifications', () => {
           sequence: 4,
           activeIds: [],
           items: [
-            item(2, 'rdy:s1:r1', { sessionId: 's1' }),
+            item(2, 'rdy:s1:r1', { sessionId: 's1', private: false }),
             item(3, 'rdy:s2:r1', { sessionId: 's2', private: true }),
-            item(4, 'rwd:pst_1', { itemId: 'itm_1' }),
+            item(4, 'rwd:pst_1', { itemId: 'itm_1', private: false }),
+            // An older Host marks nothing, not even a private session's item: it names nothing either.
+            item(5, 'rdy:s3:r1', { sessionId: 's3', agentName: 'Codex' }),
           ],
         },
       },
@@ -416,7 +418,51 @@ describe('browser notifications', () => {
       { title: 'Latch', body: 'Latch — 一个会话已完成。' },
       { title: 'Latch', body: '一个会话已完成。' },
       { title: 'Latch', body: 'Latch — 工作电脑上的委托已完成。' },
+      { title: 'Latch', body: '一个会话已完成。' },
     ])
+  })
+
+  it('opens the 待办 of a delegation on a work computer from its notification, as the notification center does', async () => {
+    const harness = createHarness('granted')
+    const controller = createBrowserNotifications('latch.test.items', harness.env)
+    await controller.set({ approval: true, completion: true, failure: true, title: false, sound: false })
+    const sessions = vi.fn()
+    const items = vi.fn()
+    controller.subscribe(sessions)
+    controller.subscribeWorkItem(items)
+    controller.observe({ notifications: { sequence: 1, activeIds: [], items: [] } }, { appFocused: false })
+    const delegation = (seq: number, eventId: string, extra: Record<string, unknown>) => ({
+      seq,
+      eventId,
+      category: 'decision' as const,
+      kind: 'approval' as const,
+      at: '2026-12-01T10:00:00.000Z',
+      active: true,
+      ...extra,
+    })
+    controller.observe(
+      {
+        notifications: {
+          sequence: 4,
+          activeIds: ['rwa:pst_1:2', 'rwd:pst_2'],
+          items: [
+            delegation(2, 'rwa:pst_1:2', { itemId: 'itm_1' }),
+            delegation(3, 'rwd:pst_2', { kind: 'completed', category: 'ready', itemId: 'itm_2', sessionId: 'ses_2' }),
+            delegation(4, 'rdy:ses_3:r', { kind: 'completed', category: 'ready', itemId: 'itm_3' }),
+          ],
+        },
+      },
+      { appFocused: false },
+    )
+    expect(harness.shown).toHaveLength(3)
+    harness.shown[0]!.click()
+    expect(items).toHaveBeenCalledExactlyOnceWith('itm_1', 'rwa:pst_1:2')
+    expect(harness.shown[0]!.closed).toBe(true)
+    // A row with its own session keeps opening the session; any other row with an item opens no 待办.
+    harness.shown[1]!.click()
+    harness.shown[2]!.click()
+    expect(items).toHaveBeenCalledTimes(1)
+    expect(sessions).toHaveBeenCalledExactlyOnceWith('ses_2', undefined)
   })
 })
 

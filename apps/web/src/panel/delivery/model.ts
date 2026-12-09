@@ -303,7 +303,7 @@ export type DeliveryStep = 'stage' | 'commit' | 'push' | 'pr' | 'done'
  * a branch on its remote for a pull request until one is bound.
  */
 export function deliveryStep(state: GitDeliveryState, pr: { bound: boolean } = { bound: true }): DeliveryStep {
-  if (state.staged.length > 0) return 'commit'
+  if (stagedTotal(state) > 0) return 'commit'
   if (changedCount(state) > 0) return 'stage'
   if (canPush(state)) return 'push'
   if (prAvailable(state) && !nothingToMerge(state) && !pr.bound) return 'pr'
@@ -339,6 +339,23 @@ export function aheadBehind(
   return [ahead, state.behind ? COPY.behind(state.behind) : '', !ahead && !state.behind ? COPY.upToDate : '', fetched]
     .filter(Boolean)
     .join(' · ')
+}
+
+/**
+ * Every staged file, what a commit takes: the Host lists at most 2,000 entries in all and counts the staged ones past
+ * that (`stagedCount`); an older Host gives the list alone.
+ */
+export function stagedTotal(state: Pick<GitDeliveryState, 'staged' | 'stagedCount'>): number {
+  return Math.max(state.stagedCount ?? 0, state.staged.length)
+}
+
+/**
+ * The staged list names fewer files than the commit takes. `known` is false when an older Host cut its lists with no
+ * staged count, so the total is at least what is listed.
+ */
+export function stagedCut(state: Pick<GitDeliveryState, 'staged' | 'stagedCount' | 'more'>): { known: boolean } | undefined {
+  if (state.stagedCount !== undefined) return state.stagedCount > state.staged.length ? { known: true } : undefined
+  return state.more ? { known: false } : undefined
 }
 
 /** Files that can still be staged: unstaged, untracked and conflicted. */
@@ -380,11 +397,11 @@ export function primaryAction(
   state: GitDeliveryState,
   pr: { bound: boolean; justCommitted?: boolean } = { bound: true },
 ): PrimaryAction | undefined {
-  if (pr.justCommitted && state.staged.length === 0 && state.conflicted.length === 0 && canPush(state))
+  if (pr.justCommitted && stagedTotal(state) === 0 && state.conflicted.length === 0 && canPush(state))
     return { kind: 'push', label: pushLabel(state) }
   const step = deliveryStep(state, pr)
   if (step === 'pr') return { kind: 'pr', label: COPY.createPR }
-  if (step === 'commit') return { kind: 'commit', label: COPY.commitCount(state.staged.length) }
+  if (step === 'commit') return { kind: 'commit', label: COPY.commitCount(stagedTotal(state)) }
   if (step === 'stage') return { kind: 'stage', label: COPY.stageAll, paths: stageAllPaths(state) }
   if (step === 'push') return { kind: 'push', label: pushLabel(state) }
   return undefined

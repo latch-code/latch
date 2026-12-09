@@ -786,7 +786,8 @@ function toPublicItem(item: StoredNotification, nativeWithoutWindow = false, isP
     ...(item.sessionTitle ? { sessionTitle: item.sessionTitle } : {}),
     ...(!nativeWithoutWindow && item.projectName ? { projectName: item.projectName } : {}),
     ...(!nativeWithoutWindow && item.agentName ? { agentName: item.agentName } : {}),
-    ...(isPrivate ? { private: true as const } : {}),
+    // Always explicit: a client treats a missing marker (an older Host) as private.
+    private: isPrivate,
     ...(item.endReason ? { endReason: item.endReason } : {}),
     ...(item.unknownCount !== undefined ? { unknownCount: item.unknownCount } : {}),
     ...(item.questionCount !== undefined ? { questionCount: item.questionCount } : {}),

@@ -1,5 +1,5 @@
 import type { GitDeliveryState, GitPrState } from '@latch-code/protocol'
-import { canPush, changedCount, nothingToMerge, prAvailable, type WriteEnd } from '../panel/delivery/model.ts'
+import { canPush, changedCount, nothingToMerge, prAvailable, stagedCut, stagedTotal, type WriteEnd } from '../panel/delivery/model.ts'
 import type { PrCreateInput } from '../panel/delivery/usePullRequest.ts'
 
 /** The three texts as the person has them in the card when they press. */
@@ -7,6 +7,8 @@ export interface DeliveryText {
   commitMessage: string
   prTitle: string
   prBody: string
+  /** The 合入 the person typed, as 创建 PR takes it; else the Host's saved draft's, else the repository's base. */
+  prBase?: string
 }
 
 export type DeliveryPress = 'commit' | 'push' | 'pr'
@@ -44,10 +46,11 @@ export const PR_UNREAD = 'delivery-pr-unread'
 export function deliveryHold(state: GitDeliveryState): string | undefined {
   if (state.conflicted.length > 0) return 'git-conflicted'
   if (state.gitOperation) return 'git-operation-in-progress'
-  if (state.staged.length === 0 && changedCount(state) > 0) return 'git-nothing-staged'
+  const staged = stagedTotal(state)
+  if (staged === 0 && changedCount(state) > 0) return 'git-nothing-staged'
   if (!state.remote) return 'git-no-remote'
   if (!state.branch) return 'git-detached'
-  if (state.staged.length === 0 && !canPush(state) && nothingToMerge(state)) return 'pr-nothing-ahead'
+  if (staged === 0 && !canPush(state) && nothingToMerge(state)) return 'pr-nothing-ahead'
   return undefined
 }
 
@@ -67,7 +70,7 @@ export async function runDelivery(
   if (from === 'commit') {
     const hold = deliveryHold(state)
     if (hold) return { kind: 'held', step: 'commit', code: hold }
-    if (state.staged.length > 0) {
+    if (stagedTotal(state) > 0) {
       const end = await steps.commit(text.commitMessage)
       if (end !== 'done') return { kind: 'stopped', step: 'commit', end }
       state = await steps.readState()
@@ -87,15 +90,33 @@ export async function runDelivery(
   if (!pr) return { kind: 'held', step: 'pr', code: PR_UNREAD }
   if (pr.pr) return { kind: 'done' }
   if (nothingToMerge(state)) return { kind: 'held', step: 'pr', code: 'pr-nothing-ahead' }
-  const base = pr.draft?.base || state.base?.name
+  const base = text.prBase?.trim() || pr.draft?.base || state.base?.name
   if (!base) return { kind: 'held', step: 'pr', code: 'pr-input-invalid' }
   const end = await steps.createPr({ title: text.prTitle, body: text.prBody, base, draft: false })
   return end === 'done' ? { kind: 'done' } : { kind: 'stopped', step: 'pr', end }
 }
 
+/**
+ * The step of a combined press (提交并推送, 提交、推送并开 PR) whose earlier write is still unsettled, or undefined. Every
+ * step the press may run is checked: a new request in its place would drop the unknown one's ID, the one way to learn
+ * what became of it. The retry sends that same request.
+ */
+export function unsettledStep(
+  unknown: { delivery?: 'commit' | 'push' | undefined; pr: boolean },
+  until: 'push' | 'pr' = 'pr',
+): DeliveryPress | undefined {
+  if (unknown.delivery) return unknown.delivery
+  if (until === 'pr' && unknown.pr) return 'pr'
+  return undefined
+}
+
 /** What one press will do, in order, so the card says it before anything is public. */
 export type DeliveryPlanStep =
-  | { kind: 'commit'; files: number }
+  /**
+   * `files`: every staged file, what the commit takes. `listed`: the list names only that many (the Host lists 2,000
+   * entries in all); `atLeast`: an older Host gave no count, so `files` is the least there are.
+   */
+  | { kind: 'commit'; files: number; listed?: number; atLeast?: true }
   | { kind: 'push'; target: string }
   | { kind: 'pr'; base: string }
   | { kind: 'pr-update'; number: number }
@@ -106,8 +127,16 @@ export type DeliveryPlanStep =
  */
 export function deliveryPlan(state: GitDeliveryState, pr: { number: number } | undefined, base: string | undefined): DeliveryPlanStep[] {
   const steps: DeliveryPlanStep[] = []
-  if (state.staged.length > 0) steps.push({ kind: 'commit', files: state.staged.length })
-  const pushes = !!state.remote && !!state.branch && (state.staged.length > 0 || canPush(state))
+  const staged = stagedTotal(state)
+  const cut = stagedCut(state)
+  if (staged > 0)
+    steps.push({
+      kind: 'commit',
+      files: staged,
+      ...(cut ? { listed: state.staged.length } : {}),
+      ...(cut && !cut.known ? { atLeast: true as const } : {}),
+    })
+  const pushes = !!state.remote && !!state.branch && (staged > 0 || canPush(state))
   if (pushes) steps.push({ kind: 'push', target: state.upstream ?? `${state.remote}/${state.branch}` })
   if (pr) {
     if (pushes) steps.push({ kind: 'pr-update', number: pr.number })

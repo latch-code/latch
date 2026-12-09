@@ -288,7 +288,9 @@ struct NewSessionSheet: View {
                 choice.model = PhoneStart.newSessionModel(catalog, harnessId: choice.harnessId, workspaceId: new)
             }
         }
-        .onChange(of: prompt) { _, value in slash.changed(value) }
+        .onChange(of: prompt) { _, value in slash.changed(value); holdTyped(value) }
+        // A start that did not go leaves its text in the sheet; it is held again from there.
+        .onChange(of: starting) { _, now in if !now { holdTyped(prompt) } }
         .onChange(of: model.contentGeneration) { _, _ in dictation.cancel() }
         .onChange(of: model.privateSnapshot.epoch) { _, _ in
             dictation.cancel()
@@ -391,6 +393,8 @@ struct NewSessionSheet: View {
             modelQuery = argument; modelPicker = true; prompt = ""; slash.clear(); return
         }
         starting = true
+        // The text on its way is no longer an unsent draft: a lock meanwhile must not seal it into the vault.
+        model.clearHeldDraft(for: draftKey)
         let refs = mentions.references
         // Only a mode this device may still choose goes with the start; one it may no longer is left to the Harness's default.
         var sending = choice
@@ -423,6 +427,16 @@ struct NewSessionSheet: View {
             starting = false
             if started, model.pending.isEmpty { dismiss() }
         }
+    }
+    /**
+     * The text goes to the held drafts as it is typed, not only when the sheet goes: locking the phone seals the held
+     * drafts into this computer's vault and ends the window before the sheet disappears, so a first draft typed just
+     * before a lock is kept too. Only for the window the sheet opened in, and never while a start is on its way.
+     */
+    private func holdTyped(_ value: String) {
+        guard initialized, !delivered, !starting, model.generation == openedHost, model.privateSnapshot.epoch == openedContent,
+              model.verifiedUntil.map({ $0 > Date() }) == true else { return }
+        model.holdDraft(value, for: draftKey)
     }
     private var slashKeys: [String] {
         var keys = mentions.keys + (canStart ? ["submit"] : [])

@@ -139,7 +139,7 @@ import UIKit
     static func notePendingLink(_ hint: PhonePushHint) {
         guard scene == "push-approval", ProcessInfo.processInfo.arguments.contains("-LatchShowPendingActivity") else { return }
         let matches = Activity<LatchQuestionAttributes>.activities.contains { $0.attributes.route == hint.route && $0.attributes.ticket == hint.ticket }
-        let result = (matches ? "same-activity-" : "unknown-activity-") + (hint.reject ? "reject" : "review")
+        let result = (matches ? "same-activity-" : "unknown-activity-") + hint.intent.pathComponent
         try? Data(result.utf8).write(to: FileManager.default.temporaryDirectory.appendingPathComponent("LatchScreensActivityLink"))
     }
 
@@ -488,7 +488,7 @@ import UIKit
             }
             if let session = model.sessionId, let approval = request["approvals"].array.first?["id"].string,
                let selected = PhonePushTarget(.object(["session": .string(session), "kind": .string("approval"), "id": .string(approval)])) {
-                model.decisionFocus = (selected, variant == nil)
+                model.decisionFocus = (selected, variant == nil ? PhonePushHint.Intent.reject : PhonePushHint.Intent.approve)
             }
         case "approval-more":
             model.tab = .code; model.sessionId = "ses_wait"; model.detail = json(approvalText)

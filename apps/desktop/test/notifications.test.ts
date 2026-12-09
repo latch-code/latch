@@ -357,6 +357,7 @@ describe('Host-authorized notifications', () => {
             set: (input: unknown) => Promise<unknown>
             subscribeState: (listener: (value: unknown) => void) => () => void
             subscribe: (listener: (value: unknown) => void) => () => void
+            subscribeWorkItem: (listener: (itemId: string, eventId?: string) => void) => () => void
           }
         }
       | undefined
@@ -398,6 +399,19 @@ describe('Host-authorized notifications', () => {
     listeners.get('latch:notifications:open')!({}, 'a')
     listeners.get('latch:notifications:open')!({}, 'not a session id')
     expect(clicked.mock.calls).toEqual([['early'], ['a']])
+    // A remote delegation's notification opens its 待办: only a well-formed item ID, and only a delegation's event ID.
+    const workItem = 'itm_' + 'c'.repeat(22)
+    const openItem = listeners.get('latch:notifications:open-item') as unknown as (...args: unknown[]) => void
+    openItem({}, 'itm_short', 'rwd:pst_1')
+    openItem({}, workItem, 'rwa:pst_' + 'p'.repeat(22) + ':2')
+    const opened = vi.fn(),
+      unopen = shell!.notifications.subscribeWorkItem(opened)
+    expect(opened.mock.calls).toEqual([[workItem, 'rwa:pst_' + 'p'.repeat(22) + ':2']])
+    const live = listeners.get('latch:notifications:open-item') as unknown as (...args: unknown[]) => void
+    live({}, workItem, 'apr:not-a-delegation')
+    live({}, 'not an item', 'rwd:pst_1')
+    expect(opened.mock.calls).toEqual([[workItem, 'rwa:pst_' + 'p'.repeat(22) + ':2'], [workItem]])
+    unopen()
     unsubscribe()
     unclick()
     // Only the early holders for 新会话 from another window and 「检查更新…」 are left, until the page subscribes to them.
@@ -953,6 +967,7 @@ describe('what waits, from Host snapshots', () => {
           sessionId: 's-fail',
           sessionTitle: 'Secret Title',
           projectName: 'Secret Repo',
+          private: false,
         },
       ],
     }
@@ -986,6 +1001,30 @@ describe('what waits, from Host snapshots', () => {
     expect(show).toHaveBeenCalledTimes(3)
     expect(show.mock.calls[2]![0].title).toBe('Latch')
     expect(show.mock.calls[2]![0].subtitle).toBeUndefined()
+    // An older Host sends no marker at all, even on a private session's item: it names nothing either.
+    feed = {
+      sequence: 5,
+      activeIds: ['apr:elev-1', 'apr:priv-1', 'apr:old-1'],
+      items: [
+        ...feed.items,
+        {
+          seq: 5,
+          eventId: 'apr:old-1',
+          category: 'decision',
+          kind: 'approval',
+          at: '2026-12-01T12:00:12.000Z',
+          active: true,
+          sessionId: 's-old',
+          sessionTitle: 'Old Host Title',
+          projectName: 'Old Host Repo',
+          agentName: 'Old Host Agent',
+        },
+      ],
+    }
+    await controller.poll()
+    expect(show).toHaveBeenCalledTimes(4)
+    expect(show.mock.calls[3]![0].title).toBe('Latch')
+    expect(show.mock.calls[3]![0].subtitle).toBeUndefined()
     // Retracting session closes open OS notification for that session.
     controller.retractSession('local', 's-fail')
     expect(closed).toContain('有一个高风险操作等你确认。')
@@ -1084,5 +1123,55 @@ describe('what waits, from Host snapshots', () => {
     ;(shown[1]!.onClick as () => void)()
     expect(open).toHaveBeenLastCalledWith('s4', 'ap-99')
     expect(bounce).toHaveBeenCalledTimes(2)
+  })
+
+  it('opens the 待办 of a delegation on a work computer from its banner, as the notification center does', async () => {
+    const shown: Array<Record<string, unknown>> = []
+    const closed: string[] = []
+    const open = vi.fn()
+    const openItem = vi.fn()
+    const itemId = 'itm_' + 'a'.repeat(22)
+    const postId = 'pst_' + 'b'.repeat(22)
+    let feed = { sequence: 0, activeIds: [] as string[], items: [] as Array<Record<string, unknown>> }
+    const controller = createNotifications({
+      snapshot: async () => ({ tasks: [], approvals: [], notifications: feed }),
+      focused: () => false,
+      supported: () => true,
+      show: (payload: Record<string, unknown>) => {
+        shown.push(payload)
+        return { close: () => closed.push(String(payload.body)) }
+      },
+      open,
+      openItem,
+    })
+    cleanup.push(() => controller.close())
+    await controller.set({ completion: true, failure: true, approval: true, title: false, sound: true })
+    await controller.poll()
+    const delegation = (seq: number, eventId: string, extra: Record<string, unknown>) => ({
+      seq,
+      eventId,
+      at: '2026-12-01T12:00:01.000Z',
+      active: true,
+      itemId,
+      ...extra,
+    })
+    feed = {
+      sequence: 2,
+      activeIds: [`rwa:${postId}:2`],
+      items: [
+        delegation(1, `rwa:${postId}:2`, { category: 'decision', kind: 'approval' }),
+        // A malformed item ID opens nothing.
+        delegation(2, `rwf:${postId}`, { category: 'problem', kind: 'failed', itemId: 'itm_short' }),
+      ],
+    }
+    await controller.poll()
+    expect(shown).toHaveLength(2)
+    expect(shown[0]).toMatchObject({ actionText: '去处理', body: '工作电脑上的委托等你审批，请到那台电脑处理。' })
+    ;(shown[0]!.onClick as () => void)()
+    expect(openItem).toHaveBeenCalledExactlyOnceWith(itemId, `rwa:${postId}:2`)
+    expect(closed).toEqual(['工作电脑上的委托等你审批，请到那台电脑处理。'])
+    ;(shown[1]!.onClick as () => void)()
+    expect(openItem).toHaveBeenCalledTimes(1)
+    expect(open).not.toHaveBeenCalled()
   })
 })

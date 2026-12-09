@@ -8,6 +8,7 @@ import {
   type HostNotificationItem,
 } from '@latch-code/protocol'
 import { defineCopy } from './i18n.ts'
+import { remoteWorkItemOf } from './notificationCenter.ts'
 import { playNotificationSound } from './notificationSound.ts'
 import { currentShell, type NotificationPreferences } from './shell.ts'
 import { readStorage } from './storageKeys.ts'
@@ -241,6 +242,7 @@ export function createBrowserNotifications(storageKey: string, env: BrowserNotif
   const burst = new Map<string, number>()
   const stateListeners = new Set<(view: BrowserNotificationView) => void>()
   const openListeners = new Set<(sessionId: string, approvalId?: string) => void>()
+  const itemListeners = new Set<(itemId: string, eventId: string) => void>()
   const now = env.now ?? Date.now
   /** A decision was missed in the background with permission never asked; only in memory, so a reload asks no sooner. */
   let missed = false
@@ -382,6 +384,13 @@ export function createBrowserNotifications(storageKey: string, env: BrowserNotif
         openListeners.delete(listener)
       }
     },
+    /** A remote delegation's notification was clicked: its 待办 and the event to mark read, as the center opens it. */
+    subscribeWorkItem(listener: (itemId: string, eventId: string) => void): () => void {
+      itemListeners.add(listener)
+      return () => {
+        itemListeners.delete(listener)
+      }
+    },
     observe(snapshot: Pick<AppSnapshot, 'notifications'>, context: { appFocused: boolean; visibleSessionId?: string | null }): void {
       const step = advanceNotificationFeed(watermark, snapshot.notifications)
       watermark = step.watermark
@@ -423,14 +432,22 @@ export function createBrowserNotifications(storageKey: string, env: BrowserNotif
           (item.kind === 'approval' || item.kind === 'plan-approval') && item.targetId && SESSION_ID.test(item.targetId)
             ? item.targetId
             : undefined
+        // A delegation on a work computer has no session here: its notification opens its 待办 instead.
+        const workItem = validSession ? undefined : remoteWorkItemOf(item)
+        const validItem = workItem && SESSION_ID.test(workItem) ? workItem : undefined
         const handle = env.show({
           id: item.eventId,
           title,
-          // With titles off the body still names the project, as the desktop banner does; a private session's names nothing.
-          body: bodyFor(item, state.preferences.title || item.private !== true),
+          // With titles off the body still names the project, as the desktop banner does; a private session's names
+          // nothing. Only an explicit `private: false` counts as public, since an older Host sends no marker.
+          body: bodyFor(item, state.preferences.title || item.private === false),
           silent: !state.preferences.sound,
           onClick: () => {
             if (validSession) for (const listener of openListeners) listener(validSession, validApproval)
+            else if (validItem) {
+              retractWhere(id => id === item.eventId)
+              for (const listener of itemListeners) listener(validItem, item.eventId)
+            }
           },
         })
         if (handle) {

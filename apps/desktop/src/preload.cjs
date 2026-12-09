@@ -21,6 +21,19 @@ const holdEarlySession = (_event, sessionId, targetId) => {
   }
 }
 ipcRenderer.on('latch:notifications:open', holdEarlySession)
+// The same for a remote delegation's notification, which opens its 待办 (an item ID, and the event to mark read).
+const WORK_ITEM_ID = /^itm_[A-Za-z0-9_-]{22}$/
+const REMOTE_WORK_EVENT_ID = /^rw[adf]:[A-Za-z0-9._:-]{1,300}$/
+const workItemOpen = (itemId, eventId) =>
+  typeof itemId === 'string' && WORK_ITEM_ID.test(itemId)
+    ? { itemId, eventId: typeof eventId === 'string' && REMOTE_WORK_EVENT_ID.test(eventId) ? eventId : undefined }
+    : undefined
+let earlyWorkItem
+const holdEarlyWorkItem = (_event, itemId, eventId) => {
+  const opened = workItemOpen(itemId, eventId)
+  if (opened) earlyWorkItem = opened
+}
+ipcRenderer.on('latch:notifications:open-item', holdEarlyWorkItem)
 let earlyRemoteSession
 const holdEarlyRemoteSession = (_event, sessionId, messageId) => {
   if (typeof sessionId === 'string' && SESSION_ID.test(sessionId))
@@ -932,6 +945,21 @@ if (!REMOTE)
             else callback(early.sessionId)
           }
           return () => ipcRenderer.removeListener('latch:notifications:open', listener)
+        },
+        /** A remote delegation's notification was clicked: its 待办's ID, and the event to mark read. */
+        subscribeWorkItem: callback => {
+          if (typeof callback !== 'function') return () => {}
+          const deliver = opened => (opened.eventId ? callback(opened.itemId, opened.eventId) : callback(opened.itemId))
+          const listener = (_event, itemId, eventId) => {
+            const opened = workItemOpen(itemId, eventId)
+            if (opened) deliver(opened)
+          }
+          ipcRenderer.removeListener('latch:notifications:open-item', holdEarlyWorkItem)
+          ipcRenderer.on('latch:notifications:open-item', listener)
+          const early = earlyWorkItem
+          earlyWorkItem = undefined
+          if (early !== undefined) deliver(early)
+          return () => ipcRenderer.removeListener('latch:notifications:open-item', listener)
         },
       }),
       // Whether this Mac's app showed its first-run flow (onboarding.cjs); main keeps the record, the page only asks.

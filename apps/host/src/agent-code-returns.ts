@@ -3,6 +3,7 @@ import { AppError } from '@latch-code/sdk'
 import { canonicalJson, redactKnownSecrets, sha256Hex } from '@latch-code/core/node-kit'
 import {
   fenced,
+  type CarryStep,
   type HandoffDelivery,
   type HandoffDeliveryReason,
   type HandoffDeliveryState,
@@ -236,6 +237,8 @@ export function resultRequestId(handoffId: string): string {
 export type AgentTurnItem = HandoffDelivery | HandoffPrNews
 /** What waits for the person's next turn in an Agent's chat. */
 export type CarriedItem = { kind: 'result'; item: HandoffDelivery } | { kind: 'news'; item: HandoffPrNews }
+/** The key of what a turn takes, as the looks here name it. */
+const carriedKey = (entry: CarriedItem) => `${entry.kind}:${entry.item.id}`
 
 /** One item on its way as a turn, with how its own state moves and whether it may still go. */
 interface Turn {
@@ -245,6 +248,8 @@ interface Turn {
   prompt(): string
   /** `reason`: why it waits for the person's turn or is dropped, which the person sees on the result. */
   move(from: readonly HandoffDeliveryState[], to: HandoffDeliveryState, reason?: HandoffDeliveryReason): Promise<boolean>
+  /** One step of a person's turn `requestId` that claimed it while `carry` (`CarryStep`). */
+  carry(requestId: string, step: CarryStep): Promise<boolean>
   live(): 'ready' | 'gone' | 'later'
   what: string
 }
@@ -297,6 +302,8 @@ export class AgentCodeReturns {
   private running?: Promise<void>
   private again = false
   private readonly inFlight = new Set<string>()
+  /** What a person's turn in this process carries now: its claim is that turn's to settle. */
+  private readonly carrying = new Map<string, number>()
   private readonly outputWaits = new Map<string, number>()
   private closed = false
 
@@ -334,10 +341,14 @@ export class AgentCodeReturns {
     await this.running
   }
 
-  /** Results and PR news that wait for this chat's next turn from the person, oldest first; nothing changes here. */
+  /**
+   * Results and PR news that wait for this chat's next turn from the person and no other turn has claimed, oldest
+   * first; nothing changes here.
+   */
   carryFor(sessionId: string, agentId: string): CarriedItem[] {
     const { handoffs } = this.options
-    const waits = (item: AgentTurnItem) => item.state === 'carry' && item.sourceSessionId === sessionId && item.agentId === agentId
+    const waits = (item: AgentTurnItem) =>
+      item.state === 'carry' && item.turn === undefined && item.sourceSessionId === sessionId && item.agentId === agentId
     return [
       ...handoffs
         .deliveries()
@@ -350,6 +361,22 @@ export class AgentCodeReturns {
     ]
       .toSorted((a, b) => a.item.since.localeCompare(b.item.since))
       .slice(0, CARRIED_PER_TURN)
+  }
+
+  /**
+   * Holds these against the looks here while a person's turn in this process carries them, until the returned release
+   * (call it once). A claim that no turn holds is one a restart or an unanswered send left: the chat's record settles it.
+   */
+  holdCarried(entries: readonly CarriedItem[]): () => void {
+    const keys = entries.map(carriedKey)
+    for (const key of keys) this.carrying.set(key, (this.carrying.get(key) ?? 0) + 1)
+    return () => {
+      for (const key of keys) {
+        const left = (this.carrying.get(key) ?? 1) - 1
+        if (left > 0) this.carrying.set(key, left)
+        else this.carrying.delete(key)
+      }
+    }
   }
 
   private async pass(): Promise<void> {
@@ -368,6 +395,7 @@ export class AgentCodeReturns {
         prompt: () => resultText(item),
         move: (from: readonly HandoffDeliveryState[], to: HandoffDeliveryState, reason?: HandoffDeliveryReason) =>
           handoffs.moveDelivery(item.id, from, to, reason),
+        carry: (requestId: string, step: CarryStep) => handoffs.carryDelivery(item.id, requestId, step),
         live: () => 'ready' as const,
         what: '结果',
       })),
@@ -378,6 +406,7 @@ export class AgentCodeReturns {
         prompt: () => newsText(item),
         move: (from: readonly HandoffDeliveryState[], to: HandoffDeliveryState) =>
           handoffs.movePrNews(item.id, item.news.noticeAt, from, to),
+        carry: (requestId: string, step: CarryStep) => handoffs.carryPrNews(item.id, item.news.noticeAt, requestId, step),
         live: () => this.options.newsLive(item),
         what: 'PR 消息',
       })),
@@ -446,12 +475,23 @@ export class AgentCodeReturns {
     const { handoffs } = this.options
     const chat = this.options.chat(item.agentId, item.sourceSessionId)
     const where = chat === 'ready' ? turn.live() : chat
+    // A person's turn here carries it now: that turn says whether the chat took it.
+    const carried = item.state === 'carry' && item.turn !== undefined
+    if (carried && this.carrying.has(turn.key)) return
     if (where === 'gone') {
       // Revoked, deleted, moved or gone: nothing is sent. The result's card says so; the chat is not told.
       await turn.move(['pending', 'sending', 'carry'], 'dropped', 'gone')
       return
     }
-    if (where === 'later' || item.state === 'carry' || this.inFlight.has(turn.key)) return
+    if (where === 'later') return
+    if (carried) {
+      // Claimed by a person's turn before a restart or an answer that never came: the Agent has it only if the chat
+      // holds that very message; otherwise it waits for the next turn again.
+      const taken = await this.options.holds(item.sourceSessionId, item.turn!)
+      await turn.carry(item.turn!, taken ? 'taken' : 'back')
+      return
+    }
+    if (item.state === 'carry' || this.inFlight.has(turn.key)) return
     const { requestId } = turn
     if (item.state === 'sending') {
       // On its way before a restart or an answer that never came: the chat's own record says whether it arrived.

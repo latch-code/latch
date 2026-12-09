@@ -238,6 +238,7 @@ export const APPROVAL_COPY = defineCopy(
     noteTitle: '拒绝说明',
     /** The note's mode closed without the person: why, and the words they wrote, still theirs. */
     noteLeftSettled: '这条审批已在别处处理或已过期，说明没有发出。',
+    noteLeftElsewhere: '另一台设备先处理了这条审批，你的拒绝和说明都没有发出。',
     noteLeftLocked: '这台设备现在不能给这个会话输入，说明没有发出。',
     noteBack: '放回输入框',
     noteCopy: '复制说明',
@@ -286,6 +287,7 @@ export const APPROVAL_COPY = defineCopy(
     rejectWithNote: 'Deny with a note…',
     noteTitle: 'Denial note',
     noteLeftSettled: 'This approval was handled elsewhere or expired. Your note was not sent.',
+    noteLeftElsewhere: 'Another device decided on this approval first. Your rejection and note were not sent.',
     noteLeftLocked: 'This device cannot give this session input now. Your note was not sent.',
     noteBack: 'Put in the input',
     noteCopy: 'Copy note',
