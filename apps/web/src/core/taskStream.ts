@@ -22,9 +22,11 @@ interface Baseline {
 /**
  * `outside`: changes to rows before the newest page this connection holds, for older pages read meanwhile. A repair with
  * `history` means rows before or within what is held were removed or reordered: older pages held may no longer join.
+ * `continuous`: a frame applied to this connection's own baseline, which keeps the older rows held current through
+ * `outside`; a complete state is not, and older rows join it only as far as its `history.earlierSince` proves them.
  */
 export type TaskStreamResult =
-  | { kind: 'detail'; detail: TaskDetail; outside?: OutsideUpdate[] }
+  | { kind: 'detail'; detail: TaskDetail; outside?: OutsideUpdate[]; continuous?: true }
   | { kind: 'ignore' }
   | { kind: 'repair'; history?: true }
 
@@ -112,7 +114,7 @@ export class TaskStreamProjection {
       textBytes: previous.textBytes + scalarUtf8Length(delta.text.append)!,
       reasoningBytes: delta.reasoning === null ? undefined : previous.reasoningBytes! + scalarUtf8Length(delta.reasoning.append)!,
     }
-    return { kind: 'detail', detail: next }
+    return { kind: 'detail', detail: next, continuous: true }
   }
 
   private full(data: string): TaskStreamResult {
@@ -187,7 +189,7 @@ export class TaskStreamProjection {
       Object.hasOwn(frame.set, 'liveText') || frame.unset.includes('liveText') ? undefined : previous.textBytes,
       Object.hasOwn(frame.set, 'liveReasoning') || frame.unset.includes('liveReasoning') ? undefined : previous.reasoningBytes,
     )
-    return { kind: 'detail', detail: next, ...(outside.length ? { outside } : {}) }
+    return { kind: 'detail', detail: next, continuous: true, ...(outside.length ? { outside } : {}) }
   }
 }
 

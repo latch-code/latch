@@ -30,8 +30,9 @@ const rows = (count: number, from = 0): Message[] =>
     return { id: `m${at}`, role: at % 2 === 0 ? 'user' : 'assistant', text: `row ${at}` }
   })
 
-function history(total: number, start: number, all: readonly Message[]): TaskHistory {
+function history(total: number, start: number, all: readonly Message[], earlierSince = 0): TaskHistory {
   return {
+    earlierSince,
     total,
     start,
     hasOlder: start > 0,
@@ -41,24 +42,24 @@ function history(total: number, start: number, all: readonly Message[]): TaskHis
 }
 
 /** The newest rows of `all` from `start`, as the Host's tail is shaped. */
-function tail(all: readonly Message[], start: number, revision: number): TaskDetail {
+function tail(all: readonly Message[], start: number, revision: number, earlierSince = 0): TaskDetail {
   return {
     summary: { harnessId: 'standard', id: SESSION, title: 'A', status: 'running', updatedAt: time },
     messages: all.slice(start),
     approvals: [],
     liveText: '',
     cursor: 1,
-    history: history(all.length, start, all),
+    history: history(all.length, start, all, earlierSince),
     sync: { instanceId: 'host', revision },
   }
 }
 
-function page(all: readonly Message[], start: number, end: number) {
+function page(all: readonly Message[], start: number, end: number, revision = 1) {
   return {
     sessionId: SESSION,
     messages: all.slice(start, end),
     history: history(all.length, start, all),
-    sync: { instanceId: 'host', revision: 1 },
+    sync: { instanceId: 'host', revision },
   }
 }
 
@@ -120,6 +121,59 @@ describe('paged history in the projection', () => {
     // Only the next one: after it, joining resumes.
     guard.prepend(ticket, page(all, 4, 8))
     expect(guard.admit(ticket, tail(all, 8, 4), 'stream')?.history?.start).toBe(4)
+  })
+
+  it('keeps older rows across a reconnect only when the Host tells none of them changed since they were held', () => {
+    const all = rows(12)
+    const guard = new ProjectionGuard()
+    guard.bind('host')
+    guard.select(SESSION)
+    const ticket = guard.capture()
+    guard.admit(ticket, tail(all, 8, 5))
+    guard.prepend(ticket, page(all, 4, 8, 5))
+    // Only rows appended since: the older rows held are still the session's.
+    const grown = [...all, ...rows(2, 12)]
+    expect(guard.admit(ticket, tail(grown, 10, 9, 5))?.history?.start).toBe(4)
+    // A row held changed in place while the connection was gone (same ID, new content): the tail stands alone.
+    const changed = grown.map((message, index) => (index === 5 ? { ...message, text: 'changed' } : message))
+    const alone = guard.admit(ticket, tail(changed, 10, 12, 11))!
+    expect(alone.history?.start).toBe(10)
+    expect(alone.messages.some(message => message.text === 'row 5')).toBe(false)
+    // A Host that does not tell can never prove them.
+    guard.prepend(ticket, page(changed, 6, 10, 12))
+    const { earlierSince: _since, ...untold } = tail(changed, 10, 13).history!
+    expect(guard.admit(ticket, { ...tail(changed, 10, 13), history: untold })?.history?.start).toBe(10)
+  })
+
+  it('keeps older rows through the stream’s own frames, which keep them current', () => {
+    const all = rows(12)
+    const guard = new ProjectionGuard()
+    guard.bind('host')
+    guard.select(SESSION)
+    const ticket = guard.capture()
+    guard.admit(ticket, tail(all, 8, 5, 5), 'stream')
+    guard.prepend(ticket, page(all, 4, 8, 6))
+    // The subscription's baseline told 5; a frame at 7 is applied on it, not read after a gap.
+    expect(guard.admit(ticket, tail(all, 8, 7, 5), 'stream', [], true)?.history?.start).toBe(4)
+  })
+
+  it('refuses an older page that a change after its read covers, so it is read again', () => {
+    const all = rows(12)
+    const guard = new ProjectionGuard()
+    guard.bind('host')
+    guard.select(SESSION)
+    const ticket = guard.capture()
+    guard.admit(ticket, tail(all, 8, 5), 'stream')
+    // The stream changed row 5 at revision 7, while a page of rows 4 to 8 read at revision 6 was on its way.
+    const changed = { ...all[5]!, text: 'changed' }
+    guard.admit(ticket, tail(all, 8, 7), 'stream', [{ index: 5, message: changed }], true)
+    expect(guard.prepend(ticket, page(all, 4, 8, 6))).toBe('stale')
+    const again = guard.prepend(ticket, page(all.map((row, index) => (index === 5 ? changed : row)), 4, 8, 7))
+    expect(again).not.toBe('stale')
+    expect((again as TaskDetail).messages[1]!.text).toBe('changed')
+    // A complete state that tells of a change before what it holds refuses a page read before that change.
+    expect(guard.admit(ticket, tail(all, 8, 9, 9))?.history?.start).toBe(8)
+    expect(guard.prepend(ticket, page(all, 4, 8, 8))).toBe('stale')
   })
 
   it('reopens a warm session with the older pages it had read', () => {

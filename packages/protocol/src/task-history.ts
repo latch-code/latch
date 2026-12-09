@@ -47,6 +47,12 @@ export interface TaskHistory {
   previousId?: string
   /** Counts over messages `[0, start)`. */
   earlier: TaskHistoryFacts
+  /**
+   * The newest Host revision at which a message before `start` may have changed in place or gone. A reader that holds
+   * those rows as they were at this revision or a later one holds them as they are now; any other reader must read them
+   * again. Absent from a Host that does not tell, whose earlier rows a reader can never prove current.
+   */
+  earlierSince?: number
 }
 
 /** `GET /tasks/:id/history?before=<cursor>`: whole turns ending right before the cursor's message. */
