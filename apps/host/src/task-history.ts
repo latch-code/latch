@@ -148,7 +148,7 @@ export function observeHistory(sessionId: string, messages: readonly Message[], 
 }
 
 /** The newest revision at which a row before `start` may have changed, as `TaskHistory.earlierSince` tells it. */
-export function earlierSince(sessionId: string, start: number): number | undefined {
+function earlierSince(sessionId: string, start: number): number | undefined {
   const seen = REWRITES.get(sessionId)
   if (!seen) return undefined
   let since = seen.floor
