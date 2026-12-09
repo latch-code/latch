@@ -779,9 +779,16 @@ body:has(dialog[open], :popover-open:not(.ui-tooltip), .sidebar.is-open) .titleb
 .older-history-action:hover {
   color: var(--ink);
 }
+.older-history-print {
+  display: none;
+}
+/* On paper the row says only what the printout leaves out, so nobody takes part of the session for all of it. */
 @media print {
-  .older-history {
+  .older-history > :not(.older-history-print) {
     display: none;
+  }
+  .older-history-print {
+    display: inline;
   }
 }
 /*

@@ -229,7 +229,8 @@ export function ConversationView({
   const projection = useTranscriptProjection(current)
   // Only the newest whole turns are read on opening; older ones as the reader nears the top, and all of them to find or print.
   useOlderHistory(current, reading.containerRef, reading.holdAnchor)
-  usePrintWholeHistory(current)
+  const printFailed = (text: string) => shell.setToast({ text, tone: 'error' })
+  usePrintWholeHistory(current, printFailed)
   const findComplete = useFindWholeHistory(current, findOpen)
   const olderHeld = holdsOlder(current)
   const handing = catalog?.features?.handoffs === true && current !== null && !current.summary.personal
