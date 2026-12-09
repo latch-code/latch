@@ -6,6 +6,7 @@ import { helperRequest } from '../src/agents/HelperCreate.tsx'
 import { openingActions } from '../src/agents/opening.ts'
 import { agentTemplates, findAgentTemplate, templateBadges } from '../src/agents/templates.ts'
 import { agentNeedsYouCount, agentWorkbenchData } from '../src/agents/workbench.ts'
+import { agentDeliveryWords } from '../src/agents/model.ts'
 
 const task = (id: string, extra: Partial<TaskSummary> = {}): TaskSummary =>
   ({
@@ -113,6 +114,43 @@ describe('Per-Agent Home workbench projection', () => {
     // needsYouCount = 1 attention session + 3 attention delegated + 1 ready delivery + 2 pending proposals = 7
     expect(wb.needsYouCount).toBe(7)
     expect(agentNeedsYouCount(snapshot, 'agt_1')).toBe(7)
+  })
+
+  it('puts a returned result the Agent has not received where the person sees it, and says so', () => {
+    const since = '2026-12-07T10:06:00.000Z'
+    const snapshot = {
+      agentChats: { agt_1: { state: 'ready' as const, sessionId: 'chat_1' } },
+      tasks: [
+        task('chat_1', { agent: { customAgentId: 'agt_1' }, status: 'idle' }),
+        task('code_held', { status: 'idle' }),
+        task('code_sending', { status: 'idle' }),
+        task('code_got', { status: 'idle' }),
+      ],
+      handoffs: [
+        handoff('h_held', {
+          targetSessionId: 'code_held',
+          status: 'returned',
+          agentDelivery: { state: 'carry', reason: 'hourly-limit', since },
+        }),
+        handoff('h_sending', { targetSessionId: 'code_sending', status: 'returned', agentDelivery: { state: 'waiting', since } }),
+        handoff('h_got', { targetSessionId: 'code_got', status: 'returned', agentDelivery: { state: 'sent', since } }),
+      ],
+      automations: [],
+    }
+    const wb = agentWorkbenchData(snapshot, 'agt_1')
+    // Held for the person's next message: it needs them, so it counts.
+    expect(wb.attentionDelegated.map(item => item.handoff.id)).toEqual(['h_held'])
+    expect(wb.waitingReturn.map(item => item.handoff.id)).toEqual(['h_sending'])
+    expect(wb.returnedDelegated.map(item => item.handoff.id)).toEqual(['h_got'])
+    expect(wb.needsYouCount).toBe(1)
+
+    const held = agentDeliveryWords(snapshot.handoffs[0]!)
+    expect(held).toMatchObject({ word: '等你下次发消息时带给 Agent', tone: 'warn', carry: true })
+    expect(held?.reason).toBeTruthy()
+    expect(agentDeliveryWords(snapshot.handoffs[1]!)).toMatchObject({ word: '正在交给 Agent', tone: 'running', carry: false })
+    expect(agentDeliveryWords(snapshot.handoffs[2]!)).toMatchObject({ word: 'Agent 已收到', tone: 'done' })
+    // A handoff without delivery news (a person's own, or an older Host) says nothing extra.
+    expect(agentDeliveryWords(handoff('h_plain', { status: 'returned' }))).toBeUndefined()
   })
 
   it('keeps stopping sessions in running rather than attention', () => {

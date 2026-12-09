@@ -9,6 +9,7 @@ import { scrollMovesAnchor, type MenuSection } from '../src/components/overlays.
 import { SessionHeader } from '../src/shell/ConversationHeader.tsx'
 import { changesClearance } from '../src/shell/Overlays.tsx'
 import { placeName } from '../src/shell/SessionComposers.tsx'
+import { LaunchNotice, launchNoticeText } from '../src/shell/LaunchNotice.tsx'
 import { reservedLabel } from '../src/settings/devices/ReservedAttachments.tsx'
 import { ComputerChip } from '../src/components/Computers.tsx'
 import { Sidebar } from '../src/components/Sidebar.tsx'
@@ -274,6 +275,8 @@ it('shows the configured local Host name and the registered remote name in the d
   }
   const render = (hostname: string, hostName: string, listed = true) => {
     vi.stubGlobal('window', { location: { protocol: 'latch:', hostname } })
+    // The page's own computer is a Mac here; off a Mac it says 这台电脑 (core/securityCopy.ts `onMac`).
+    vi.stubGlobal('navigator', { platform: 'MacIntel', userAgent: '' })
     return renderToStaticMarkup(
       createElement(ComputerChip, {
         snapshot: { ...snapshot, hostName },
@@ -530,5 +533,39 @@ describe('保留的附件', () => {
   it('says the size only of what is still held', () => {
     expect(reservedLabel({ count: 0, bytes: 0 })).toBe('0 个')
     expect(reservedLabel({ count: 1, bytes: 2048 })).toBe('1 个 · 2 KB')
+  })
+})
+
+describe('the notice of a launch that reused the running Host', () => {
+  it('names the flags that did not apply, by name only, and says what makes them apply', () => {
+    expect(launchNoticeText(undefined)).toBeUndefined()
+    expect(launchNoticeText({ at: 'a', flags: [] })).toBeUndefined()
+    expect(launchNoticeText({ at: 'a', flags: ['--demo'] })).toBe(
+      '这次启动的 --demo 没有生效，因为 Latch 服务已经在运行。先运行 pnpm stop，再启动 Latch，新的设置才会生效。',
+    )
+    expect(launchNoticeText({ at: 'a', flags: ['--demo', '--workspace'], environment: true })).toMatch(
+      /^这次启动的 --demo、--workspace 和环境变量里的 Latch 服务设置没有生效，/u,
+    )
+    expect(launchNoticeText({ at: 'a', flags: [], environment: true })).toMatch(/^这次启动时环境变量里的 Latch 服务设置没有生效，/u)
+  })
+
+  it('shows on this computer only, until closed for that launch', () => {
+    const values = new Map<string, string>()
+    vi.stubGlobal('location', { origin: 'http://127.0.0.1:4317' })
+    vi.stubGlobal('localStorage', {
+      getItem: (key: string) => values.get(key) ?? null,
+      setItem: (key: string, value: string) => values.set(key, value),
+      removeItem: (key: string) => values.delete(key),
+    })
+    const snapshot = (listener: string) =>
+      ({
+        host: { hostId: 'h1', ignoredLaunch: { at: '2026-12-09T10:00:00.000Z', flags: ['--demo'] } },
+        device: { id: 'd1', listener },
+      }) as unknown as AppSnapshot
+    const render = (listener: string) => renderToStaticMarkup(createElement(LaunchNotice, { snapshot: snapshot(listener) }))
+    expect(render('unix')).toContain('--demo 没有生效')
+    expect(render('tls')).not.toContain('--demo')
+    values.set('latch.launch-notice.http://127.0.0.1:4317.h1', '2026-12-09T10:00:00.000Z')
+    expect(render('unix')).not.toContain('--demo')
   })
 })

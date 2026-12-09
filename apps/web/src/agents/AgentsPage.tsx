@@ -24,8 +24,8 @@ import { findAgent, listedAgents, readsAgents } from './model.ts'
 import { LockedAgents } from './parts.tsx'
 import { AGENT_SPACE_COPY as COPY } from './spaceCopy.ts'
 import { useAgentWrites } from './useAgentWrites.ts'
-import { CONNECTION_COPY } from '../core/hostState.ts'
 import { SHELL_COPY } from '../shell/copy.ts'
+import { unreachableWords } from './connection.ts'
 
 /**
  * The left of 我的 Agent on wide windows: the sidebar's own top (the switch, 总览, 新建 Agent, 搜索, 定时任务), the roster
@@ -64,7 +64,9 @@ function AgentsNav({ shell }: { shell: ShellState }) {
  */
 export function AgentsPage({ shell }: { shell: ShellState }) {
   const { snapshot, route, phone, connection, titleSlot } = shell
-  const offline = connection === 'offline'
+  // A write waits for the Host, not only for the network: reconnecting holds it as offline does.
+  const unreachable = unreachableWords(connection, snapshot.hostName)
+  const offline = unreachable !== undefined
   const target = route.myAgent
   const id = target?.id
   const { read: creationList } = useAgentList(snapshot, id === 'new')
@@ -133,7 +135,7 @@ export function AgentsPage({ shell }: { shell: ShellState }) {
             {offline && (
               <span className="agents-offline">
                 <OfflineGlyph size={12} nonScalingStroke strokeWidth={ICON_STROKE[12]} aria-hidden="true" />
-                {CONNECTION_COPY.offline}
+                {unreachable}
               </span>
             )}
           </div>,
@@ -157,7 +159,7 @@ export function AgentsPage({ shell }: { shell: ShellState }) {
                 )}
                 <h2>{COPY.myAgents}</h2>
                 {offline ? (
-                  <span className="agents-offline">
+                  <span className="agents-offline" title={unreachable}>
                     <OfflineGlyph size={12} nonScalingStroke strokeWidth={ICON_STROKE[12]} aria-hidden="true" />
                     {COPY.offline}
                   </span>
@@ -236,6 +238,7 @@ export function AgentsPage({ shell }: { shell: ShellState }) {
                     <AgentImport
                       writes={writes}
                       offline={offline}
+                      unreachable={unreachable}
                       onImported={agent => {
                         writes.clear()
                         void shell.refresh()
@@ -279,6 +282,7 @@ export function AgentsPage({ shell }: { shell: ShellState }) {
                         initialTemplate={target?.template}
                         key={`${snapshot.device.id}:${target?.template ?? ''}`}
                         catalog={snapshot.catalog}
+                        hostName={snapshot.hostName}
                         access={shell.access}
                         agents={listedAgents(snapshot) ?? []}
                         plugins={creationList.state === 'ready' ? creationList.value.plugins : undefined}

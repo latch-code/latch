@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { readChoice } from '../src/composerChoice.ts'
+import { readChoice, readWorktreeHabit, writeWorktreeHabit } from '../src/composerChoice.ts'
 import { readPending, type PendingSubmission } from '../src/core/api.ts'
 import { readStorage } from '../src/core/storageKeys.ts'
 import { parseModelPreferences } from '../src/modelPreferences.ts'
@@ -95,5 +95,23 @@ describe('browser storage keys from before the rename', () => {
     vi.stubGlobal('localStorage', local)
     expect(readPending(`latch.pending.${ORIGIN}.dev_1`)).toEqual(submission)
     expect([...local.values.keys()]).toEqual([`latch.pending.${ORIGIN}.dev_1`])
+  })
+})
+
+describe('the worktree habit of each project', () => {
+  it('remembers across reloads which projects start new sessions in a worktree, under its own key', () => {
+    const storage = memoryStorage({ [`latch.worktree-habit.${ORIGIN}.dev_1`]: '{"version":1,"projects":["ws-old",7,""]}' })
+    vi.stubGlobal('localStorage', storage)
+    vi.stubGlobal('location', { origin: ORIGIN })
+    expect(readWorktreeHabit('dev_1')).toEqual(['ws-old'])
+    expect(writeWorktreeHabit('dev_1', 'ws-a', true)).toEqual(['ws-old', 'ws-a'])
+    expect(writeWorktreeHabit('dev_1', 'ws-old', false)).toEqual(['ws-a'])
+    expect(readWorktreeHabit('dev_1')).toEqual(['ws-a'])
+    // Another device on the same browser keeps its own.
+    expect(readWorktreeHabit('dev_2')).toEqual([])
+    expect(writeWorktreeHabit('dev_1', 'ws-a', false)).toEqual([])
+    expect(storage.values.has(`latch.worktree-habit.${ORIGIN}.dev_1`)).toBe(false)
+    storage.values.set(`latch.worktree-habit.${ORIGIN}.dev_1`, 'not json')
+    expect(readWorktreeHabit('dev_1')).toEqual([])
   })
 })

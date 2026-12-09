@@ -189,14 +189,14 @@ const BUILTIN_NAMES: Readonly<Record<string, { name: string; englishName: string
   'workspace-files': {
     name: '项目文件',
     englishName: 'Project files',
-    description: '列出、读取和编辑项目各文件夹中的文件；每次写入需要审批，节点私有数据不可访问。',
+    description: '列出、读取和编辑项目各文件夹中的文件；每次写入需要审批，Latch 服务的私有数据不可访问。',
     englishDescription:
       'List, read, and edit files in project folders. Each write requires approval. Private Latch data on this computer stays inaccessible.',
   },
   'safe-tools': {
     name: '安全文件工具',
     englishName: 'Safe file tools',
-    description: '需要审批的报告写入，以及固定 30 秒的可取消任务；文件只能写入执行节点的 artifacts 目录。',
+    description: '需要审批的报告写入，以及固定 30 秒的可取消任务；文件只能写入 Latch 服务的 artifacts 目录。',
     englishDescription:
       'Write reports with approval and run a cancellable 30-second task. Files can only be written to the artifacts folder on this computer.',
   },
@@ -233,7 +233,7 @@ type Item = { key: string; name: string; description: string; state: string; att
   | { kind: 'package'; record: PluginPackageSummary; plugin?: PluginInfo }
 )
 
-/** What 设置 › 模型 and 设置 › Harness already list. A person's own package offering either is still a plugin. */
+/** What 设置 › 模型服务 and 设置 › Harness already list. A person's own package offering either is still a plugin. */
 function managedElsewhere(plugin: PluginInfo): boolean {
   if (plugin.managed === 'provider' || plugin.managed === 'agent') return true
   return plugin.managed === 'core' && kindsOf(plugin.capabilities).some(kind => kind === 'harness' || kind === 'provider')

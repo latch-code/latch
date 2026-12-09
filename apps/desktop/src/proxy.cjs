@@ -10,12 +10,12 @@ const { generateDeviceKey, enrollSigningText, renewSigningText } = require('./cr
 const { currentLocale, defineCopy } = require('./locale.cjs')
 
 const LINK_COPY = defineCopy(
-  { open: '打开', cancel: '取消', confirm: '在浏览器中打开以下链接？', unavailable: '无法连接到 Latch Host，请确认 Host 仍在运行。' },
+  { open: '打开', cancel: '取消', confirm: '在浏览器中打开以下链接？', unavailable: '无法连接到 Latch 服务，请确认它仍在运行。' },
   {
     open: 'Open',
     cancel: 'Cancel',
     confirm: 'Open this link in your browser?',
-    unavailable: 'Can’t reach Latch on this Mac. Check that it’s still running.',
+    unavailable: 'Can’t reach the Latch service. Check that it’s still running.',
   },
 )
 
@@ -71,7 +71,7 @@ const INVITATION_FRAGMENT = /^#pair=lpi1-[A-Z2-7]{26}$/
 const COPIED_LINK_MS = 10 * 60 * 1000
 /** The nspasteboard.org convention: clipboard managers and history tools do not keep an entry carrying this type. */
 const CONCEALED_FORMAT = 'electron application/osclipboard;format="org.nspasteboard.ConcealedType"'
-const HOST_UNAVAILABLE = '无法连接到 Latch Host，请确认 Host 仍在运行。'
+const HOST_UNAVAILABLE = '无法连接到 Latch 服务，请确认它仍在运行。'
 /** How long the Host may be gone without a restart this app made before the proxy logs it (another launch's restart). */
 const OUTAGE_GRACE_MS = 15_000
 const LINK_MANAGED = '设备链接只由 Latch 桌面端申请'

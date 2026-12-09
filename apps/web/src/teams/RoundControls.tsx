@@ -687,12 +687,13 @@ export function useAgain(team: TeamSummary, page: TeamPage | undefined) {
   }
 }
 
-export function AgainButton({ member, onOpen }: { member: TeamMember; onOpen: () => void }): ReactNode {
+/** `inline` when it shares the row's action strip with other buttons, so it does not take the strip's own place. */
+export function AgainButton({ member, onOpen, inline }: { member: TeamMember; onOpen: () => void; inline?: boolean }): ReactNode {
   return (
     <Button
       size="xs"
       variant="ghost"
-      className="team-again-button"
+      className={inline ? undefined : 'team-again-button'}
       aria-label={TEAM_COPY.againTo(member.name || member.title)}
       onClick={onOpen}>
       <Icon icon={CornerDownRight} size={12} />
@@ -706,17 +707,34 @@ export function AgainLine({
   member,
   page,
   onClose,
+  initial,
 }: {
   team: TeamSummary
   member: TeamMember
   page: TeamPage
   onClose: () => void
+  /** Words to start from, which the person can still edit before sending. */
+  initial?: string | undefined
 }): ReactNode {
-  return <AgainInput key={member.itemId} team={team} member={member} page={page} onClose={onClose} />
+  return (
+    <AgainInput key={`${member.itemId}:${initial ?? ''}`} team={team} member={member} page={page} onClose={onClose} initial={initial} />
+  )
 }
 
-function AgainInput({ team, member, page, onClose }: { team: TeamSummary; member: TeamMember; page: TeamPage; onClose: () => void }) {
-  const [text, setText] = useState('')
+function AgainInput({
+  team,
+  member,
+  page,
+  onClose,
+  initial,
+}: {
+  team: TeamSummary
+  member: TeamMember
+  page: TeamPage
+  onClose: () => void
+  initial?: string | undefined
+}) {
+  const [text, setText] = useState(initial ?? '')
   const { status, send } = useTeamRound(team.id, page.refresh)
   const sending = status.state === 'sending'
   const prompt = text.trim()

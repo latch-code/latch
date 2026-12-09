@@ -278,3 +278,62 @@
   font-size: var(--fs-caption);
   line-height: var(--lh-caption);
 }
+
+/* One member's conflict list, opened from its row: whom it meets, then each file in full. */
+.team-conflicts {
+  display: grid;
+  gap: var(--sp-8);
+  min-width: 0;
+  margin-block-start: var(--sp-8);
+  padding: var(--sp-8) var(--sp-12);
+  border: 1px solid var(--line);
+  border-radius: var(--r-8);
+  background: var(--raised);
+}
+.team-conflicts-list,
+.team-conflicts-files {
+  display: grid;
+  gap: var(--sp-4);
+  min-width: 0;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.team-conflicts-with {
+  color: var(--amber);
+  font-size: var(--fs-caption);
+  line-height: var(--lh-caption);
+}
+.team-conflicts-list > li[data-source='git'] .team-conflicts-with {
+  color: var(--red);
+}
+.team-conflicts-files {
+  padding-inline-start: var(--sp-12);
+}
+.team-conflicts-files code {
+  overflow-wrap: anywhere;
+  color: var(--ink-2);
+  font-family: var(--mono);
+  font-size: var(--fs-caption);
+  line-height: var(--lh-caption);
+}
+.team-conflicts-actions {
+  display: flex;
+  gap: var(--sp-4);
+}
+
+/* Members Git left out of the last check, each on its own line: amber, since their work was not checked. */
+.team-unchecked {
+  display: grid;
+  gap: var(--sp-4);
+  min-width: 0;
+  margin: var(--sp-8) 0 0;
+  padding: 0;
+  list-style: none;
+  color: var(--amber);
+  font-size: var(--fs-caption);
+  line-height: var(--lh-caption);
+}
+.team-unchecked > li {
+  overflow-wrap: anywhere;
+}

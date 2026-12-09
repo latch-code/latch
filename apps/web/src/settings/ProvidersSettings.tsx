@@ -39,7 +39,7 @@ import {
   type ProbeFailure,
   type ProvidersResponse,
 } from '../core/providerSetup.ts'
-import { PROVIDER_COPY } from '../core/securityCopy.ts'
+import { PROVIDER_COPY, computerName } from '../core/securityCopy.ts'
 import { InlineConfirm } from '../components/InlineConfirm.tsx'
 import { ConfirmDialog } from '../components/overlays.tsx'
 import {
@@ -906,7 +906,7 @@ export function ProviderAddForm({
   onSaved,
   onCancel,
   compact = false,
-  computer = 'Mac',
+  computer = computerName(),
   footer,
   onBusy,
   additionOwner,

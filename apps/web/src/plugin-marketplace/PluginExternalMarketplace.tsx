@@ -14,6 +14,7 @@ import { VisibleText } from '../components/VisibleText.tsx'
 import { api, inlineError, MessageError, newRequestId } from '../core/api.ts'
 import { withConfirmation } from '../core/confirmations.ts'
 import { defineCopy } from '../core/i18n.ts'
+import { beforeHan, hereComputer } from '../core/securityCopy.ts'
 import { SettingsGroup, SettingsRow } from '../settings/common.tsx'
 import { isPluginPackageReview, PluginExternalSourceText, PluginRiskFacts } from '../settings/PluginMutationReview.tsx'
 import { PluginMarketIcon } from './PluginArtwork.tsx'
@@ -35,7 +36,7 @@ const COPY = defineCopy(
     preview: '预览版本',
     listedVersion: (version: string) => `v${version}`,
     identity: '插件标识',
-    savedVersion: '这台 Mac 上保存的版本',
+    savedVersion: () => `${beforeHan(hereComputer())}上保存的版本`,
     back: '返回查找',
     backInstalled: '返回已安装',
     backToList: '返回插件列表',
@@ -47,20 +48,20 @@ const COPY = defineCopy(
     invalid: '无法读取完整的插件审阅信息，请刷新后重试。',
     unknown: '暂时不知道这次操作是否完成。可重试同一请求。',
     retrySame: '重试同一请求',
-    update: {
+    update: () => ({
       current: '已经保存这个版本。',
       older: '已保存的版本比这个版本更新。',
       'local-changes': '此插件有本地修改。请先查看已有插件。',
-      'different-source': '这台 Mac 上已有插件使用此标识。',
+      'different-source': `${beforeHan(hereComputer())}上已有插件使用此标识。`,
       'same-version-changed': '这个版本的内容有改动。请先查看已有插件。',
-    },
+    }),
   },
   {
     found: 'Plugins from this source',
     preview: 'Preview release',
     listedVersion: (version: string) => `v${version}`,
     identity: 'Plugin ID',
-    savedVersion: 'Version saved on this Mac',
+    savedVersion: () => `Version saved on ${hereComputer()}`,
     back: 'Back to search',
     backInstalled: 'Back to installed plugins',
     backToList: 'Back to plugin list',
@@ -72,13 +73,13 @@ const COPY = defineCopy(
     invalid: 'Couldn’t read the complete plugin review. Refresh and try again.',
     unknown: 'The outcome is unknown. You can retry the same request.',
     retrySame: 'Retry same request',
-    update: {
+    update: () => ({
       current: 'This version is already saved.',
       older: 'The saved version is newer than this release.',
       'local-changes': 'The existing draft has local edits. Review the existing plugin first.',
-      'different-source': 'Another plugin on this Mac already uses this ID.',
+      'different-source': `Another plugin on ${hereComputer()} already uses this ID.`,
       'same-version-changed': 'The contents changed within this version. Review the existing plugin first.',
-    },
+    }),
   },
 )
 
@@ -467,12 +468,12 @@ export function PluginExternalMarketplace({
               <>
                 <SettingsRow title={COPY.identity} description={<VisibleText text={preview.entry.id} />} />
                 {installed?.version && installed.version !== preview.entry.version && !preview.review.comparison && (
-                  <SettingsRow title={COPY.savedVersion} description={<VisibleText text={installed.version} />} />
+                  <SettingsRow title={COPY.savedVersion()} description={<VisibleText text={installed.version} />} />
                 )}
               </>
             }
           />
-          {status && status !== 'available' && <InlineNotice>{COPY.update[status]}</InlineNotice>}
+          {status && status !== 'available' && <InlineNotice>{COPY.update()[status]}</InlineNotice>}
           <div className="plugin-asset-actions">
             {canStage && (
               <Button variant="primary" disabled={disabled || !!pending} loading={busy} onClick={external.save}>

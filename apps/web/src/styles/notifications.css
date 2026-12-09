@@ -326,3 +326,14 @@
     opacity: 1;
   }
 }
+
+/* A row with nowhere to go reads the same but does not offer a press. */
+.notif-row-main[data-static] {
+  cursor: default;
+}
+/* 标为已读 sits just before the dismiss button when both are there. */
+@media (hover: hover) {
+  .notif-row-mark:has(+ .notif-row-dismiss) {
+    inset-inline-end: calc(var(--sp-6) + var(--sp-28));
+  }
+}

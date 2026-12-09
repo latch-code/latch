@@ -534,6 +534,8 @@ export interface LatchShell {
     setLoginItem(enabled: boolean): Promise<ShellLifecycleResult>
     setKeepAwake(enabled: boolean): Promise<ShellLifecycleResult>
     restartHost(): Promise<ShellLifecycleResult>
+    /** Shows host.log in the file manager; absent in older shells. */
+    showLog?(): Promise<ShellLifecycleResult>
     /** Main pushes each change; returns the function that stops listening. */
     subscribe(callback: (lifecycle: ShellLifecycle) => void): () => void
     /** Main signals when this Mac wakes from sleep so the page reconnects at once; absent in older shells. */

@@ -28,7 +28,7 @@ import releasePreview from '../../../../examples/marketplace/release-check-previ
 import { api, inlineError } from '../core/api.ts'
 import { defineCopy, formatNumber, plural, useLocale } from '../core/i18n.ts'
 import type { DeviceAccess } from '../core/permissions.ts'
-import { describeFailure } from '../core/securityCopy.ts'
+import { beforeHan, computerName, describeFailure, hereComputer, thisComputer } from '../core/securityCopy.ts'
 import { VisibleText } from '../components/VisibleText.tsx'
 import { Loading } from '../settings/common.tsx'
 import { PluginFileViewer } from '../settings/CreatorPluginReview.tsx'
@@ -53,7 +53,7 @@ const COPY = defineCopy(
     officialRepo: '在 GitHub 查看此插件',
     check: '检查更新',
     checking: '正在检查官方插件目录…',
-    checkFailed: '未能检查官方目录，目前显示这台 Mac 已有的版本。',
+    checkFailed: () => `未能检查官方目录，目前显示${beforeHan(hereComputer())}已有的版本。`,
     checkOffline: '连上工作台所在的电脑后即可检查更新。',
     checkConnection: '未收到工作台的回应，请检查连接后重试。',
     githubRateLimit: 'GitHub 暂时限制匿名读取，请稍后再点「检查更新」。',
@@ -92,21 +92,23 @@ const COPY = defineCopy(
     availableVersion: (version: string) => `可更新到 v${version}`,
     installed: '已安装',
     installedCount: (count: number) => `已安装（${formatNumber(count)}）`,
-    localMatch: '这台 Mac 已有同标识插件',
-    localMatchVersion: (version: string) => `这台 Mac 上的同标识插件 · v${version}`,
-    updateStatus: {
+    localMatch: () => `${beforeHan(hereComputer())}已有同标识插件`,
+    localMatchVersion: (version: string) => `${beforeHan(hereComputer())}上的同标识插件 · v${version}`,
+    /** Made when read: the computer is named by the system the Latch app runs on. */
+    updateStatus: () => ({
       current: '已保存此随附版本，可在插件设置中管理。',
-      older: '这台 Mac 已保存更新的随附版本。',
+      older: `${beforeHan(hereComputer())}已保存更新的随附版本。`,
       'local-changes': '此插件有本地改动，请在插件设置中审阅。',
-      'different-source': '这台 Mac 上已有插件使用此标识。',
+      'different-source': `${beforeHan(hereComputer())}上已有插件使用此标识。`,
       'same-version-changed': '当前版本的随附内容已经改变，请在插件设置中查看已有插件。',
-    },
+    }),
     uncertain: '暂时不知道这次操作是否完成。可重试同一请求。',
     retrySame: '重试同一请求',
     abandon: '放弃查询并关闭',
     stageHint: '下一步核对来源和权限，确认后安装。',
     updateHint: '下一步核对版本和权限，确认后更新。',
-    local: '请在这台 Mac 的 Latch 桌面端安装插件。',
+    /** Where plugins are installed, by the Host computer's name; without one, the computer that runs Latch. */
+    local: (computer: string) => (computer ? `请在 ${computer} 上的 Latch 桌面端安装插件。` : '请用 Latch 桌面端安装插件。'),
     offline: '连上工作台所在的电脑后即可查找和添加插件。',
     loading: '正在读取已安装的插件…',
     bundleLoading: '正在读取插件审阅信息…',
@@ -121,7 +123,7 @@ const COPY = defineCopy(
     officialRepo: 'View this plugin on GitHub',
     check: 'Check for updates',
     checking: 'Checking the official plugin catalog…',
-    checkFailed: 'Couldn’t check the official catalog. Showing versions already available on this Mac.',
+    checkFailed: () => `Couldn’t check the official catalog. Showing versions already available on ${hereComputer()}.`,
     checkOffline: 'Connect to the computer running Latch to check for updates.',
     checkConnection: 'The workbench did not respond. Check the connection and try again.',
     githubRateLimit: 'GitHub has temporarily limited anonymous requests. Try checking again later.',
@@ -160,21 +162,24 @@ const COPY = defineCopy(
     availableVersion: (version: string) => `Update to v${version} available`,
     installed: 'Installed',
     installedCount: (count: number) => `Installed (${formatNumber(count)})`,
-    localMatch: 'Local plugin with the same ID',
+    localMatch: () => 'Local plugin with the same ID',
     localMatchVersion: (version: string) => `Local plugin with the same ID · v${version}`,
-    updateStatus: {
+    updateStatus: () => ({
       current: 'This bundled version is already saved. Manage it in plugin settings.',
-      older: 'This Mac already has a newer bundled version.',
+      older: `${thisComputer()} already has a newer bundled version.`,
       'local-changes': 'This plugin has local changes. Review it in plugin settings.',
-      'different-source': 'A local plugin already uses this ID on this Mac.',
+      'different-source': `A local plugin already uses this ID on ${hereComputer()}.`,
       'same-version-changed': 'The bundled content changed within this version. View your existing plugin in settings.',
-    },
+    }),
     uncertain: 'The outcome is unknown. You can retry the same request.',
     retrySame: 'Retry same request',
     abandon: 'Stop checking and close',
     stageHint: 'Review the source and permissions before confirming installation.',
     updateHint: 'Review the version and permissions before confirming the update.',
-    local: 'Install plugins in the desktop app on the host Mac.',
+    local: (computer: string) =>
+      computer
+        ? `Install plugins in the Latch desktop app on ${computer}.`
+        : 'Install plugins in the Latch desktop app on the computer that runs Latch.',
     offline: 'Connect to the computer running Latch to find and add plugins.',
     loading: 'Reading local plugins…',
     bundleLoading: 'Reading plugin review…',
@@ -241,7 +246,7 @@ function CatalogVersions({
     <div className="plugin-market-versions">
       <span>{status === 'available' ? <strong>{COPY.availableVersion(version)}</strong> : `v${version}`}</span>
       {status === 'different-source' ? (
-        <span>{local ? COPY.localMatchVersion(local) : COPY.localMatch}</span>
+        <span>{local ? COPY.localMatchVersion(local) : COPY.localMatch()}</span>
       ) : (
         <>
           {record?.appliedRevision && <span>{applied ? COPY.installedVersion(applied) : COPY.installed}</span>}
@@ -647,7 +652,7 @@ export function PluginMarketplace({
     else if (failure)
       checkFailure =
         failure.code === 'plugin-external-github-rate-limit' ? COPY.githubRateLimit : describeFailure(failure.status, failure.code)
-    checkStatus = [COPY.checkFailed, checkFailure].filter(Boolean).join(' ')
+    checkStatus = [COPY.checkFailed(), checkFailure].filter(Boolean).join(' ')
   } else if (official.check?.status === 'checked') {
     checkStatus = COPY.checked
     if (updateCount) checkStatus = COPY.available(updateCount)
@@ -807,7 +812,7 @@ export function PluginMarketplace({
             </InlineNotice>
           )}
           {canEdit && connected && !catalogPreview && !bundledView.previewError && <Loading label={COPY.bundleLoading} />}
-          {!canEdit && <InlineNotice>{COPY.local}</InlineNotice>}
+          {!canEdit && <InlineNotice>{COPY.local(computerName(snapshot.hostName, ''))}</InlineNotice>}
           {canEdit && !connected && <InlineNotice>{COPY.offline}</InlineNotice>}
           {canEdit && catalogPreview && <PluginRiskFacts review={catalogPreview.review} />}
           {canEdit
@@ -818,7 +823,7 @@ export function PluginMarketplace({
               <InlineNotice>
                 {status === 'current' && catalogPreview?.review.source.kind === 'catalog' && catalogPreview.review.source.commit
                   ? COPY.officialSaved
-                  : COPY.updateStatus[status]}
+                  : COPY.updateStatus()[status]}
               </InlineNotice>
             )}
           {canEdit && stageNotice}

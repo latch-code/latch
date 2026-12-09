@@ -23,7 +23,7 @@ const TITLES: Readonly<Record<string, readonly [recorded: string, en: string]>> 
   propose_memory: ['提议记忆', 'Propose memory'],
   propose_schedule: ['提议定时任务', 'Propose scheduled task'],
   list_code_projects: ['查看代码项目', 'List code projects'],
-  start_code_session: ['派出代码任务', 'Start code session'],
+  start_code_session: ['派出代码会话', 'Start code session'],
   search_own_chat: ['搜索自己的聊天记录', 'Search chat history'],
   list_project_sessions: ['查看项目会话', 'Look up project sessions'],
   web_search: ['联网搜索', 'Search the web'],

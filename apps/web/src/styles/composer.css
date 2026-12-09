@@ -703,7 +703,7 @@
 }
 /*
  * 权限, right after the Harness: the mode's glyph alone, the line's glyph size in muted ink, on a square target where
- * something asks; where nothing asks or the mode cannot be confirmed, the glyph in amber with the mode's short name in
+ * something asks (with its short name in muted words on a new session's input); where nothing asks or the mode cannot be confirmed, the glyph in amber with the mode's short name in
  * amber words. It never gives way: the model's name and then the Harness's do first.
  */
 .composer-control[data-composer-control='permission'] {
@@ -719,6 +719,10 @@
 }
 .composer-permission > svg,
 .composer-permission > .ui-spinner {
+  color: var(--muted);
+}
+/* A new session's mode, named in muted words beside its glyph. */
+.composer-permission[data-named] {
   color: var(--muted);
 }
 .composer-permission[data-amber] {
@@ -2123,4 +2127,24 @@ button.vitals-item {
 }
 .composer-toolbar .composer-peer-chip .agent-avatar {
   flex: none;
+}
+/* A refusal note whose approval went without the person: why, then the words to put back or copy. */
+.note-left-drawer {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-8);
+  color: var(--muted);
+}
+.note-left-drawer p {
+  flex: 1;
+  min-width: 0;
+  margin: 0;
+  font-size: var(--fs-caption);
+  line-height: var(--lh-caption-para);
+}
+.note-left-drawer .banner-actions {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  gap: var(--sp-4);
 }

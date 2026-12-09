@@ -353,3 +353,13 @@ button.onboarding-row:focus-visible {
     animation: none;
   }
 }
+/* What a Harness is, under the step's title. */
+.onboarding-lead {
+  margin: 0;
+  color: var(--ink-2);
+  font-size: var(--fs-ui);
+  line-height: var(--lh-ui-para);
+}
+.onboarding-builtin {
+  align-self: flex-start;
+}

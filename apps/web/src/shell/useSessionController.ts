@@ -2295,6 +2295,7 @@ export function useSessionController({
   const rejection = useRejectionNote({
     selectedId,
     approval: shownApproval,
+    waiting: approvals.map(item => item.id),
     mayType,
     harnessTakesNote: harnessInfo?.capabilities.permission.rejectionNote === true,
     decide: (approval, optionId, note) => decide(approval, 'reject', optionId, note),
@@ -2320,7 +2321,10 @@ export function useSessionController({
           return
       } else if (uncertain) return
       if (decision === 'reject' && again === undefined) rejection.reject(approval, optionId)
-      else void decide(approval, decision, optionId, again?.note, again !== undefined)
+      else {
+        rejection.decidedHere(approval.id)
+        void decide(approval, decision, optionId, again?.note, again !== undefined)
+      }
     },
   )
   const canTrustPluginTool = access.local && access.admin && catalog?.features?.pluginToolTrust === true

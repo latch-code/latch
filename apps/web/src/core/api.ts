@@ -7,7 +7,7 @@ import { readStorage } from './storageKeys.ts'
 
 const COPY = defineCopy(
   {
-    timeout: '请求超时；Mac 可能仍在处理，请同步状态后确认结果。',
+    timeout: '请求超时；Latch 可能仍在处理，请同步状态后确认结果。',
     avatarInvalid: '图片不可用。',
     avatarResponse: '上传响应无效，请重试。',
     avatarInterrupted: '上传连接中断，Mac 可能已经保存。',
@@ -18,15 +18,15 @@ const COPY = defineCopy(
     uploadCancelled: '上传已取消',
     attachmentResponse: '附件上传响应无效。',
     fileRange: '文件读取范围不可用。',
-    noAnswer: (computer: string) => `连不上 ${computer} 上的 Latch`,
+    noAnswer: (computer?: string) => (computer ? `连不上 ${computer} 上的 Latch` : '连不上 Latch'),
     cancelled: '已取消',
-    pageError: (name: string) => `页面出错了（${name}）· 刷新`,
+    pageError: '页面出错了。刷新页面后再试一次。',
   },
   {
-    timeout: 'The request timed out. Your Mac may still be processing it. Sync to check the outcome.',
+    timeout: 'The request timed out. Latch may still be processing it. Sync to check the outcome.',
     avatarInvalid: 'Image unavailable.',
     avatarResponse: 'Invalid upload response. Try again.',
-    avatarInterrupted: 'The upload disconnected. The Mac may already have saved it.',
+    avatarInterrupted: 'The upload disconnected. Latch may already have saved it.',
     attachmentSize: 'The attachment size is unavailable.',
     attachmentMetadata: 'The attachment metadata is too long.',
     attachmentRetry: 'Invalid attachment upload response. Try again.',
@@ -34,9 +34,9 @@ const COPY = defineCopy(
     uploadCancelled: 'Upload cancelled',
     attachmentResponse: 'Invalid attachment upload response.',
     fileRange: 'The file range is unavailable.',
-    noAnswer: (computer: string) => `Can’t reach Latch on ${computer}`,
+    noAnswer: (computer?: string) => (computer ? `Can’t reach Latch on ${computer}` : 'Can’t reach Latch'),
     cancelled: 'Cancelled',
-    pageError: (name: string) => `Something went wrong (${name}) · Reload`,
+    pageError: 'Something went wrong on this page. Reload it and try again.',
   },
 )
 
@@ -432,7 +432,7 @@ export function fileBytes(
 }
 
 /** The computer the page talks to, as `computerLabel` names it; the shell sets it once the snapshot says. */
-let computer = 'Mac'
+let computer: string | undefined
 export function setErrorComputer(label: string): void {
   computer = label
 }
@@ -442,7 +442,7 @@ const logged = new WeakSet<object>()
 /**
  * What a failure says, never blaming the network for anything but a request without an answer: the Host's and the
  * page's own messages as they are, 「连不上 … 上的 Latch」 for no answer, and for anything else (a bug in this page)
- * its name, with the stack in the console, since nothing is reported anywhere.
+ * one plain sentence that says to reload, with its name and stack in the console only, since nothing is reported anywhere.
  */
 export function errorMessage(error: unknown): string {
   if (error instanceof ApiError || error instanceof ApiTimeoutError || error instanceof ClientError) return error.message
@@ -454,7 +454,7 @@ export function errorMessage(error: unknown): string {
     logged.add(error)
     console.error('[Latch] 页面出错', error)
   } else if (error === null || typeof error !== 'object') console.error('[Latch] 页面出错', error)
-  return COPY.pageError(/^[A-Za-z][A-Za-z0-9_]{0,39}$/u.test(name) ? name : 'Error')
+  return COPY.pageError
 }
 
 /**

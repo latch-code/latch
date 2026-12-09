@@ -81,6 +81,9 @@ const COPY = defineCopy(
     teamReady: '团队本轮工作已完成汇总',
     scheduleResult: '定时任务已完成',
     prFeedback: '跟进的 PR 有新反馈',
+    remoteApproval: '工作电脑上的委托等你审批，请到那台电脑处理',
+    remoteCompleted: '工作电脑上的委托已完成',
+    remoteFailed: '工作电脑上的委托执行失败',
     untitled: '未命名会话',
     actionDecision: '去处理',
     actionProblem: '去查看',
@@ -109,6 +112,9 @@ const COPY = defineCopy(
     teamReady: 'Team round finished',
     scheduleResult: 'Scheduled run finished',
     prFeedback: 'New PR feedback',
+    remoteApproval: 'A delegation on the work computer needs your approval there',
+    remoteCompleted: 'A delegation on the work computer finished',
+    remoteFailed: 'A delegation on the work computer failed',
     untitled: 'Untitled session',
     actionDecision: 'Review',
     actionProblem: 'Inspect',
@@ -120,9 +126,20 @@ const COPY = defineCopy(
   },
 )
 
+/** A delegation followed on a work computer (`rwa:`, `rwd:`, `rwf:` from the Host): no session here, only its 待办. */
+const REMOTE_WORK_EVENT = /^rw[adf]:/u
+
+/** The 待办 a remote delegation's row opens; undefined for any other row. */
+export function remoteWorkItemOf(entry: Pick<NotificationCenterEntry, 'eventId' | 'sessionId' | 'itemId'>): string | undefined {
+  return REMOTE_WORK_EVENT.test(entry.eventId) && !entry.sessionId ? entry.itemId : undefined
+}
+
 export function notificationDescription(
-  item: Pick<HostNotificationItem, 'kind' | 'risk' | 'endReason' | 'unknownCount' | 'questionCount'>,
+  item: Pick<HostNotificationItem, 'kind' | 'risk' | 'endReason' | 'unknownCount' | 'questionCount'>
+    & Partial<Pick<HostNotificationItem, 'eventId' | 'sessionId' | 'itemId'>>,
 ): string {
+  if (item.eventId !== undefined && REMOTE_WORK_EVENT.test(item.eventId) && !item.sessionId)
+    return item.kind === 'approval' ? COPY.remoteApproval : item.kind === 'failed' ? COPY.remoteFailed : COPY.remoteCompleted
   switch (item.kind) {
     case 'approval':
       return item.risk === 'elevated' ? COPY.approvalElevated : COPY.approval

@@ -169,6 +169,7 @@ export function NewTopic({
   agent,
   name,
   offline,
+  unreachable,
   draftState,
   lead,
   showing,
@@ -185,6 +186,8 @@ export function NewTopic({
   agent: CustomAgentSummary | undefined
   name: string
   offline: boolean
+  /** Why the Host cannot be reached, in place of the plain no-network words. */
+  unreachable?: string | undefined
 }) {
   const { snapshot, delegation, access, preferences, coarse, catalog } = shell
   // A kept 通用's chat stays out of projects: the Host refuses a project or a worktree for it.
@@ -255,7 +258,7 @@ export function NewTopic({
   const available = agent?.available === true
   const canStart = chat?.state === 'empty' && !offline && available && harness !== undefined && access.scopes.has('run')
   const blockReason = offline
-    ? CONNECTION_COPY.offline
+    ? (unreachable ?? CONNECTION_COPY.offline)
     : !access.scopes.has('run')
       ? COPY.cannotRun
       : catalog.features?.singleAgentChat !== true

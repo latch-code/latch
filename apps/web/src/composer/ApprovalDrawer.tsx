@@ -160,6 +160,17 @@ function optionLabel(option: ApprovalOption, gate: ApprovalGate, builtin: boolea
   return gate.kind === 'advisory' && Object.hasOwn(APPROVAL_OPTION_LABELS, option.kind) ? APPROVAL_OPTION_LABELS[option.kind] : option.label
 }
 
+/**
+ * What 本会话始终允许 covers, under it in 更多: the built-in harness remembers the tool, an agent says in its own label
+ * (「Always Allow git status:*」), which the card's product words would otherwise hide.
+ */
+function allowScope(option: ApprovalOption, builtin: boolean, toolName: string): string | undefined {
+  if (option.kind !== 'allow_always') return undefined
+  if (builtin) return APPROVAL_COPY.allowSessionTool(escapeHiddenCharacters(toolName))
+  const label = option.label.trim()
+  return label && label !== APPROVAL_COPY.allowSession ? APPROVAL_COPY.allowSessionHarness(escapeHiddenCharacters(label)) : undefined
+}
+
 /** The words on a plan's two answers; the harness's own words for them are in the button's tooltip. */
 export const PLAN_COPY = defineCopy(
   { go: '按计划执行', keepPlanning: '继续规划', heading: '计划' },
@@ -669,14 +680,18 @@ function ApprovalPanel({
         ]
       : []),
     ...(offerMore
-      ? more.map(option => ({
-          id: option.id,
-          label: optionLabel(option, gate, builtin),
-          ...(running ? { disabledReason: APPROVAL_COPY.moreBusy } : {}),
-          onSelect: () => {
-            choose(option)
-          },
-        }))
+      ? more.map(option => {
+          const scope = allowScope(option, builtin, approval.toolName)
+          return {
+            id: option.id,
+            label: optionLabel(option, gate, builtin),
+            ...(scope ? { description: scope } : {}),
+            ...(running ? { disabledReason: APPROVAL_COPY.moreBusy } : {}),
+            onSelect: () => {
+              choose(option)
+            },
+          }
+        })
       : []),
     ...(offerPluginTrust && canTrustPluginTool && onTrustPluginTool
       ? [

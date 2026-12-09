@@ -11,6 +11,7 @@ import { effectWords, placeProposals } from './proposals.ts'
 import { useProposals } from './useAgentData.ts'
 import { useAgentWrites } from './useAgentWrites.ts'
 import { defineCopy } from '../core/i18n.ts'
+import { reachesHost } from './connection.ts'
 
 const COPY = defineCopy(
   {
@@ -61,7 +62,7 @@ export function useTopicProposals(
     [detail?.memoryRefusals, sessionId],
   )
   const effect = effectWords(shell.catalog?.harnesses.find(harness => harness.id === detail?.summary.harnessId))
-  const disabled = shell.connection === 'offline' || !shell.access.scopes.has('run')
+  const disabled = !reachesHost(shell.connection) || !shell.access.scopes.has('run')
   const schedulesOn = shell.catalog?.features?.automations === true
   const openProfileRef = useRef(shell.openProfile)
   openProfileRef.current = shell.openProfile

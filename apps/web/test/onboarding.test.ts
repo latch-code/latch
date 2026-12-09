@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { onboardingGate, primaryShortcut } from '../src/onboarding/gate.ts'
+import { onboardingGate, primaryShortcut, radioStep } from '../src/onboarding/gate.ts'
 import { effectiveSwitches } from '../src/settings/NotificationSettings.tsx'
 
 const desktop = { kind: 'electron' as const, onboarding: { get: async () => ({ done: false }), finish: async () => ({ done: true }) } }
@@ -89,5 +89,22 @@ describe('notification switches as they will act', () => {
     expect(effectiveSwitches({ ...view, consent: 'accepted' }, true)).toMatchObject({ completion: false, approval: false })
     expect(effectiveSwitches({ ...view, consent: 'unasked', permission: 'default' }, false)).toMatchObject({ completion: false })
     expect(effectiveSwitches({ ...view, supported: false, consent: 'unasked' }, true)).toMatchObject({ completion: false })
+  })
+})
+
+describe('the Harness choices as a radio group', () => {
+  it('moves with the arrow keys, wrapping, and jumps with Home and End', () => {
+    expect(radioStep('ArrowDown', 0, 3)).toBe(1)
+    expect(radioStep('ArrowRight', 2, 3)).toBe(0)
+    expect(radioStep('ArrowUp', 0, 3)).toBe(2)
+    expect(radioStep('ArrowLeft', 1, 3)).toBe(0)
+    expect(radioStep('Home', 2, 3)).toBe(0)
+    expect(radioStep('End', 0, 3)).toBe(2)
+  })
+
+  it('leaves other keys and an empty group alone', () => {
+    expect(radioStep('Enter', 0, 3)).toBeUndefined()
+    expect(radioStep('a', 0, 3)).toBeUndefined()
+    expect(radioStep('ArrowDown', 0, 0)).toBeUndefined()
   })
 })

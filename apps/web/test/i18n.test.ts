@@ -198,9 +198,7 @@ describe('the page language', () => {
     expect(describeFailure(502, 'cert-error', { host: '原始响应' })).toContain('certificate is untrusted')
     expect(describeFailure(0, 'cli-link-failed', { host: '原始响应' })).toContain('Check permissions for ~/.local/bin')
     expect(describeFailure(404, 'post-reply-not-found', { host: '原始响应' })).toBe('This reply could not be found.')
-    expect(describeFailure(500, 'unlisted-helper-error', { host: '原始响应' })).toBe(
-      'The request did not finish (unlisted-helper-error). Try again.',
-    )
+    expect(describeFailure(500, 'unlisted-helper-error', { host: '原始响应' })).toBe('The request did not finish. Try again.')
   })
 
   it('describes known send failures without displaying the server message', () => {

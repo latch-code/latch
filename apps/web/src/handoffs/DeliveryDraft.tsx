@@ -8,10 +8,19 @@ import { FailureLine, HookCard, UnknownLine } from '../panel/delivery/DeliveryPa
 import { PrFailureLine, PrUnknownLine } from '../panel/delivery/PullRequestSection.tsx'
 import { PrFollowControl } from '../panel/delivery/PrFollow.tsx'
 import { Line } from '../panel/delivery/parts.tsx'
-import { canPush, changedCount, failureCopy, prAvailable, PR_STATE_WORD, stageAllPaths } from '../panel/delivery/model.ts'
+import { canPush, changedCount, failureCopy, prAvailable, PR_STATE_WORD, stageAllPaths, STATUS_WORD } from '../panel/delivery/model.ts'
 import { useDelivery } from '../panel/delivery/useDelivery.ts'
 import { usePullRequest } from '../panel/delivery/usePullRequest.ts'
-import { deliveryHold, PR_UNREAD, runDelivery, STATE_UNREAD, type DeliveryPress, type DeliverySteps } from './deliveryPress.ts'
+import {
+  deliveryHold,
+  deliveryPlan,
+  PR_UNREAD,
+  runDelivery,
+  STATE_UNREAD,
+  type DeliveryPlanStep,
+  type DeliveryPress,
+  type DeliverySteps,
+} from './deliveryPress.ts'
 
 const COPY = defineCopy(
   {
@@ -32,6 +41,22 @@ const COPY = defineCopy(
     newer: '有新草稿',
     useNewer: '换成新草稿',
     keepMine: '保留我的',
+    /** What 交付 will do, in order, before anything is public. */
+    planCommit: (count: number) => `提交 ${formatNumber(count)} 个文件`,
+    planPush: (target: string) => `推送到 ${target}`,
+    planPr: (base: string) => `向 ${base} 开 PR`,
+    planUpdate: (number: number) => `更新 PR #${formatNumber(number)}`,
+    showFiles: '查看文件',
+    hideFiles: '收起文件',
+    stagedFiles: '要提交的文件',
+    /** Why 交付 cannot be pressed now, as its tooltip. */
+    whyOffline: '电脑不在线，连上后再交付',
+    whyBusy: '另一个 Git 操作还在进行',
+    whyUnknown: '上一步结果未知，先重试或放弃',
+    whyReading: '正在读取仓库状态',
+    whyMessage: '先写提交信息',
+    whyTitle: '先写 PR 标题',
+    whyNothing: '没有要提交或推送的内容',
   },
   {
     delivery: 'Delivery',
@@ -51,10 +76,33 @@ const COPY = defineCopy(
     newer: 'New draft',
     useNewer: 'Use new draft',
     keepMine: 'Keep mine',
+    planCommit: (count: number) => `Commit ${plural(count, { one: '1 file', other: '{n} files' })}`,
+    planPush: (target: string) => `push to ${target}`,
+    planPr: (base: string) => `open a PR into ${base}`,
+    planUpdate: (number: number) => `update PR #${formatNumber(number)}`,
+    showFiles: 'Show files',
+    hideFiles: 'Hide files',
+    stagedFiles: 'Files to commit',
+    whyOffline: 'The computer is offline. Deliver once it reconnects',
+    whyBusy: 'Another Git operation is still running',
+    whyUnknown: 'The last step’s outcome is unknown. Retry or stop waiting first',
+    whyReading: 'Reading the repository',
+    whyMessage: 'Enter a commit message first',
+    whyTitle: 'Enter a PR title first',
+    whyNothing: 'Nothing to commit or push',
   },
 )
 
 const ACTIVE = new Set(['running', 'waiting-approval'])
+
+const planWords = (step: DeliveryPlanStep): string =>
+  step.kind === 'commit'
+    ? COPY.planCommit(step.files)
+    : step.kind === 'push'
+      ? COPY.planPush(step.target)
+      : step.kind === 'pr'
+        ? COPY.planPr(step.base)
+        : COPY.planUpdate(step.number)
 /** Lines the description shows before 展开. */
 const BODY_LINES = 4
 const BODY_MAX_LINES = 24
@@ -271,16 +319,34 @@ function LiveDraft({
   const unknown = !!delivery.unknown || !!pull.unknown
   const locked = running !== undefined || unknown
   const hold = state ? deliveryHold(state) : undefined
+  // The repository could not be read, or this device may not read its files: nothing can be pressed, and this says why.
+  const unread = delivery.read.kind === 'denied' ? 'file-scope' : delivery.read.kind === 'failed' ? delivery.read.code : undefined
   const needsMessage = !!state && state.staged.length > 0
-  const pressable =
-    !offline
-    && !turnRunning
-    && !busy
-    && !locked
-    && !!state
-    && !hold
-    && (!needsMessage || !!text.commitMessage.trim())
-    && (!!pr || !!text.prTitle.trim())
+  const plan = state ? deliveryPlan(state, pr, prState?.draft?.base || state.base?.name) : []
+  const [showFiles, setShowFiles] = useState(false)
+  // The first thing that keeps 交付 from being pressed, said on its tooltip; the lines below say the rest.
+  const why = offline
+    ? COPY.whyOffline
+    : !state
+      ? delivery.read.kind === 'loading'
+        ? COPY.whyReading
+        : (failureCopy(unread ?? '')?.label ?? COPY.unread)
+      : turnRunning
+        ? failureCopy('git-turn-running')?.label
+        : unknown
+          ? COPY.whyUnknown
+          : busy || running !== undefined
+            ? COPY.whyBusy
+            : hold
+              ? (failureCopy(hold)?.label ?? COPY.unread)
+              : needsMessage && !text.commitMessage.trim()
+                ? COPY.whyMessage
+                : !pr && !text.prTitle.trim()
+                  ? COPY.whyTitle
+                  : plan.length === 0
+                    ? COPY.whyNothing
+                    : undefined
+  const pressable = why === undefined
 
   const steps: DeliverySteps = {
     readState: () => delivery.reload(),
@@ -365,11 +431,31 @@ function LiveDraft({
       : held === PR_UNREAD && pull.read.kind === 'failed'
         ? pull.read.code
         : held
-  // The repository could not be read, or this device may not read its files: nothing can be pressed, and this says why.
-  const unread = delivery.read.kind === 'denied' ? 'file-scope' : delivery.read.kind === 'failed' ? delivery.read.code : undefined
   const failure = delivery.failure
   const lines = (
     <>
+      {state && plan.length > 0 && (
+        <div className="handoff-delivery-plan">
+          <span className="handoff-delivery-steps">{plan.map(planWords).join(' → ')}</span>
+          {state.staged.length > 0 && (
+            <Button size="xs" variant="ghost" aria-expanded={showFiles} onClick={() => setShowFiles(value => !value)}>
+              {showFiles ? COPY.hideFiles : COPY.showFiles}
+            </Button>
+          )}
+          {showFiles && state.staged.length > 0 && (
+            <ul className="handoff-delivery-files" aria-label={COPY.stagedFiles}>
+              {state.staged.map(file => (
+                <li key={file.path}>
+                  <span className="handoff-delivery-file-word">{STATUS_WORD[file.status]}</span>
+                  <bdi>
+                    <VisibleText text={file.path} />
+                  </bdi>
+                </li>
+              ))}
+            </ul>
+          )}
+        </div>
+      )}
       {text.newer && (
         <Line
           tone="muted"
@@ -442,6 +528,7 @@ function LiveDraft({
         running === 'commit' ? COPY.committing : running === 'push' ? COPY.pushing : running === 'pr' ? COPY.creating : COPY.delivering
       }
       disabled={!pressable}
+      tooltip={running === undefined ? why : undefined}
       onClick={() => void press()}>
       {COPY.deliver}
     </Button>

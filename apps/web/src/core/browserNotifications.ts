@@ -32,6 +32,9 @@ const COPY = defineCopy(
     teamReady: '团队本轮工作已完成汇总。',
     scheduleResult: '一个定时任务已完成。',
     prFeedback: '跟进的 PR 有新评审或检查反馈。',
+    remoteApproval: '工作电脑上的委托等你审批，请到那台电脑处理。',
+    remoteCompleted: '工作电脑上的委托已完成。',
+    remoteFailed: '工作电脑上的委托执行失败。',
     untitled: '未命名会话',
     test: '这是一条测试通知。',
   },
@@ -54,6 +57,9 @@ const COPY = defineCopy(
     teamReady: 'A team round finished.',
     scheduleResult: 'A scheduled run finished.',
     prFeedback: 'A followed PR has new feedback.',
+    remoteApproval: 'A delegation on the work computer needs your approval there.',
+    remoteCompleted: 'A delegation on the work computer finished.',
+    remoteFailed: 'A delegation on the work computer failed.',
     untitled: 'Untitled session',
     test: 'This is a test notification.',
   },
@@ -88,56 +94,65 @@ export interface BrowserNotificationEnv {
 const SESSION_ID = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,255}$/u
 const BURST_WINDOW_MS = 2_000
 
+/** A delegation followed on a work computer (`rwa:`, `rwd:`, `rwf:` from the Host) has no session here. */
+const REMOTE_WORK_EVENT = /^rw[adf]:/u
+
 function bodyFor(
-  item: Pick<HostNotificationItem, 'kind' | 'risk' | 'endReason' | 'unknownCount' | 'questionCount' | 'projectName' | 'agentName'>,
+  item: Pick<
+    HostNotificationItem,
+    'eventId' | 'sessionId' | 'kind' | 'risk' | 'endReason' | 'unknownCount' | 'questionCount' | 'projectName' | 'agentName'
+  >,
   includeContext: boolean,
 ): string {
   let base: string
-  switch (item.kind) {
-    case 'approval':
-      base = item.risk === 'elevated' ? COPY.approvalElevated : COPY.approval
-      break
-    case 'plan-approval':
-      base = COPY.planApproval
-      break
-    case 'question':
-      base = item.questionCount && item.questionCount > 1 ? COPY.questions(item.questionCount) : COPY.question
-      break
-    case 'proposal-ready':
-      base = COPY.proposalReady
-      break
-    case 'stuck':
-      base = COPY.stuck
-      break
-    case 'team-ready':
-      base = COPY.teamReady
-      break
-    case 'schedule-result':
-      base = COPY.scheduleResult
-      break
-    case 'pr-feedback':
-      base = COPY.prFeedback
-      break
-    case 'unknown-outcome':
-      base = item.unknownCount && item.unknownCount > 0 ? COPY.unknownOutcomeCount(item.unknownCount) : COPY.unknownOutcome
-      break
-    case 'failed':
-      base =
-        item.endReason === 'login-required'
-          ? COPY.loginRequired
-          : item.endReason === 'process-exited'
-            ? COPY.processExited
-            : item.endReason === 'turn-ended'
-              ? COPY.turnEnded
-              : COPY.failure
-      break
-    case 'schedule-paused':
-      base = COPY.schedulePaused
-      break
-    default:
-      base = COPY.completion
-      break
-  }
+  if (REMOTE_WORK_EVENT.test(item.eventId) && !item.sessionId)
+    base = item.kind === 'approval' ? COPY.remoteApproval : item.kind === 'failed' ? COPY.remoteFailed : COPY.remoteCompleted
+  else
+    switch (item.kind) {
+      case 'approval':
+        base = item.risk === 'elevated' ? COPY.approvalElevated : COPY.approval
+        break
+      case 'plan-approval':
+        base = COPY.planApproval
+        break
+      case 'question':
+        base = item.questionCount && item.questionCount > 1 ? COPY.questions(item.questionCount) : COPY.question
+        break
+      case 'proposal-ready':
+        base = COPY.proposalReady
+        break
+      case 'stuck':
+        base = COPY.stuck
+        break
+      case 'team-ready':
+        base = COPY.teamReady
+        break
+      case 'schedule-result':
+        base = COPY.scheduleResult
+        break
+      case 'pr-feedback':
+        base = COPY.prFeedback
+        break
+      case 'unknown-outcome':
+        base = item.unknownCount && item.unknownCount > 0 ? COPY.unknownOutcomeCount(item.unknownCount) : COPY.unknownOutcome
+        break
+      case 'failed':
+        base =
+          item.endReason === 'login-required'
+            ? COPY.loginRequired
+            : item.endReason === 'process-exited'
+              ? COPY.processExited
+              : item.endReason === 'turn-ended'
+                ? COPY.turnEnded
+                : COPY.failure
+        break
+      case 'schedule-paused':
+        base = COPY.schedulePaused
+        break
+      default:
+        base = COPY.completion
+        break
+    }
   if (!includeContext) return base
   const contextParts: string[] = []
   const project = cleanNotificationTitle(item.projectName, 60)
@@ -411,7 +426,8 @@ export function createBrowserNotifications(storageKey: string, env: BrowserNotif
         const handle = env.show({
           id: item.eventId,
           title,
-          body: bodyFor(item, state.preferences.title),
+          // With titles off the body still names the project, as the desktop banner does; a private session's names nothing.
+          body: bodyFor(item, state.preferences.title || item.private !== true),
           silent: !state.preferences.sound,
           onClick: () => {
             if (validSession) for (const listener of openListeners) listener(validSession, validApproval)

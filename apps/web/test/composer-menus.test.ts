@@ -225,7 +225,7 @@ describe('the services a Harness cannot use, folded into one row', () => {
       ],
     })
     expect(unusableServices(catalog, info).map(item => item.reason)).toEqual([
-      '没有密钥 · 在设置 › 模型里添加',
+      '没有密钥 · 在设置 › 模型服务里添加',
       '地址还没确认 · 在这台 Mac 上确认',
       '不再支持',
     ])

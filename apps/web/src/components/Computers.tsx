@@ -31,7 +31,7 @@ import {
 import type { ComputerSession } from '@latch-code/protocol'
 import { ShelfHead } from './ProjectNavigation.tsx'
 import { hostView } from '../core/permissions.ts'
-import { computerName, describeFailure } from '../core/securityCopy.ts'
+import { computerName, describeFailure, thisComputer } from '../core/securityCopy.ts'
 import { shellComputers, type ComputersView } from '../core/shell.ts'
 import type { ConnectionStatus } from '../core/useHarness.ts'
 import { relativeTime } from '../format.ts'
@@ -42,7 +42,6 @@ import { defineCopy, formatNumber, plural } from '../core/i18n.ts'
 const COPY = defineCopy(
   {
     computer: '电脑',
-    thisMac: '这台 Mac',
     otherComputers: '其他电脑',
     connect: '连接新设备',
     addComputer: '添加电脑',
@@ -71,7 +70,6 @@ const COPY = defineCopy(
   },
   {
     computer: 'Computer',
-    thisMac: 'This Mac',
     otherComputers: 'Other computers',
     connect: 'Connect a device',
     addComputer: 'Add computer',
@@ -149,7 +147,7 @@ export function ComputerChip({
   const [switchError, setSwitchError] = useState('')
   const localPage = page?.protocol === 'latch:' && page.hostname === 'app'
   const name = localPage
-    ? computerName(snapshot.hostName, current?.name || COPY.thisMac)
+    ? computerName(snapshot.hostName, current?.name || thisComputer())
     : (current?.name ?? computerName(snapshot.hostName))
   const live = connection === 'connected'
   const address = current?.origin ? hostOf(current.origin) : pageAddress(page)
@@ -186,7 +184,7 @@ export function ComputerChip({
       trigger={props =>
         trigger(props, {
           name,
-          title: current?.local ? COPY.thisMac : name,
+          title: current?.local ? thisComputer() : name,
           state: current && current.state !== 'online' ? computerState(current).text : undefined,
           several: (view?.computers.length ?? 0) > 1,
         })

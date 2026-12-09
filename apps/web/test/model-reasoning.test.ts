@@ -960,12 +960,12 @@ describe('the service a session started on through Latch', () => {
     const stopped = { ...route, off: true as const }
     expect(header(off, stopped)).toMatchObject({ label: 'OpenAI · 已停用', options: [{ disabledReason: '下一轮会失败：服务已停用' }] })
     expect(routeService(off, stopped).unusable?.note).toBe(
-      '这个会话开始时用的「OpenAI」已停用，下一轮会失败。在设置 › 模型里重新打开它，或新开一个会话。',
+      '这个会话开始时用的「OpenAI」已停用，下一轮会失败。在设置 › 模型服务里重新打开它，或新开一个会话。',
     )
     // Held back for a missing key, it says that instead; deleted, there is no name left to give.
     const keyless = { ...off, unusableProviders: [{ id: 'openai', name: 'OpenAI', reason: 'key-missing' as const }] }
     expect(routeService(keyless, route).unusable?.note).toBe(
-      '这个会话开始时用的「OpenAI」没有密钥，下一轮会失败。在设置 › 模型里添加密钥，或新开一个会话。',
+      '这个会话开始时用的「OpenAI」没有密钥，下一轮会失败。在设置 › 模型服务里添加密钥，或新开一个会话。',
     )
     const { name: _name, ...deleted } = route
     expect(header(off, deleted as typeof route).label).toBe('模型服务 · 已经删除')

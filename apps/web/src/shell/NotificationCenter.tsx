@@ -15,11 +15,13 @@ import {
   useLivePrevious,
   type IconComponent,
 } from '@latch-code/ui'
+import { useTicker } from '../core/hostClock.ts'
 import { defineCopy, useLocale } from '../core/i18n.ts'
 import {
   filterNotificationEntries,
   notificationDescription,
   notificationRelativeTime,
+  remoteWorkItemOf,
   type NotificationCenterEntry,
   type NotificationFilter,
 } from '../core/notificationCenter.ts'
@@ -38,6 +40,7 @@ const COPY = defineCopy(
     ready: '已完成',
     untitled: '未命名会话',
     dismiss: '移除这条通知',
+    markRead: '标为已读',
     emptyAllTitle: '暂无新通知',
     emptyAllDetail: '会话完成、出错或需要你确认时会在这里提醒。',
     emptyDecisionTitle: '没有待处理项',
@@ -67,6 +70,7 @@ const COPY = defineCopy(
     ready: 'Finished',
     untitled: 'Untitled session',
     dismiss: 'Dismiss notification',
+    markRead: 'Mark as read',
     emptyAllTitle: 'All caught up',
     emptyAllDetail: 'Finished sessions, errors and pending decisions will appear here.',
     emptyDecisionTitle: 'Nothing waiting on you',
@@ -130,7 +134,8 @@ function NotificationCenterBody({ shell }: { shell: ShellState }) {
 
   const filtered = filterNotificationEntries(notificationCenter.entries, filter)
   const canOpenSettings = entries.includes('settings')
-  const nowMs = Date.now()
+  // 「3 分钟前」 moves on while the list stays open.
+  const nowMs = useTicker('minute')
 
   const filterOptions = [
     { value: 'all' as const, label: COPY.all },
@@ -157,16 +162,39 @@ function NotificationCenterBody({ shell }: { shell: ShellState }) {
           ? { title: COPY.emptyReadyTitle, detail: COPY.emptyReadyDetail }
           : { title: COPY.emptyAllTitle, detail: COPY.emptyAllDetail }
 
+  /** The 待办 a delegation on a work computer opens, while this device still lists it. */
+  const remoteItem = (entry: NotificationCenterEntry): string | undefined => {
+    const itemId = remoteWorkItemOf(entry)
+    return itemId && snapshot.items?.some(item => item.id === itemId) ? itemId : undefined
+  }
+
+  /**
+   * Where a row leads: its session, the 待办 of a delegation on a work computer, or the schedules for a scheduled task's
+   * run; a row with none is not a button.
+   */
+  const leadsTo = (entry: NotificationCenterEntry): 'session' | 'item' | 'schedules' | undefined =>
+    entry.sessionId
+      ? 'session'
+      : remoteItem(entry)
+        ? 'item'
+        : entry.automationId && shell.entries.includes('agents')
+          ? 'schedules'
+          : undefined
+
   const handleOpen = (entry: NotificationCenterEntry) => {
+    const place = leadsTo(entry)
+    if (place === undefined) return
     close()
-    if (entry.sessionId) {
+    if (place === 'session') {
       openNotification(entry)
       return
     }
     shell.markNotificationRead(entry.eventId)
-    if (entry.automationId && shell.entries.includes('agents')) {
-      shell.setRoute({ entry: 'agents', schedules: true })
+    if (place === 'item') {
+      shell.openWorkItem(remoteItem(entry)!)
+      return
     }
+    shell.setRoute({ entry: 'agents', schedules: true })
   }
 
   return (
@@ -220,6 +248,30 @@ function NotificationCenterBody({ shell }: { shell: ShellState }) {
             const timeLabel = notificationRelativeTime(entry.at, nowMs)
             const contextParts = [entry.projectName, entry.agentName].filter(Boolean)
             const canDismiss = entry.category !== 'decision' || !entry.active
+            const body = (
+              <>
+                <span className="notif-row-icon" data-category={entry.category} aria-hidden="true">
+                  <Icon icon={Glyph} size={14} />
+                </span>
+                <span className="notif-row-body">
+                  <span className="notif-row-top">
+                    <span className="notif-row-title">{entry.sessionTitle || COPY.untitled}</span>
+                    <span className="notif-row-trail">
+                      {entry.unread && (
+                        <StatusDot tone={entry.category === 'problem' ? 'err' : entry.category === 'decision' ? 'warn' : 'unread'} />
+                      )}
+                      {timeLabel && <span className="notif-row-time">{timeLabel}</span>}
+                    </span>
+                  </span>
+                  <span className="notif-row-detail">
+                    <span className="notif-row-desc" data-category={entry.category}>
+                      {notificationDescription(entry)}
+                    </span>
+                    {contextParts.length > 0 && <span className="notif-row-meta">{contextParts.join(' · ')}</span>}
+                  </span>
+                </span>
+              </>
+            )
             return (
               <div
                 key={entry.eventId}
@@ -227,28 +279,25 @@ function NotificationCenterBody({ shell }: { shell: ShellState }) {
                 className="notif-row"
                 data-category={entry.category}
                 data-unread={entry.unread ? '' : undefined}>
-                <button type="button" className="notif-row-main" onClick={() => handleOpen(entry)}>
-                  <span className="notif-row-icon" data-category={entry.category} aria-hidden="true">
-                    <Icon icon={Glyph} size={14} />
-                  </span>
-                  <span className="notif-row-body">
-                    <span className="notif-row-top">
-                      <span className="notif-row-title">{entry.sessionTitle || COPY.untitled}</span>
-                      <span className="notif-row-trail">
-                        {entry.unread && (
-                          <StatusDot tone={entry.category === 'problem' ? 'err' : entry.category === 'decision' ? 'warn' : 'unread'} />
-                        )}
-                        {timeLabel && <span className="notif-row-time">{timeLabel}</span>}
-                      </span>
-                    </span>
-                    <span className="notif-row-detail">
-                      <span className="notif-row-desc" data-category={entry.category}>
-                        {notificationDescription(entry)}
-                      </span>
-                      {contextParts.length > 0 && <span className="notif-row-meta">{contextParts.join(' · ')}</span>}
-                    </span>
-                  </span>
-                </button>
+                {leadsTo(entry) ? (
+                  <button type="button" className="notif-row-main" onClick={() => handleOpen(entry)}>
+                    {body}
+                  </button>
+                ) : (
+                  // Nothing to open: the words stay readable, and 标为已读 is its own button instead of a press that only hides the dot.
+                  <div className="notif-row-main" data-static="">
+                    {body}
+                  </div>
+                )}
+                {!leadsTo(entry) && entry.unread && (
+                  <IconButton
+                    size="xs"
+                    className="notif-row-dismiss notif-row-mark"
+                    label={COPY.markRead}
+                    icon={CheckCheck}
+                    onClick={() => shell.markNotificationRead(entry.eventId)}
+                  />
+                )}
                 {canDismiss && (
                   <IconButton
                     size="xs"

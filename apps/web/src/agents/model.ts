@@ -457,6 +457,64 @@ export function agentDelegatedHandoffs(
     .map(handoff => ({ handoff, target: handoff.targetSessionId ? byId.get(handoff.targetSessionId) : undefined }))
 }
 
+const DELIVERY_COPY = defineCopy(
+  {
+    waiting: '正在交给 Agent',
+    carry: '等你下次发消息时带给 Agent',
+    sent: 'Agent 已收到',
+    dropped: '没有交给 Agent',
+    reasons: {
+      stale: '对话忙了一天还没空出来',
+      'hourly-limit': '这个对话一小时内收到的结果已到上限',
+      unattended: '你不在时 Agent 不能自己开始这一轮',
+      refused: '对话没有接下这一轮',
+      gone: 'Agent 或它的对话已不在',
+    },
+    handNow: '现在交给 Agent',
+    handNowDraft: '看看刚交回的代码会话结果。',
+  },
+  {
+    waiting: 'Passing to the Agent',
+    carry: 'Goes to the Agent with your next message',
+    sent: 'The Agent has it',
+    dropped: 'Not passed to the Agent',
+    reasons: {
+      stale: 'The chat stayed busy for a day',
+      'hourly-limit': 'This chat took its share of results this hour',
+      unattended: 'The Agent cannot start this turn while you are away',
+      refused: 'The chat did not take the turn',
+      gone: 'The Agent or its chat is gone',
+    },
+    handNow: 'Give to the Agent now',
+    handNowDraft: 'Take a look at the code task result that just came back.',
+  },
+)
+export { DELIVERY_COPY as AGENT_DELIVERY_COPY }
+
+/**
+ * Whether the Agent that dispatched a Code session has its returned result, in words: a returned handoff the Host hands
+ * on as a turn of its own, or with the person's next message when no turn may run for it. Undefined before the result is
+ * back, and for a handoff no Agent dispatched.
+ */
+export function agentDeliveryWords(
+  handoff: Pick<HandoffSummary, 'status' | 'agentDelivery'>,
+): { word: string; tone: 'running' | 'warn' | 'done' | 'failed'; reason?: string; carry: boolean } | undefined {
+  const delivery = handoff.status === 'returned' ? handoff.agentDelivery : undefined
+  if (!delivery) return undefined
+  const reason = delivery.reason ? DELIVERY_COPY.reasons[delivery.reason] : undefined
+  switch (delivery.state) {
+    case 'waiting':
+      return { word: DELIVERY_COPY.waiting, tone: 'running', carry: false }
+    case 'carry':
+      return { word: DELIVERY_COPY.carry, tone: 'warn', ...(reason ? { reason } : {}), carry: true }
+    case 'sent':
+    case 'carried':
+      return { word: DELIVERY_COPY.sent, tone: 'done', carry: false }
+    case 'dropped':
+      return { word: DELIVERY_COPY.dropped, tone: 'failed', ...(reason ? { reason } : {}), carry: false }
+  }
+}
+
 /** 定时任务's schedule in words: 每天 09:00, 工作日 09:00, 每周一 09:00. */
 export function scheduleWords(schedule: AutomationSummary['schedule']): string {
   if (schedule.kind === 'interval') return COPY.interval(schedule.hours, schedule.time)

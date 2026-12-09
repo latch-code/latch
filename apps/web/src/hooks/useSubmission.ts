@@ -30,11 +30,13 @@ import {
   harnessPicks,
   pinnedChoice,
   readChoice,
+  readWorktreeHabit,
   resolveChoice,
   startChoices,
   withOwnDefault,
   withServicePick,
   writeChoice,
+  writeWorktreeHabit,
   worktreeProject,
   type ComposerChoice,
   type DraftPick,
@@ -335,15 +337,25 @@ export function useSubmission({
   /** Model switches chosen for existing sessions; sent with that session's next prompt. */
   const [overrides, setOverrides] = useState<Record<string, ModelRef>>({})
   /**
-   * The draft starts in a new worktree: a choice for this draft only, so it never carries over to the next session
-   * unseen, and it counts only while the draft's project can have one.
+   * The draft starts in a new worktree: picked for this draft (null when turned off), and it counts only while the
+   * draft's project can have one. Without a pick, a project whose last new session on this device started in a worktree
+   * starts the next one in a new worktree from the current commit too (remembered across reloads by
+   * `readWorktreeHabit`); the control shows it, so it never goes unseen.
    */
-  const [worktreePicked, setWorktreePicked] = useState<{ projectId: string | undefined; start: WorktreeStart } | null>(null)
+  const [worktreePicked, setWorktreePicked] = useState<{ projectId: string | undefined; start: WorktreeStart | null } | null>(null)
+  const [worktreeHabit, setWorktreeHabit] = useState<ReadonlySet<string>>(() => new Set(readWorktreeHabit(deviceId)))
   const worktreeOffered = worktreeProject(catalog, choice, fork !== null) !== undefined
-  // A start point names this project's branches and worktrees: it counts only for the project it was picked in.
-  const worktree = worktreeOffered && worktreePicked && worktreePicked.projectId === choice.workspaceId ? worktreePicked.start : undefined
+  // A start point names this project's branches and worktrees: it counts only for the project it was picked in, and
+  // what is remembered is only whether to use one, from the current commit.
+  const worktreeStart =
+    worktreePicked && worktreePicked.projectId === choice.workspaceId
+      ? worktreePicked.start
+      : choice.workspaceId !== undefined && worktreeHabit.has(choice.workspaceId)
+        ? ({ from: 'head' } as const)
+        : null
+  const worktree = worktreeOffered && worktreeStart ? worktreeStart : undefined
   const setWorktree = (start: WorktreeStart | undefined) => {
-    setWorktreePicked(start ? { projectId: choice.workspaceId, start } : null)
+    setWorktreePicked({ projectId: choice.workspaceId, start: start ?? null })
   }
   /** Sessions whose next prompt starts a new context, as chosen on this device; nothing is sent until that prompt. */
   const [clearing, setClearing] = useState<ReadonlySet<string>>(() => new Set())
@@ -828,7 +840,11 @@ export function useSubmission({
         else if (stillOnTarget) setDraft(previous => (previous.trim() === submission.prompt.trim() ? '' : previous))
       }
       if (submission.sessionId === undefined && foreground) setFork(null)
-      if (submission.sessionId === undefined && !submission.pluginCreation) setWorktreePicked(null)
+      if (submission.sessionId === undefined && !submission.pluginCreation) {
+        if (submission.workspaceId !== undefined)
+          setWorktreeHabit(new Set(writeWorktreeHabit(deviceId, submission.workspaceId, submission.worktree !== undefined)))
+        setWorktreePicked(null)
+      }
       // The pick went with this session, unless another was made while a slow start was waiting.
       if (submission.sessionId === undefined) setDraftPick(current => (current === draftPick ? null : current))
       if (submission.sessionId !== undefined)

@@ -858,7 +858,7 @@ describe('what waits, from Host snapshots', () => {
     expect(badge).toHaveBeenCalledWith(4)
   })
 
-  it('supports independent failure & sound preferences, macOS subtitle only when titles are enabled, per-workspace focus, dock badge on failed board items, and dock bounce', async () => {
+  it('supports independent failure & sound preferences, project subtitle unless private, per-workspace focus, dock badge on failed board items, and dock bounce', async () => {
     const closed: string[] = []
     const show = vi.fn((options: { title: string; subtitle?: string; body: string; silent?: boolean }) => ({
       close: () => closed.push(options.body),
@@ -936,7 +936,7 @@ describe('what waits, from Host snapshots', () => {
     })
     expect(bounce).toHaveBeenCalledTimes(1)
 
-    // With title OFF, subtitle is stripped for lock-screen privacy.
+    // With title OFF the session title is withheld, but the banner still names the project it is about.
     await controller.set({ completion: true, failure: true, approval: true, title: false, sound: true })
     feed = {
       sequence: 3,
@@ -959,9 +959,33 @@ describe('what waits, from Host snapshots', () => {
     await controller.poll()
     expect(show).toHaveBeenCalledTimes(2)
     expect(show.mock.calls[1]![0].title).toBe('Latch')
-    expect(show.mock.calls[1]![0].subtitle).toBeUndefined()
+    expect(show.mock.calls[1]![0].subtitle).toBe('Secret Repo')
     expect(show.mock.calls[1]![0].body).toBe('有一个高风险操作等你确认。')
     expect(show.mock.calls[1]![0].silent).toBeUndefined()
+    // A private session's banner names nothing beyond Latch while titles are off.
+    feed = {
+      sequence: 4,
+      activeIds: ['apr:elev-1', 'apr:priv-1'],
+      items: [
+        ...feed.items,
+        {
+          seq: 4,
+          eventId: 'apr:priv-1',
+          category: 'decision',
+          kind: 'approval',
+          at: '2026-12-01T12:00:09.000Z',
+          active: true,
+          sessionId: 's-priv',
+          sessionTitle: 'Private Title',
+          projectName: 'Private Repo',
+          private: true,
+        },
+      ],
+    }
+    await controller.poll()
+    expect(show).toHaveBeenCalledTimes(3)
+    expect(show.mock.calls[2]![0].title).toBe('Latch')
+    expect(show.mock.calls[2]![0].subtitle).toBeUndefined()
     // Retracting session closes open OS notification for that session.
     controller.retractSession('local', 's-fail')
     expect(closed).toContain('有一个高风险操作等你确认。')

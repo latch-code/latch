@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest'
 import type { GitDeliveryState, GitPrState } from '@latch-code/protocol'
 import type { WriteEnd } from '../src/panel/delivery/model.ts'
 import type { PrCreateInput } from '../src/panel/delivery/usePullRequest.ts'
-import { deliveryHold, runDelivery, type DeliverySteps } from '../src/handoffs/deliveryPress.ts'
+import { deliveryHold, deliveryPlan, runDelivery, type DeliverySteps } from '../src/handoffs/deliveryPress.ts'
 
 const TEXT = { commitMessage: 'Fix the retry timer\n\nWait before the second try.', prTitle: 'Fix the retry timer', prBody: 'Waits now.' }
 
@@ -130,5 +130,32 @@ describe('the delivery press', () => {
     expect(deliveryHold(repo({ remote: undefined }))).toBe('git-no-remote')
     expect(deliveryHold(repo({ upstream: 'origin/fix-retry', base: { name: 'main', ahead: 0 } }))).toBe('pr-nothing-ahead')
     expect(deliveryHold(repo({ staged }))).toBeUndefined()
+  })
+
+  it('stops after the push for 提交并推送, with no pull request read or made', async () => {
+    const { steps, calls } = fake({ state: repo({ staged }) })
+    await expect(runDelivery(TEXT, steps, 'commit', 'push')).resolves.toEqual({ kind: 'done' })
+    expect(calls).toEqual(['read', ['commit', TEXT.commitMessage], 'read', 'push'])
+  })
+})
+
+describe('what one press will do', () => {
+  it('names the files, the push target and the base before anything runs', () => {
+    expect(deliveryPlan(repo({ staged }), undefined, 'main')).toEqual([
+      { kind: 'commit', files: 1 },
+      { kind: 'push', target: 'origin/fix-retry' },
+      { kind: 'pr', base: 'main' },
+    ])
+    expect(deliveryPlan(repo({ staged, upstream: 'fork/other' }), undefined, 'main')[1]).toEqual({ kind: 'push', target: 'fork/other' })
+  })
+
+  it('updates a bound pull request only when something is pushed into it', () => {
+    expect(deliveryPlan(repo({ staged, upstream: 'origin/fix-retry' }), { number: 7 }, 'main')).toEqual([
+      { kind: 'commit', files: 1 },
+      { kind: 'push', target: 'origin/fix-retry' },
+      { kind: 'pr-update', number: 7 },
+    ])
+    expect(deliveryPlan(repo({ upstream: 'origin/fix-retry' }), { number: 7 }, 'main')).toEqual([])
+    expect(deliveryPlan(repo({ remote: undefined, staged }), undefined, undefined)).toEqual([{ kind: 'commit', files: 1 }])
   })
 })

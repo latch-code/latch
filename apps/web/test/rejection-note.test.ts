@@ -8,7 +8,7 @@ import { ApprovalDrawer } from '../src/composer/ApprovalDrawer.tsx'
 import { Composer } from '../src/composer/Composer.tsx'
 import { quotedExcerpt } from '../src/composer/quotedExcerpt.ts'
 import { holdEarlierDraft } from '../src/composer/useEarlierDraft.ts'
-import { rejectionFor, takesNote, useRejectionNote, type NoteContext } from '../src/composer/useRejectionNote.ts'
+import { leftNoteWhy, rejectionFor, takesNote, useRejectionNote, type NoteContext } from '../src/composer/useRejectionNote.ts'
 import { approvalActions } from '../src/core/permissions.ts'
 import { APPROVAL_COPY, DECISION_COPY } from '../src/core/securityCopy.ts'
 
@@ -170,6 +170,44 @@ describe('refusing with a note', () => {
     } finally {
       probe.done()
     }
+  })
+
+  it('keeps what was written when its approval goes without the person, says why, and lets it go', () => {
+    const probe = mount()
+    try {
+      probe.act(() => probe.hook.note!.begin())
+      probe.act(() => probe.hook.note!.store.set('改写到 docs/'))
+      // Settled on another device, or expired: the mode closes, the words stay with why.
+      probe.show(undefined)
+      expect(probe.hook.note).toBeUndefined()
+      expect(probe.hook.left).toMatchObject({ text: '改写到 docs/', why: 'settled' })
+      probe.act(() => probe.hook.left!.dismiss())
+      expect(probe.hook.left).toBeUndefined()
+      // The person's own refusal is no news, and neither is a note with nothing in it.
+      probe.show(approval({ risk: 'R1' }))
+      probe.act(() => probe.hook.note!.begin())
+      probe.act(() => probe.hook.note!.store.set('改写到 docs/'))
+      probe.act(() => void probe.hook.note!.submit())
+      probe.show(undefined)
+      expect(probe.hook.left).toBeUndefined()
+      probe.show(approval({ id: 'ap3', risk: 'R1' }))
+      probe.act(() => probe.hook.note!.begin())
+      probe.show(undefined)
+      expect(probe.hook.left).toBeUndefined()
+    } finally {
+      probe.done()
+    }
+  })
+
+  it('says why when this device may no longer type, and drops nothing when the person goes to another session', () => {
+    expect(leftNoteWhy({ id: 'ap1', sessionId: 's1' }, { approvalId: 'ap1', selectedId: 's1' }, '说明')).toBe('locked')
+    expect(leftNoteWhy({ id: 'ap1', sessionId: 's1' }, { approvalId: undefined, selectedId: 's1' }, '说明')).toBe('settled')
+    expect(leftNoteWhy({ id: 'ap1', sessionId: 's1' }, { approvalId: undefined, selectedId: 's2' }, '说明')).toBeUndefined()
+    expect(leftNoteWhy({ id: 'ap1', sessionId: 's1' }, { approvalId: undefined, selectedId: 's1' }, '  ')).toBeUndefined()
+    // Paged to another approval while this one still waits: the person's own move, no notice.
+    expect(
+      leftNoteWhy({ id: 'ap1', sessionId: 's1' }, { approvalId: 'ap2', selectedId: 's1', waiting: ['ap1', 'ap2'] }, '说明'),
+    ).toBeUndefined()
   })
 
   it('belongs to the approval it was opened for: another one showing closes it for good', () => {

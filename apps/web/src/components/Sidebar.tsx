@@ -10,7 +10,7 @@ import { defineCopy, useLocale } from '../core/i18n.ts'
 import { hostView } from '../core/permissions.ts'
 import { otherComputerLists, otherWaiting, useComputers, type OtherWaiting } from '../core/computers.ts'
 import { OtherComputersSessions, OtherComputersWaiting } from './Computers.tsx'
-import { relativeTime } from '../format.ts'
+import { middleEllipsis, relativeTime } from '../format.ts'
 import { useListMotion, usePresence } from '../hooks/useListMotion.ts'
 import { projectName } from '../projects.tsx'
 import {
@@ -95,6 +95,8 @@ const rowHint = (parts: ReadonlyArray<string | false | null | undefined>): strin
 
 /** The Host's longest session title (`taskPatchSchema`). */
 const TITLE_LIMIT = 120
+/** A worktree branch on the row's second line keeps this many characters, its start and end. */
+const BRANCH_CHARS = 40
 
 /** The 重命名 item of a row's menu, made to edit the title in place; the header, the board and the phone keep the dialog. */
 export const renameInPlace = (sections: MenuSection[], edit: () => void): MenuSection[] =>
@@ -268,6 +270,8 @@ const SessionItem = memo(function SessionItem({
     ? `${task.worktree.removed ? COPY.worktreeRemoved : COPY.worktree} · ${escapeSecurityText(task.branch ?? task.worktree.branch)}`
     : undefined
   const branch = task.branch === undefined ? undefined : escapeSecurityText(task.branch)
+  // A worktree session's branch is on the row itself, second line, both ends kept: five worktrees of one project differ there.
+  const worktreeBranch = task.worktree ? middleEllipsis(escapeSecurityText(task.branch ?? task.worktree.branch), BRANCH_CHARS) : undefined
   const details = [
     engine,
     wait ?? model,
@@ -359,6 +363,11 @@ const SessionItem = memo(function SessionItem({
                   dateTime={task.updatedAt}
                 />
               </span>
+              {worktreeBranch && (
+                <span className="session-branch-line" aria-hidden="true" data-removed={task.worktree?.removed ? '' : undefined}>
+                  {worktreeBranch}
+                </span>
+              )}
               <span className="session-meta" aria-hidden="true">
                 <span className="session-mark">
                   <MarkTile mark={harnessMark} size={14} />

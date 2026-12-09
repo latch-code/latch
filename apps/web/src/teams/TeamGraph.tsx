@@ -119,7 +119,8 @@ function OutOfBoundsMark({ member, members }: { member: TeamMember; members: rea
 
 /**
  * Files it and other members meet on, from the check made before the last results went back: 「冲突」 in red for what
- * Git found conflicting, 「同改」 in amber for files both changed; whom and which files on hover.
+ * Git found conflicting, 「同改」 in amber for files both changed. Whom and which files open from the row's own button,
+ * so keyboard, touch and screen readers reach them too; the hover title stays as a shortcut.
  */
 export function memberMeets(member: TeamMember, members: readonly TeamMember[]): { git: string[]; record: string[] } {
   const lines = (source: 'record' | 'git') =>
@@ -148,6 +149,130 @@ function ConflictMarks({ member, members }: { member: TeamMember; members: reado
         </span>
       )}
     </>
+  )
+}
+
+/** Whom a member meets and on which files, each one named; Git's conflicts first. */
+export function memberMeetings(
+  member: TeamMember,
+  members: readonly TeamMember[],
+): Array<{ name: string; files: string[]; source: 'record' | 'git' }> {
+  const named = (member.conflicts ?? []).map(entry => {
+    const other = members.find(one => one.itemId === entry.with)
+    return { name: other ? other.name || other.title : entry.with, files: entry.files, source: entry.source }
+  })
+  return [...named.filter(entry => entry.source === 'git'), ...named.filter(entry => entry.source === 'record')]
+}
+
+/** What 「交给 Agent 解决」 starts from: the member is asked to merge the others' changes on those files. */
+export function resolvePrompt(member: TeamMember, members: readonly TeamMember[]): string {
+  const meetings = memberMeetings(member, members)
+  const names = [...new Set(meetings.map(entry => entry.name))].join('、')
+  const files = [...new Set(meetings.flatMap(entry => entry.files))]
+  const prompt = TEAM_COPY.resolvePrompt(names, files.join('、'))
+  if (prompt.length <= TEAM_LIMITS.promptChars) return prompt
+  return TEAM_COPY.resolvePrompt(names, `${files.slice(0, 10).join('、')} …`).slice(0, TEAM_LIMITS.promptChars)
+}
+
+const conflictsId = (team: TeamSummary, member: TeamMember) => `team-conflicts-${team.id}-${member.itemId}`
+
+/** The row's own way into its conflict list: a real button beside the pill, so it never nests in the pill's button. */
+function ConflictsToggle({
+  team,
+  member,
+  open,
+  onToggle,
+}: {
+  team: TeamSummary
+  member: TeamMember
+  open: boolean
+  onToggle: () => void
+}): ReactNode {
+  return (
+    <Button
+      size="xs"
+      variant="ghost"
+      aria-expanded={open}
+      aria-controls={open ? conflictsId(team, member) : undefined}
+      aria-label={TEAM_COPY.showConflicts(member.name || member.title)}
+      onClick={onToggle}>
+      {TEAM_COPY.conflictsFiles}
+    </Button>
+  )
+}
+
+/** The files one member meets others on, listed in full, with a way to hand them back to it when another round fits. */
+function ConflictsLine({
+  team,
+  member,
+  members,
+  onResolve,
+  onClose,
+}: {
+  team: TeamSummary
+  member: TeamMember
+  members: readonly TeamMember[]
+  onResolve?: (() => void) | undefined
+  onClose: () => void
+}): ReactNode {
+  const meetings = memberMeetings(member, members)
+  return (
+    <section className="team-conflicts" id={conflictsId(team, member)} aria-label={TEAM_COPY.conflictsTitle(member.name || member.title)}>
+      <ul className="team-conflicts-list">
+        {meetings.map(entry => (
+          <li key={`${entry.source}:${entry.name}`} data-source={entry.source}>
+            <span className="team-conflicts-with">
+              {entry.source === 'git' ? TEAM_COPY.conflictGit(entry.name) : TEAM_COPY.overlapRecord(entry.name)}
+            </span>
+            <ul className="team-conflicts-files">
+              {entry.files.map(file => (
+                <li key={file}>
+                  <code>{file}</code>
+                </li>
+              ))}
+            </ul>
+          </li>
+        ))}
+      </ul>
+      <div className="team-conflicts-actions">
+        {onResolve && (
+          <Button size="xs" variant="secondary" onClick={onResolve}>
+            {TEAM_COPY.resolveWithAgent}
+          </Button>
+        )}
+        <Button size="xs" variant="ghost" onClick={onClose}>
+          {TEAM_COPY.closeConflicts}
+        </Button>
+      </div>
+    </section>
+  )
+}
+
+/**
+ * The members Git left out of the check before the last results went back, each with why: without this a member with
+ * uncommitted work shows no conflict mark, and its work reads as safe to merge. Not while it is at work again.
+ */
+export function uncheckedLines(members: readonly TeamMember[]): string[] {
+  return members.flatMap(member => {
+    const left = member.unchecked
+    if (!left || memberAtWork(member.state)) return []
+    const name = member.name || member.title
+    if (left.reason === 'uncommitted' && left.count) return [TEAM_COPY.uncheckedUncommitted(name, left.count)]
+    return [left.reason === 'no-branch' ? TEAM_COPY.uncheckedNoBranch(name) : TEAM_COPY.uncheckedNoCommits(name)]
+  })
+}
+
+function UncheckedNote({ members }: { members: readonly TeamMember[] }): ReactNode {
+  const lines = uncheckedLines(members)
+  if (!lines.length) return null
+  return (
+    <ul className="team-unchecked" aria-label={TEAM_COPY.uncheckedTitle}>
+      {lines.map(line => (
+        <li key={line}>
+          <VisibleText text={line} />
+        </li>
+      ))}
+    </ul>
   )
 }
 
@@ -463,7 +588,8 @@ type DrawerState =
   | { kind: 'add-member' }
   | { kind: 'continue'; itemId: string }
   | { kind: 'speak'; itemId: string }
-  | { kind: 'again'; itemId: string }
+  | { kind: 'again'; itemId: string; initial?: string }
+  | { kind: 'conflicts'; itemId: string }
 
 export function TeamGraph({ team, lead }: { team: TeamSummary; lead: { name: string; harness?: HarnessInfo | undefined } }): ReactNode {
   useLocale()
@@ -479,8 +605,21 @@ export function TeamGraph({ team, lead }: { team: TeamSummary; lead: { name: str
   const canAddMember = activeTeam && Boolean(page.catalog) && team.state !== 'kept' && team.members.length < TEAM_LIMITS.members
   const drawerMember = drawer && 'itemId' in drawer ? team.members.find(member => member.itemId === drawer.itemId) : undefined
 
+  const conflictsOpen = (member: TeamMember) => drawer?.kind === 'conflicts' && drawer.itemId === member.itemId
+  /** The conflict list's toggle, for a member that meets others and is not at work; it shows on every team, active or not. */
+  const conflictsToggle = (member: TeamMember): ReactNode =>
+    (member.conflicts?.length ?? 0) > 0 && !memberAtWork(member.state) ? (
+      <ConflictsToggle
+        team={team}
+        member={member}
+        open={conflictsOpen(member)}
+        onToggle={() => setDrawer(conflictsOpen(member) ? undefined : { kind: 'conflicts', itemId: member.itemId })}
+      />
+    ) : null
+
   const renderMemberAction = (member: TeamMember): ReactNode => {
-    if (!activeTeam) return null
+    const toggle = conflictsToggle(member)
+    if (!activeTeam) return toggle && <span className="team-row-actions">{toggle}</span>
     if (member.state === 'queued') {
       const run = (action: { op: 'start-now' } | { op: 'stop' } | { op: 'release' }) => {
         void act(member.itemId, action).then(reason => {
@@ -489,6 +628,7 @@ export function TeamGraph({ team, lead }: { team: TeamSummary; lead: { name: str
       }
       return (
         <span className="team-row-actions">
+          {toggle}
           <Button size="xs" variant="ghost" loading={busyKey === `${member.itemId}:start-now`} onClick={() => run({ op: 'start-now' })}>
             {TEAM_COPY.startNow}
           </Button>
@@ -556,6 +696,7 @@ export function TeamGraph({ team, lead }: { team: TeamSummary; lead: { name: str
       const releasing = busyKey === `${member.itemId}:release`
       return (
         <span className="team-row-actions">
+          {toggle}
           <Button size="xs" variant="ghost" onClick={() => setDrawer({ kind: 'continue', itemId: member.itemId })}>
             {TEAM_COPY.editAndContinue}
           </Button>
@@ -576,13 +717,23 @@ export function TeamGraph({ team, lead }: { team: TeamSummary; lead: { name: str
     if (team.state === 'running' && member.sessionId) {
       return (
         <span className="team-row-actions">
+          {toggle}
           <Button size="xs" variant="ghost" onClick={() => setDrawer({ kind: 'continue', itemId: member.itemId })}>
             {TEAM_COPY.editAndContinue}
           </Button>
         </span>
       )
     }
-    if (again.offers(member) && drawer?.kind !== 'again') {
+    const offersAgain = again.offers(member) && drawer?.kind !== 'again'
+    if (toggle) {
+      return (
+        <span className="team-row-actions">
+          {toggle}
+          {offersAgain && <AgainButton inline member={member} onOpen={() => setDrawer({ kind: 'again', itemId: member.itemId })} />}
+        </span>
+      )
+    }
+    if (offersAgain) {
       return <AgainButton member={member} onOpen={() => setDrawer({ kind: 'again', itemId: member.itemId })} />
     }
     return null
@@ -654,6 +805,7 @@ export function TeamGraph({ team, lead }: { team: TeamSummary; lead: { name: str
           </div>
         )}
       </div>
+      <UncheckedNote members={team.members} />
       <InlineMemberApprovals team={team} page={page} />
       {drawer?.kind === 'acceptance' && <TeamAcceptanceEditor team={team} page={page} onClose={() => setDrawer(undefined)} />}
       {drawer?.kind === 'add-member' && page.catalog && (
@@ -682,7 +834,21 @@ export function TeamGraph({ team, lead }: { team: TeamSummary; lead: { name: str
         />
       )}
       {drawer?.kind === 'again' && drawerMember && (
-        <AgainLine team={team} member={drawerMember} page={page} onClose={() => setDrawer(undefined)} />
+        <AgainLine team={team} member={drawerMember} page={page} initial={drawer.initial} onClose={() => setDrawer(undefined)} />
+      )}
+      {drawer?.kind === 'conflicts' && drawerMember && (drawerMember.conflicts?.length ?? 0) > 0 && (
+        <ConflictsLine
+          key={drawerMember.itemId}
+          team={team}
+          member={drawerMember}
+          members={team.members}
+          onResolve={
+            again.offers(drawerMember)
+              ? () => setDrawer({ kind: 'again', itemId: drawerMember.itemId, initial: resolvePrompt(drawerMember, team.members) })
+              : undefined
+          }
+          onClose={() => setDrawer(undefined)}
+        />
       )}
     </section>
   )

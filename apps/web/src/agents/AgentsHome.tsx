@@ -30,7 +30,7 @@ import { BatchApprovalAction } from './BatchApprovalAction.tsx'
 import { AgentAvatar } from './AgentAvatar.tsx'
 import { agentOpening } from './AgentChat.tsx'
 import { AgentsSpaceList, shellRoster } from './AgentsSpaceList.tsx'
-import { findAgent, readsAgents, RUN_WORDS } from './model.ts'
+import { AGENT_DELIVERY_COPY, findAgent, readsAgents, RUN_WORDS } from './model.ts'
 import { isPersonalChat, personalChat, topicOwner } from './chat.ts'
 import { askDelegateFocus } from './delegateFocus.ts'
 import { LockedAgents } from './parts.tsx'
@@ -39,10 +39,11 @@ import { scheduleOverview, whenWords } from './scheduleModel.ts'
 import { AGENT_SPACE_COPY as COPY } from './spaceCopy.ts'
 import { agentTemplates, templateBadges } from './templates.ts'
 import { agentWorkbenchData } from './workbench.ts'
+import { unreachableWords } from './connection.ts'
 
 const HOME_COPY = defineCopy(
   {
-    onboardLead: '替你统筹项目、派发独立工作树代码任务、跟进 PR 与定时汇报，结果全部回到这里由你确认交付。',
+    onboardLead: '替你统筹项目、派发独立工作树代码会话、跟进 PR 与定时汇报，结果全部回到这里由你确认交付。',
     onboardTemplates: '选一个常见场景直接开始',
     yourAgents: '你的 Agent',
     openChat: '对话',
@@ -51,9 +52,11 @@ const HOME_COPY = defineCopy(
     reviewInHome: '去主页处理',
     deliveryReady: '交付草稿就绪',
     goDeliver: '去交付',
-    startFailed: '代码任务启动失败',
-    startUnknown: '代码任务结果未知',
-    runningCode: '代码任务运行中',
+    startFailed: '代码会话启动失败',
+    startUnknown: '代码会话结果未知',
+    runningCode: '代码会话运行中',
+    codeTask: '代码会话',
+    goChat: '去对话',
     needsBadge: (count: number) => `${formatNumber(count)} 项等你`,
     capCode: '代码派发',
     capGitHub: 'GitHub',
@@ -73,6 +76,8 @@ const HOME_COPY = defineCopy(
     startFailed: 'Code task failed to start',
     startUnknown: 'Code task start unknown',
     runningCode: 'Code task running',
+    codeTask: 'Code task',
+    goChat: 'Open chat',
     needsBadge: (count: number) => plural(count, { one: '{n} needs you', other: '{n} need you' }),
     capCode: 'Code tasks',
     capGitHub: 'GitHub',
@@ -160,9 +165,10 @@ export function agentsHomeData({ snapshot, stopping }: Pick<ShellState, 'snapsho
 }
 
 /** A Host with no Agents: clear onboarding with quick-start role templates and explicit creation. */
-export function NoAgents({ shell }: { shell: Pick<ShellState, 'access' | 'connection' | 'openMyAgent'> }) {
+export function NoAgents({ shell }: { shell: Pick<ShellState, 'access' | 'connection' | 'openMyAgent' | 'snapshot'> }) {
   const canCreate = shell.access.scopes.has('run')
-  const offline = shell.connection === 'offline'
+  const unreachable = unreachableWords(shell.connection, shell.snapshot.hostName)
+  const offline = unreachable !== undefined
   const title = useId()
   const templates = agentTemplates()
   return (
@@ -182,6 +188,11 @@ export function NoAgents({ shell }: { shell: Pick<ShellState, 'access' | 'connec
               }}>
               {COPY.newAgent}
             </Button>
+            {unreachable && (
+              <StatusWord tone="warn" role="status">
+                {unreachable}
+              </StatusWord>
+            )}
           </div>
           <div className="agents-onboard-templates" role="group" aria-label={HOME_COPY.onboardTemplates}>
             <h3>{HOME_COPY.onboardTemplates}</h3>
@@ -289,6 +300,7 @@ function FirstTask({ shell, row }: { shell: ShellState; row: RosterRow }) {
 /** Decisions come first, then a way back to the work represented by the snapshot. */
 export function AgentsHome({ shell, compact = false }: { shell: ShellState; compact?: boolean }) {
   const { snapshot, now } = shell
+  const online = shell.connection === 'connected' && shell.access.scopes.has('run')
   const { attention, delegated, running, results, upcoming, recent } = useMemo(
     () => agentsHomeData({ snapshot, stopping: shell.stopping }),
     [snapshot, shell.stopping],
@@ -308,7 +320,7 @@ export function AgentsHome({ shell, compact = false }: { shell: ShellState; comp
     [locked, liveAgents, snapshot, shell.stopping],
   )
   const extraAttention = useMemo(() => {
-    if (locked) return { proposals: [], deliveries: [], failedStarts: [], runningDelegated: [] }
+    if (locked) return { proposals: [], deliveries: [], failedStarts: [], held: [], runningDelegated: [] }
     const proposals = liveAgents.map(row => ({ row, count: workbenches.get(row.id)?.pendingProposals ?? 0 })).filter(item => item.count > 0)
     const deliveries = liveAgents.flatMap(row => (workbenches.get(row.id)?.readyDeliveries ?? []).map(item => ({ row, item })))
     const failedStarts = liveAgents.flatMap(row =>
@@ -316,8 +328,14 @@ export function AgentsHome({ shell, compact = false }: { shell: ShellState; comp
         .filter(item => item.handoff.status === 'start-failed' || item.handoff.status === 'start-unknown')
         .map(item => ({ row, item })),
     )
+    // Results back from a Code task that wait for the person's next message before the Agent has them.
+    const held = liveAgents.flatMap(row =>
+      (workbenches.get(row.id)?.attentionDelegated ?? [])
+        .filter(item => item.handoff.status === 'returned' && item.handoff.agentDelivery?.state === 'carry')
+        .map(item => ({ row, item })),
+    )
     const runningDelegated = liveAgents.flatMap(row => (workbenches.get(row.id)?.runningDelegated ?? []).map(item => ({ row, item })))
-    return { proposals, deliveries, failedStarts, runningDelegated }
+    return { proposals, deliveries, failedStarts, held, runningDelegated }
   }, [locked, liveAgents, workbenches])
   const batchApprovalTasks = useMemo(
     () => (locked ? [] : [...attention, ...[...delegated.values()].map(item => item.target)]),
@@ -334,7 +352,11 @@ export function AgentsHome({ shell, compact = false }: { shell: ShellState; comp
   const activeDecision = attention.some(task => task.id === opened) ? opened : attention.find(task => !delegated.has(task.id))?.id
   const agentOf = (automation: { customAgentId?: string }) => rows.find(row => row.id === automation.customAgentId)
   const attentionTotal =
-    attention.length + extraAttention.proposals.length + extraAttention.deliveries.length + extraAttention.failedStarts.length
+    attention.length
+    + extraAttention.proposals.length
+    + extraAttention.deliveries.length
+    + extraAttention.failedStarts.length
+    + extraAttention.held.length
   const runningTotal = running.length + extraAttention.runningDelegated.length
   const showAgentCards =
     !compact
@@ -399,6 +421,21 @@ export function AgentsHome({ shell, compact = false }: { shell: ShellState; comp
                       </StatusWord>
                     }
                     link={HOME_COPY.reviewInHome}
+                  />
+                </li>
+              ))}
+              {extraAttention.held.map(({ row, item }) => (
+                <li key={`held:${item.handoff.id}`}>
+                  <WorkRow
+                    title={item.target?.title || HOME_COPY.codeTask}
+                    agent={row}
+                    at={item.handoff.agentDelivery?.since ?? item.handoff.updatedAt}
+                    now={now}
+                    action={() =>
+                      online ? shell.fillAgentDraft(row.id, AGENT_DELIVERY_COPY.handNowDraft) : shell.choose(item.handoff.sourceSessionId)
+                    }
+                    status={<StatusWord tone="warn">{AGENT_DELIVERY_COPY.carry}</StatusWord>}
+                    link={online ? AGENT_DELIVERY_COPY.handNow : HOME_COPY.goChat}
                   />
                 </li>
               ))}

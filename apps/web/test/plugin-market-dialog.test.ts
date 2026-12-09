@@ -195,7 +195,7 @@ it('opens a bundled plugin in a dialog without install actions or package reads 
   expect(dialog().open).toBe(true)
   expect(dialog().querySelector('.ui-dialog-title')?.textContent).toBe('交接清单')
   expect(dialog().textContent).toContain('运行权限')
-  expect(dialog().textContent).toContain('请在这台 Mac 的 Latch 桌面端安装插件。')
+  expect(dialog().textContent).toContain('请用 Latch 桌面端安装插件。')
   expect(buttons(dialog(), '审阅并安装')).toHaveLength(0)
   expect(buttons(dialog(), '确认安装')).toHaveLength(0)
   expect(buttons(element, '检查更新')).toHaveLength(0)

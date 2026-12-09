@@ -133,7 +133,7 @@ describe('proposals on the board', () => {
     } as HostCatalog
     expect(proposerName(row, { tasks: [source], catalog })).toEqual({ name: 'Codex · 发布项目', session: source })
     expect(proposerName(row, { tasks: [source], catalog: { ...catalog, workspaces: [] } })).toEqual({ name: 'Codex', session: source })
-    expect(proposerName(row, { tasks: [source] })).toEqual({ name: 'Code 会话', session: source })
-    expect(proposerName(row, { tasks: [], catalog })).toEqual({ name: 'Code 会话' })
+    expect(proposerName(row, { tasks: [source] })).toEqual({ name: '代码会话', session: source })
+    expect(proposerName(row, { tasks: [], catalog })).toEqual({ name: '代码会话' })
   })
 })

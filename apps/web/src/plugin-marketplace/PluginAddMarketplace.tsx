@@ -18,6 +18,7 @@ import { VisibleText } from '../components/VisibleText.tsx'
 import { api, ApiError, inlineError, newRequestId, type ApiOptions } from '../core/api.ts'
 import { withConfirmation } from '../core/confirmations.ts'
 import { defineCopy } from '../core/i18n.ts'
+import { beforeHan, hereComputer } from '../core/securityCopy.ts'
 import { Loading, SettingsFold, SettingsGroup, SettingsRow } from '../settings/common.tsx'
 import { isPluginPackageReview, PluginRiskFacts, PluginSourceText } from '../settings/PluginMutationReview.tsx'
 import { downloadPluginBundle, pendingPluginChange } from '../settings/pluginAssets.ts'
@@ -46,7 +47,7 @@ const COPY = defineCopy(
     findHint:
       '例如 @team/plugin@1.2.3、https://git.example.com/team/plugins.git、git@git.example.com:team/plugins.git 或 ~/Projects/plugins。',
     npmFindHint: '例如 @team/plugin@1.2.3。省略版本时查找最新稳定版。',
-    inputInvalid: '输入 npm 包名、Git 仓库的 HTTPS 或 SSH 地址，或这台 Mac 上的绝对路径。',
+    inputInvalid: () => `输入 npm 包名、Git 仓库的 HTTPS 或 SSH 地址，或${hereComputer()}上的绝对路径。`,
     inputNpmInvalid: '输入 npm 包名，可在包名后加确切版本。',
     npmUnavailable: '当前工作台无法从 npm 添加插件。',
     configure: '配置 npm 源',
@@ -82,7 +83,7 @@ const COPY = defineCopy(
     replaces: (version: string, name: string) =>
       `用 npm 上的 ${name} ${version} 替换当前草稿会丢弃这份草稿的本地修改。已经应用的版本会继续使用。`,
     switchSource: '切换回下载此插件时使用的 npm 源，即可检查更新。',
-    conflict: '这台 Mac 上的另一份插件已使用此标识。',
+    conflict: () => `${beforeHan(hereComputer())}上的另一份插件已使用此标识。`,
     active: '已启用',
     earlierActive: '较早版本仍在使用',
     disabled: '已停用',
@@ -91,7 +92,7 @@ const COPY = defineCopy(
     preview: '版本预览',
     identity: '安装标识',
     digest: '仓库提供的包摘要',
-    savedVersion: '这台 Mac 上保存的版本',
+    savedVersion: () => `${beforeHan(hereComputer())}上保存的版本`,
     install: '审阅并安装',
     stageUpdate: '审阅更新',
     reviewRelease: (version: string) => `审阅 v${version} 更新`,
@@ -108,7 +109,7 @@ const COPY = defineCopy(
     findHint:
       'For example, @team/plugin@1.2.3, https://git.example.com/team/plugins.git, git@git.example.com:team/plugins.git, or ~/Projects/plugins.',
     npmFindHint: 'For example, @team/plugin@1.2.3. Omit the version for the latest stable release.',
-    inputInvalid: 'Enter an npm package name, a Git repository HTTPS or SSH address, or an absolute path on this Mac.',
+    inputInvalid: () => `Enter an npm package name, a Git repository HTTPS or SSH address, or an absolute path on ${hereComputer()}.`,
     inputNpmInvalid: 'Enter an npm package name. You can append an exact version.',
     npmUnavailable: 'This workbench can’t add plugins from npm.',
     configure: 'Configure npm registry',
@@ -144,7 +145,7 @@ const COPY = defineCopy(
     replaces: (version: string, name: string) =>
       `Replacing the draft with ${name} ${version} from npm discards its local edits. The applied version stays active.`,
     switchSource: 'Switch back to the registry this plugin was downloaded from to check for updates.',
-    conflict: 'Another local plugin already uses this ID.',
+    conflict: () => 'Another local plugin already uses this ID.',
     active: 'Enabled',
     earlierActive: 'Earlier version is still active',
     disabled: 'Disabled',
@@ -153,7 +154,7 @@ const COPY = defineCopy(
     preview: 'Version preview',
     identity: 'Plugin ID',
     digest: 'Registry package digest',
-    savedVersion: 'Version saved on this Mac',
+    savedVersion: () => `Version saved on ${hereComputer()}`,
     install: 'Review and install',
     stageUpdate: 'Review update',
     reviewRelease: (version: string) => `Review v${version} update`,
@@ -869,7 +870,7 @@ export function usePluginAddMarketplace({
         </div>
       </form>
       {searchText.trim() && (!needle || (needle.kind === 'external' && !externalEnabled)) && (
-        <p className="plugin-market-note">{externalEnabled ? COPY.inputInvalid : COPY.inputNpmInvalid}</p>
+        <p className="plugin-market-note">{externalEnabled ? COPY.inputInvalid() : COPY.inputNpmInvalid}</p>
       )}
       {needle?.kind === 'npm' && !npmEnabled && <p className="plugin-market-note">{COPY.npmUnavailable}</p>}
       {registryShown && !wantedRegistry && <p className="plugin-market-note">{COPY.invalidRegistry}</p>}
@@ -1025,7 +1026,7 @@ export function usePluginAddMarketplace({
                   installed?.version
                   && installed.version !== release.version
                   && !preview.value.review.comparison && (
-                    <SettingsRow title={COPY.savedVersion} description={<VisibleText text={installed.version} />} />
+                    <SettingsRow title={COPY.savedVersion()} description={<VisibleText text={installed.version} />} />
                   )
                 }
               />
@@ -1034,7 +1035,7 @@ export function usePluginAddMarketplace({
                   {installed.modified
                     ? COPY.modified
                     : !checkingUpdate
-                      ? COPY.conflict
+                      ? COPY.conflict()
                       : !preview.value.updateAvailable
                         ? COPY.same
                         : undefined}

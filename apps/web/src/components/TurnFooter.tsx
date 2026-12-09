@@ -43,7 +43,7 @@ const COPY = defineCopy(
     retry: '重试',
     fork: '从这里分叉',
     actions: '这一轮的操作',
-    handoff: '交给代码任务…',
+    handoff: '交给代码会话…',
     transcript: '复制到这里为止的记录',
     moreActions: '这一轮的更多操作',
   },

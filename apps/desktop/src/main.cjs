@@ -53,7 +53,7 @@ const {
   createWindowOpener,
   whenLoaded,
 } = require('./computers.cjs')
-const { createWorkDelegationHandler } = require('./work-delegations.cjs')
+const { createWorkDelegationHandler, followDelegations } = require('./work-delegations.cjs')
 const {
   canManageHarnessAccounts,
   createFolderActions,
@@ -1000,6 +1000,18 @@ function startLifecycle({ supervisor, hooks, preferences }) {
     broadcast()
     return result.ok ? { ok: true, lifecycle: lifecycleView() } : result
   })
+  // The crash-loop banner's 显示日志: host.log selected in the file manager, as the startup page's 打开日志 does. Only
+  // the place is shown; nothing of the log reaches the page.
+  ipcMain.handle(LIFECYCLE_CHANNELS.showLog, async event => {
+    if (!isAppSender(event)) return refused
+    const logPath = hostStatePath ? join(dirname(hostStatePath), 'host.log') : undefined
+    if (!logPath) return { ok: false, error: 'log-missing', message: '找不到 host.log。' }
+    await lstat(logPath).then(
+      info => shell.showItemInFolder(info.isFile() ? logPath : dirname(logPath)),
+      () => shell.showItemInFolder(dirname(logPath)),
+    )
+    return { ok: true, lifecycle: lifecycleView() }
+  })
 
   powerMonitor.on('suspend', () => void supervisor.announce({ state: 'sleeping' }))
   powerMonitor.on('resume', () => {
@@ -1760,52 +1772,51 @@ function startComputers({ localHostId, localState, localSnapshot, localRequest, 
       }),
   })
   ipcMain.handle('latch:computers:work-agent', workComputer)
-  ipcMain.handle(
-    'latch:computers:work-post',
-    createWorkDelegationHandler({
-      senderOf: event => (!event.sender.isDestroyed() && isDisplayedPage(event.sender) ? senderCheck(event) : undefined),
-      gestureOf,
-      localRequest,
-      proxyFor: hostId => computers.proxyFor(hostId),
-      openSession: openComputer,
-      async confirm({ hostId, agentId, agentName, text }) {
-        const parent = mainWindow
-        if (!parent || parent.isDestroyed() || !parent.isFocused() || !dialogGate.enter()) return false
-        try {
-          const english = currentLocale() === 'en'
-          const name = computers.nameOf(hostId) ?? ''
-          // Show invisible formatting marks literally; they must not reorder or hide the destination or the message.
-          const visible = value =>
-            value.replace(/[\p{Cf}\p{Cc}]/gu, c =>
-              ['\n', '\t'].includes(c) ? c : '⟨U+' + c.codePointAt(0).toString(16).toUpperCase() + '⟩',
-            )
-          const choice = await dialog.showMessageBox(parent, {
-            type: 'question',
-            buttons: english ? ['Cancel', 'Send'] : ['取消', '发送'],
-            defaultId: 0,
-            cancelId: 0,
-            noLink: true,
-            message: english
-              ? 'Send this post to the work computer? The target Agent will use its own permissions to handle it.'
-              : '发给工作电脑？目标 Agent 会按自己的权限处理这条发言。',
-            detail: [
-              english
-                ? 'The source work item keeps this post if the work computer is offline or the request times out. Check the status there and click Retry to send again.'
-                : '如果工作电脑离线或发送超时，发言会保存在来源待办。可在那里刷新状态，需要再次发送时请点「重试」。',
-              '',
-              visible(name) + ' · ' + hostId,
-              visible(agentName ?? 'Agent') + ' · ' + agentId,
-              '',
-              visible(text),
-            ].join('\n'),
-          })
-          return choice.response === 1
-        } finally {
-          dialogGate.leave()
-        }
-      },
-    }),
-  )
+  const workPosts = createWorkDelegationHandler({
+    senderOf: event => (!event.sender.isDestroyed() && isDisplayedPage(event.sender) ? senderCheck(event) : undefined),
+    gestureOf,
+    localRequest,
+    proxyFor: hostId => computers.proxyFor(hostId),
+    openSession: openComputer,
+    async confirm({ hostId, agentId, agentName, text }) {
+      const parent = mainWindow
+      if (!parent || parent.isDestroyed() || !parent.isFocused() || !dialogGate.enter()) return false
+      try {
+        const english = currentLocale() === 'en'
+        const name = computers.nameOf(hostId) ?? ''
+        // Show invisible formatting marks literally; they must not reorder or hide the destination or the message.
+        const visible = value =>
+          value.replace(/[\p{Cf}\p{Cc}]/gu, c => (['\n', '\t'].includes(c) ? c : '⟨U+' + c.codePointAt(0).toString(16).toUpperCase() + '⟩'))
+        const choice = await dialog.showMessageBox(parent, {
+          type: 'question',
+          buttons: english ? ['Cancel', 'Send'] : ['取消', '发送'],
+          defaultId: 0,
+          cancelId: 0,
+          noLink: true,
+          message: english
+            ? 'Send this post to the work computer? The target Agent will use its own permissions to handle it.'
+            : '发给工作电脑？目标 Agent 会按自己的权限处理这条发言。',
+          detail: [
+            english
+              ? 'The source work item keeps this post if the work computer is offline or the request times out. Check the status there and click Retry to send again.'
+              : '如果工作电脑离线或发送超时，发言会保存在来源待办。可在那里刷新状态，需要再次发送时请点「重试」。',
+            '',
+            visible(name) + ' · ' + hostId,
+            visible(agentName ?? 'Agent') + ' · ' + agentId,
+            '',
+            visible(text),
+          ].join('\n'),
+        })
+        return choice.response === 1
+      } finally {
+        dialogGate.leave()
+      }
+    },
+  })
+  ipcMain.handle('latch:computers:work-post', workPosts)
+  // Delegations to a work computer go on while no 待办 page is open: main reads their receipts in the background.
+  const delegations = followDelegations(workPosts, { localRequest })
+  app.on('will-quit', () => delegations.stop())
   ipcMain.handle(COMPUTER_CHANNELS.add, async (event, source) => {
     if (senderOf(event) !== 'full') return refused
     if (!gestureOf(event)) return noGesture

@@ -2,10 +2,12 @@ import { createRequire } from 'node:module'
 import { describe, expect, it, vi } from 'vitest'
 type ComputerResult = { ok: boolean; error?: string }
 
-const { createWorkDelegationHandler } = createRequire(import.meta.url)('../src/work-delegations.cjs') as {
-  createWorkDelegationHandler(
-    options: Record<string, unknown>,
-  ): (event: unknown, action: string, itemId: string, input: unknown) => Promise<ComputerResult>
+type Handler = ((event: unknown, action: string, itemId: string, input: unknown) => Promise<ComputerResult>) & {
+  refresh(itemId: string, postId: string, current?: () => boolean): Promise<ComputerResult>
+}
+const { createWorkDelegationHandler, followDelegations } = createRequire(import.meta.url)('../src/work-delegations.cjs') as {
+  createWorkDelegationHandler(options: Record<string, unknown>): Handler
+  followDelegations(handler: Pick<Handler, 'refresh'>, options: Record<string, unknown>): { soon(): void; stop(): void }
 }
 const itemId = 'itm_' + 'A'.repeat(22)
 const postId = 'pst_' + 'B'.repeat(22)
@@ -90,7 +92,7 @@ function setup() {
     now,
   })
   const call = (action: string) => handler(frame, action, itemId, action === 'delegate' ? input : postId)
-  return { call, now, post, frame, probe, handle, state, snapshot, confirm, senderOf, gestureOf, openSession, localRequest }
+  return { handler, call, now, post, frame, probe, handle, state, snapshot, confirm, senderOf, gestureOf, openSession, localRequest }
 }
 
 describe('foreground work delegation on a pinned computer', () => {
@@ -215,5 +217,63 @@ describe('foreground work delegation on a pinned computer', () => {
     })
     expect(await x.call('retry')).toMatchObject({ ok: false })
     expect(x.handle.mock.calls.every(([req]) => req.method === 'GET')).toBe(true)
+  })
+})
+
+describe('following delegations without the 待办 page', () => {
+  it('records what the work computer says with no page, click or dialog, and never sends', async () => {
+    const x = setup()
+    x.post.remote = { ...x.post.remote, deviceId, status: 'running', mentionId, sessionId: 'session-one', revision: 4 }
+    x.state.accepted = true
+    x.senderOf.mockReturnValue(undefined as never)
+    x.gestureOf.mockReturnValue(false)
+    expect(await x.handler.refresh(itemId, postId)).toEqual({ ok: true })
+    expect(x.post.remote).toMatchObject({ status: 'completed', messageId: 'reply-one', revision: 5 })
+    expect(x.confirm).not.toHaveBeenCalled()
+    expect(x.probe).not.toHaveBeenCalled()
+    expect(x.handle.mock.calls.every(([req]) => req.method === 'GET')).toBe(true)
+    // Stopped before it records: nothing is written.
+    x.post.remote = { ...x.post.remote, status: 'running', messageId: undefined, revision: 6 }
+    expect(await x.handler.refresh(itemId, postId, () => false)).toMatchObject({ ok: false })
+    expect(x.post.remote).toMatchObject({ status: 'running', revision: 6 })
+  })
+
+  it('asks the local Host which delegations to read every round, reads each well-formed one, and stops', async () => {
+    const timers: Array<() => void> = []
+    // A round runs on its own once its timer fires; let it finish before looking.
+    const fire = async () => {
+      timers.shift()!()
+      await new Promise(done => setImmediate(done))
+    }
+    const setTimer = vi.fn((run: () => void) => {
+      timers.push(run)
+      return timers.length
+    })
+    const clearTimer = vi.fn()
+    const localRequest = vi.fn(async () => ({
+      status: 200,
+      json: {
+        posts: [
+          { itemId, postId },
+          { itemId: 'itm_short', postId },
+          { itemId, postId: 'not-a-post' },
+        ],
+      },
+    }))
+    const refresh = vi.fn(async () => ({ ok: true }))
+    const follow = followDelegations({ refresh }, { localRequest, everyMs: 1000, setTimer, clearTimer })
+    expect(setTimer).toHaveBeenCalledWith(expect.any(Function), 1000)
+    await fire()
+    expect(localRequest).toHaveBeenCalledExactlyOnceWith('GET', '/link/api/work/remote-posts')
+    expect(refresh).toHaveBeenCalledExactlyOnceWith(itemId, postId, expect.any(Function))
+    expect(timers).toHaveLength(1)
+    // A Host that does not answer is asked again next round.
+    localRequest.mockRejectedValueOnce(new Error('restarting'))
+    await fire()
+    expect(timers).toHaveLength(1)
+    follow.stop()
+    expect(clearTimer).toHaveBeenCalled()
+    await fire()
+    expect(timers).toHaveLength(0)
   })
 })

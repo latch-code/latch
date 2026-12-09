@@ -1,7 +1,10 @@
 import { describe, expect, it } from 'vitest'
 import type { GitDeliveryState } from '@latch-code/protocol'
 import { panelChoices } from '../src/panel/panelTabs.ts'
+import { noticeWords } from '../src/panel/delivery/PrFollow.tsx'
 import {
+  commitParts,
+  draftCommitMessage,
   canPush,
   checkDuration,
   checkExcerpt,
@@ -307,5 +310,33 @@ describe('the delivery tab', () => {
     expect(commentExcerpt({ number: 3, comment: { kind: 'review', author: 'pat', review: 'approved', body: '' } })).toContain(
       '（没有正文）',
     )
+  })
+})
+
+describe('drafting a commit message and following a PR', () => {
+  it('drafts a subject from the staged files, and lists every file once there are more than three', () => {
+    expect(draftCommitMessage([])).toBe('')
+    expect(draftCommitMessage([{ path: 'src/a.ts', status: 'M' }])).toBe('Update a.ts')
+    expect(
+      draftCommitMessage([
+        { path: 'src/a.ts', status: 'A' },
+        { path: 'b.ts', status: 'A' },
+      ]),
+    ).toBe('Add a.ts and b.ts')
+    const many = draftCommitMessage([
+      { path: 'a.ts', status: 'A' },
+      { path: 'b.ts', status: 'D' },
+      { path: 'c.ts', status: 'M' },
+      { path: 'docs/d.md', status: 'M' },
+    ])
+    expect(many).toBe('Update a.ts, b.ts, c.ts and 1 more file\n\nA a.ts\nD b.ts\nM c.ts\nM docs/d.md')
+    expect(commitParts(many)).toEqual({ subject: 'Update a.ts, b.ts, c.ts and 1 more file', body: 'A a.ts\nD b.ts\nM c.ts\nM docs/d.md' })
+    expect(commitParts('  Fix it  ')).toEqual({ subject: 'Fix it', body: '' })
+  })
+
+  it('says only the counts a PR reminder has, never 「0 条」', () => {
+    expect(noticeWords({ comments: 0, failures: 2 })).toEqual({ failures: '2 项检查失败' })
+    expect(noticeWords({ comments: 3, failures: 0 })).toEqual({ comments: '3 条评审或评论' })
+    expect(noticeWords({ comments: 0, failures: 0 })).toEqual({})
   })
 })

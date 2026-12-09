@@ -31,7 +31,7 @@ import type { ProfileSection } from './chat.ts'
 import { ActivityTab, LibraryTab } from './Activity.tsx'
 import { activityVersion, type SchedulePrefill } from './activity.ts'
 import { MemoryTab } from './Memory.tsx'
-import { agentActivity, agentDelegatedHandoffs, dutyLine, findAgent, scheduleWords, worksIn } from './model.ts'
+import { agentActivity, agentDelegatedHandoffs, agentDeliveryWords, dutyLine, findAgent, scheduleWords, worksIn } from './model.ts'
 import { Availability, LockedAgents } from './parts.tsx'
 import { SchedulesTab } from './Schedules.tsx'
 import { scheduleBlock, whenWords } from './scheduleModel.ts'
@@ -43,8 +43,15 @@ import { builtinHarness } from '../composerChoice.ts'
 import { effectWords } from './proposals.ts'
 import { AGENT_SPACE_COPY } from './spaceCopy.ts'
 import { useAgentWrites, writeFor, type AgentWrites } from './useAgentWrites.ts'
+import { unreachableWords } from './connection.ts'
 
 const NO_PLUGINS: CustomAgentList['plugins'] = []
+/** A returned result the Agent does not have yet, in words; undefined once it has it, so the usual state shows. */
+function agentDeliveryShown(handoff: Parameters<typeof agentDeliveryWords>[0]) {
+  const words = agentDeliveryWords(handoff)
+  return words && words.tone !== 'done' ? { word: words.word, tone: words.tone } : undefined
+}
+
 const COPY = defineCopy(
   {
     noSchedules: '没有定时任务',
@@ -76,15 +83,15 @@ const COPY = defineCopy(
     noTools: '未选择工具插件',
     settings: '设置',
     openHome: '打开主页',
-    delegatedCode: '派出的代码任务',
-    startingCodeTask: '正在启动代码任务',
+    delegatedCode: '派出的代码会话',
+    startingCodeTask: '正在启动代码会话',
     untitledSession: '未命名会话',
     delegatedState: {
       starting: '启动中',
       waiting: '等你处理',
       delivery: '待交付',
       running: '运行中',
-      returned: '已回传',
+      returned: '已交回',
       failed: '失败',
       unknown: '结果未知',
       open: '已交给',
@@ -121,8 +128,8 @@ const COPY = defineCopy(
     noTools: 'No tool plugins selected',
     settings: 'Settings',
     openHome: 'Open Home',
-    delegatedCode: 'Delegated code tasks',
-    startingCodeTask: 'Starting code task',
+    delegatedCode: 'Delegated code sessions',
+    startingCodeTask: 'Starting code session',
     untitledSession: 'Untitled session',
     delegatedState: {
       starting: 'Starting',
@@ -226,7 +233,8 @@ export function AgentProfile({
   onClose: () => void
 }) {
   const { snapshot, catalog, connection, access } = shell
-  const offline = connection === 'offline'
+  const unreachable = unreachableWords(connection, snapshot.hostName)
+  const offline = unreachable !== undefined
   // A kept 通用 is an ordinary Agent, except where the Host still sets it apart: no project, no export, MCP scopes name
   // only `agt_` IDs, and its memories are what 「认识你」 shares with the others.
   const general = owner === GENERAL_AGENT_ID
@@ -337,7 +345,12 @@ export function AgentProfile({
                 <h3>{name}</h3>
                 {duty && <p>{duty}</p>}
                 {summary && ((!summary.available && !summary.workComputer) || offline) && (
-                  <Availability available={summary.available} reason={summary.unavailableReason} offline={offline} />
+                  <Availability
+                    available={summary.available}
+                    reason={summary.unavailableReason}
+                    offline={offline}
+                    unreachable={unreachable}
+                  />
                 )}
               </div>
             </div>
@@ -395,9 +408,10 @@ export function AgentProfile({
                                   : handoff.status === 'start-unknown'
                                     ? { word: COPY.delegatedState.unknown, tone: 'warn' as const }
                                     : handoff.status === 'returned'
-                                      ? handoff.hasDeliveryDraft
-                                        ? { word: COPY.delegatedState.delivery, tone: 'warn' as const }
-                                        : { word: COPY.delegatedState.returned, tone: 'done' as const }
+                                      ? (agentDeliveryShown(handoff)
+                                        ?? (handoff.hasDeliveryDraft
+                                          ? { word: COPY.delegatedState.delivery, tone: 'warn' as const }
+                                          : { word: COPY.delegatedState.returned, tone: 'done' as const }))
                                       : target && waitsOnYou(target)
                                         ? { word: COPY.delegatedState.waiting, tone: 'warn' as const }
                                         : target?.status === 'running'
@@ -454,7 +468,7 @@ export function AgentProfile({
                         <Upcoming
                           automations={automations}
                           writes={scheduleWrites}
-                          block={scheduleBlock({ offline, canRun, agent: summary })}
+                          block={scheduleBlock({ offline, unreachable, canRun, agent: summary })}
                           canRun={canRun && !summary?.workComputer}
                           onEdit={() => {
                             setView('schedules')
@@ -552,7 +566,7 @@ export function AgentProfile({
                   schedulesOn={schedulesOn}
                   canRun={canRun}
                   disabled={held}
-                  runBlock={scheduleBlock({ offline, canRun, agent: summary, trigger: 'manual' })}
+                  runBlock={scheduleBlock({ offline, unreachable, canRun, agent: summary, trigger: 'manual' })}
                   writes={writes}
                   scheduleWrites={scheduleWrites}
                 />
@@ -634,7 +648,9 @@ export function AgentProfile({
             {...(shell.owner ? { onManageProviders: shell.manageProviders } : {})}
           />
         )}
-        {!locked && view === 'settings' && value && !general && <AgentExport agent={value.detail.agent} offline={offline} />}
+        {!locked && view === 'settings' && value && !general && (
+          <AgentExport agent={value.detail.agent} offline={offline} unreachable={unreachable} />
+        )}
         {!locked && view === 'schedules' && schedulesOn && (
           <SchedulesTab
             catalog={catalog ?? undefined}
@@ -644,6 +660,7 @@ export function AgentProfile({
             automations={automations}
             writes={scheduleWrites}
             offline={offline}
+            unreachable={unreachable}
             onOpenSession={shell.choose}
             onReload={settle}
             prefill={prefill}

@@ -24,6 +24,9 @@ const COPY = defineCopy(
     teamReady: '团队本轮工作已完成汇总。',
     scheduleResult: '一个定时任务已完成。',
     prFeedback: '跟进的 PR 有新评审或检查反馈。',
+    remoteApproval: '工作电脑上的委托等你审批，请到那台电脑处理。',
+    remoteCompleted: '工作电脑上的委托已完成。',
+    remoteFailed: '工作电脑上的委托执行失败。',
     untitled: '未命名会话',
     otherComputer: '另一台电脑',
     test: '这是一条测试通知。',
@@ -55,6 +58,9 @@ const COPY = defineCopy(
     teamReady: 'A team round finished.',
     scheduleResult: 'A scheduled run finished.',
     prFeedback: 'A followed PR has new feedback.',
+    remoteApproval: 'A delegation on the work computer needs your approval there.',
+    remoteCompleted: 'A delegation on the work computer finished.',
+    remoteFailed: 'A delegation on the work computer failed.',
     untitled: 'Untitled session',
     otherComputer: 'Another computer',
     test: 'This is a test notification.',
@@ -345,7 +351,12 @@ function dockBadgeCount(snapshot) {
   return live.count + extra
 }
 
+/** A delegation followed on a work computer (`rwa:`, `rwd:`, `rwf:` from the Host) has no session here. */
+const REMOTE_WORK_EVENT = /^rw[adf]:/u
+
 function feedBody(item) {
+  if (REMOTE_WORK_EVENT.test(item.eventId) && !item.sessionId)
+    return item.kind === 'approval' ? COPY.remoteApproval : item.kind === 'failed' ? COPY.remoteFailed : COPY.remoteCompleted
   switch (item.kind) {
     case 'approval':
       return item.risk === 'elevated' ? COPY.approvalElevated : COPY.approval
@@ -504,7 +515,9 @@ function createNotifications(options) {
   const showFormatted = (source, sessionTitle, body, sessionId, eventId, meta = {}) => {
     const named = state.preferences.title ? attentionTitle(sessionTitle, 120) || COPY.untitled : 'Latch'
     const title = source.name ? `${source.name} · ${named}` : named
-    const subtitle = state.preferences.title ? meta.subtitle : undefined
+    // With titles off the banner still says which project it is about, so five running sessions are told apart; a
+    // private session's names nothing beyond Latch.
+    const subtitle = state.preferences.title || meta.private !== true ? meta.subtitle : undefined
     const validSession = typeof sessionId === 'string' && SESSION_ID.test(sessionId) ? sessionId : undefined
     const validTarget = typeof meta.targetId === 'string' && SESSION_ID.test(meta.targetId) ? meta.targetId : undefined
     const payload = {
@@ -615,6 +628,7 @@ function createNotifications(options) {
         stateful,
         category: item.category,
         subtitle: feedSubtitle(item),
+        private: item.private === true,
         targetId,
       })
     }

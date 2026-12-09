@@ -24,6 +24,7 @@ import { TopicFrame } from './TopicFrame.tsx'
 import { ResultStack } from './TopicResults.tsx'
 import { useWaitingResults } from './useAgentData.ts'
 import { useAgentWrites } from './useAgentWrites.ts'
+import { unreachableWords } from './connection.ts'
 
 const COPY = defineCopy(
   {
@@ -46,7 +47,7 @@ const COPY = defineCopy(
     capCode: 'Code tasks',
     capGitHub: 'GitHub',
     capWeb: 'Web search',
-    configureCaps: 'Enable code tasks or GitHub',
+    configureCaps: 'Enable code sessions or GitHub',
   },
 )
 
@@ -137,7 +138,9 @@ function Opening({
  */
 export function AgentChat({ shell, owner, onBack }: { shell: ShellState; owner: string; onBack: () => void }) {
   const { snapshot, phone, connection } = shell
-  const offline = connection === 'offline'
+  // Reconnecting is no better than offline for a write: say which it is.
+  const unreachable = unreachableWords(connection, snapshot.hostName)
+  const offline = unreachable !== undefined
   const agent = findAgent(snapshot, owner)
   const confirming = snapshot.customAgents === undefined
   const missing = !confirming && agent === undefined
@@ -225,7 +228,16 @@ export function AgentChat({ shell, owner, onBack }: { shell: ShellState; owner: 
             {agent?.workComputer && !pendingHere ? (
               <AgentWorkDestination owner={owner} target={agent.workComputer} />
             ) : (
-              <NewTopic key={owner} shell={shell} owner={owner} agent={agent} name={name} offline={offline} draftState={draftState} />
+              <NewTopic
+                key={owner}
+                shell={shell}
+                owner={owner}
+                agent={agent}
+                name={name}
+                offline={offline}
+                unreachable={unreachable}
+                draftState={draftState}
+              />
             )}
           </div>
         )}

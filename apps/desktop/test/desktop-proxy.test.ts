@@ -339,7 +339,7 @@ async function fakeHost(now: () => number = Date.now) {
       }
       if (req.method === 'POST' && url === '/link/api/credentials/challenge') {
         if (state.failChallenge) {
-          sendJson(res, 503, { error: 'host-closing', message: '运行节点正在关闭' })
+          sendJson(res, 503, { error: 'host-closing', message: 'Latch 服务正在关闭' })
           return
         }
         const auth = authenticate(req, true)
@@ -359,7 +359,7 @@ async function fakeHost(now: () => number = Date.now) {
           return
         }
         if (state.failRenew) {
-          sendJson(res, 503, { error: 'host-closing', message: '运行节点正在关闭' })
+          sendJson(res, 503, { error: 'host-closing', message: 'Latch 服务正在关闭' })
           return
         }
         const input = JSON.parse(body) as { nonce: string; signature: string }

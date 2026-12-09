@@ -86,6 +86,8 @@ const computer = (extra: Partial<ComputerSummary>): ComputerSummary => ({
 
 describe('computers on the start page and in the computer menu', () => {
   it('says how each computer stands and names this Mac on hover', () => {
+    // The page's own computer is a Mac here; off a Mac it says 这台电脑 (core/securityCopy.ts `onMac`).
+    vi.stubGlobal('navigator', { platform: 'MacIntel', userAgent: '' })
     expect(startComputerOption(computer({}))).toMatchObject({ label: 'build-mini', description: '在线' })
     expect(startComputerOption(computer({ state: 'offline' }))).toMatchObject({ disabledReason: '离线' })
     expect(startComputerOption(computer({ hostId: localId, local: true, name: 'studio' }))).toMatchObject({

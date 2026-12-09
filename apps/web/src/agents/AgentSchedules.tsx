@@ -16,6 +16,7 @@ import { addressable, type RosterRow } from './roster.ts'
 import { SchedulesTab } from './Schedules.tsx'
 import { AGENT_SPACE_COPY } from './spaceCopy.ts'
 import { useAgentWrites } from './useAgentWrites.ts'
+import { reachesHost, unreachableWords } from './connection.ts'
 
 export interface ScheduleGroup {
   id: string
@@ -83,7 +84,8 @@ function Group({ shell, group }: { shell: ShellState; group: ScheduleGroup }) {
         agent={group.agent}
         automations={group.automations}
         writes={writes}
-        offline={shell.connection === 'offline'}
+        offline={!reachesHost(shell.connection)}
+        unreachable={unreachableWords(shell.connection, shell.snapshot.hostName)}
         onOpenSession={shell.choose}
         onReload={() => void refreshShell()}
       />

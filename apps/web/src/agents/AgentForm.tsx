@@ -40,13 +40,13 @@ const COPY = defineCopy(
     receiveDetail: '默认只回复文字。开启后，这位 Agent 接到委托时可以使用自己聊天中的工具和权限。',
     receiveTextExternal: '这个 Harness 以你的电脑账户运行。默认只回复文字，开启后可使用聊天中允许的工具。',
     receiveExternal: '这个 Harness 无法保证只回复文字。开启后，它可以接收委托，以你的电脑账户运行并使用聊天中允许的工具。',
-    dispatchCode: '允许派出代码任务',
+    dispatchCode: '允许派出代码会话',
     dispatchCodeBrief: '每轮最多 3 个',
-    dispatchCodeDetail: '你直接发消息时，它可以在已保存的项目中开启独立工作树代码任务，并在聊天和资料页附上入口。每轮最多派出 3 个。',
-    dispatchCodeUnavailable: '当前运行方式不支持派出代码任务。',
+    dispatchCodeDetail: '你直接发消息时，它可以在已保存的项目中开启独立工作树代码会话，并在聊天和资料页附上入口。每轮最多派出 3 个。',
+    dispatchCodeUnavailable: '当前运行方式不支持派出代码会话。',
     webSearch: '允许使用 Latch 联网搜索与读取网页',
     webSearchBrief: '搜索词发往搜索服务',
-    webSearchDetail: 'Agent 可以把搜索词发给「设置 › 模型」中配置的搜索服务，也可以读取公开网页的正文。结果会标记为外部资料。',
+    webSearchDetail: 'Agent 可以把搜索词发给「设置 › 模型服务」中配置的搜索服务，也可以读取公开网页的正文。结果会标记为外部资料。',
     webSearchExternal: 'Agent 可以把搜索词发给 Latch 配置的搜索服务，也可以读取公开网页的正文。Harness 自带的联网工具由它自己管理。',
     openSearchSettings: '打开搜索服务设置…',
     effect: '何时生效',
@@ -106,7 +106,7 @@ const COPY = defineCopy(
       'This Harness runs under your computer account. It replies in text by default. Turn this on to allow the tools available in its chat.',
     receiveExternal:
       'This Harness cannot enforce a text-only reply. Turn this on to let it accept requests, run under your computer account, and use the tools allowed in its chat.',
-    dispatchCode: 'Allow dispatching code tasks',
+    dispatchCode: 'Allow dispatching code sessions',
     dispatchCodeBrief: 'Up to 3 per turn',
     dispatchCodeDetail:
       'When you message this Agent directly, it can start isolated worktree Code sessions in saved projects and link them in the chat and profile (up to 3 per turn).',
@@ -114,7 +114,7 @@ const COPY = defineCopy(
     webSearch: 'Allow Latch web search and page reading',
     webSearchBrief: 'Terms go to the search service',
     webSearchDetail:
-      'The Agent can send search terms to the service in Settings › Models and read public web pages. Results are marked as external material.',
+      'The Agent can send search terms to the service in Settings › Model services and read public web pages. Results are marked as external material.',
     webSearchExternal:
       'The Agent can send search terms to the service configured in Latch and read public web pages. The Harness manages any web tools of its own.',
     openSearchSettings: 'Open search service settings…',

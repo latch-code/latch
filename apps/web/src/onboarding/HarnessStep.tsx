@@ -1,4 +1,4 @@
-import { useEffect, useId, useState } from 'react'
+import { useEffect, useId, useRef, useState, type KeyboardEvent } from 'react'
 import type { AgentPresetSettings } from '@latch-code/protocol'
 import {
   Button,
@@ -10,27 +10,34 @@ import {
   FoldHeader,
   Hint,
   Icon,
+  InlineNotice,
   PlusGlyph,
   RefreshGlyph,
   ShieldAlertGlyph,
   Tooltip,
 } from '@latch-code/ui'
-import { api } from '../core/api.ts'
 import { foundWithoutAdapter } from '../core/agentDetection.ts'
 import { defineCopy, useLocale } from '../core/i18n.ts'
 import { SETUP_COPY } from '../core/securityCopy.ts'
 import { readOnSelect, readsOnSelect } from '../composer/harnessCatalogue.tsx'
 import { engineEntries, harnessMenuEntries, presetsToAdd } from '../composerChoice.ts'
 import { HarnessTile, MarkTile } from '../components/BrandTile.tsx'
-import { AgentPresetList, AgentSetupPanel } from '../components/SetupPanels.tsx'
+import { AgentPresetList, AgentSetupPanel, ProviderSetupPanel } from '../components/SetupPanels.tsx'
 import { TerminalFillButton } from '../components/TerminalFillButton.tsx'
 import { VisibleText } from '../components/VisibleText.tsx'
 import { middleEllipsis } from '../format.ts'
+import { DetectionFailure, usePresetLook } from '../newSession/NewSession.tsx'
+import { radioStep } from './gate.ts'
 import type { ShellState } from '../shell/useShellLayout.tsx'
 
 const COPY = defineCopy(
   {
     title: '默认用哪个 Harness？',
+    /** What a Harness is, and the way on without one. */
+    lead: 'Harness 是在这台电脑上替你跑会话的 Agent 程序，比如 Claude Code 或 Codex。不装也行：添加模型服务，用 Latch 内置。',
+    demo: '现在是演示模式：Latch 内置用演示模型回复，不调用真实模型。',
+    builtin: '或者添加模型服务，用 Latch 内置',
+    builtinNote: 'Latch 内置只读写文件，不运行命令。',
     ready: '可以用的',
     install: '还没装',
     recheck: '重新检测',
@@ -42,6 +49,10 @@ const COPY = defineCopy(
   },
   {
     title: 'Which Harness should start by default?',
+    lead: 'A Harness is the agent program that runs your sessions on this computer, such as Claude Code or Codex. You can also skip it: add a model service and use Latch built-in.',
+    demo: 'Demo mode is on: Latch built-in answers with a demo model and calls no real model.',
+    builtin: 'Or add a model service and use Latch built-in',
+    builtinNote: 'Latch built-in reads and writes files. It cannot run commands.',
     ready: 'Ready',
     install: 'Not installed',
     recheck: 'Check again',
@@ -70,18 +81,15 @@ function missing(presets: readonly AgentPresetSettings[]): AgentPresetSettings[]
  */
 export function HarnessStep({ shell }: { shell: ShellState }) {
   useLocale()
-  const { catalog, choice, submission, access, refresh } = shell
-  const [presets, setPresets] = useState<AgentPresetSettings[] | null>(null)
+  const { catalog, choice, submission, access, refresh, snapshot } = shell
+  const { presets, failure, look } = usePresetLook()
   const [checking, setChecking] = useState(false)
+  const [builtin, setBuiltin] = useState(false)
+  const radios = useRef<Array<HTMLButtonElement | null>>([])
   const [adding, setAdding] = useState<AgentPresetSettings | 'list' | null>(null)
   // Closed while something here can already start; open when installing one is the only way on.
   const [showInstall, setShowInstall] = useState<boolean | null>(null)
   const installBody = useId()
-  // Reading them makes the Host look again, as arriving here or 重新检测 wants.
-  const look = async () => {
-    const reply = await api<{ presets: AgentPresetSettings[] }>('agents').catch(() => undefined)
-    if (reply) setPresets(reply.presets)
-  }
   useEffect(() => {
     if (access.admin) void look()
   }, [access.admin])
@@ -94,6 +102,24 @@ export function HarnessStep({ shell }: { shell: ShellState }) {
   const install = missing(presets ?? [])
   const installOpen = showInstall ?? ready.length === 0
   const canAdd = !access.legacy && access.local && access.admin && catalog !== undefined && presetsToAdd(catalog).length > 0
+  const canAddService = !access.legacy && access.local && access.admin
+  const selected = ready.findIndex(entry => entry.harness.id === choice.harnessId)
+  const choose = (entry: (typeof ready)[number]) => {
+    if (entry.harness.id === choice.harnessId) return
+    // The same as choosing it in the input's Harness control, including the model read it starts there.
+    submission.updateChoice({ harnessId: entry.harness.id })
+    if (readsOnSelect(entry.harness, access)) readOnSelect(entry.harness, refresh)
+  }
+  // One tab stop, the chosen row (else the first); the arrow keys move and choose, as a radio group does.
+  const radioKeys = (event: KeyboardEvent<HTMLDivElement>) => {
+    const focused = radios.current.findIndex(item => item === event.target)
+    const index = radioStep(event.key, focused >= 0 ? focused : Math.max(0, selected), ready.length)
+    const entry = index === undefined ? undefined : ready[index]
+    if (index === undefined || !entry) return
+    event.preventDefault()
+    radios.current[index]?.focus()
+    choose(entry)
+  }
   const pathOf = (presetId: string | undefined) => presets?.find(preset => preset.id === presetId)?.detected?.path
   const boundary = (
     <Hint className="onboarding-hint" lead={<Icon icon={ShieldAlertGlyph} size={12} />} label={SETUP_COPY.agentFullAccess.label}>
@@ -133,28 +159,31 @@ export function HarnessStep({ shell }: { shell: ShellState }) {
   return (
     <>
       <h1 className="onboarding-title">{COPY.title}</h1>
+      <p className="onboarding-lead">{COPY.lead}</p>
+      {snapshot.demo && <InlineNotice tone="neutral">{COPY.demo}</InlineNotice>}
+      {failure && <DetectionFailure detail={failure} onRetry={access.admin ? recheck : undefined} checking={checking} />}
       {ready.length > 0 && (
         <div className="onboarding-group">
           <div className="onboarding-group-head">
             <span>{COPY.ready}</span>
             {boundary}
           </div>
-          <div className="onboarding-list" role="radiogroup" aria-label={COPY.title}>
-            {ready.map(entry => {
+          <div className="onboarding-list" role="radiogroup" aria-label={COPY.title} onKeyDown={radioKeys}>
+            {ready.map((entry, index) => {
               const path = entry.harness.bound?.path ?? pathOf(entry.harness.presetId ?? entry.harness.offer?.presetId)
               const checked = entry.harness.id === choice.harnessId
               return (
                 <button
                   key={entry.harness.id}
+                  ref={element => {
+                    radios.current[index] = element
+                  }}
                   type="button"
                   role="radio"
                   aria-checked={checked}
+                  tabIndex={index === (selected >= 0 ? selected : 0) ? 0 : -1}
                   className="onboarding-row"
-                  onClick={() => {
-                    // The same as choosing it in the input's Harness control, including the model read it starts there.
-                    submission.updateChoice({ harnessId: entry.harness.id })
-                    if (readsOnSelect(entry.harness, access)) readOnSelect(entry.harness, refresh)
-                  }}>
+                  onClick={() => choose(entry)}>
                   <span className="onboarding-radio" aria-hidden="true" />
                   <HarnessTile harness={entry.harness} size={20} />
                   <span className="onboarding-row-text">
@@ -238,6 +267,30 @@ export function HarnessStep({ shell }: { shell: ShellState }) {
                 })}
               </ul>
             </Collapse>
+          )}
+        </div>
+      )}
+      {ready.length === 0 && canAddService && (
+        <div className="onboarding-group">
+          {builtin ? (
+            <div className="onboarding-panel">
+              <ProviderSetupPanel
+                access={access}
+                onCancel={() => setBuiltin(false)}
+                onSaved={model => {
+                  setBuiltin(false)
+                  submission.updateChoice({ model })
+                  void refresh()
+                }}
+              />
+            </div>
+          ) : (
+            <>
+              <Button size="sm" variant="ghost" icon={PlusGlyph} className="onboarding-builtin" onClick={() => setBuiltin(true)}>
+                {COPY.builtin}
+              </Button>
+              <p className="onboarding-caption">{COPY.builtinNote}</p>
+            </>
           )}
         </div>
       )}

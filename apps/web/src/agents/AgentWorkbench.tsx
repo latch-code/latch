@@ -43,7 +43,7 @@ import { TopicFrame } from './TopicFrame.tsx'
 import { proposalDraft } from './activity.ts'
 import { personalChat, topicWords } from './chat.ts'
 import { askDelegateFocus } from './delegateFocus.ts'
-import { findAgent, readsAgents, RUN_WORDS, scheduleWords, worksIn } from './model.ts'
+import { AGENT_DELIVERY_COPY, agentDeliveryWords, findAgent, readsAgents, RUN_WORDS, scheduleWords, worksIn } from './model.ts'
 import { LockedAgents } from './parts.tsx'
 import { effectWords } from './proposals.ts'
 import { topicState } from './roster.ts'
@@ -52,6 +52,7 @@ import { AGENT_SPACE_COPY } from './spaceCopy.ts'
 import { useProposals } from './useAgentData.ts'
 import { useAgentWrites, writeFor } from './useAgentWrites.ts'
 import { agentWorkbenchData, type DelegatedWorkItem } from './workbench.ts'
+import { unreachableWords } from './connection.ts'
 
 const COPY = defineCopy(
   {
@@ -62,9 +63,9 @@ const COPY = defineCopy(
     settings: '设置',
     needsYou: '需要你',
     running: '进行中',
-    waitingReturn: '在等回传',
+    waitingReturn: '在等交回',
     schedulesAndThreads: '定时与外部话题',
-    completed: '最近完成与回传',
+    completed: '最近完成与交回',
     capabilities: '已开启的能力',
     capCode: '代码派发',
     capGitHub: 'GitHub',
@@ -77,13 +78,13 @@ const COPY = defineCopy(
     openCode: '打开代码会话',
     openTopic: '打开话题',
     untitled: '未命名会话',
-    startingCode: '正在启动代码任务',
+    startingCode: '正在启动代码会话',
     startFailed: '启动失败',
     startUnknown: '启动结果未知',
     delegatedWaiting: '等你处理',
     delegatedRunning: '运行中',
-    delegatedOpen: '待回传',
-    delegatedReturned: '已回传',
+    delegatedOpen: '待交回',
+    delegatedReturned: '已交回',
     schedules: '定时任务',
     noSchedules: '还没有定时任务',
     newSchedule: '新建定时',
@@ -129,7 +130,7 @@ const COPY = defineCopy(
     openCode: 'Open code session',
     openTopic: 'Open thread',
     untitled: 'Untitled session',
-    startingCode: 'Starting code task',
+    startingCode: 'Starting code session',
     startFailed: 'Start failed',
     startUnknown: 'Start outcome unknown',
     delegatedWaiting: 'Needs you',
@@ -168,16 +169,34 @@ function delegatedBadge(item: DelegatedWorkItem): { word: string; tone: 'warn' |
   if (handoff.status === 'start-unknown') return { word: COPY.startUnknown, tone: 'warn' }
   if (handoff.status === 'starting') return { word: COPY.startingCode, tone: 'running' }
   if (handoff.status === 'returned') {
-    return handoff.hasDeliveryDraft ? { word: COPY.deliveryReady, tone: 'warn' } : { word: COPY.delegatedReturned, tone: 'done' }
+    const delivery = agentDeliveryWords(handoff)
+    // Whether the Agent has the result yet comes first: 已交回 alone would read as handled.
+    if (delivery && delivery.tone !== 'done') return delivery
+    return handoff.hasDeliveryDraft
+      ? { word: COPY.deliveryReady, tone: 'warn' }
+      : (delivery ?? { word: COPY.delegatedReturned, tone: 'done' })
   }
   if (item.bucket === 'attention') return { word: COPY.delegatedWaiting, tone: 'warn' }
   if (item.bucket === 'running' || target?.status === 'running') return { word: COPY.delegatedRunning, tone: 'running' }
   return { word: COPY.delegatedOpen, tone: 'neutral' }
 }
 
-function DelegatedRow({ shell, item, deliver = false }: { shell: ShellState; item: DelegatedWorkItem; deliver?: boolean }) {
+function DelegatedRow({
+  shell,
+  owner,
+  item,
+  deliver = false,
+}: {
+  shell: ShellState
+  owner: string
+  item: DelegatedWorkItem
+  deliver?: boolean
+}) {
   const { handoff, target } = item
   const badge = delegatedBadge(item)
+  const delivery = agentDeliveryWords(handoff)
+  // The safe way to hand it on now is the person's own message in the Agent's chat, which takes held results with it.
+  const handNow = delivery?.carry && shell.connection === 'connected' && shell.access.scopes.has('run')
   const title = target?.title || (handoff.status === 'starting' ? COPY.startingCode : COPY.untitled)
   const approval = target ? shell.snapshot.approvals.find(entry => entry.sessionId === target.id) : undefined
   const openPrimary = () => {
@@ -208,6 +227,7 @@ function DelegatedRow({ shell, item, deliver = false }: { shell: ShellState; ite
           <span className="agent-wb-row-meta">
             {target?.worktree?.branch && <span className="is-mono">{target.worktree.branch}</span>}
             <time dateTime={handoff.updatedAt}>{whenWords(handoff.updatedAt, shell.now)}</time>
+            {delivery?.reason && <span>{delivery.reason}</span>}
           </span>
         </span>
         <StatusWord tone={badge.tone}>{badge.word}</StatusWord>
@@ -219,6 +239,11 @@ function DelegatedRow({ shell, item, deliver = false }: { shell: ShellState; ite
       {deliver && handoff.targetSessionId && (
         <Button size="xs" variant="ghost" onClick={() => shell.choose(handoff.targetSessionId!)}>
           {COPY.openCode}
+        </Button>
+      )}
+      {handNow && (
+        <Button size="xs" variant="ghost" onClick={() => shell.fillAgentDraft(owner, AGENT_DELIVERY_COPY.handNowDraft)}>
+          {AGENT_DELIVERY_COPY.handNow}
         </Button>
       )}
     </div>
@@ -283,7 +308,8 @@ function TopicItemRow({
  */
 export function AgentWorkbench({ shell, owner, onBack }: { shell: ShellState; owner: string; onBack: () => void }) {
   const { snapshot, catalog, phone, connection, access } = shell
-  const offline = connection === 'offline'
+  const unreachable = unreachableWords(connection, snapshot.hostName)
+  const offline = unreachable !== undefined
   const frozen = useLastConfirmed(connection, snapshot) !== null
   const locked = !readsAgents(snapshot)
   const agent = findAgent(snapshot, owner)
@@ -468,7 +494,7 @@ export function AgentWorkbench({ shell, owner, onBack }: { shell: ShellState; ow
                       <ul className="work-overview-list">
                         {data.attentionDelegated.map(item => (
                           <li key={item.handoff.id}>
-                            <DelegatedRow shell={shell} item={item} />
+                            <DelegatedRow shell={shell} owner={owner} item={item} />
                           </li>
                         ))}
                       </ul>
@@ -477,7 +503,7 @@ export function AgentWorkbench({ shell, owner, onBack }: { shell: ShellState; ow
                       <ul className="work-overview-list">
                         {data.readyDeliveries.map(item => (
                           <li key={item.handoff.id}>
-                            <DelegatedRow shell={shell} item={item} deliver />
+                            <DelegatedRow shell={shell} owner={owner} item={item} deliver />
                           </li>
                         ))}
                       </ul>
@@ -551,7 +577,7 @@ export function AgentWorkbench({ shell, owner, onBack }: { shell: ShellState; ow
                       ))}
                       {data.runningDelegated.map(item => (
                         <li key={item.handoff.id}>
-                          <DelegatedRow shell={shell} item={item} />
+                          <DelegatedRow shell={shell} owner={owner} item={item} />
                         </li>
                       ))}
                     </ul>
@@ -568,7 +594,7 @@ export function AgentWorkbench({ shell, owner, onBack }: { shell: ShellState; ow
                     <ul className="work-overview-list">
                       {data.waitingReturn.map(item => (
                         <li key={item.handoff.id}>
-                          <DelegatedRow shell={shell} item={item} />
+                          <DelegatedRow shell={shell} owner={owner} item={item} />
                         </li>
                       ))}
                     </ul>
@@ -601,7 +627,7 @@ export function AgentWorkbench({ shell, owner, onBack }: { shell: ShellState; ow
                           <ul className="agent-upcoming" aria-label={COPY.schedules}>
                             {data.schedules.map(automation => {
                               const writeState = writeFor(writes.state, `automation:${automation.id}`)
-                              const block = scheduleBlock({ offline, canRun: access.scopes.has('run'), agent })
+                              const block = scheduleBlock({ offline, unreachable, canRun: access.scopes.has('run'), agent })
                               return (
                                 <li key={automation.id}>
                                   <div className="agent-upcoming-row">
@@ -676,7 +702,7 @@ export function AgentWorkbench({ shell, owner, onBack }: { shell: ShellState; ow
                     <ul className="work-overview-list">
                       {(showAllReturned ? data.returnedDelegated : data.returnedDelegated.slice(0, RETURNED_LIMIT)).map(item => (
                         <li key={item.handoff.id}>
-                          <DelegatedRow shell={shell} item={item} />
+                          <DelegatedRow shell={shell} owner={owner} item={item} />
                         </li>
                       ))}
                       {data.recentRuns.slice(0, RETURNED_LIMIT).map(({ automation, run }) => {

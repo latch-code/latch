@@ -1,5 +1,6 @@
 import { HOST_STATE_REASONS, type HostStateEvent, type HostStateReason } from '@latch-code/protocol'
 import { ApiError } from './api.ts'
+import { computerName } from './securityCopy.ts'
 import { currentLocale, defineCopy } from './i18n.ts'
 
 export const CONNECTION_COPY = defineCopy(
@@ -78,9 +79,9 @@ function clock(at: string): string {
 
 /**
  * The state line shown while the Host does not answer, instead of a generic reconnecting message. `computer` is
- * `computerLabel`: 「这台 Mac」 in the Latch app there, the computer's name on any other device.
+ * `computerLabel`: 「这台 Mac」 (「这台电脑」 off a Mac) in the Latch app there, the computer's name on any other device.
  */
-export function hostNoticeCopy(notice: HostNotice, computer = 'Mac'): { title: string; body: string } {
+export function hostNoticeCopy(notice: HostNotice, computer = computerName()): { title: string; body: string } {
   if (notice.state === 'sleeping') return { title: CONNECTION_COPY.sleeping(computer, clock(notice.at)), body: CONNECTION_COPY.wake }
   switch (notice.reason) {
     case 'restart':

@@ -15,6 +15,8 @@ import {
 } from '@latch-code/protocol'
 import {
   Button,
+  CloseGlyph,
+  IconButton,
   Collapse,
   Hint,
   Icon,
@@ -23,6 +25,7 @@ import {
   HistoryGlyph,
   MessageGlyph,
   ShieldAlertGlyph,
+  CopyButton,
   Drawer,
   ValuePicker,
 } from '@latch-code/ui'
@@ -743,6 +746,8 @@ export function SessionComposer({
   // A note for the shown approval is being written: its form takes the input's place, over the untouched draft.
   const noteMode = rejectionNote?.open ? rejectionNote : undefined
   const noting = noteMode !== undefined
+  // A note whose approval went without the person: why, and the words, to put back in the input or copy.
+  const noteLeft = home ? undefined : base.rejection.left
   const shownApprovalId = approvals[Math.min(approvalIndex, approvals.length - 1)]?.id
   const [queueEdit, setQueueEdit] = useState<{ sessionId: string; deviceId: string; id: string; content: QueuedPromptContent }>()
   // A queue edit has its own draft and uploads. Its content stays with the device and session that opened it.
@@ -829,6 +834,29 @@ export function SessionComposer({
         onInspectSubagent={shell.inspectSubagent}
         {...(run ? { onStop: run.onCancel } : {})}
       />
+    ),
+    noteLeft && !noting && (
+      <Drawer key="note-left" className="note-left-drawer" label={APPROVAL_COPY.noteTitle}>
+        <p role="status">{noteLeft.why === 'settled' ? APPROVAL_COPY.noteLeftSettled : APPROVAL_COPY.noteLeftLocked}</p>
+        <span className="banner-actions">
+          {noteLeft.why === 'settled' && (
+            <Button
+              size="xs"
+              onClick={() => {
+                const input = composerRef.current
+                if (!input || input.disabled) return
+                const before = input.value.trim() === '' ? '' : '\n\n'
+                input.focus({ preventScroll: true })
+                input.setSelectionRange(input.value.length, input.value.length)
+                if (input.insertText(before + noteLeft.text)) noteLeft.dismiss()
+              }}>
+              {APPROVAL_COPY.noteBack}
+            </Button>
+          )}
+          <CopyButton size="xs" label={APPROVAL_COPY.noteCopy} text={noteLeft.text} />
+          <IconButton size="xs" label={APPROVAL_COPY.noteLeftDismiss} icon={CloseGlyph} onClick={noteLeft.dismiss} />
+        </span>
+      </Drawer>
     ),
     selectedId !== null && (submission.clearing || hostCleared) && (
       <Drawer key="clearing" className="clearing-drawer" label={SHELL_COPY.clearContext}>
@@ -1493,6 +1521,7 @@ export function SessionComposer({
                 <ComposerPermission
                   permission={composerPermission}
                   submitted={shownStart && draftMode ? { view: draftMode, hint: shownStartHint } : undefined}
+                  named={selectedId === null}
                 />
               </ComposerControl>
               <ComposerControl name="model">

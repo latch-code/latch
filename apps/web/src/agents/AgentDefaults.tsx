@@ -10,8 +10,8 @@ import type { DeviceAccess } from '../core/permissions.ts'
 import type { ShellState } from '../shell/useShellLayout.tsx'
 import { isPersonalChat, topicOwner } from './chat.ts'
 import { agentDefaultChoice, usesHostModels, withAgentDefaultChoice, type AgentDraft } from './model.ts'
-import { CONNECTION_COPY } from '../core/hostState.ts'
 import { defineCopy } from '../core/i18n.ts'
+import { reachesHost, unreachableWords } from './connection.ts'
 
 const COPY = defineCopy(
   {
@@ -137,8 +137,8 @@ export function CurrentAgentOptions({ shell, owner }: { shell: ShellState; owner
   if (!config.length && !feedback) return null
   const locked = !access.scopes.has('run')
     ? COPY.viewOnly
-    : shell.connection === 'offline'
-      ? CONNECTION_COPY.offline
+    : !reachesHost(shell.connection)
+      ? unreachableWords(shell.connection, shell.snapshot.hostName)
       : shell.active
         ? COPY.afterTurn
         : busy

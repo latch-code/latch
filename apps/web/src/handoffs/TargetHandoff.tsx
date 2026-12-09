@@ -20,6 +20,7 @@ import { fileHash, type SessionHandoffs } from './useHandoffs.ts'
 import { CONNECTION_COPY } from '../core/hostState.ts'
 import { defineCopy, formatList } from '../core/i18n.ts'
 import { useWholeHistory } from '../core/sessionHistory.ts'
+import { computerName } from '../core/securityCopy.ts'
 
 const COPY = defineCopy(
   {
@@ -29,11 +30,11 @@ const COPY = defineCopy(
     untitled: '未命名会话',
     evidenceUnreadable: '读不到选中的证据',
     handoff: '交接',
-    returnHeader: '交接 · 回传',
+    returnHeader: '交接 · 交回',
     ready: '等你交回',
     afterTurn: '这一轮结束后可交回',
     returnResult: '交回结果',
-    returnLabel: '回传',
+    returnLabel: '交回',
     close: '关闭',
     summary: '结论',
     evidence: '证据',
@@ -41,7 +42,7 @@ const COPY = defineCopy(
     failed: '没有交回',
     changed: (value1: string | number) => `${value1}已经变化了，请重新勾选`,
     unknown: '交回结果未知',
-    offline: 'Mac 不在线',
+    offline: (computer: string) => `${computer} 不在线`,
     afterReconnect: ' · 恢复后再交回',
     retrySame: '重试同一请求',
     cancel: '取消',
@@ -67,7 +68,7 @@ const COPY = defineCopy(
     failed: "Couldn't return result",
     changed: (value1: string | number) => `${value1} changed. Select the evidence again.`,
     unknown: 'Return outcome unknown',
-    offline: 'Mac offline',
+    offline: (computer: string) => `Can’t reach ${computer}`,
     afterReconnect: ' · Try again when connected',
     retrySame: 'Retry same request',
     cancel: 'Cancel',
@@ -139,7 +140,7 @@ export function TargetHandoffDock({ shell, handoffs }: { shell: ShellState; hand
       handoffs.merge(handoff)
       setOpen(false)
     } catch (error) {
-      const outcome = writeFailure(error)
+      const outcome = writeFailure(error, snapshot.hostName)
       if (outcome.kind !== 'unknown') pending.current = undefined
       const chosen = choices.filter(choice => ticked.has(choice.key))
       setFailure({
@@ -264,7 +265,7 @@ export function TargetHandoffDock({ shell, handoffs }: { shell: ShellState; hand
           )}
           {offline && (
             <p className="handoff-offline">
-              {connection === 'offline' ? CONNECTION_COPY.offline : COPY.offline}
+              {connection === 'offline' ? CONNECTION_COPY.offline : COPY.offline(computerName(snapshot.hostName))}
               {COPY.afterReconnect}
             </p>
           )}

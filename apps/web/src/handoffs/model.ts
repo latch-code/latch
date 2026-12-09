@@ -17,6 +17,7 @@ import {
 } from '@latch-code/protocol'
 import { ApiError, isUncertain, MessageError } from '../core/api.ts'
 import { defineCopy, formatNumber } from '../core/i18n.ts'
+import { computerName } from '../core/securityCopy.ts'
 
 const COPY = defineCopy(
   {
@@ -41,7 +42,7 @@ const COPY = defineCopy(
     newWorktree: '新工作树里没有选定的文件版本：去掉文件，或改用当前文件夹',
     requirementsLimit: (value1: string | number) => `要求最多 ${value1} KB`,
     selectionLimit: (value1: string | number) => `选中的文字合计最多 ${value1} KB`,
-    unknown: '已发出，Mac 没有回答；重试不会多建一个会话。',
+    unknown: (computer: string) => `已发出，${computer} 没有回答；重试不会多建一个会话。`,
     failed: '没有交接，请重试。',
     starting: '正在开始',
     started: '已开始',
@@ -79,7 +80,7 @@ const COPY = defineCopy(
     newWorktree: "The new worktree doesn't have the selected file versions. Remove the files or use the current folder.",
     requirementsLimit: (value1: string | number) => `Requirements can be up to ${value1} KB`,
     selectionLimit: (value1: string | number) => `Selected text can total up to ${value1} KB`,
-    unknown: "The Mac hasn't responded. Retrying won't create a duplicate session.",
+    unknown: (computer: string) => `No answer from ${computer}. Retrying won't create a duplicate session.`,
     failed: 'Handoff failed. Try again.',
     starting: 'Starting',
     started: 'Started',
@@ -97,7 +98,7 @@ const COPY = defineCopy(
   },
 )
 
-/** 回传: what the target may hand back. The Host keeps three scopes, so the page offers three. */
+/** 交回: what the target may hand back. The Host keeps three scopes, so the page offers three. */
 export const RETURN_SCOPES: ReadonlyArray<{ value: HandoffReturnScope; label: string }> = [
   {
     value: 'none',
@@ -145,7 +146,7 @@ export const SCOPE_FACTS: Record<HandoffReturnScope, string> = {
   },
 }
 
-/** 「回传：结论」 in a few words, for lines that only say what was agreed. */
+/** 「交回：结论」 in a few words, for lines that only say what was agreed. */
 export const scopeWords = (scope: HandoffReturnScope) => RETURN_SCOPES.find(item => item.value === scope)?.label ?? scope
 
 const fileKey = (file: FileMention) => `${file.root}\u0000${file.path}`
@@ -339,7 +340,8 @@ export type WriteFailure =
   | { kind: 'denied'; message: string; code: string }
   | { kind: 'refused'; message: string; code?: string; items?: number[] }
 
-export function writeFailure(error: unknown): WriteFailure {
+/** `hostName` names the computer in the words for a write whose result is unknown. */
+export function writeFailure(error: unknown, hostName?: string): WriteFailure {
   if (error instanceof ApiError && error.code === 'agent-write-unknown')
     return {
       kind: 'unknown',
@@ -351,7 +353,7 @@ export function writeFailure(error: unknown): WriteFailure {
     return {
       kind: 'unknown',
       get message() {
-        return COPY.unknown
+        return COPY.unknown(computerName(hostName))
       },
     }
   if (error instanceof ApiError) {
