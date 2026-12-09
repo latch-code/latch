@@ -1545,6 +1545,8 @@ function startComputers({ localHostId, localState, localSnapshot, localRequest, 
       else revealLocalWorkbench()
       return { ok: true }
     }
+    // The window opens before the saved list is read: a click on the tray or a notification that early waits for it.
+    if (!computers.isListed()) await computers.whenListed()
     const selectedProxy = computers.proxyFor(hostId)
     if (!selectedProxy) return notFound
     let window
@@ -1662,9 +1664,27 @@ function startComputers({ localHostId, localState, localSnapshot, localRequest, 
   const refused = { ok: false, error: 'forbidden', message: '只接受 Latch 页面的请求。' }
   const noGesture = { ok: false, error: 'gesture-required', message: '请在 Latch 页面上点按后再试。' }
   const isDisplayedPage = contents => contentsOf(ownerOf(contents)) === contents
-  const gestureOf = event => isDisplayedPage(event.sender) && gestures.get(event.sender)?.take() === true
+  /** Calls whose gesture was taken before the saved list was read (listedFor), as if it were taken now. */
+  const takenEarly = new WeakSet()
+  const gestureOf = event => takenEarly.delete(event) || (isDisplayedPage(event.sender) && gestures.get(event.sender)?.take() === true)
+  /**
+   * The window opens before the saved list of computers is read (load), so the first calls would see only this Mac. A
+   * call that names a computer not known yet waits for the list; its gesture, good for a second, is taken first and
+   * counts when the handler asks for it. Once the list is read nothing waits and a refused call uses no gesture.
+   * False when the call needed a gesture now and had none.
+   */
+  async function listedFor(event, hostId) {
+    if (computers.isListed() || typeof hostId !== 'string' || computers.has(hostId)) return true
+    if (!gestureOf(event)) return false
+    takenEarly.add(event)
+    await computers.whenListed()
+    return true
+  }
 
-  ipcMain.handle(COMPUTER_CHANNELS.list, event => {
+  ipcMain.handle(COMPUTER_CHANNELS.list, async event => {
+    if (!senderOf(event)) return refused
+    if (!computers.isListed()) await computers.whenListed()
+    // Checked again: the page may have gone while the list was read.
     const sender = senderOf(event)
     if (!sender) return refused
     return sender === 'full' ? computers.view({ full: true }) : sendRemote.seen(event.sender, computers.view())
@@ -1672,7 +1692,9 @@ function startComputers({ localHostId, localState, localSnapshot, localRequest, 
   ipcMain.handle(WORKSPACE_ACTIVE_CHANNEL, event =>
     senderCheck(event) && event.senderFrame === event.sender.mainFrame ? isDisplayedPage(event.sender) : undefined,
   )
-  ipcMain.handle(COMPUTER_CHANNELS.open, (event, hostId, taskId) => {
+  ipcMain.handle(COMPUTER_CHANNELS.open, async (event, hostId, taskId) => {
+    if (!senderOf(event)) return refused
+    if (!(await listedFor(event, hostId))) return noGesture
     const sender = senderOf(event)
     if (!sender) return refused
     // A page may not pull a window to the front on its own: only after a click or key on it.
@@ -1682,11 +1704,13 @@ function startComputers({ localHostId, localState, localSnapshot, localRequest, 
     const session = sender === 'full' && typeof taskId === 'string' && computers.waits(hostId, taskId) ? taskId : undefined
     return openComputer(hostId, session)
   })
-  ipcMain.handle(COMPUTER_CHANNELS.switchTo, (event, hostId) => {
-    const sender = senderCheck(event)
+  ipcMain.handle(COMPUTER_CHANNELS.switchTo, async (event, hostId) => {
     const contents = event.sender
     const frame = event.senderFrame
-    if (!sender || !frame || frame !== contents.mainFrame) return refused
+    if (!senderCheck(event) || !frame || frame !== contents.mainFrame) return refused
+    if (!(await listedFor(event, hostId))) return noGesture
+    const sender = senderCheck(event)
+    if (!sender || event.senderFrame !== frame) return refused
     if (typeof hostId !== 'string' || !computers.has(hostId)) return notFound
     if (!gestureOf(event)) return noGesture
     if (sender.hostId === hostId || (sender.kind === 'full' && hostId === localHostId)) return { ok: true }
@@ -1695,10 +1719,11 @@ function startComputers({ localHostId, localState, localSnapshot, localRequest, 
       () => !contents.isDestroyed() && event.senderFrame === frame && Boolean(senderCheck(event)) && isDisplayedPage(contents),
     )
   })
-  ipcMain.handle(
-    COMPUTER_CHANNELS.start,
-    createStartHandler({ senderOf: senderCheck, gestureOf, has: hostId => computers.has(hostId), localHostId, startOn }),
-  )
+  const startHandler = createStartHandler({ senderOf: senderCheck, gestureOf, has: hostId => computers.has(hostId), localHostId, startOn })
+  ipcMain.handle(COMPUTER_CHANNELS.start, async (event, hostId) => {
+    if (!senderCheck(event)) return refused
+    return (await listedFor(event, hostId)) ? startHandler(event, hostId) : noGesture
+  })
   const workComputer = createWorkComputerHandler({
     senderOf: event => (isDisplayedPage(event.sender) ? senderCheck(event) : undefined),
     gestureOf,

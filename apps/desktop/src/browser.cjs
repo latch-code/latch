@@ -95,8 +95,14 @@ const ADDRESS_LIMIT = 2048
 const REPORTED_URL_LIMIT = 8192
 const TITLE_LIMIT = 256
 const PANEL_LIMIT = 100_000
-/** 「截图发给 Agent」 and the frozen stand-in: PNG within the Host's image attachment limit of 5 MiB. */
+/** 「截图发给 Agent」: PNG within the Host's image attachment limit of 5 MiB. */
 const CAPTURE_LIMITS = Object.freeze({ edge: 4096, bytes: 5 * 1024 * 1024 })
+/**
+ * The frozen stand-in while an overlay covers the tab: encoded on the main thread each time an overlay opens, so it is
+ * kept smaller. 选取元素 cuts an element's picture from it, which this still leaves at or above the page's own CSS
+ * pixels in a panel up to 1280 points; the bytes stay generous so a busy page is not encoded a second time.
+ */
+const FREEZE_LIMITS = Object.freeze({ edge: 1280, bytes: 5 * 1024 * 1024 })
 /** The picture of an annotated element. */
 const CROP_LIMITS = Object.freeze({ edge: 1600, bytes: 2 * 1024 * 1024 })
 const CROP_PADDING = 8
@@ -635,15 +641,19 @@ function pixelScale(image) {
 /**
  * A NativeImage as PNG with at most `edge` pixels a side and `bytes` bytes; undefined when it is empty or will not fit
  * in three tries. It is resized for the edge before the first encode, and a PNG over the byte limit is made again from
- * the original at the size that should fit (PNG bytes grow with the area), not shrunk a step at a time. The resize is
- * in points and gives a 1x image, as it always has: a Retina capture over a limit comes out at its size in points.
+ * the original at the size that should fit (PNG bytes grow with the area), not shrunk a step at a time. `resize` takes
+ * points but gives a 1x image, whose points are its pixels: so the size asked for is in the capture's pixels, and a
+ * Retina capture over a limit comes out at the limit, not at half of it.
  * @param {Electron.NativeImage | undefined} image
  * @param {{ edge: number, bytes: number }} limits
  */
 function encodeImage(image, { edge, bytes }) {
   if (!image || image.isEmpty()) return undefined
-  const { width, height } = image.getSize()
-  let scale = Math.min(1, edge / (Math.max(width, height) * pixelScale(image)))
+  const points = image.getSize()
+  const ratio = pixelScale(image)
+  const width = points.width * ratio
+  const height = points.height * ratio
+  let scale = Math.min(1, edge / Math.max(width, height))
   for (let attempt = 0; attempt < 3; attempt++) {
     const current =
       scale < 1
@@ -1858,7 +1868,7 @@ function createPreviewBrowser(options) {
       /** @type {ReturnType<typeof encodeImage> | null} */
       let image = null
       try {
-        image = (await snapshot(tab)) ?? null
+        image = (await snapshot(tab, undefined, FREEZE_LIMITS)) ?? null
       } catch {
         image = null
       }
@@ -2065,6 +2075,7 @@ module.exports = {
   TAB_LIMIT,
   ADDRESS_LIMIT,
   CAPTURE_LIMITS,
+  FREEZE_LIMITS,
   CROP_LIMITS,
   VIEWPORTS,
   LOG_LIMIT,

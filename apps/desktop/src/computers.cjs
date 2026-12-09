@@ -916,6 +916,10 @@ function createComputers(options) {
     resume,
     /** The name the list shows for a computer (two that share one get part of their hostId). */
     nameOf: hostId => view().computers.find(item => item.hostId === hostId)?.name,
+    /** Whether `start` has read the saved list; until then only this Mac is known. */
+    isListed: () => listed,
+    /** Settles once `start` has read the saved list: what names a computer waits for it, as add and remove do. */
+    whenListed: () => whenListed,
     add,
     cancelAdd,
     remove,
