@@ -16,7 +16,7 @@ import {
   type SessionSkill,
 } from '@latch-code/protocol'
 import { isAbsolute } from 'node:path'
-import { redactKnownSecrets } from '@latch-code/core/node-kit'
+import { redactKnownSecrets, redactKnownSecretsAppended, type AppendedRedaction } from '@latch-code/core/node-kit'
 import {
   CODEX_EFFORT_ID,
   CODEX_MODEL_ID,
@@ -462,9 +462,16 @@ function commandKey(threadId: string | undefined, itemId: string): string {
   return JSON.stringify([threadId ?? null, itemId])
 }
 
-/** Keep the uncut prefix private so credentials crossing two deltas can be matched as a whole. */
-function bufferCommandOutput(text: string): string {
-  return text.length <= TOOL_TEXT_LIMIT ? text : clip(redactKnownSecrets(text), TOOL_TEXT_LIMIT)
+/**
+ * Keep the uncut prefix private so credentials crossing two deltas can be matched as a whole; `redacted` is its
+ * redaction so far, of which only the lines still open are redacted again (`redactKnownSecretsAppended`).
+ */
+function bufferCommandOutput(text: string, redacted?: AppendedRedaction): { text: string; redacted?: AppendedRedaction; shown: string } {
+  const masked = redactKnownSecretsAppended(text, redacted)
+  if (text.length <= TOOL_TEXT_LIMIT)
+    return { text, ...(masked.state ? { redacted: masked.state } : {}), shown: clip(masked.text, TOOL_TEXT_LIMIT) }
+  const head = clip(masked.text, TOOL_TEXT_LIMIT)
+  return { text: head, shown: head }
 }
 
 /**
@@ -639,7 +646,10 @@ export class CodexWire implements AgentWire {
   /** The summary part a reasoning item last streamed: a new part is a new section of the thought. */
   private readonly summaryPart = new Map<string, number>()
   /** Command output so far, per item. */
-  private readonly output = new Map<string, { text: string; turnId?: string; phase: 'delta' | 'started' | 'settled' }>()
+  private readonly output = new Map<
+    string,
+    { text: string; redacted?: AppendedRedaction; turnId?: string; phase: 'delta' | 'started' | 'settled' }
+  >()
   /** Calls a person answered: what Codex then reports declined was their choice, not Codex's refusal. */
   private readonly answered = new Set<string>()
   /** Commands a person allowed: they run from then on, whether or not they ever print anything. */
@@ -2035,17 +2045,16 @@ export class CodexWire implements AgentWire {
     if (turnId && (turnId === this.previousNativeTurnId || (current && turnId !== current))) return
     // Past the limit the kept text is its redacted head, which more output no longer changes and which was sent with
     // the delta that passed it: the turn still hears that the command runs, without 64 KB more to mask, parse and
-    // compare per delta. (Under the limit the whole text is redacted again each time: a secret's shape can run on
-    // without bound, so no tail of it is safe to redact alone.)
+    // compare per delta. (Under the limit the lines still open are redacted again each time, with the ones before as
+    // they were redacted: a secret's shape can run on without bound within a line, so no part of a line is redacted alone.)
     const full = previous !== undefined && previous.text.length > TOOL_TEXT_LIMIT
     if (full) {
       if (previous.turnId === undefined && turnId !== undefined) this.output.set(call, { ...previous, turnId })
       this.update(this.marked({ sessionUpdate: 'tool_call_update', toolCallId, status: 'in_progress' }, child))
       return
     }
-    const output = bufferCommandOutput((previous?.text ?? '') + params.delta)
-    this.output.set(call, { text: output, turnId: previous?.turnId ?? turnId, phase: previous?.phase ?? 'delta' })
-    const text = output.length > TOOL_TEXT_LIMIT ? output : clip(redactKnownSecrets(output), TOOL_TEXT_LIMIT)
+    const { shown: text, ...output } = bufferCommandOutput((previous?.text ?? '') + params.delta, previous?.redacted)
+    this.output.set(call, { ...output, turnId: previous?.turnId ?? turnId, phase: previous?.phase ?? 'delta' })
     this.update(
       this.marked(
         {
@@ -2144,7 +2153,12 @@ export class CodexWire implements AgentWire {
             ...(actions ? { actions } : {}),
           })
         if (!done) {
-          this.output.set(call, { text: prior?.text ?? '', turnId: turnId ?? prior?.turnId, phase: 'started' })
+          this.output.set(call, {
+            text: prior?.text ?? '',
+            ...(prior?.redacted ? { redacted: prior.redacted } : {}),
+            turnId: turnId ?? prior?.turnId,
+            phase: 'started',
+          })
           return
         }
         const reported = typeof item.aggregatedOutput === 'string' && item.aggregatedOutput ? item.aggregatedOutput : (prior?.text ?? '')
@@ -2509,7 +2523,9 @@ export class CodexWire implements AgentWire {
             && event.item.type === 'commandExecution'
             && event.item.id === params.itemId,
         )
-        if (command?.method === 'item/started') command.output = bufferCommandOutput((command.output ?? '') + params.delta)
+        // Past the limit the kept text is its redacted head, which more output no longer changes.
+        if (command?.method === 'item/started' && !(command.output && command.output.length > TOOL_TEXT_LIMIT))
+          command.output = bufferCommandOutput((command.output ?? '') + params.delta).text
         return
       }
       if (method !== 'item/started' && method !== 'item/completed' && method !== 'turn/started' && method !== 'turn/completed') return

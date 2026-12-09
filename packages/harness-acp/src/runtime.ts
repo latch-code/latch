@@ -1275,6 +1275,11 @@ export class AgentRuntime implements Bridge {
   private waiters: Array<{ version: number; resolve(): void; reject(error: unknown): void }> = []
   private readonly serializedTasks = new Map<string, string>()
   /**
+   * Everything but the tasks (receipts, catalogue, quota), as last written: kept while only running output changes
+   * (`markProgress`), dropped by any other mark, which every change to those fields makes.
+   */
+  private serializedHeader?: string
+  /**
    * Sessions whose rows took running output in place: their revision, snapshot and notice wait for `OUTPUT_NOTIFY_MS`.
    * `dirty` is false when the output changed nothing (the notice still reports the session alive).
    */
@@ -7218,6 +7223,7 @@ export class AgentRuntime implements Bridge {
   /** One task's record changed (`taskId`), or, without one, any task's: only those caches are dropped. */
   private mark(taskId?: string): void {
     this.invalidateCaches(taskId)
+    this.serializedHeader = undefined
     this.version++
     this.urgentVersion = this.version
     this.schedulePump()
@@ -7225,6 +7231,7 @@ export class AgentRuntime implements Bridge {
 
   /** Marks top-level metadata (receipts, catalogue, quota, custom models) dirty without invalidating cached task JSON. */
   private markMeta(): void {
+    this.serializedHeader = undefined
     this.version++
     this.urgentVersion = this.version
     this.schedulePump()
@@ -7257,7 +7264,7 @@ export class AgentRuntime implements Bridge {
         }
       }
     }
-    const header = JSON.stringify(rest)
+    const header = (this.serializedHeader ??= JSON.stringify(rest))
     return `${header.slice(0, -1)},"tasks":{${parts.join(',')}}}\n`
   }
 

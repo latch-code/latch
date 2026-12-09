@@ -3,9 +3,10 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { setTimeout as sleep } from 'node:timers/promises'
 import { isDeepStrictEqual } from 'node:util'
-import { afterEach, expect, it, vi } from 'vitest'
+import { afterEach, expect, it, onTestFinished, vi } from 'vitest'
 import type { DriverTaskDetail, Message } from '@latch-code/protocol'
 import type { Bridge, HarnessDriver, HarnessPlugin } from '@latch-code/sdk'
+import { setKnownSecrets } from '@latch-code/core/node-kit'
 import { FAKE_ACP_AGENT, FAKE_CODEX_APP_SERVER } from '@latch-code/testkit'
 import { createAcpAgentPlugin, type AcpAgentOptions } from '../src/index.ts'
 import { TOOL_TEXT_LIMIT } from '../src/mapping.ts'
@@ -275,7 +276,8 @@ it("batches a subagent's reply and its running call's output, and announces anyt
   await vi.waitFor(async () => expect(await readFile(join(dataDir, 'acp.json'), 'utf8')).toContain('done here and stopped'))
 })
 
-it("sends a command's output up to the limit with secrets redacted, then only that it still runs", async () => {
+/** A Codex wire in a turn, and the updates of its command `cmd-1`; `output` feeds that command one delta. */
+async function codexCommand() {
   const root = await mkdtemp(join(tmpdir(), 'latch-batching-codex-'))
   cleanups.push(() => rm(root, { recursive: true, force: true }))
   const updates: Array<{ status?: string; content?: Array<{ content?: { text?: string } }> }> = []
@@ -307,6 +309,14 @@ it("sends a command's output up to the limit with secrets redacted, then only th
     onNotification(method: string, params: Record<string, unknown>): void
   }
   await vi.waitFor(() => expect(native.turn).toBeDefined())
+  const output = (delta: string) =>
+    native.onNotification('item/commandExecution/outputDelta', { threadId: native.threadId, itemId: 'cmd-1', delta })
+  const texts = () => updates.map(update => update.content?.[0]?.content?.text ?? '')
+  return { updates, output, texts }
+}
+
+it("sends a command's output up to the limit with secrets redacted, then only that it still runs", async () => {
+  const { updates, output } = await codexCommand()
   const secret = `lmg1.${'A'.repeat(43)}`
   const deltas = [
     `start ${secret.slice(0, 20)}`,
@@ -316,8 +326,7 @@ it("sends a command's output up to the limit with secrets redacted, then only th
     'more\n',
     'last\n',
   ]
-  for (const delta of deltas)
-    native.onNotification('item/commandExecution/outputDelta', { threadId: native.threadId, itemId: 'cmd-1', delta })
+  for (const delta of deltas) output(delta)
   // Every delta is still heard, as a running command; none carries the key.
   expect(updates).toHaveLength(deltas.length)
   for (const update of updates) expect(update.status).toBe('in_progress')
@@ -327,4 +336,35 @@ it("sends a command's output up to the limit with secrets redacted, then only th
   // The delta that passes the limit sends the kept head; past it the text no longer moves, so none is sent again.
   expect(texts[2]!.length).toBeGreaterThan(TOOL_TEXT_LIMIT)
   for (const update of updates.slice(3)) expect(update.content).toBeUndefined()
+})
+
+it('masks a secret a command prints across deltas, inside it or at a line break, after lines already masked', async () => {
+  const { output, texts } = await codexCommand()
+  const secret = `lmg1.${'A'.repeat(43)}`
+  const device = `ldc1.dev_${'D'.repeat(22)}.${'d'.repeat(43)}`
+  const opaque = 'opaque-command-secret-' + 'Q'.repeat(8)
+  setKnownSecrets('codex-output-test', [opaque])
+  onTestFinished(() => setKnownSecrets('codex-output-test', []))
+  for (const delta of [
+    `first ${secret}\nsecond line\n`,
+    `third ${secret.slice(0, 9)}`,
+    `${secret.slice(9, 30)}`,
+    `${secret.slice(30)} done\nprogress 1%\rprogress 2% ${opaque.slice(0, 10)}`,
+    `${opaque.slice(10)}\nauthorization: Latch-Device`,
+    '\n',
+    `  ${device}\nlast`,
+  ])
+    output(delta)
+  const shown = texts()
+  // Until a secret is whole its start may show, as before; once it is, no text holds it.
+  for (const text of shown) for (const whole of [secret, opaque, device]) expect(text).not.toContain(whole)
+  expect(shown.at(-1)).toBe(
+    'first [redacted]\nsecond line\nthird [redacted] done\nprogress 1%\rprogress 2% [redacted]\nauthorization: [redacted]\nlast',
+  )
+  // A known value that spans lines is masked whole, wherever the deltas cut it.
+  setKnownSecrets('codex-output-lines-test', ['spans-one-line\nand-the-next'])
+  onTestFinished(() => setKnownSecrets('codex-output-lines-test', []))
+  output('\nspans-one-line\n')
+  output('and-the-next end')
+  expect(texts().at(-1)).toMatch(/\nlast\n\[redacted\] end$/u)
 })
