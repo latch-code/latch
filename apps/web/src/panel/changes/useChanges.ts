@@ -13,6 +13,7 @@ import type {
 import { announceChangesWrite, onChangesWrite } from '../../conversation/useTurnChanges.ts'
 import { api, ApiError, errorMessage, isUncertain, newRequestId } from '../../core/api.ts'
 import { changeListCache, fetchChangeListShared, fetchTurnChangesShared, turnListCache } from '../../core/sessionCache.ts'
+import { sameJson } from '../../core/structuralShare.ts'
 import { fileId, queryOf, type ScopeChoice } from './model.ts'
 import { CHANGE_WRITE_COPY } from './write.copy.ts'
 
@@ -100,7 +101,7 @@ export function useChanges(
   const turns = turnsState?.sessionId === sessionId ? turnsState.turns : (cachedTurns ?? EMPTY_TURNS)
   const turnsRead = turnsState?.sessionId === sessionId || cachedTurns !== undefined
   /** What the last answer said, to tell a quiet read that found nothing new. */
-  const lastRead = useRef<{ key: string; read: string }>(undefined)
+  const lastRead = useRef<{ key: string; turns: TurnChanges[]; list: ChangeList }>(undefined)
   const refusedNow = useRef(refused)
   refusedNow.current = refused
 
@@ -114,11 +115,12 @@ export function useChanges(
         nextTurns = await fetchTurnChangesShared(sessionId, signal)
         const nextList = await fetchChangeListShared(sessionId, search, signal)
         if (mine !== asked.current) return
-        const read = JSON.stringify([nextTurns, nextList])
-        const same = lastRead.current?.key === scopeKey && lastRead.current.read === read
-        lastRead.current = { key: scopeKey, read }
+        // Compared part for part, stopping at the first difference: a long list is not serialised on every quiet read.
+        const last = lastRead.current
+        const same = quiet && last?.key === scopeKey && sameJson(last.turns, nextTurns) && sameJson(last.list, nextList)
+        lastRead.current = { key: scopeKey, turns: nextTurns, list: nextList }
         // Nothing new: the open files keep their reading, and nothing on screen draws again.
-        if (quiet && same) {
+        if (same) {
           if (refusedNow.current !== undefined) setRefused(undefined)
           return
         }

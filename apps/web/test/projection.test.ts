@@ -13,7 +13,7 @@ import {
   RECENT_DETAILS,
   shareSnapshot,
 } from '../src/core/projection.ts'
-import { structuralShare } from '../src/core/structuralShare.ts'
+import { sameJson, structuralShare } from '../src/core/structuralShare.ts'
 
 const device: CurrentDevice = {
   id: 'dev_owner',
@@ -328,6 +328,29 @@ describe('authoritative stream projection', () => {
     expect(next.approvals[0]).toBe(other)
   })
 
+  it('places a merged summary where a full newest-first sort would, ties after the tasks already there', () => {
+    const at = (id: string, updatedAt: string) => ({ ...detail(id, 10).summary, updatedAt })
+    const snapshot: AppSnapshot = {
+      instanceId: 'host',
+      revision: 10,
+      device,
+      host,
+      tasks: [at('A', '2026-01-04'), at('B', '2026-01-03'), at('C', '2026-01-02'), at('D', '2026-01-01')],
+      approvals: [],
+      demo: false,
+      hostName: 'node',
+    }
+    const ids = (next: AppSnapshot) => next.tasks.map(task => task.id).join('')
+    const withSummary = (id: string, updatedAt: string) => ({ ...detail(id, 11), summary: at(id, updatedAt) })
+    expect(ids(mergeTaskSnapshot(snapshot, withSummary('C', '2026-01-05')))).toBe('CABD')
+    expect(ids(mergeTaskSnapshot(snapshot, withSummary('A', '2026-01-03')))).toBe('BACD')
+    expect(ids(mergeTaskSnapshot(snapshot, withSummary('E', '2026-01-02')))).toBe('ABCED')
+    // A delta that leaves the summary as listed leaves the list itself.
+    expect(mergeTaskSnapshot(snapshot, withSummary('B', '2026-01-03')).tasks).toBe(snapshot.tasks)
+    // A listing out of order is sorted as a whole.
+    expect(ids(mergeTaskSnapshot({ ...snapshot, tasks: snapshot.tasks.toReversed() }, withSummary('B', '2026-01-03')))).toBe('ABCD')
+  })
+
   it('keeps what an equal listing repeats, and still publishes a new listing', () => {
     const previous: AppSnapshot = {
       instanceId: 'host',
@@ -400,6 +423,17 @@ describe('authoritative stream projection', () => {
         { id: 'a', n: 3 },
       ])[0],
     ).toBe(dup[0])
+  })
+
+  it('tells equal JSON-like values part for part, whatever the key order', () => {
+    const list = { scope: 'turn', files: [{ path: 'a.ts', add: 1 }], totals: { files: 1 } }
+    expect(sameJson(list, structuredClone(list))).toBe(true)
+    expect(sameJson({ a: 1, b: [2] }, { b: [2], a: 1 })).toBe(true)
+    expect(sameJson(list, { ...list, files: [{ path: 'a.ts', add: 2 }] })).toBe(false)
+    expect(sameJson(list, { ...list, running: true })).toBe(false)
+    expect(sameJson([1, 2], [1, 2, 3])).toBe(false)
+    expect(sameJson([], {})).toBe(false)
+    expect(sameJson(null, {})).toBe(false)
   })
 
   it('never revives stale approval summaries when delayed SSE trails a newer HTTP snapshot', () => {

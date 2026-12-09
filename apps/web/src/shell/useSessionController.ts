@@ -857,7 +857,8 @@ export function useSessionController({
   const homePreparing = preparingTargets.has(homeTarget)
   const newMentionsHeld = useDraftSelect(draftStore, draft => {
     if (!newMentions.length) return false
-    const newDraftText = inputId === null ? draft : sessionDrafts.current.read(NEW_SESSION_DRAFT, privateVisible)
+    // Runs on every keystroke: a look that neither reorders the drafts nor writes storage.
+    const newDraftText = inputId === null ? draft : sessionDrafts.current.peek(NEW_SESSION_DRAFT, privateVisible)
     return newMentions.some(ref => hasFileMention(newDraftText, ref))
   })
   const creatorInputsHeld = !creator && (newAttachments.items.length > 0 || newMentionsHeld)
@@ -2504,7 +2505,7 @@ export function useSessionController({
     chooseTeamMode,
     sessionInput: {
       /** While the new-session input has the text, what waits as the open session's own draft. */
-      storedDraft: inputTarget === 'new' ? sessionDrafts.current.read(selectedId ?? NEW_SESSION_DRAFT, privateVisible) : '',
+      storedDraft: inputTarget === 'new' ? sessionDrafts.current.peek(selectedId ?? NEW_SESSION_DRAFT, privateVisible) : '',
       attachments: sessionAttachments,
       pending: sessionPending,
       sending: sessionSending,

@@ -7,7 +7,7 @@ import remarkMath from 'remark-math'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { renderMarkdown, MessageContent, renderReasoning, renderReplyMarkdown, replyComponents } from '../src/MessageContent.tsx'
 import { closeInline } from '../src/markdown/closeInline.ts'
-import { splitStreamBlocks } from '../src/markdown/streamBlocks.ts'
+import { splitStreamBlocks, streamSource } from '../src/markdown/streamBlocks.ts'
 import { createStreamingMarkdown, useStreamingMarkdown, WHOLE_PARSE_INTERVAL_MS } from '../src/markdown/renderBlocks.tsx'
 import { changeSummary, replies } from './stream-replies.ts'
 
@@ -72,6 +72,10 @@ const samples = [
   'a\r\n\r\nb',
   '\uFEFF# heading\n\ntext',
   '$x$\n\n正文',
+  'costs $5, use `Map<K,V>`\n\n后文',
+  'a $b `<c>`\nd `<e>`\n\n后文',
+  'a $b\nc$ `<d>` e\n\n后文',
+  '$a `b$ <i>x</i> c`\n\n后文',
   '$$\nx\n$$\n\n正文',
   '\\[x\\]\n\n正文',
   ':::note\n\n正文\n\n:::',
@@ -102,6 +106,20 @@ describe('streaming Markdown blocks', () => {
         .join('\n')
       expect(split, `prefix ${end}: ${JSON.stringify(prefix)}`).toBe(html(prefix))
     }
+  })
+
+  it('reads CRLF, a lone CR and a leading byte order mark as the parser does', () => {
+    for (const source of ['a\r\n\r\nb', '\uFEFF# heading\r\n\r\ntext', 'a\rb\r\r```\r\nx\r\n```\r\n\r\n后文 `<T>`']) {
+      const blocks = splitStreamBlocks(streamSource(source))
+      expect(blocks?.length, JSON.stringify(source)).toBeGreaterThan(1)
+      const split = blocks!
+        .map(block => html(block.text))
+        .filter(Boolean)
+        .join('\n')
+      // The parser keeps a CR inside a paragraph's or a code block's text; nothing drawn differs.
+      expect(split).toBe(html(source).replace(/\r\n?/gu, '\n'))
+    }
+    expect(streamSource('a\r\nb\rc\uFEFF')).toBe('a\nb\nc\uFEFF')
   })
 
   it('does not freeze a trailing blank line before its following block is known', () => {
@@ -153,6 +171,9 @@ describe('streaming Markdown blocks', () => {
 
   it('keeps code spans, quotes and fenced code of a coding reply on the block path', () => {
     expect(splitStreamBlocks('`<Button>` 组件\n\n下一段')).toHaveLength(2)
+    // A dollar sign with no partner on its line is no math, so the code after it is still code.
+    expect(splitStreamBlocks('costs $5, use `Map<K,V>`\n\n后文')).toHaveLength(2)
+    expect(splitStreamBlocks('costs $5\nuse `Map<K,V>`\n\n后文')).toHaveLength(2)
     expect(splitStreamBlocks('- 修改 `d[k]:` 与 `fn<T>()`\n\n后文')).toHaveLength(2)
     expect(splitStreamBlocks('``a ` <b>``\n\n后文')).toHaveLength(2)
     expect(splitStreamBlocks('[文件](src/a.ts) 里的 `<T>`\n\n后文')).toHaveLength(2)
@@ -172,6 +193,7 @@ describe('streaming Markdown blocks', () => {
     // A link's title holds a backtick that pairs with nothing.
     expect(splitStreamBlocks('[a](u "`") <b> `')).toBeNull()
     expect(splitStreamBlocks('$a`$ <b>`')).toBeNull()
+    expect(splitStreamBlocks('$a `b`\nc$ <span> d`')).toBeNull()
     // Definitions anywhere, in a quote or a list's fence too, give meaning to references elsewhere.
     expect(splitStreamBlocks('[a]: /u')).toBeNull()
     expect(splitStreamBlocks('> [a]: /u')).toBeNull()

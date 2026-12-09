@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import type { WorkbenchDeliveryEntry } from '@latch-code/protocol'
-import { deliveryChecks, deliveryCheckSummary, hasDelivery } from '../src/shell/useWorkbenchEvidence.ts'
+import { deliveryChecks, deliveryCheckSummary, hasDelivery, sameDelivery } from '../src/shell/useWorkbenchEvidence.ts'
 import { itemCheckWords } from '../src/board/ItemEvidence.tsx'
 
 const entry = (id: string, extra: Partial<WorkbenchDeliveryEntry> = {}): WorkbenchDeliveryEntry => ({
@@ -76,5 +76,17 @@ describe('workbench delivery evidence', () => {
   it('keeps a bound PR read error distinct from an absent PR', () => {
     expect(deliveryChecks(entry('none'))).toBeUndefined()
     expect(deliveryChecks(entry('failed', { prError: { code: 'gh-unreachable', message: '暂时无法读取 PR' } }))).toBe('暂时无法读取 PR')
+  })
+
+  it('counts a poll with the same facts, seconds later, as no change', () => {
+    const shown = new Map([['a', entry('a')]])
+    const later = (extra: Partial<WorkbenchDeliveryEntry>) =>
+      new Map([['a', entry('a', { observedAt: '2026-11-13T01:00:42.5Z', ...extra })]])
+    expect(sameDelivery(shown, later({}))).toBe(true)
+    // The stamp is shown to the minute while offline, so a new minute is a change.
+    expect(sameDelivery(shown, later({ observedAt: '2026-11-13T01:01:00Z' }))).toBe(false)
+    expect(sameDelivery(shown, later({ state: { ...entry('a').state!, files: 2 } }))).toBe(false)
+    expect(sameDelivery(shown, new Map())).toBe(false)
+    expect(sameDelivery(shown, new Map([['b', entry('b')]]))).toBe(false)
   })
 })

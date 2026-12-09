@@ -1,6 +1,6 @@
 import { Children, Fragment, isValidElement, useEffect, useMemo, useState, type ReactNode } from 'react'
 import { closeInline } from './closeInline.ts'
-import { splitStreamBlocks } from './streamBlocks.ts'
+import { splitStreamBlocks, streamSource } from './streamBlocks.ts'
 
 interface CachedBlock {
   source: string
@@ -43,7 +43,8 @@ export function createStreamingMarkdown(
   let due = 0
   const draw = (source: string, streaming: boolean): ReactNode | null => {
     due = 0
-    const blocks = streaming ? splitStreamBlocks(source) : null
+    // CRLF or a leading byte order mark would send every frame to the whole parse; the blocks read the same document with LF.
+    const blocks = streaming ? splitStreamBlocks(streamSource(source)) : null
     if (!blocks) {
       const at = now()
       if (streaming && whole && source.length >= WHOLE_PARSE_MIN_CHARS) {

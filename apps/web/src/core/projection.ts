@@ -1,4 +1,4 @@
-import type { AppSnapshot, TaskDetail, TaskStateEvent } from '@latch-code/protocol'
+import type { AppSnapshot, TaskDetail, TaskStateEvent, TaskSummary } from '@latch-code/protocol'
 import { structuralShare } from './structuralShare.ts'
 
 export interface ProjectionTicket {
@@ -303,17 +303,54 @@ export function detailOwnsSummary(snapshot: Pick<AppSnapshot, 'instanceId' | 're
   return detail?.sync?.instanceId === snapshot.instanceId && detail.sync.revision >= (snapshot.revision ?? -1)
 }
 
+/** What `localeCompare` with no locale compares by (the same order), made once instead of on every call. */
+const collator = new Intl.Collator()
+/** Task lists already known to be newest first: every list this module returns, and listings it has checked. */
+const newestFirstLists = new WeakSet<readonly TaskSummary[]>()
+
+function newestFirst(tasks: readonly TaskSummary[]): boolean {
+  if (newestFirstLists.has(tasks)) return true
+  for (let index = 1; index < tasks.length; index++) {
+    if (collator.compare(tasks[index - 1]!.updatedAt, tasks[index]!.updatedAt) < 0) return false
+  }
+  newestFirstLists.add(tasks)
+  return true
+}
+
+/**
+ * The listing with `summary` in its place, newest first, as a stable sort of the others with `summary` last would put it
+ * (after every task as new or newer). Every streamed delta of the open session comes through here, so a listing already
+ * in order takes a binary search instead of a filter and a full sort.
+ */
+function placeTask(tasks: readonly TaskSummary[], summary: TaskSummary, index: number): TaskSummary[] {
+  if (!newestFirst(tasks)) {
+    const sorted = tasks.filter(task => task.id !== summary.id)
+    sorted.push(summary)
+    return sorted.sort((a, b) => collator.compare(b.updatedAt, a.updatedAt))
+  }
+  const others = index < 0 ? tasks : tasks.toSpliced(index, 1)
+  let low = 0
+  let high = others.length
+  while (low < high) {
+    const middle = (low + high) >>> 1
+    if (collator.compare(others[middle]!.updatedAt, summary.updatedAt) >= 0) low = middle + 1
+    else high = middle
+  }
+  return others.toSpliced(low, 0, summary)
+}
+
 /** A summary or approval equal to the one already listed stays that object, and an unchanged list stays that list. */
 export function mergeTaskSnapshot(snapshot: AppSnapshot, detail: TaskDetail | null): AppSnapshot {
   if (!detail || !detailOwnsSummary(snapshot, detail)) return snapshot
   const id = detail.summary.id
-  const listed = snapshot.tasks.find(task => task.id === id)
-  const tasks = snapshot.tasks.filter(task => task.id !== id)
-  tasks.push(listed === undefined ? detail.summary : structuralShare(listed, detail.summary))
-  tasks.sort((a, b) => b.updatedAt.localeCompare(a.updatedAt))
+  const index = snapshot.tasks.findIndex(task => task.id === id)
+  const listed = index < 0 ? undefined : snapshot.tasks[index]
+  const placed = placeTask(snapshot.tasks, listed === undefined ? detail.summary : structuralShare(listed, detail.summary), index)
+  const tasks = sameItems(snapshot.tasks, placed) ? snapshot.tasks : placed
+  newestFirstLists.add(tasks)
   return {
     ...snapshot,
-    tasks: sameItems(snapshot.tasks, tasks) ? snapshot.tasks : tasks,
+    tasks,
     approvals: structuralShare(snapshot.approvals, [
       ...snapshot.approvals.filter(approval => approval.sessionId !== id),
       ...detail.approvals,

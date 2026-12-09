@@ -249,6 +249,15 @@ export class SessionDrafts {
   }
 
   /**
+   * What `read` would offer, changing nothing: neither the order in which drafts give way to the limits, nor storage. For
+   * what a render or a selector looks at, which can run on every keystroke.
+   */
+  peek(id: DraftId, allowPrivate: boolean): string {
+    const draft = this.drafts.get(id)
+    return draft && (allowPrivate || !draft.private) ? draft.text : ''
+  }
+
+  /**
    * The open composer's text for `id`, written to storage a moment later. `read` does not offer it: until the composer
    * switches away, it is the composer's.
    */
