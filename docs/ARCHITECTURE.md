@@ -430,6 +430,7 @@ Latch 的安全边界是「谁能让 Host 做什么」，不是对执行代码�
 - **重建后启动。** Host 启动时取一次构建号（`readCodeBuild`：启动脚本的字节与旁边 `dist/web/build.json` 的 SHA-256），在 `host-info` 的 `build` 里报告。`pnpm desktop` 和备用的 `scripts/desktop.sh` 都在复用启动记录中的 Host（启动脚本是这个目录的 `dist/start.js`）前从磁盘再取一次。不同（或 Host 没有报告）就是重建过，其他 Host 照旧复用、不比较。没有运行中或等待审批的会话时，启动器先报告 `restart`，核对后 SIGTERM，等它退出（最多 30 秒，从不 SIGKILL），再按本次参数启动并打印「检测到新的构建，已重启 Host。」，然后才打开窗口。忙、或它的设置来自环境变量而本次没有时，复用它并用一行说明原因。
 - **启动器的输出。** 停止旧 Host 或启动之前先核对启动脚本与旁边的 `web/index.html` 存在，缺少时说明先运行 `pnpm build`，运行中的 Host 不动。等待时每 5 秒打印一行。失败时附上这次启动之后写入 `host.log` 的最后 20 行：只读文件末尾 16 KiB（`O_NOFOLLOW`），逐行经 `redactSecrets`、去掉控制与格式字符、每行最多 300 个字符，不读其他文件。复用时只有本次带了参数或环境里有 Host 设置，才说明它们不会生效。
 - **重启期间的转发。** 主进程自己停止或启动 Host（手动重启、更新、崩溃后等待重启）时，转发失败只回 502 `host-unavailable`，页面显示正在重连，日志不记；其他情况下（例如另一次 `pnpm desktop` 重启了 Host）连不上超过 15 秒才记一次「转发请求失败」，恢复后重新计时。
+- **页面资源。** `protocol.handle` 的回答不进 Chromium 的 HTTP 缓存，主进程因此在内存里留一份 Host 标为 `immutable` 的带哈希资源（`/link/assets/<名>-<哈希>.<扩展名>`、完整的 200、无 Cookie），按 Host 实例 ID 区分，合计至多 32 MB，最久未用的先丢；Host 重启或正在重新核对时不用。
 - **忙时保持唤醒。** 主进程每 5 秒从 `host-info` 读取运行中与等待审批的会话数。接电源时，有会话运行或有审批等待就持有 `powerSaveBlocker('prevent-app-suspension')`；用电池时只在有会话运行时持有，每次最长 1 小时。Host 未运行或没有响应时释放。开关保存在桌面端数据目录的 0600 `lifecycle.json`。
 - **没有窗口时。** 在 macOS 上关闭最后一个窗口不退出桌面端，重启与保持唤醒照常；退出桌面端后这两项停止，Host 继续运行。
 - **登录项。** 只有打包后的 Latch.app 提供「登录时打开 Latch」：开发运行时登记的会是 Electron 自己的 app 包。构建与限制见「应用包与命令行」。
@@ -864,7 +865,7 @@ iOS 遇到首次发言失去回执时保留原请求。用户点核对后，App 
 | --- | --- |
 | `identity/host-key.pem` | Host 身份私钥（0600，目录 0700） |
 | `auth/devices.json`、`auth/revocations.jsonl`、`auth/offline-enrollments.json` | 设备登记（版本 2，只含凭据哈希）、撤销日志、未使用的离线连接码哈希（0600，目录 0700） |
-| `audit/audit.jsonl` | 哈希链审计记录 |
+| `audit/audit.jsonl`、`audit/audit.jsonl.checkpoint` | 哈希链审计记录：同时到达的记录共用一次写入与 fsync，各自在落盘后才确认。超过 1 MiB 后另存上次完整校验到的位置与摘要，启动时只先校验其后的行，前面的行在启动后补齐校验，校验完之前不确认任何新记录，校验不过则拒绝所有写入（`audit-chain-broken`）；摘要对不上就从头校验 |
 | `policy.json` | 本机安全策略 |
 | `settings.json` | 默认值、插件停用列表、项目及其文件夹、Agent 定义与环境变量、首次准备状态（0600） |
 | `providers.json` | 模型服务、密钥及其绑定的源与路径、「出错时改用」与「同时请求」上限（0600）；`provider.json` 是只在首次启动时迁移、不被修改的单一配置 |
@@ -1008,7 +1009,9 @@ iOS 遇到首次发言失去回执时保留原请求。用户点核对后，App 
 
 **恢复工作台页面。** 渲染进程退出或顶层工作台文档加载失败时，主进程在原窗口、原分区向该电脑的 `/link/` 发起 GET。每分钟最多自动尝试一次。再次失败时，原生对话框可「重新载入」或「回到起始页」，菜单也可重新载入。「回到起始页」只清当前设备在该视图的会话选择并打开 Code 起始页，原来的回执和已经保存的文字草稿都可读回。未选中的其他电脑视图出错后回收，下次切到它时重新打开。Host 上的工作继续执行，未确认的提交沿用页面原有的回执核对规则。
 
-**转发。** 主进程用 Node 的 HTTPS（自带根证书加系统信任库，不复用连接）按请求的来源选凭据，只附加那台 Host 的 Cookie `__Host-latch_<hostId8>`。
+**转发。** 主进程用 Node 的 HTTPS（自带根证书加系统信任库）按请求的来源选凭据，只附加那台 Host 的 Cookie `__Host-latch_<hostId8>`。
+
+- 连接按电脑与固定的证书分池复用：每个新连接先核对证书再写请求，不跨电脑、不跨证书复用，不恢复 TLS 会话。只有不是事件流的 GET、HEAD、OPTIONS 复用；同时最多 6 个，再多的另开连接而不排队；空闲 30 秒关闭（短于 Host 的 65 秒）。凭据续期、连接出错或核对失败后旧连接不再复用；换证书或移除电脑时全部断开。
 
 - 页面带来的 Cookie、`Authorization`、`Origin`、`Referer` 与 `sec-*` 一律丢弃，响应里的 `Set-Cookie` 不交给页面。
 - 主进程在 `renewAfter` 时续期。写请求不重放：只在 Host 以 `renewal-required` 拒绝后重发一次。
@@ -1038,7 +1041,7 @@ iOS 遇到首次发言失去回执时保留原请求。用户点核对后，App 
 
 **状态。** `online`、`connecting`、`offline`、`stopping` / `sleeping`（来自 `host-state`，到 `retryAfter` 前不算离线）、`revoked`（那台 Host 撤销或凭据过期，本地凭据随即删除）、`wrong-host`、`cert-error`、`cert-changed`、`outdated`（`health` 没有 hostId，不发凭据）。有 Latch 窗口在前台时主进程每 15 秒、没有时每 60 秒看一次在线的电脑；离线时从 15 秒退避到 5 分钟，`revoked` 不再看。
 
-**等你处理。** 主进程用每台电脑的已认证快照、按 `notifications.cjs` 的 `attentionOf` 算出条目 `{ hostId, taskId, title, kind: 'approval' | 'question' | 'stuck', since }`。
+**等你处理。** 主进程用每台电脑的已认证快照（读 `?part=attention`，旧版 Host 不认识它，照旧给完整快照）、按 `notifications.cjs` 的 `attentionOf` 算出条目 `{ hostId, taskId, title, kind: 'approval' | 'question' | 'stuck', since }`。
 
 - 标题去掉控制、格式（含双向覆盖）、行与段分隔符和默认可忽略字符，截到 80 个码点；每台最多最新 50 条，另有运行数（上限 100,000）。读不懂的快照被忽略；同一台电脑的读取一次一个。
 - 条目只进这台 Mac 窗口的列表（`ComputerSummary.waiting` 与 `running`）；其他电脑的窗口拿到的列表没有这两项（主进程不发，preload 也删掉）。快照本身不交给任何页面。
@@ -1133,7 +1136,7 @@ Host 约每 40ms 合并一次变化，把选中会话的状态推送给订阅它
 
 | 路径 | 谁可调用 | 说明 |
 | --- | --- | --- |
-| `GET /snapshot`、`GET /events?sessionId=`、`GET /tasks/:id` | `view` | 状态、事件流、详情 |
+| `GET /snapshot`、`GET /events?sessionId=`、`GET /tasks/:id` | `view` | 状态、事件流、详情；`GET /snapshot?part=attention` 只给桌面端主进程要读的部分（会话、审批、通知、Agent 与定时、Host 与设备、`catalog` 只留 `features` 与项目的 ID 和名字），检查与完整快照相同，不认识的 `part` 400 `snapshot-part-invalid`；同一时刻的快照共用一次会话列表，期间只有个别会话变化时重读这几个会话的列表项 |
 | `POST /tasks` | `run` | 带 `pluginCreation` 仅限本机管理端、完整数据范围和显式支持的 Harness，Host 绑定专用目录及创作归属（[插件开发](PLUGIN-DEVELOPMENT.md#创造模式与插件市场)）；L3 写启动审计，不弹确认；带 `via` 时是插件页面开始会话（[APP-PAGES.md](APP-PAGES.md#会话)）；`startMode` 只在人亲手开的会话里采用，且要 Host 自己读回同一档（[HARNESSES](HARNESSES.md#起始档)） |
 | `POST /tasks/:id/prompt` | `run` | L3 会话也可以从任何设备输入；`queue: true` 见「排队输入」 |
 | `PATCH`/`DELETE /tasks/:id`、`POST /tasks/batch` | `run` | 重命名、置顶、归档、标签、优先级（`high`、`mid`、`low`）、删除；私有会话另需 `all`；批处理见「会话搜索与批处理」 |

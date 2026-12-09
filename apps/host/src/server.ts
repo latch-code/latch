@@ -668,6 +668,8 @@ const BOARD_WARM_DELAY_MS = 2_000
 const NATIVE_BODY_HOLD_MS = 90_000
 /** Sessions the native replay log keeps states for at once; the oldest without an open stream gives way. */
 const NATIVE_BODIES_MAX = 64
+/** At most this many sessions changed alone since a snapshot read began for a later snapshot to share it. */
+const SNAPSHOT_JOIN_SESSIONS = 16
 /**
  * While no stream reads a held session, its states go into the log at most this often, the latest one last: a phone
  * that resumes replays only the latest of a burst anyway, so the states in between are read and written for no one.
@@ -4281,6 +4283,13 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
     let pendingGlobal = false
     /** Something only devices with the full data scope may hear of changed (a private 待办): a refresh just for them. */
     let pendingPrivate = false
+    type SnapshotReads = [Awaited<ReturnType<HarnessHub['listTasksProven']>>, HostView, Awaited<ReturnType<typeof appRoutes.summaries>>]
+    /** The snapshot read in progress, if any: `touched` holds the sessions that changed alone since it began. */
+    let snapshotReads:
+      | { revision: number; generation: number; asOf: string; touched: Set<string>; reads: Promise<SnapshotReads> }
+      | undefined
+    /** Moves on with every change that is not one session's alone, so a snapshot read that began before it is not shared. */
+    let listGeneration = 0
     let eventTimer: ReturnType<typeof setTimeout> | undefined
     let flushing = false
     /** Independent per-domain serialization queues so unrelated settings and plugin writes never block each other. */
@@ -11799,23 +11808,66 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
       })
     }
 
-    type SnapshotReads = [Awaited<ReturnType<HarnessHub['listTasksProven']>>, HostView, Awaited<ReturnType<typeof appRoutes.summaries>>]
-    let snapshotReads: { revision: number; reads: Promise<SnapshotReads> } | undefined
+    /**
+     * `GET /link/api/snapshot?part=attention`: what the desktop app's notifications, tray and computer list read of a
+     * snapshot. The catalog keeps only its features and each project's ID and name.
+     */
+    function attentionSnapshot(snapshot: AppSnapshot) {
+      const catalog = snapshot.catalog
+      return {
+        instanceId: snapshot.instanceId,
+        revision: snapshot.revision,
+        device: snapshot.device,
+        host: snapshot.host,
+        hostName: snapshot.hostName,
+        version: snapshot.version,
+        hostTime: snapshot.hostTime,
+        demo: snapshot.demo,
+        tasks: snapshot.tasks,
+        ...(snapshot.tasksComplete ? { tasksComplete: snapshot.tasksComplete, tasksAsOf: snapshot.tasksAsOf } : {}),
+        approvals: snapshot.approvals,
+        ...(snapshot.notifications ? { notifications: snapshot.notifications } : {}),
+        ...(snapshot.customAgents ? { customAgents: snapshot.customAgents } : {}),
+        ...(snapshot.generalAgent ? { generalAgent: snapshot.generalAgent } : {}),
+        ...(snapshot.automations ? { automations: snapshot.automations } : {}),
+        ...(catalog
+          ? { catalog: { features: catalog.features, workspaces: catalog.workspaces.map(({ id, name }) => ({ id, name })) } }
+          : {}),
+      }
+    }
+
     /**
      * The part of a snapshot that is the same for every caller: every session, the Host's own view and the plugin pages.
-     * A snapshot read at the revision of one still in progress waits for that one; a finished read is never served
-     * again. Each caller filters and projects the result for itself, and the result is not changed in place.
+     * A snapshot read waits for one still in progress when nothing but single sessions changed since that one began
+     * (`listGeneration` is the same): those sessions' list entries are then read again and put in place of theirs, so
+     * the result holds every change up to `at`. A session that is new to that listing, or whose driver has no summary of
+     * its own, needs a read of its own. A finished read is never served again. Each caller filters and projects the
+     * result for itself, and the shared result is not changed in place. `asOf` is the Host time before the listing
+     * began, for the snapshot's `tasksAsOf`.
      */
-    function sharedSnapshotReads(at: number): Promise<SnapshotReads> {
-      if (snapshotReads?.revision === at) return snapshotReads.reads
+    async function sharedSnapshotReads(at: number): Promise<{ reads: SnapshotReads; asOf: string }> {
+      const shared = snapshotReads
+      if (shared && shared.generation === listGeneration && (shared.revision === at || shared.touched.size <= SNAPSHOT_JOIN_SESSIONS)) {
+        const touched = [...shared.touched]
+        if (touched.every(id => hub!.hasFastSummary(id))) {
+          const { asOf } = shared
+          const reads = await shared.reads
+          if (!touched.length) return { reads, asOf }
+          const [listing, ...rest] = reads
+          const fresh = new Map(await Promise.all(touched.map(async id => [id, await hub!.fastListedTask(id)] as const)))
+          if (touched.every(id => fresh.get(id) && listing.tasks.some(task => task.id === id)))
+            return { reads: [{ ...listing, tasks: listing.tasks.map(task => fresh.get(task.id) ?? task) }, ...rest], asOf }
+        }
+      }
+      const asOf = hostTime()
       const reads = Promise.all([hub!.listTasksProven(), hostView(), appRoutes.summaries()])
-      const entry = { revision: at, reads }
+      const entry = { revision: at, generation: listGeneration, asOf, touched: new Set<string>(), reads }
       snapshotReads = entry
       const done = () => {
         if (snapshotReads === entry) snapshotReads = undefined
       }
       reads.then(done, done)
-      return reads
+      return { reads: await reads, asOf }
     }
 
     const fullData = (caller: Caller) => !!caller.device && devices.get(caller.device.id)?.dataScope === 'all'
@@ -13484,6 +13536,7 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
 
     /** A plugin's applied pages changed: every stream hears it and reads the snapshot again, where the pages are. */
     function sendAppUpdated(pluginId: string): void {
+      listGeneration++
       const event: AppUpdatedEvent = { type: 'app.updated', instanceId, pluginId }
       const frame = `event: app.updated\ndata: ${JSON.stringify(event)}\n\n`
       for (const [res, stream] of streams) {
@@ -13781,15 +13834,23 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
 
     function queueChange(sessionId?: string): void {
       const nextRevision = ++revision
-      if (sessionId) pendingTasks.set(sessionId, nextRevision)
-      else pendingGlobal = true
+      if (sessionId) {
+        pendingTasks.set(sessionId, nextRevision)
+        snapshotReads?.touched.add(sessionId)
+      } else {
+        pendingGlobal = true
+        listGeneration++
+      }
       scheduleEvents()
     }
 
+    /**
+     * Only a private 待办, team or proposal calls this. Neither push (sessions, approvals, questions and notifications,
+     * which schedule it themselves) nor relay state (devices, policy, relay profiles) reads those, so neither runs here.
+     */
     function refreshPrivate(): void {
-      nativePush?.schedule()
-      nativeRoutes.reconcile()
       ++revision
+      listGeneration++
       pendingPrivate = true
       scheduleEvents()
     }
@@ -18945,9 +19006,13 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
       }
       if (path === '/link/api/snapshot' && method === 'GET') {
         requireScope(caller, 'view')
+        const part = new URL(req.url ?? '/', 'http://latch.invalid').searchParams.get('part')
+        if (part !== null && part !== 'attention') throw new AppError(400, 'snapshot-part-invalid', '无法识别要读取的快照部分。')
+        // What waits for someone, for the desktop app's notifications, tray and computer list: the same sessions,
+        // approvals and notifications with the same checks, without presets, 待办, proposals, teams or plugin pages.
+        const attentionOnly = part === 'attention'
         const snapshotRevision = revision
-        const tasksAsOf = hostTime()
-        const mayDefine = caller.device.scopes.includes('admin') && isLocalListener(caller.connection.listener)
+        const mayDefine = !attentionOnly && caller.device.scopes.includes('admin') && isLocalListener(caller.connection.listener)
         const offers = mayDefine ? presetsToOffer() : []
         const defaultId = defaultHarnessId(offers)
         const providerId = defaultProviderId()
@@ -18961,10 +19026,13 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
               }
             : { ready: true }
         const snapshotDevice = currentDevice(caller)
-        const [[listing, hostInfo, appSummaries], hostCatalog] = await Promise.all([
-          sharedSnapshotReads(snapshotRevision),
-          catalog(caller, offers),
-        ])
+        const [
+          {
+            reads: [listing, hostInfo, appSummaries],
+            asOf: tasksAsOf,
+          },
+          hostCatalog,
+        ] = await Promise.all([sharedSnapshotReads(snapshotRevision), catalog(caller, offers)])
         if (privateAgentView(caller) && !customAgents.hasPending())
           await migrateAgentChats(caller, listing).catch(error => log(`Agent 聊天未能核对：${errorText(error)}`))
         const hasBodyWindow = () => !nativeOpening || nativeRoutes.verifiedUntil(nativeOpening) > now()
@@ -18974,7 +19042,7 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
         const tasks = listing.tasks.filter(task => privateVisible(caller, task)).map(questionSummary)
         const visibleTaskIds = new Set(tasks.map(task => task.id))
         const [postAttention, approvals] = await Promise.all([
-          hasBodyWindow() ? workThreadRoutes.attention(caller, itemRecords, listing.tasks) : Promise.resolve(undefined),
+          hasBodyWindow() && !attentionOnly ? workThreadRoutes.attention(caller, itemRecords, listing.tasks) : Promise.resolve(undefined),
           nativeOpening
             ? Promise.resolve([])
             : decorateAll(
@@ -19008,16 +19076,18 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
         snapshot.tasks = snapshot.tasks.filter(task => privateVisible(caller, task))
         const taskIdsAfterFirstRecheck = new Set(snapshot.tasks.map(task => task.id))
         snapshot.approvals = snapshot.approvals.filter(approval => taskIdsAfterFirstRecheck.has(approval.sessionId))
-        const handoffSummaries = handoffs.summaries(taskIdsAfterFirstRecheck)
-        if (handoffSummaries?.length) snapshot.handoffs = handoffSummaries
-        const noteCounts = reviewNotes.counts(taskIdsAfterFirstRecheck)
-        if (noteCounts.length) snapshot.reviewNotes = noteCounts
-        if (appSummaries.length) snapshot.apps = appSummaries
-        snapshot.customization = customizationRoutes.state()
+        if (!attentionOnly) {
+          const handoffSummaries = handoffs.summaries(taskIdsAfterFirstRecheck)
+          if (handoffSummaries?.length) snapshot.handoffs = handoffSummaries
+          const noteCounts = reviewNotes.counts(taskIdsAfterFirstRecheck)
+          if (noteCounts.length) snapshot.reviewNotes = noteCounts
+          if (appSummaries.length) snapshot.apps = appSummaries
+          snapshot.customization = customizationRoutes.state()
+        }
         recheck(caller, 'view')
         if (snapshot.device.dataScope !== currentDevice(caller).dataScope)
           throw new AppError(403, 'device-scope-changed', '设备的数据范围已变化，请重新读取。')
-        if (privateAgentView(caller) && !customAgents.hasPending()) snapshot.agentChats = customAgents.chats()
+        if (!attentionOnly && privateAgentView(caller) && !customAgents.hasPending()) snapshot.agentChats = customAgents.chats()
         snapshot.tasks = snapshot.tasks.filter(task => privateVisible(caller, task))
         const taskById = new Map(snapshot.tasks.map(task => [task.id, task]))
         snapshot.approvals = snapshot.approvals.filter(approval => taskById.has(approval.sessionId))
@@ -19030,7 +19100,7 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
         // Private task metadata is shown alongside its discussion, only within the native body window.
         const canReadPrivateItems = () => scope === 'all' && hasBodyWindow()
         const listedById = new Map(listing.tasks.map(task => [task.id, task]))
-        const items = workItems.list().flatMap(record => {
+        const items = (attentionOnly ? [] : workItems.list()).flatMap(record => {
           const isPrivate = itemIsPrivate(record, id => hub!.agentPrivate(id))
           if (isPrivate) workItems.notePrivate(record.id, log)
           if (isPrivate && !canReadPrivateItems()) return []
@@ -19050,7 +19120,7 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
           return [summary]
         })
         if (items.length) snapshot.items = items
-        if (!hasBodyWindow()) {
+        if (!hasBodyWindow() || attentionOnly) {
           const itemIds = new Set(items.map(item => item.id))
           snapshot.tasks = snapshot.tasks.map(task => {
             if (!task.itemId || itemIds.has(task.itemId)) return task
@@ -19058,9 +19128,9 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
             return rest
           })
         }
-        const proposals = hasBodyWindow() ? workProposalRoutes.summaries(scope) : []
+        const proposals = hasBodyWindow() && !attentionOnly ? workProposalRoutes.summaries(scope) : []
         if (proposals.length) snapshot.workProposals = proposals
-        const teamSummaries = hasBodyWindow() ? teamRoutes.summaries(scope) : []
+        const teamSummaries = hasBodyWindow() && !attentionOnly ? teamRoutes.summaries(scope) : []
         if (teamSummaries.length) snapshot.teams = teamSummaries
         if (!hasBodyWindow()) snapshot.tasks = snapshot.tasks.map(({ teamOf: _team, ...task }) => task)
         if (await reconcileNotifications(listing.tasks.map(questionSummary))) nativePush?.schedule()
@@ -19075,7 +19145,7 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
         snapshot.notifications = notifications.viewFor({ dataScope: scope, nativeWithoutWindow: !hasBodyWindow() })
         traffic.response(
           'snapshot',
-          await jsonTextAsync(res, JSON.stringify(snapshot), 200, {
+          await jsonTextAsync(res, JSON.stringify(attentionOnly ? attentionSnapshot(snapshot) : snapshot), 200, {
             skipCompression: isLocalListener(listener.listener) || listener.listener === 'loopback-tcp',
           }),
         )

@@ -1,9 +1,11 @@
+import { createHash, type Hash } from 'node:crypto'
 import { chmod, mkdir, open, readFile, stat, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
+import { setImmediate as yieldToLoop } from 'node:timers/promises'
 import { z } from 'zod'
 import { LISTENER_CLASSES, type ListenerClass } from '@latch-code/protocol'
 import { AppError } from '@latch-code/sdk'
-import { canonicalJson, sha256Hex } from '@latch-code/core/node-kit'
+import { canonicalJson, sha256Hex, writeFileAtomic } from '@latch-code/core/node-kit'
 import { AGENT_ACTIONS } from './audit-actions/agents.ts'
 import { BROWSER_ACTIONS } from './audit-actions/browser.ts'
 import { CHANGE_ACTIONS } from './audit-actions/changes.ts'
@@ -30,6 +32,14 @@ export interface AuditActor {
 
 const GENESIS = '0'.repeat(64)
 const FILE = 'audit.jsonl'
+/** Where the chain was last verified whole: an optimization of the next start only, never trusted on its own. */
+const CHECKPOINT = `${FILE}.checkpoint`
+/** A log smaller than this is verified whole at every start, as it costs little; no checkpoint is kept for it. */
+const CHECKPOINT_MIN_BYTES = 1 << 20
+/** At most this many records share one write and one fsync. */
+const BATCH_RECORDS = 512
+/** Lines verified between yields to the event loop when the checkpointed part is verified behind the start. */
+const VERIFY_CHUNK = 2000
 
 /** Strict detail schema per action, assembled from the per-area files in `audit-actions/`; each action is in one of them. */
 export const AUDIT_DETAIL = {
@@ -80,11 +90,14 @@ function hashRecord(record: Omit<AuditRecord, 'hash'>): string {
   return sha256Hex(canonicalJson(record))
 }
 
-/** Verifies complete, newline-terminated lines. */
-function verifyLines(lines: string[]): Verified | Failure {
-  let head = { seq: 0, hash: GENESIS }
+/**
+ * Verifies complete, newline-terminated lines: `lines[from, to)`, continuing the chain from `head` (the record just
+ * before `from`). Line numbers in a failure count from the file's first line.
+ */
+function verifyLines(lines: string[], from = 0, to = lines.length, start = { seq: 0, hash: GENESIS }, keep = true): Verified | Failure {
+  let head = start
   const records: AuditRecord[] = []
-  for (let index = 0; index < lines.length; index++) {
+  for (let index = from; index < to; index++) {
     const line = index + 1
     let value: unknown
     try {
@@ -101,9 +114,70 @@ function verifyLines(lines: string[]): Verified | Failure {
     const { hash, ...body } = record
     if (hashRecord(body) !== hash) return { ok: false, line, reason: 'hash' }
     head = { seq: record.seq, hash }
-    records.push(record)
+    if (keep) records.push(record)
   }
   return { ok: true, head, records }
+}
+
+function chainBroken(line: number): AppError {
+  return new AppError(
+    500,
+    'audit-chain-broken',
+    `审计记录在第 ${line} 行校验失败。原文件已保留；如需继续，请把 audit/audit.jsonl 移走后重启。`,
+  )
+}
+
+const checkpointSchema = z.strictObject({
+  v: z.literal(1),
+  bytes: z.number().int().min(1),
+  seq: z.number().int().min(1),
+  hash: hex64,
+  /** SHA-256 of the file's first `bytes` bytes. */
+  digest: hex64,
+})
+type Checkpoint = z.infer<typeof checkpointSchema>
+
+async function readCheckpoint(path: string): Promise<Checkpoint | undefined> {
+  try {
+    const parsed = checkpointSchema.safeParse(JSON.parse(await readFile(path, 'utf8')))
+    return parsed.success ? parsed.data : undefined
+  } catch {
+    return undefined
+  }
+}
+
+/**
+ * The records of lines a checkpoint says were verified, read without verifying them again; `undefined` when they do not
+ * read as that chain, which a full verification then explains. Only the order, the links and the record's form are
+ * looked at here: the hashes and the details are verified behind the start (`AuditLog.verifyBehind`).
+ */
+function trustedRecords(lines: string[], count: number, checkpoint: Checkpoint): AuditRecord[] | undefined {
+  const records: AuditRecord[] = []
+  let head = { seq: 0, hash: GENESIS }
+  for (let index = 0; index < count; index++) {
+    let record: AuditRecord
+    try {
+      record = JSON.parse(lines[index]!) as AuditRecord
+    } catch {
+      return undefined
+    }
+    if (
+      !record
+      || typeof record !== 'object'
+      || record.seq !== head.seq + 1
+      || record.prev !== head.hash
+      || typeof record.hash !== 'string'
+      || !Object.hasOwn(AUDIT_DETAIL, record.action)
+      || !record.detail
+      || typeof record.detail !== 'object'
+      || !record.actor
+      || typeof record.actor !== 'object'
+    )
+      return undefined
+    head = { seq: record.seq, hash: record.hash }
+    records.push(record)
+  }
+  return head.seq === checkpoint.seq && head.hash === checkpoint.hash ? records : undefined
 }
 
 function splitComplete(text: string): { lines: string[]; tail: string } {
@@ -143,6 +217,14 @@ export interface AuditFs {
 
 const defaultFs: AuditFs = { open: path => open(path, 'a', 0o600) }
 
+type AuditEvent<A extends AuditAction = AuditAction> = {
+  action: A
+  actor: AuditActor
+  target?: string
+  stepup?: StepupMethod
+  detail: AuditDetail<A>
+}
+
 function unavailable(): AppError {
   return new AppError(503, 'audit-unavailable', '审计记录写入失败，操作未执行')
 }
@@ -165,32 +247,60 @@ export class AuditLog {
   /** Where each record's line starts in the file, by `seq - 1`: what `readBefore` seeks to. */
   private readonly offsets: number[] = []
   private poisoned = false
+  /** Appends waiting for the next write: they share it (group commit). */
+  private batch: Array<{ event: AuditEvent; resolve: (head: { seq: number; hash: string }) => void; reject: (error: unknown) => void }> = []
+  /** SHA-256 of the acknowledged bytes so far, for a checkpoint. */
+  private readonly digest: Hash = createHash('sha256')
+  /** The acknowledged size the last checkpoint written covers, and the threshold for writing one. */
+  private checkpointed = 0
+  private checkpointMinBytes = CHECKPOINT_MIN_BYTES
+  /** A chain found broken behind the start: every append is refused with it. */
+  private broken: AppError | undefined
+  private saving: Promise<void> | undefined
 
   private constructor(
     private readonly handle: AuditFileHandle,
     private readonly now: () => number,
     private readonly path: string,
+    private readonly checkpointPath: string,
   ) {}
 
-  static async open(directory: string, options: { now?: () => number; fs?: AuditFs } = {}): Promise<AuditLog> {
+  /**
+   * Verifies the chain before anything is appended. With a checkpoint whose digest matches the file's first bytes, the
+   * lines after it are verified here and the lines it covers behind the start: appends wait for that, so no record is
+   * acknowledged, and no audited action runs, on a chain that does not verify; a broken one refuses every append.
+   */
+  static async open(directory: string, options: { now?: () => number; fs?: AuditFs; checkpointMinBytes?: number } = {}): Promise<AuditLog> {
     await mkdir(directory, { recursive: true, mode: 0o700 })
     if (process.platform !== 'win32' && ((await stat(directory)).mode & 0o077) !== 0) await chmod(directory, 0o700)
     const path = join(directory, FILE)
-    let text = ''
+    const checkpointPath = join(directory, CHECKPOINT)
+    let data = Buffer.alloc(0)
     try {
-      text = await readFile(path, 'utf8')
+      data = await readFile(path)
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error
     }
+    const text = data.toString('utf8')
     const { lines, tail } = splitComplete(text)
-    const verified = verifyLines(lines)
-    if (!verified.ok) {
-      throw new AppError(
-        500,
-        'audit-chain-broken',
-        `审计记录在第 ${verified.line} 行校验失败。原文件已保留；如需继续，请把 audit/audit.jsonl 移走后重启。`,
-      )
+    const checkpoint = await readCheckpoint(checkpointPath)
+    let trusted = 0
+    let records: AuditRecord[] | undefined
+    if (
+      checkpoint
+      && checkpoint.bytes <= data.length
+      && data[checkpoint.bytes - 1] === 0x0a
+      && createHash('sha256').update(data.subarray(0, checkpoint.bytes)).digest('hex') === checkpoint.digest
+    ) {
+      let count = 0
+      for (let at = data.indexOf(0x0a); at !== -1 && at < checkpoint.bytes; at = data.indexOf(0x0a, at + 1)) count++
+      records = trustedRecords(lines, count, checkpoint)
+      if (records) trusted = count
     }
+    const rest = verifyLines(lines, trusted, lines.length, records ? { seq: checkpoint!.seq, hash: checkpoint!.hash } : undefined)
+    if (!rest.ok) throw chainBroken(rest.line)
+    if (records) for (const record of rest.records) records.push(record)
+    const verified = { head: rest.head, records: records ?? rest.records }
     const now = options.now ?? Date.now
     let tornBytes = 0
     if (tail !== '') {
@@ -200,8 +310,10 @@ export class AuditLog {
     }
     const handle = await (options.fs ?? defaultFs).open(path)
     if (process.platform !== 'win32' && ((await stat(path)).mode & 0o077) !== 0) await chmod(path, 0o600)
-    const log = new AuditLog(handle, now, path)
-    log.bytes = Buffer.byteLength(text) - tornBytes
+    const log = new AuditLog(handle, now, path, checkpointPath)
+    log.checkpointMinBytes = options.checkpointMinBytes ?? CHECKPOINT_MIN_BYTES
+    log.bytes = data.length - tornBytes
+    log.digest.update(data.subarray(0, log.bytes))
     if (tornBytes) {
       await handle.truncate(log.bytes)
       await handle.sync()
@@ -214,9 +326,63 @@ export class AuditLog {
       log.hashes.push(record.hash)
       log.index(record)
     }
+    if (trusted) {
+      log.checkpointed = checkpoint!.bytes
+      log.queue = log.verifyBehind(lines, trusted).then(() => log.saveCheckpoint())
+    } else log.queue = log.saveCheckpoint()
     if (tornBytes)
       await log.append({ action: 'audit.torn-tail-removed', actor: { listener: 'host', via: 'startup' }, detail: { bytes: tornBytes } })
     return log
+  }
+
+  /** The lines a checkpoint covers, verified in full as at a start without one, yielding to the event loop between chunks. */
+  private async verifyBehind(lines: string[], count: number): Promise<void> {
+    let head = { seq: 0, hash: GENESIS }
+    for (let from = 0; from < count; from += VERIFY_CHUNK) {
+      await yieldToLoop()
+      let result: Verified | Failure
+      try {
+        result = verifyLines(lines, from, Math.min(count, from + VERIFY_CHUNK), head, false)
+      } catch {
+        result = { ok: false, line: from + 1, reason: 'schema' }
+      }
+      if (!result.ok) {
+        this.broken = chainBroken(result.line)
+        return
+      }
+      head = result.head
+    }
+  }
+
+  /**
+   * Records where the chain was last verified whole, once the log is large enough for that to matter. Only a start
+   * reads it, and only as far as its digest matches the file; any failure just leaves the next start a full check.
+   */
+  private saveCheckpoint(): Promise<void> {
+    // One at a time, so an older one never lands last; `close` waits for the one under way.
+    if (this.saving) return this.saving.then(() => this.saveCheckpoint())
+    if (this.broken || this.bytes < this.checkpointMinBytes || this.bytes === this.checkpointed) return Promise.resolve()
+    const saving = this.writeCheckpoint().finally(() => {
+      this.saving = undefined
+    })
+    this.saving = saving
+    return saving
+  }
+
+  private async writeCheckpoint(): Promise<void> {
+    const checkpoint: Checkpoint = {
+      v: 1,
+      bytes: this.bytes,
+      seq: this.headState.seq,
+      hash: this.headState.hash,
+      digest: this.digest.copy().digest('hex'),
+    }
+    try {
+      await writeFileAtomic(this.checkpointPath, `${JSON.stringify(checkpoint)}\n`, { prefix: `.${CHECKPOINT}-` })
+      this.checkpointed = checkpoint.bytes
+    } catch {
+      // Not needed for anything but a faster start.
+    }
   }
 
   head(): { seq: number; hash: string } {
@@ -354,51 +520,44 @@ export class AuditLog {
     }
   }
 
-  /** Validation failures throw `audit-detail-invalid` (a programming error: the action must be refused). */
-  append<A extends AuditAction>(event: {
-    action: A
-    actor: AuditActor
-    target?: string
-    stepup?: StepupMethod
-    detail: AuditDetail<A>
-  }): Promise<{ seq: number; hash: string }> {
-    const run = this.queue.then(() => this.write(event))
-    this.queue = run.catch(() => {})
-    return run
+  /**
+   * Validation failures throw `audit-detail-invalid` (a programming error: the action must be refused). Appends made
+   * while a write is under way share the next one, one fsync for all of them; each resolves only once its line is synced.
+   */
+  append<A extends AuditAction>(event: AuditEvent<A>): Promise<{ seq: number; hash: string }> {
+    return new Promise((resolve, reject) => {
+      this.batch.push({ event, resolve, reject })
+      if (this.batch.length === 1) this.schedule()
+    })
   }
 
-  private async write<A extends AuditAction>(event: {
-    action: A
-    actor: AuditActor
-    target?: string
-    stepup?: StepupMethod
-    detail: AuditDetail<A>
-  }): Promise<{ seq: number; hash: string }> {
-    const schema = AUDIT_DETAIL[event.action] as z.ZodType | undefined
-    const detail = schema?.safeParse(event.detail)
-    const actor = actorSchema.safeParse(event.actor)
-    const target = event.target ?? ''
-    if (!schema || !detail?.success || !actor.success || !targetSchema.safeParse(target).success) {
-      throw new AppError(500, 'audit-detail-invalid', '审计记录内容无效，操作未执行')
+  private schedule(): void {
+    const run = this.queue.then(() => this.flush())
+    this.queue = run.catch(() => {})
+  }
+
+  private async flush(): Promise<void> {
+    const taken = this.batch.splice(0, BATCH_RECORDS)
+    if (this.batch.length) this.schedule()
+    const written: Array<{ entry: (typeof taken)[number]; record: AuditRecord; line: Buffer }> = []
+    let head = this.headState
+    for (const entry of taken) {
+      let record: AuditRecord
+      try {
+        record = this.record(entry.event, head)
+      } catch (error) {
+        entry.reject(error)
+        continue
+      }
+      head = { seq: record.seq, hash: record.hash }
+      written.push({ entry, record, line: Buffer.from(`${JSON.stringify(record)}\n`, 'utf8') })
     }
-    if (this.poisoned) throw unavailable()
-    const body: Omit<AuditRecord, 'hash'> = {
-      v: 1,
-      seq: this.headState.seq + 1,
-      at: new Date(this.now()).toISOString(),
-      actor: actor.data,
-      action: event.action,
-      target,
-      stepup: event.stepup ?? 'none',
-      detail: detail.data as Record<string, unknown>,
-      prev: this.headState.hash,
-    }
-    const record: AuditRecord = { ...body, hash: hashRecord(body) }
-    const line = Buffer.from(`${JSON.stringify(record)}\n`, 'utf8')
+    if (!written.length) return
+    const data = written.length === 1 ? written[0]!.line : Buffer.concat(written.map(item => item.line))
     try {
       // A short count without an error (a disk filling up mid-write) must not be acknowledged as a full record.
-      const { bytesWritten } = await this.handle.write(line)
-      if (bytesWritten !== line.length) throw new Error('short write')
+      const { bytesWritten } = await this.handle.write(data)
+      if (bytesWritten !== data.length) throw new Error('short write')
       await this.handle.sync()
     } catch {
       // Cut back to the last acknowledged byte so the chain stays valid; if that fails too, refuse every later append.
@@ -408,18 +567,49 @@ export class AuditLog {
       } catch {
         this.poisoned = true
       }
-      throw unavailable()
+      for (const { entry } of written) entry.reject(unavailable())
+      return
     }
-    this.offsets.push(this.bytes)
-    this.bytes += line.length
-    this.headState = { seq: record.seq, hash: record.hash }
-    this.hashes.push(record.hash)
-    this.index(record)
-    return { seq: record.seq, hash: record.hash }
+    for (const { entry, record, line } of written) {
+      this.offsets.push(this.bytes)
+      this.bytes += line.length
+      this.digest.update(line)
+      this.headState = { seq: record.seq, hash: record.hash }
+      this.hashes.push(record.hash)
+      this.index(record)
+      entry.resolve({ seq: record.seq, hash: record.hash })
+    }
+    if (this.bytes - this.checkpointed >= 4 * this.checkpointMinBytes) void this.saveCheckpoint()
+  }
+
+  /** The record of `event` following `head`, or why it cannot be appended. */
+  private record(event: AuditEvent, head: { seq: number; hash: string }): AuditRecord {
+    const schema = AUDIT_DETAIL[event.action] as z.ZodType | undefined
+    const detail = schema?.safeParse(event.detail)
+    const actor = actorSchema.safeParse(event.actor)
+    const target = event.target ?? ''
+    if (!schema || !detail?.success || !actor.success || !targetSchema.safeParse(target).success) {
+      throw new AppError(500, 'audit-detail-invalid', '审计记录内容无效，操作未执行')
+    }
+    if (this.broken) throw this.broken
+    if (this.poisoned) throw unavailable()
+    const body: Omit<AuditRecord, 'hash'> = {
+      v: 1,
+      seq: head.seq + 1,
+      at: new Date(this.now()).toISOString(),
+      actor: actor.data,
+      action: event.action,
+      target,
+      stepup: event.stepup ?? 'none',
+      detail: detail.data as Record<string, unknown>,
+      prev: head.hash,
+    }
+    return { ...body, hash: hashRecord(body) }
   }
 
   async close(): Promise<void> {
     await this.queue
+    await this.saveCheckpoint()
     await this.handle.close()
   }
 }

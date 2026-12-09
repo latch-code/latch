@@ -55,23 +55,21 @@ export function chooseEncoding(req: IncomingMessage | undefined): ResponseEncodi
 }
 
 /**
- * From this size on, a body compressed on the event loop (`compressBuffer`) gets the fastest level: the time it takes
- * grows with the body and every other request waits for it. Routes with bodies this large as a rule answer with
- * `jsonTextAsync`, which compresses off the loop at the usual level.
+ * Below this size a body is compressed on the event loop; from it on, every other request would wait for it as it
+ * grows, so `jsonText` compresses it off the loop.
  */
-const SYNC_FAST_BYTES = 64 * KIB
+const SYNC_MAX_BYTES = 64 * KIB
 
-export function compressBuffer(raw: Buffer, encoding: ResponseEncoding): Buffer {
-  const fast = raw.length >= SYNC_FAST_BYTES
+function compressBuffer(raw: Buffer, encoding: ResponseEncoding): Buffer {
   if (encoding === 'br') {
     return brotliCompressSync(raw, {
       params: {
-        [zlibConstants.BROTLI_PARAM_QUALITY]: fast ? 1 : 2,
+        [zlibConstants.BROTLI_PARAM_QUALITY]: 2,
         [zlibConstants.BROTLI_PARAM_SIZE_HINT]: raw.length,
       },
     })
   }
-  return gzipSync(raw, { level: fast ? 1 : 4 })
+  return gzipSync(raw, { level: 4 })
 }
 
 export async function compressBufferAsync(raw: Buffer, encoding: ResponseEncoding): Promise<Buffer> {
@@ -135,6 +133,24 @@ export function jsonText(res: ServerResponse, body: string, status = 200): numbe
     && canCompressPath(req?.url)
   ) {
     const encoding = chooseEncoding(req)
+    if (encoding && bytes >= SYNC_MAX_BYTES) {
+      // Off the event loop, as `jsonTextAsync` does, for a caller that does not wait. The headers go now, so the response
+      // counts as answered at once (a later failure destroys it instead of writing a second answer); its length is not
+      // known yet, so the body goes chunked. JSON this large always comes out smaller.
+      res.writeHead(status, {
+        'content-type': 'application/json; charset=utf-8',
+        'cache-control': 'no-store',
+        'content-encoding': encoding,
+        vary: 'accept-encoding',
+      })
+      compressBufferAsync(Buffer.from(body, 'utf8'), encoding).then(
+        compressed => {
+          if (!res.destroyed && !res.writableEnded) res.end(compressed)
+        },
+        () => res.destroy(),
+      )
+      return bytes
+    }
     if (encoding) {
       const compressed = compressBuffer(Buffer.from(body, 'utf8'), encoding)
       if (compressed.length + 32 < bytes) {

@@ -813,6 +813,21 @@ export class HarnessHub implements Bridge {
     return { tasks, complete, listed: new Set(discovered.map(([member]) => member.driver.id)) }
   }
 
+  /**
+   * One routed session's list entry, as `listTasksProven` lists it, from its driver's own summary: undefined where that
+   * driver has none, does not answer or no longer owns the session. Never falls back to listing every session.
+   */
+  async fastListedTask(sessionId: string): Promise<TaskSummary | undefined> {
+    const member = this.owner(sessionId)
+    if (!member?.bridge.taskSummary) return undefined
+    try {
+      const found = await listedSummary(member.bridge, sessionId)
+      return found && this.owner(sessionId) === member ? listed(this.present(member.driver.id, found)) : undefined
+    } catch {
+      return undefined
+    }
+  }
+
   /** Find one list entry with the list's content restrictions. Discovery remains authoritative for unclaimed IDs. */
   async listedTask(sessionId: string): Promise<TaskSummary | undefined> {
     const member = this.owner(sessionId)

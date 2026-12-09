@@ -578,12 +578,26 @@ function baseFor(entry: ModelWire, port: number): string {
  * A streamed Chat Completions request asks for usage in its last chunk, as every Chat client of Latch's reads it, so the
  * turn's tokens are known. Undefined: the body goes as it came.
  */
-function withUsage(entry: ModelWire, body: Record<string, unknown>): Buffer | undefined {
-  if (entry !== 'chat-completions' || body.stream !== true) return undefined
-  const options = body.stream_options
+/**
+ * A streamed Chat Completions request asks for its usage, which the reply then reports. Without `stream_options`, the
+ * one member goes in front of the others in the request's own text, which is otherwise sent as it came; with them, the
+ * request is written again from its exact numbers. `fields` follows, so what reads it sees what is sent.
+ */
+export function withUsage(entry: ModelWire, fields: Record<string, unknown>, text: string): string | undefined {
+  if (entry !== 'chat-completions' || fields.stream !== true) return undefined
+  const options = fields.stream_options
   if (options !== undefined && (typeof options !== 'object' || options === null || Array.isArray(options))) return undefined
   if ((options as Record<string, unknown> | undefined)?.include_usage !== undefined) return undefined
-  return Buffer.from(JSON.stringify({ ...body, stream_options: { ...(options as object | undefined), include_usage: true } }))
+  fields.stream_options = { ...(options as object | undefined), include_usage: true }
+  // `fields` is an object, so the text's first character that is not white space is its `{`.
+  const open = text.search(/\S/u)
+  if (options === undefined && text[open] === '{') {
+    const rest = text.slice(open + 1)
+    return `{"stream_options":{"include_usage":true}${/^\s*\}/u.test(rest) ? '' : ','}${rest}`
+  }
+  const exact = exactJson(text) as Record<string, unknown>
+  exact.stream_options = { ...(exact.stream_options as object), include_usage: true }
+  return JSON.stringify(exact)
 }
 
 export class ModelGatewayServer implements ModelGateway {
@@ -773,14 +787,14 @@ export class ModelGatewayServer implements ModelGateway {
     binding: Binding,
     candidate: Candidate,
     service: GatewayService,
-    asked: { model: string; body: Buffer; fields: Record<string, unknown> },
+    asked: { model: string; body: Buffer; text: string; fields: Record<string, unknown> },
   ): Prepared {
     const first = candidate.providerId === binding.providerId && candidate.model === asked.model
     // Codex's client tool search is a tool type few services know: it goes as a plain function, in either case.
     const search = binding.entry === 'responses' && usesClientSearch(asked.fields)
     if (binding.entry === candidate.upstream) {
       if (first && !search) return { body: asked.body }
-      let exact = exactJson(asked.body.toString('utf8')) as Record<string, unknown>
+      let exact = exactJson(asked.text) as Record<string, unknown>
       if (search) exact = searchAsFunction(exact)
       exact.model = candidate.model
       return { body: Buffer.from(JSON.stringify(exact)), ...(search ? { search: true as const } : {}) }
@@ -788,13 +802,13 @@ export class ModelGatewayServer implements ModelGateway {
     const scope = { providerId: candidate.providerId, model: candidate.model, wire: candidate.upstream }
     const openReasoning = (value: string) => this.reasoning.open(scope, value)
     let converted: GatewayRequest
-    if (binding.entry === 'anthropic-messages') converted = decodeAnthropic(asked.body.toString('utf8'), openReasoning)
+    if (binding.entry === 'anthropic-messages') converted = decodeAnthropic(asked.text, openReasoning, asked.fields)
     else if (search) {
       // The search's results name the found tools as this service will see them.
-      const source = JSON.stringify(searchAsFunction(exactJson(asked.body.toString('utf8')) as Record<string, unknown>, wireNameOf))
+      const source = JSON.stringify(searchAsFunction(exactJson(asked.text) as Record<string, unknown>, wireNameOf))
       converted = decodeResponses(JSON.parse(source), openReasoning, source)
       converted.search = true
-    } else converted = decodeResponses(asked.fields, openReasoning, asked.body.toString('utf8'))
+    } else converted = decodeResponses(asked.fields, openReasoning, asked.text)
     converted.model = candidate.model
     const allowed = service.modelCapabilities?.[candidate.model]?.thinking
     if (converted.effort && !allowed?.includes(converted.effort)) {
@@ -857,15 +871,26 @@ export class ModelGatewayServer implements ModelGateway {
     } catch (error) {
       return refuse(res, 413, 'body-too-large', error instanceof Error ? error.message : '请求内容过大', shape)
     }
+    // Read once, here: the text and its parse go along with the request to every candidate that needs them.
+    let text = body.toString('utf8')
     let parsed: unknown
     try {
-      parsed = JSON.parse(body.toString('utf8'))
+      parsed = JSON.parse(text)
     } catch {
       return refuse(res, 400, 'invalid-json', '请求不是有效的 JSON', shape)
     }
     const fields = typeof parsed === 'object' && parsed !== null && !Array.isArray(parsed) ? (parsed as Record<string, unknown>) : {}
     const model = typeof fields.model === 'string' ? fields.model : undefined
-    body = withUsage(binding.entry, fields) ?? body
+    let usageText: string | undefined
+    try {
+      usageText = withUsage(binding.entry, fields, text)
+    } catch {
+      return refuse(res, 400, 'gateway-translation-input', '请求包含无法保留的数值，Latch 没有转发。', shape)
+    }
+    if (usageText !== undefined) {
+      text = usageText
+      body = Buffer.from(text)
+    }
     // A token count is forwarded to the session's service like any request, and has no reply of the model to count.
     const entry = model && !target.count ? counted(tally, model) : undefined
     if (!model || !binding.models.has(model)) {
@@ -880,13 +905,14 @@ export class ModelGatewayServer implements ModelGateway {
       const values = config && typeof config === 'object' && !Array.isArray(config) ? (config as Record<string, unknown>) : undefined
       if (binding.thinking.effort === null && values?.effort !== undefined) {
         try {
-          const exact = exactJson(body.toString('utf8')) as Record<string, unknown>
+          const exact = exactJson(text) as Record<string, unknown>
           const kept = exact.output_config as Record<string, unknown>
           delete kept.effort
           if (!Object.keys(kept).length) delete exact.output_config
           delete values.effort
           if (!Object.keys(values).length) delete fields.output_config
-          body = Buffer.from(JSON.stringify(exact))
+          text = JSON.stringify(exact)
+          body = Buffer.from(text)
         } catch {
           failed(entry)
           return refuse(res, 400, 'gateway-translation-input', '请求包含无法保留的数值，Latch 没有转发。', shape)
@@ -907,17 +933,18 @@ export class ModelGatewayServer implements ModelGateway {
       if (binding.thinking.effort === null && values && effort !== undefined) {
         // This is the Host's explicit default intent. Keep unrelated reasoning fields and exact numeric tokens.
         try {
-          const exact = exactJson(body.toString('utf8')) as Record<string, unknown>
+          const exact = exactJson(text) as Record<string, unknown>
           delete (exact.reasoning as Record<string, unknown>).effort
           delete values.effort
-          body = Buffer.from(JSON.stringify(exact))
+          text = JSON.stringify(exact)
+          body = Buffer.from(text)
         } catch {
           failed(entry)
           return refuse(res, 400, 'gateway-translation-input', '请求包含无法保留的数值，Latch 没有转发。', shape)
         }
       }
     }
-    const asked = { model, body, fields }
+    const asked = { model, body, text, fields }
     const own: Candidate = { providerId: binding.providerId, upstream: binding.upstream, model, fingerprint: binding.fingerprint }
     // The request's line in the usage ledger, written once when its result is known: names and numbers, nothing it said.
     // A token count is no model request and has none.
