@@ -200,6 +200,7 @@ import {
   type SessionDefaults,
   type TaskDetail,
   type TaskDeltaEvent,
+  type TaskMessagesEvent,
   type TaskStateEvent,
   type RunEnd,
   type TaskStatus,
@@ -562,7 +563,7 @@ import {
   workApproval,
   workTaskContent,
 } from './task-content.ts'
-import { SESSION_PROMPT_CHARS, TASK_DELTA_HEADER, TASK_DELTA_PROTOCOL } from '@latch-code/protocol'
+import { SESSION_PROMPT_CHARS, TASK_DELTA_HEADER, TASK_DELTA_PROTOCOL, TASK_MESSAGES_PROTOCOL } from '@latch-code/protocol'
 import { DiagnosticLog, diagnosticsBundle, type DiagnosticCategory } from './diagnostics.ts'
 import {
   checkProvider,
@@ -4224,7 +4225,7 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
      * `JSON.stringify(projected)`. A reader's stamped full frame is `event` with `stream` added last and every other
      * member the same value, so its JSON is the event's with the stamp spliced in before the closing brace.
      */
-    const projectedJson = (event: TaskStateEvent, projected: TaskStateEvent | TaskDeltaEvent): string => {
+    const projectedJson = (event: TaskStateEvent, projected: TaskStateEvent | TaskDeltaEvent | TaskMessagesEvent): string => {
       if (projected === event) return jsonOf(event)
       if (projected.type !== 'task-state' || projected.stream === undefined) return JSON.stringify(projected)
       const keys = Object.keys(event),
@@ -19228,7 +19229,10 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
           scope: JSON.stringify([caller.device.dataScope, caller.device.scopes.toSorted()]),
           ...(sessionId && req.headers[TASK_DELTA_HEADER] === TASK_DELTA_PROTOCOL
             ? { delta: new TaskDeltaStream(randomUUID(), deltaCache) }
-            : {}),
+            : // Message changes have no place in the native replay log, so only a page's stream may ask for them.
+              sessionId && !nativeOpening && req.headers[TASK_DELTA_HEADER] === TASK_MESSAGES_PROTOCOL
+              ? { delta: new TaskDeltaStream(randomUUID(), deltaCache, TASK_MESSAGES_PROTOCOL) }
+              : {}),
         })
         const cleanupStream = () => {
           forgetStream(res)

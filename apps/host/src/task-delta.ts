@@ -4,12 +4,18 @@ import {
   MAX_TASK_TEXT_BYTES,
   scalarUtf8Length,
   TASK_DELTA_PROTOCOL,
+  TASK_MESSAGES_PROTOCOL,
   taskDelta,
   type Message,
   type TaskDeltaEvent,
+  type TaskDetail,
+  type TaskMessageChanges,
+  type TaskMessagesEvent,
   type TaskStateEvent,
+  type TaskStreamProtocol,
   type TaskStreamStamp,
 } from '@latch-code/protocol'
+import { isDeepFrozen } from './task-content.ts'
 
 const frozenMessageDigest = new WeakMap<Message, string>()
 
@@ -53,9 +59,31 @@ interface Projection {
   bytes: number
 }
 
-type Baseline = Projection & { stateSeq: number }
+/**
+ * What a `delta-v2` reader last received apart from the live text: its messages (a copy of the array, since a driver may
+ * grow its own), a digest for each one that is not deep-frozen (frozen rows are compared by identity, then by their
+ * cached digest), and a print of every other top-level field but `sync`.
+ */
+interface Body {
+  rows: readonly Message[]
+  digests: ReadonlyArray<string | undefined>
+  fields: ReadonlyMap<string, string>
+  bytes: number
+}
+/** Both parts of one authorized projection, each computed at most once per broadcast. */
+interface Capture {
+  text?: Projection | undefined
+  body?: Body
+}
+interface Baseline {
+  stateSeq: number
+  revision: number
+  text: Projection | undefined
+  body: Body | undefined
+  bytes: number
+}
 /** Local to one synchronous broadcast, keyed by the already-authorized projection. */
-export type TaskDeltaBatch = Map<TaskStateEvent, Projection | undefined>
+export type TaskDeltaBatch = Map<TaskStateEvent, Capture>
 
 /** One snapshot per retained subscription, with independent count, total-byte and per-entry limits. */
 export class TaskDeltaCache {
@@ -139,43 +167,106 @@ function capture(event: TaskStateEvent): Projection | undefined {
   }
 }
 
+const FIELD_PRINT_CHARS = 1024
+/** A field's JSON itself when short, its SHA-256 otherwise: equal prints mean equal JSON. */
+function fieldPrint(value: unknown): string | undefined {
+  const json = JSON.stringify(value) as string | undefined
+  if (json === undefined) return
+  return json.length <= FIELD_PRINT_CHARS ? json : `#${createHash('sha256').update(json).digest('hex')}`
+}
+
+function body(detail: TaskDetail): Body {
+  const rows = detail.messages.slice()
+  // Only deep-frozen rows may be trusted by identity or a cached digest; any other row is hashed as it is now.
+  const digests = rows.map(message =>
+    isDeepFrozen(message) ? undefined : createHash('sha256').update(JSON.stringify(message)).digest('hex'),
+  )
+  const fields = new Map<string, string>()
+  let bytes = 512 + 16 * rows.length
+  for (const digest of digests) if (digest !== undefined) bytes += 2 * digest.length
+  for (const [key, value] of Object.entries(detail)) {
+    if (key === 'messages' || key === 'sync') continue
+    // A field JSON leaves out (`undefined`) reads as absent, as on a complete frame.
+    const print = fieldPrint(value)
+    if (print === undefined) continue
+    fields.set(key, print)
+    bytes += 2 * (key.length + print.length) + 32
+  }
+  return { rows, digests, fields, bytes }
+}
+
+const digestAt = (rows: Body, index: number) => rows.digests[index] ?? messageDigest(rows.rows[index]!)
+
+/**
+ * The changes from `previous` to `next`, or undefined when sending them would be no smaller than the complete state. A
+ * row identical to the one sent and deep-frozen costs one comparison; another row is compared by digest.
+ */
+function messageChanges(previous: Body, next: Body): TaskMessageChanges | undefined {
+  const limit = Math.min(previous.rows.length, next.rows.length)
+  const update: TaskMessageChanges['update'] = []
+  let keep = 0
+  for (; keep < limit; keep++) {
+    const before = previous.rows[keep]!,
+      after = next.rows[keep]!
+    if (before === after && previous.digests[keep] === undefined && next.digests[keep] === undefined) continue
+    if (before.id !== after.id) break
+    if (digestAt(previous, keep) !== digestAt(next, keep)) update.push({ index: keep, message: after })
+  }
+  const append = next.rows.slice(keep)
+  // Mostly new rows: the complete state costs about the same and resets every reader-side assumption.
+  if (2 * (update.length + append.length) > next.rows.length + 16) return
+  return { from: previous.rows.length, keep, update, append }
+}
+
 /** Called only after the current device projection is authorized. No shared event is stamped or mutated. */
 export class TaskDeltaStream {
   private stateSeq = 0
   constructor(
     readonly subscriptionId: string,
     private readonly cache: TaskDeltaCache,
+    readonly protocol: TaskStreamProtocol = TASK_DELTA_PROTOCOL,
   ) {}
   clear(): void {
     this.cache.clear(this.subscriptionId)
   }
 
-  encode(event: TaskStateEvent, batch?: TaskDeltaBatch): TaskStateEvent | TaskDeltaEvent {
+  encode(event: TaskStateEvent, batch?: TaskDeltaBatch): TaskStateEvent | TaskDeltaEvent | TaskMessagesEvent {
     // Reaching this bound is not practically possible, but it must never produce an unsafe integer on the wire.
     if (this.stateSeq >= Number.MAX_SAFE_INTEGER) {
       this.clear()
       return event
     }
+    const messages = this.protocol === TASK_MESSAGES_PROTOCOL
     const previous = this.cache.get(this.subscriptionId)
     const nextSeq = ++this.stateSeq
-    const next = batch?.has(event) ? batch.get(event) : capture(event)
-    batch?.set(event, next)
-    const stream: TaskStreamStamp = { protocol: TASK_DELTA_PROTOCOL, subscriptionId: this.subscriptionId, stateSeq: nextSeq }
-    let incremental: TaskDeltaEvent | undefined
+    let captured = batch?.get(event)
+    if (!captured) {
+      captured = {}
+      batch?.set(event, captured)
+    }
+    if (!('text' in captured)) captured.text = capture(event)
+    if (messages && !captured.body) captured.body = body(event.detail)
+    const next = captured.text,
+      nextBody = messages ? captured.body : undefined
+    const stream: TaskStreamStamp = { protocol: this.protocol, subscriptionId: this.subscriptionId, stateSeq: nextSeq }
+    let incremental: TaskDeltaEvent | TaskMessagesEvent | undefined
+    const textPrevious = previous?.text
     if (
-      previous
+      textPrevious
       && next
-      && next.revision >= previous.revision
-      && next.signature === previous.signature
-      && next.text.startsWith(previous.text)
+      && next.revision >= textPrevious.revision
+      && next.signature === textPrevious.signature
+      && next.text.startsWith(textPrevious.text)
       && (next.reasoning === undefined
-        ? previous.reasoning === undefined
-        : previous.reasoning !== undefined && next.reasoning.startsWith(previous.reasoning))
+        ? textPrevious.reasoning === undefined
+        : textPrevious.reasoning !== undefined && next.reasoning.startsWith(textPrevious.reasoning))
     ) {
-      const text = { offset: previous.textBytes, append: next.text.slice(previous.text.length) }
+      const text = { offset: textPrevious.textBytes, append: next.text.slice(textPrevious.text.length) }
       const reasoning =
-        next.reasoning === undefined ? null : { offset: previous.reasoningBytes!, append: next.reasoning.slice(previous.reasoning!.length) }
-      const growth = next.textBytes - previous.textBytes + ((next.reasoningBytes ?? 0) - (previous.reasoningBytes ?? 0))
+        next.reasoning === undefined
+          ? null
+          : { offset: textPrevious.reasoningBytes!, append: next.reasoning.slice(textPrevious.reasoning!.length) }
+      const growth = next.textBytes - textPrevious.textBytes + ((next.reasoningBytes ?? 0) - (textPrevious.reasoningBytes ?? 0))
       if (growth <= MAX_TASK_DELTA_BYTES)
         incremental = taskDelta({
           type: 'task-delta',
@@ -200,7 +291,41 @@ export class TaskDeltaStream {
             : null,
         })
     }
-    this.cache.put(this.subscriptionId, next && { ...next, stateSeq: nextSeq })
+    if (!incremental && nextBody && previous?.body && event.hostTime !== undefined && event.revision >= previous.revision)
+      incremental = messagesFrame(event, stream, previous.stateSeq, previous.body, nextBody)
+    const bytes = (next?.bytes ?? 0) + (nextBody?.bytes ?? 0)
+    this.cache.put(
+      this.subscriptionId,
+      next || nextBody ? { stateSeq: nextSeq, revision: event.revision, text: next, body: nextBody, bytes } : undefined,
+    )
     return incremental ?? { ...event, stream }
+  }
+}
+
+/** Everything in `set` and every message comes from this reader's own projection `event`; nothing else is sent. */
+function messagesFrame(
+  event: TaskStateEvent,
+  stream: TaskStreamStamp,
+  baseSeq: number,
+  previous: Body,
+  next: Body,
+): TaskMessagesEvent | undefined {
+  const changes = messageChanges(previous, next)
+  if (!changes) return
+  const detail = event.detail as unknown as Record<string, unknown>
+  const set: Record<string, unknown> = {}
+  for (const [key, print] of next.fields) if (previous.fields.get(key) !== print) set[key] = detail[key]
+  const unset = [...previous.fields.keys()].filter(key => !next.fields.has(key))
+  return {
+    type: 'task-messages',
+    instanceId: event.instanceId,
+    sessionId: event.sessionId,
+    revision: event.revision,
+    hostTime: event.hostTime!,
+    stream,
+    baseSeq,
+    set,
+    unset,
+    messages: changes,
   }
 }

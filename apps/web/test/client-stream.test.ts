@@ -135,7 +135,7 @@ describe('fetch-based event stream connection', () => {
       await vi.waitFor(() => expect(events).toEqual(['bad', 'full']))
       expect(cancelled).toHaveBeenCalledTimes(1)
       expect(requests[0]!.signal?.aborted).toBe(true)
-      expect(new Headers(requests[0]!.headers).get('x-latch-state')).toBe('delta-v1')
+      expect(new Headers(requests[0]!.headers).get('x-latch-state')).toBe('delta-v2')
       expect(new Headers(requests[1]!.headers).has('x-latch-state')).toBe(false)
       nextBody!.enqueue(new TextEncoder().encode('event: task-delta\ndata: bad-again\n\n'))
       await vi.waitFor(() => expect(repaired).toEqual([true, false]))

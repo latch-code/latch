@@ -275,3 +275,84 @@ it('keeps the root detail and snapshot, which the shell and sidebar read, still 
     vi.unstubAllGlobals()
   }
 })
+
+it('publishes a message change at once, keeping the history objects it leaves alone', async () => {
+  vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
+  const container = document.createElement('div')
+  document.body.append(container)
+  const root = createRoot(container)
+  const snapshot = (): AppSnapshot => ({
+    instanceId: 'host',
+    host: { hostId: 'host', devMode: false, presence: { status: 'unavailable' }, tls: null },
+    demo: true,
+    hostName: 'test',
+    revision: 1,
+    tasks: [summary],
+    tasksComplete: true,
+    approvals: [],
+    device: {
+      id: 'reader',
+      name: 'Reader',
+      current: true,
+      listener: 'loopback-tcp',
+      scopes: ['view'],
+      status: 'active',
+      dataScope: 'all',
+      renewAfter: '',
+      createdAt: '',
+      lastSeenAt: '',
+      credentialExpiresAt: '',
+      fingerprint: '',
+      pairedBy: { method: 'invitation' },
+    },
+  })
+  vi.mocked(api).mockImplementation(async path => (path === 'snapshot' ? snapshot() : full(1, 0, '').detail))
+  let handlers!: EventStreamHandlers
+  vi.mocked(connectEventStream).mockImplementation((_url, next) => {
+    handlers = next
+    return { open: true, close() {}, reconnect() {}, repair: () => false, suspend() {}, deferReconnect() {} }
+  })
+  let harness!: ReturnType<typeof useHarness>
+  function App() {
+    harness = useHarness(true)
+    return null
+  }
+  const v2 = { protocol: 'delta-v2' as const, subscriptionId: 'subscription' }
+  try {
+    await act(async () => root.render(createElement(App)))
+    await act(async () => handlers.onOpen())
+    await act(async () => harness.select('session'))
+    await act(async () => handlers.onOpen())
+    const baseline = full(2, 1, 'reply')
+    await act(async () => handlers.onEvent(message({ ...baseline, stream: { ...v2, stateSeq: 1 } })))
+    const before = harness.detail!
+    expect(before.liveText).toBe('reply')
+    const settled = { id: 'live', role: 'assistant' as const, text: 'reply' }
+    const change = {
+      type: 'task-messages',
+      instanceId: 'host',
+      sessionId: 'session',
+      revision: 3,
+      hostTime: time,
+      stream: { ...v2, stateSeq: 2 },
+      baseSeq: 1,
+      set: { liveText: '', summary: { ...summary, status: 'idle', updatedAt: time } },
+      unset: ['liveMessageId'],
+      messages: { from: 2, keep: 2, update: [], append: [settled] },
+    }
+    await act(async () => handlers.onEvent({ event: 'task-messages', data: JSON.stringify(change) }))
+    const after = harness.detail!
+    expect(after.messages).toEqual([...history, settled])
+    expect(after.messages[0]).toBe(before.messages[0])
+    expect(after.messages[1]).toBe(before.messages[1])
+    expect(after.liveText).toBe('')
+    expect(after).not.toHaveProperty('liveMessageId')
+    expect(after.summary.status).toBe('idle')
+    expect(harness.snapshot?.tasks[0]?.status).toBe('idle')
+  } finally {
+    act(() => root.unmount())
+    container.remove()
+    vi.resetAllMocks()
+    vi.unstubAllGlobals()
+  }
+})

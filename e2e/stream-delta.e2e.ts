@@ -72,7 +72,7 @@ async function instrument(page: Page, damage: boolean) {
                   text?: { offset: number }
                   stream?: { stateSeq: number; subscriptionId: string }
                 }
-                if (event.type === 'task-state' || event.type === 'task-delta') {
+                if (event.type === 'task-state' || event.type === 'task-delta' || event.type === 'task-messages') {
                   probe.frames.push({
                     type: event.type,
                     bytes: encoder.encode(block).length,
@@ -222,9 +222,10 @@ describe('negotiated text stream', () => {
         expect(detail.messages.find(message => message.id === messageId)?.text).toBe(chunks.join(''))
         const probe = await page.evaluate(() => window.deltaProbe)
         const requests = probe.requests.filter(request => request.sessionId === sessionId)
-        expect(requests[0]?.capability).toBe(remote ? null : 'delta-v1')
+        expect(requests[0]?.capability).toBe(remote ? null : 'delta-v2')
         expect(requests).toHaveLength(damage || reconnect || narrow ? 2 : 1)
-        expect(probe.frames.at(-1)?.type).toBe('task-state')
+        // A page that negotiated message changes may get the settled reply as one; after a repair or remotely, complete states.
+        expect(probe.frames.at(-1)?.type).toBe(damage || remote ? 'task-state' : expect.stringMatching(/^task-(state|messages)$/u))
         const deltas = probe.frames.filter(frame => frame.type === 'task-delta')
         if (remote) expect(deltas).toHaveLength(0)
         else expect(deltas.length).toBeGreaterThan(0)
@@ -246,7 +247,7 @@ describe('negotiated text stream', () => {
           }
           if (reconnect || narrow) {
             expect(requests[0]?.aborted).toBe(true)
-            expect(requests[1]?.capability).toBe('delta-v1')
+            expect(requests[1]?.capability).toBe('delta-v2')
           }
         } else {
           expect(probe.frames.every(frame => frame.type === 'task-state' && frame.subscription === undefined)).toBe(true)

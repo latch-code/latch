@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto'
 import { expect, it, vi } from 'vitest'
 import type { HarnessPlugin } from '@latch-code/sdk'
 import type { TestDevice } from '@latch-code/testkit'
-import type { TaskStateEvent, TaskDeltaEvent } from '@latch-code/protocol'
+import { taskMessages, type Message, type TaskDetail, type TaskStateEvent, type TaskDeltaEvent } from '@latch-code/protocol'
 import { startTestHost } from './helpers/host.ts'
 import { TaskDeltaStream } from '../src/task-delta.ts'
 import { NativeReplay } from '../src/native-replay.ts'
@@ -421,5 +421,144 @@ it('keeps reader stamps private, clears scopes before omission, sends a new full
     await host.close()
     clear.mockRestore()
     published.mockRestore()
+  }
+})
+
+it('sends delta-v2 readers only changed messages from their own projection, and other readers what they had', async () => {
+  const steps = [gate(), gate(), gate()]
+  const provider: HarnessPlugin = {
+    id: 'messages-fixture',
+    name: 'Messages fixture',
+    version: '1',
+    description: '',
+    activate(context) {
+      context.registerProvider({
+        id: 'messages-fixture',
+        name: 'Messages fixture',
+        model: 'fixture',
+        async *stream() {
+          await steps[0]!.waiting
+          yield { type: 'text', text: '第一段' }
+          await steps[1]!.waiting
+          yield { type: 'text', text: '第二段' }
+          await steps[2]!.waiting
+          yield { type: 'finish', reason: 'stop' }
+        },
+      })
+    },
+  }
+  const host = await startTestHost({ plugins: [provider] })
+  const readers: Array<Awaited<ReturnType<typeof reader>>> = []
+  try {
+    const device = await host.enroll({ listener: 'unix' })
+    const work = await host.enroll({ dataScope: 'work' })
+    const edit = (id: string, content: string): Message =>
+      Object.freeze({
+        id,
+        role: 'tool',
+        toolName: 'write_file',
+        text: 'saved',
+        tool: Object.freeze({ kind: 'edit', title: 'Edit', input: JSON.stringify({ path: 'a.txt', content }), output: 'saved' }),
+      }) as Message
+    const extra: Message[] = [
+      Object.freeze({ id: 'old', role: 'user', text: 'x'.repeat(200_000) }) as Message,
+      edit('edited-file', 'private-file-bytes'),
+    ]
+    const detail = host.host.bridge.detail.bind(host.host.bridge)
+    vi.spyOn(host.host.bridge, 'detail').mockImplementation(async id => {
+      const current = await detail(id)
+      return { ...current, messages: [...extra, ...current.messages] }
+    })
+    const { sessionId } = await device.json<{ sessionId: string }>('tasks', {
+      method: 'POST',
+      body: {
+        requestId: randomUUID(),
+        prompt: 'Stream',
+        harnessId: 'standard',
+        mode: 'chat',
+        model: { providerId: 'messages-fixture', model: 'fixture' },
+      },
+    })
+    for (const [who, header] of [
+      [device, 'delta-v2'],
+      [work, 'delta-v2'],
+      [device, 'delta-v1'],
+      [device, undefined],
+    ] as const)
+      readers.push(await reader(who, sessionId, header))
+    const [all, limited, v1, legacy] = readers as [
+      (typeof readers)[number],
+      (typeof readers)[number],
+      (typeof readers)[number],
+      (typeof readers)[number],
+    ]
+    steps[0]!.release()
+    for (const stream of readers) await expect.poll(() => stream.states().length).toBeGreaterThan(0)
+    extra.push(edit('second-edit', 'second-private-bytes'))
+    steps[1]!.release()
+    await expect.poll(() => all.frames.some(frame => frame.type === 'task-messages')).toBe(true)
+    steps[2]!.release()
+    const idle = (stream: (typeof readers)[number]) => () => {
+      const last = stream.frames.filter(frame => ['task-state', 'task-delta', 'task-messages'].includes(String(frame.type))).at(-1)
+      return (
+        last
+        && (last.type === 'task-state'
+          ? (last as unknown as TaskStateEvent).detail.summary.status
+          : (last as { set?: { summary?: { status?: string } } }).set?.summary?.status)
+      )
+    }
+    for (const stream of readers) await expect.poll(idle(stream)).toBe('idle')
+
+    // Each v2 reader's frames rebuild exactly what that device reads in full.
+    const rebuild = (stream: (typeof readers)[number]): TaskDetail => {
+      let state: TaskDetail | undefined
+      let seq = 0
+      for (const frame of stream.frames) {
+        if (frame.type === 'task-state') {
+          state = (frame as unknown as TaskStateEvent).detail
+          seq = (frame as unknown as TaskStateEvent).stream!.stateSeq
+        } else if (frame.type === 'task-messages') {
+          const parsed = taskMessages(frame)!
+          expect(parsed.baseSeq).toBe(seq)
+          seq = parsed.stream.stateSeq
+          const messages = state!.messages.slice(0, parsed.messages.keep)
+          for (const { index, message } of parsed.messages.update) messages[index] = message
+          messages.push(...parsed.messages.append)
+          const rest = { ...state! } as Record<string, unknown>
+          for (const key of parsed.unset) delete rest[key]
+          state = { ...rest, ...parsed.set, messages } as TaskDetail
+        } else if (frame.type === 'task-delta') {
+          const delta = frame as unknown as TaskDeltaEvent
+          expect(delta.baseSeq).toBe(seq)
+          seq = delta.stream.stateSeq
+          state = { ...state!, liveText: state!.liveText + delta.text.append }
+        }
+      }
+      return state!
+    }
+    for (const [stream, who] of [
+      [all, device],
+      [limited, work],
+    ] as const) {
+      const read = await who.json<TaskDetail>(`tasks/${encodeURIComponent(sessionId)}`)
+      const rebuilt = rebuild(stream)
+      expect(JSON.parse(JSON.stringify(rebuilt.messages))).toEqual(read.messages)
+      expect(rebuilt.summary.status).toBe('idle')
+      expect(stream.frames.filter(frame => frame.type === 'task-messages').length).toBeGreaterThan(0)
+    }
+    expect(all.raw.some(data => data.includes('"type":"task-messages"') && data.includes('second-private-bytes'))).toBe(true)
+    expect(limited.raw.join('\n')).not.toMatch(/private-file-bytes|second-private-bytes/u)
+    // Changed messages only: the long first message went out once, in the baseline.
+    expect(all.raw.filter(data => data.includes('x'.repeat(200_000)))).toHaveLength(1)
+    expect(all.states()[0]!.stream).toMatchObject({ protocol: 'delta-v2', stateSeq: 1 })
+    // A v1 reader and an unnegotiated one get exactly today's frames.
+    expect(v1.frames.some(frame => frame.type === 'task-messages')).toBe(false)
+    expect(v1.states().every(frame => frame.stream?.protocol === 'delta-v1')).toBe(true)
+    expect(legacy.frames.some(frame => frame.type === 'task-messages' || frame.type === 'task-delta')).toBe(false)
+    expect(legacy.states().every(frame => frame.type === 'task-state' && frame.stream === undefined)).toBe(true)
+  } finally {
+    for (const step of steps) step.release()
+    for (const stream of readers) await stream.close()
+    await host.close()
   }
 })

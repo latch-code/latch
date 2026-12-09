@@ -82,6 +82,7 @@ Provider.stream             Standard Runtime             Host                   
 | --- | --- | --- |
 | `task-state` | 某会话变化，且此连接选中它 | 经版本门禁后替换当前 detail，并合并该会话的摘要与审批 |
 | `task-delta` | 已协商且已发过完整基线，只有正文或思考变长（见[协商后的正文追加](#协商后的正文追加)） | 校验基线后重建 detail，再过同一道版本门禁 |
+| `task-messages` | 协商了 `delta-v2` 且已发过完整基线，其他内容变了（见[协商后的消息变化](#协商后的消息变化)） | 校验基线后只替换变了的消息与字段，再过同一道版本门禁 |
 | `tasks-invalidated` | 未选中的会话的摘要或审批变了 | 只同步 snapshot，不为每个 token 拉取 detail |
 | `refresh` | 设备、配置等整体变化（含 Harness 版本检测结果），流刚打开，或本轮有会话读取失败 | 同步 snapshot 与选中的 detail |
 | `host-state` | Host 即将不再应答（`stopping`、`sleeping`）或电脑醒来（`awake`） | 见 [Host 宣布的停止与睡眠](#host-宣布的停止与睡眠) |
@@ -107,13 +108,13 @@ Provider.stream             Standard Runtime             Host                   
 - Host 每 15 秒发注释心跳。每次推送与心跳前检查打开这条流的凭据是否仍被接受，不被接受就结束这条流。
 - 某个会话的 detail 读取失败时，本轮只向各连接发一次 `refresh`。
 - 网页选中会话的正文独立于原生重放的单帧容量。即使历史超过 1 MiB，网页仍接收当前设备有权查看的完整状态，之后可以协商正文追加。协商了 `delta-v1` 的原生流遇到超限长会话时，Host 按尾窗裁剪为符合原生 JSON 界限的 `task-state` 基线，随后在同一流上继续发送增量 `task-delta`；无法裁剪的降级 `refresh` 按流节流合并。
-- 连接积压超过 256 KiB 时断开它，让客户端重新同步。这是积压保护，不是单帧或总内存的上限：每个 `task-state` 仍含该会话的完整 `messages` 与累计 `liveText`，随历史增长。
+- 连接积压超过 256 KiB 时断开它，让客户端重新同步。这是积压保护，不是单帧或总内存的上限：每个 `task-state` 仍含该会话的完整 `messages` 与累计 `liveText`，随历史增长；协商了 `delta-v2` 的网页在基线之后只收变化。
 
 ### 协商后的正文追加
 
 源码：[task-delta.ts](../packages/protocol/src/task-delta.ts)、[task-delta.ts](../apps/host/src/task-delta.ts)、[taskStream.ts](../apps/web/src/core/taskStream.ts)。
 
-**协商。** 选中会话的请求带固定头 `x-latch-state: delta-v1`；Host 只在有 `sessionId` 且头精确匹配时接受。浏览器、本机 Electron 与 Swift App 的选中会话发它；列表流、Node 原生客户端与其他电脑的 Electron 页面不发，只收完整帧。
+**协商。** 选中会话的请求带固定头 `x-latch-state`，值为 `delta-v1` 或 `delta-v2`；Host 只在有 `sessionId` 且值精确匹配时接受，`delta-v2` 另限非原生入口。Swift App 的选中会话发 `delta-v1`；浏览器与本机 Electron 的页面发 `delta-v2`（见[协商后的消息变化](#协商后的消息变化)），它包含这里的全部规则；列表流、Node 原生客户端与其他电脑的 Electron 页面不发，只收完整帧。未识别的值按未协商处理，回执的 `protocol` 是协商到的值。
 
 **基线。** 新连接的第一个正文帧是完整 `task-state`，带 `stream: { protocol: 'delta-v1', subscriptionId, stateSeq }`。`subscriptionId` 每个网络连接随机生成；`stateSeq` 从 1 开始，只数这条连接实际发出的正文帧，与 revision、cursor、原生重放序号互相独立。不带这个回执的完整帧按原协议显示，客户端不能用 HTTP 响应当追加基线。
 
@@ -141,6 +142,28 @@ Provider.stream             Standard Runtime             Host                   
 - 重复帧忽略；其他实例或会话的帧忽略；缺帧、身份或偏移不符、无法识别的操作触发修复。
 - 一个逻辑订阅只修复一次：abort 请求并取消 reader，丢弃旧连接的缓冲，立即以完整帧协议重连，之后的重连都不再协商追加。换会话是新的逻辑订阅。
 - 换设备或权限代次时清掉影子、关闭旧流并使旧的投影票据失效。阅读位置、草稿与写请求的 `requestId` 不参与这项传输优化。
+
+### 协商后的消息变化
+
+源码同上，另有 [taskStream.ts](../apps/web/src/core/taskStream.ts) 的 `task-messages` 应用。
+
+**协商与兼容。** 只有网页（浏览器与本机 Electron）在选中会话的非原生流上发 `x-latch-state: delta-v2`。它是 `delta-v1` 的超集：基线、`stateSeq`、`baseSeq`、正文追加与修复都相同，回执的 `protocol` 为 `delta-v2`。原生入口收到 `delta-v2` 时按未协商处理（原生重放日志只保存完整事件）。发 `delta-v1` 或不发的读者（Swift App、旧网页与旧桌面端）收到的帧与以前逐字节相同。
+
+**何时发。** 只有正文与思考变长时仍发 `task-delta`。其他变化（工具、历史、审批、计划、状态、终态等），若相对上一帧的消息列表能表示为下面的变化、且变了的消息不超过新列表的一半加 8 条，发 `task-messages`；否则发带回执的完整 `task-state`。
+
+**帧。** `task-messages` 含实例、会话、revision、`hostTime`、`stream`、`baseSeq`，以及：
+
+- `messages: { from, keep, update, append }`：`from` 是基线的消息数；保留基线前 `keep` 条，`update` 按索引升序替换其中 ID 相同的消息，再接上 `append`。末尾删除只减小 `keep`；中间的删除、插入或换序从该处起整段重发尾部，顺序因此始终精确。
+- `set` 是 detail 中除 `messages` 与 `sync` 外变了或新增的顶层字段的完整值，`unset` 是去掉的字段名；`sync` 由帧的实例、revision 与 `hostTime` 生成，与完整帧相同。
+- 客户端拒绝未知字段、`set` 或 `unset` 中的 `messages` 与 `sync`、同时出现在两者中的字段，以及非 `delta-v2` 的回执。
+
+**Host 的比较。** 基线另存上次发给该订阅的消息数组副本（驱动可能原地追加自己的数组）、未深度冻结消息的 SHA-256，以及其余每个顶层字段的指纹（JSON 不超过 1024 个 UTF-16 单元时为 JSON 本身，否则为其 SHA-256）。深度冻结且引用相同的消息只比较一次引用；引用不同按摘要比较（冻结消息的摘要按引用缓存）。驱动与投影都复用未变的冻结行，所以长会话的一次工具更新只花在变了的行上。同一广播里看到同一投影的读者共用这些计算；基线占用计入同一预算。
+
+**投影。** 变化只从该读者已投影（`work`、`files`、`all`）、已授权的事件计算，`set` 与消息都取自它；客户端据此重建的 detail 与该读者此刻的完整帧相同，不会多出完整帧会隐藏的内容。范围变化、私有事件省略、失去授权与读取失败照旧清掉基线，下一帧完整发送。
+
+**客户端。** 校验 `baseSeq`、revision、`from`、每条 `update` 的 ID 后，未变的消息与未提及的字段沿用影子里的同一对象（什么都没变时连 `messages` 数组也沿用），`useTranscriptProjection` 与 `projectTurns` 因而按引用跳过未变的消息与回合。帧按非正文变化立即发布。缺帧（`baseSeq` 不符）、基线不符或无法识别时走与追加帧相同的一次修复：以完整帧协议重连，之后经 HTTP 同步；重连或换会话是新订阅，第一帧是完整基线。
+
+**流量。** 2000 条约 480 字节的历史消息加一个工具行时，一次工具更新的完整 `task-state` 约 988 KB，`task-messages` 约 0.7 KB（`apps/host/test/task-messages.test.ts`）。`GET /link/api/traffic` 单列 `task-messages`。
 
 ### 文件差异的设备投影
 
@@ -730,9 +753,10 @@ Codex 的原生委派在同一会话的详情里沿用 `Message.subagent`。
 - **个人 Agent 协作。** 原聊天按 Host 记录里的目标和投递标识读取这一轮的答复和状态；目标会话后续的回复各自归属新的回合。工具把对方的回复交还给模型前，将发起回合记为 `origin: 'agent-mention'`。回执丢失后沿用原请求重试。
 - **待办的来源跳转。** 从讨论按源消息定位，用该轮用户输入作为同轮内的备用位置。源回合不可用时回到待办。阅读同轮回复时保留锚点，返回后恢复待办滚动位置与焦点。
 - **未绘制的轮次。** 视野外的已结算轮次用 `content-visibility: auto` 推迟绘制（打印时恢复）。它只占估计高度，行却按完整高度测量，所以定位锚点时先让锚点所在轮次与视野内其下的轮次真正绘制（`data-drawn`），且只在与视口相交的轮次里测量。切回会话、页内查找与 `reveal` 因此落在同一行。
+- **挂载窗口。** 已结算轮次超过 40 个时，只挂载视口上下约 1.5 屏内的轮次（至多 64 个）、最新 4 个已结算轮次与流式尾部；其余轮次是同高的空槽（`data-turn-slot`，`aria-hidden`），高度取该轮次上次在 ResizeObserver 里测得的高度，从未测量的轮次取会话均值或 400px，且估计在测量前不变。挂载的轮次按缓存的内容高度设 `contain-intrinsic-block-size`，在视野外挂载时仍占空槽的高度，所以窗口移动不改变布局，`scrollTop` 仍只由阅读位置控制器写入。窗口在滚动事件里按轮次的实际位置同步计算，挂载在绘制前提交；滚动不越出必须挂载的范围（上下各 0.75 屏）时窗口不变。持有焦点的轮次、选区覆盖的轮次、`reveal` 或其他跳转请求的行（`requestTranscriptRow`）、`revealMessageId`、审批与提问所在轮次保持挂载。页内查找打开期间与打印前挂载全部轮次。切换会话先挂载末尾的轮次，再按恢复后的位置移动窗口。窗口外轮次里的本地展开状态在卸载后不保留。
 - **会话定位条**与消息列表共用已提交轮次的投影，跳转用 `reveal`；只让正文变长的帧沿用同一份投影。
 
-消息列表没有历史分页或虚拟列表。手机视口变化经 ResizeObserver 参与布局，但浏览器尺寸的验收不等于真机软键盘与惯性滚动。
+消息列表没有历史分页：详情仍整份加载，挂载窗口只限制渲染。浏览器自带的页内查找（非 Cmd+F 打开的会话内查找）找不到未挂载的轮次。手机视口变化经 ResizeObserver 参与布局，但浏览器尺寸的验收不等于真机软键盘与惯性滚动。
 
 ### 搜索定位与阅读标记
 
