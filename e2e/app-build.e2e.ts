@@ -295,7 +295,7 @@ describe('page drafts from a session, built by the Host (browser)', () => {
         await details.waitFor()
         await details.getByText('运行权限', { exact: true }).waitFor()
         await details.getByText('安装名称与标识', { exact: true }).waitFor()
-        await details.getByText('请在这台 Mac 的 Latch 桌面端安装插件。', { exact: true }).waitFor()
+        await details.getByText('请在 工作电脑 上的 Latch 桌面端安装插件。', { exact: true }).waitFor()
         expect(await details.getByRole('button', { name: '审阅并安装', exact: true }).count()).toBe(0)
         await noHorizontalOverflow(page, catalog)
         await details.getByRole('button', { name: '取消', exact: true }).click()

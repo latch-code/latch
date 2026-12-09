@@ -213,7 +213,7 @@ describe('responsive workspace controls', () => {
       await expect.poll(() => page.locator('html').getAttribute('data-motion')).toBeNull()
       await expect.poll(shown).toBe(true)
 
-      await openSection(settings, '模型')
+      await openSection(settings, '模型服务')
       await reachable(settings.getByRole('button', { name: '添加模型服务', exact: true }))
       await settings.getByRole('button', { name: '添加模型服务', exact: true }).click()
       const sheet = page.getByRole('dialog', { name: '添加模型服务', exact: true })

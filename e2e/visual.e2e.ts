@@ -1149,7 +1149,7 @@ describe('visual capture of the real product', () => {
         // A browser cannot set keys: the panel says where it can be done.
         await target
           .getByRole('region', { name: 'DeepSeek', exact: true })
-          .locator('.setup-panel-note', { hasText: '的 设置 › 模型 里填写' })
+          .locator('.setup-panel-note', { hasText: '的 设置 › 模型服务 里填写' })
           .waitFor()
         await settleMotion(target)
         await recorder.capture(target, viewport, 'new-session-model-add-key', 'a service that needs a key, on a device that cannot set one')
@@ -1504,17 +1504,15 @@ describe('visual capture of the real product', () => {
       const choices = r1.getByRole('button', { name: '更多', exact: true })
       await reachable(choices)
       await choices.click()
-      await target.getByRole('menuitem', { name: /这个会话都允许这类操作/ }).waitFor()
+      await target.getByRole('menuitem', { name: '本会话始终允许', exact: true }).waitFor()
       await useSystemLanguage(target, 'en')
-      const scopeLabel = target
-        .getByRole('menuitem', { name: 'Allow this kind of action for this session', exact: true })
-        .locator('.ui-menu-item-title')
+      const scopeLabel = target.getByRole('menuitem', { name: 'Always allow in this session', exact: true }).locator('.ui-menu-item-title')
       await scopeLabel.waitFor()
       expect(await scopeLabel.evaluate(element => element.scrollWidth <= element.clientWidth + 1)).toBe(true)
       await useSystemLanguage(target, 'zh-CN')
       await recorder.capture(target, viewport, 'approval-r1-more', 'the other approval choices open')
       await target.keyboard.press('Escape')
-      await target.getByRole('menuitem', { name: /这个会话都允许这类操作/ }).waitFor({ state: 'hidden' })
+      await target.getByRole('menuitem', { name: '本会话始终允许', exact: true }).waitFor({ state: 'hidden' })
 
       // Evidence starts expanded in v8. 收起 is one of 更多's choices; folded, the card offers a small outlined 查看改动,
       // and reopening keeps the controls in the same card. The title leads with the glyph of its kind, not a dot.
@@ -1915,7 +1913,7 @@ describe('visual capture of the real product', () => {
       await noHorizontalOverflow(target, settings)
       await recorder.capture(target, viewport, 'settings-appearance', 'appearance')
       for (const [surface, section, ready] of [
-        ['settings-providers', '模型', settings.getByText('本地模型服务').first()],
+        ['settings-providers', '模型服务', settings.getByText('本地模型服务').first()],
         ['settings-agents', 'Harness', settings.getByText('本地 ACP Harness').first()],
         ['settings-workspaces', '项目', settings.getByText('website').first()],
         ['settings-plugins', '插件', target.locator('.plugin-nav-row').first()],
@@ -2025,7 +2023,7 @@ describe('visual capture of the real product', () => {
           .getByRole('radio', { name: '跟随系统', exact: true })
           .waitFor()
         // Only what this device may use is listed, and the list says where the rest is.
-        expect(await settings.getByRole('tab', { name: '模型', exact: true }).count()).toBe(0)
+        expect(await settings.getByRole('tab', { name: '模型服务', exact: true }).count()).toBe(0)
         await noHorizontalOverflow(target, settings)
         await recorder.capture(target, viewport, 'settings-readonly', 'settings for a device that cannot manage the Host')
         await closeSettings(settings)

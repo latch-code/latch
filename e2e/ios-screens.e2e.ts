@@ -695,8 +695,8 @@ it.skipIf(process.platform !== 'darwin' || process.env.LATCH_IOS_SCREENS !== '1'
                 async () => {
                   await captureReadableFrame(udid, scene, theme)
                   const opened = scene === 'agent-delegated-open'
-                  // The row reads 「代码审阅派出的代码任务」 in caption size; text recognition splits it, so only its end is matched.
-                  const visible = opened ? ['更新发布说明', '需要你允许', 'ReleaseNotes.md'] : ['更新发布说明', '代码任务', '查看原请求']
+                  // The row reads 「代码审阅派出的代码会话」 in caption size; text recognition splits it, so only its end is matched.
+                  const visible = opened ? ['更新发布说明', '需要你允许', 'ReleaseNotes.md'] : ['更新发布说明', '代码会话', '查看原请求']
                   const hidden = opened ? ['Package.swift', '查看原请求'] : ['需要你允许', 'ReleaseNotes.md']
                   const positions = JSON.parse((await run(textReader, [candidate, ...visible, ...hidden])).stdout) as Record<
                     string,
@@ -972,7 +972,7 @@ it.skipIf(process.platform !== 'darwin' || process.env.LATCH_IOS_SCREENS !== '1'
                       : scene === 'account-thinking'
                         ? ['工作', 'Fast', '深入思考']
                         : scene === 'agent-auto-team'
-                          ? ['允许派出代码任务', '自动组队']
+                          ? ['允许派出代码会话', '自动组队']
                           : ['允许主动联系', '允许按自身权限接单']
                     const positions = JSON.parse(
                       (await run(textReader, [frame, '--settled', ...words, ...(filteredModels ? ['Balanced'] : [])])).stdout,

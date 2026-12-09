@@ -878,7 +878,7 @@ it('decides a topic’s approval from the space’s 总览, raises the toast onl
     const childApproval = await approvalOf(childId)
     const notice = page.locator(`[data-delegated-session="${childId}"]`).filter({ visible: true })
     await notice.waitFor()
-    expect(await notice.innerText()).toContain('小满派出的代码任务')
+    expect(await notice.innerText()).toContain('小满派出的代码会话')
     const captureNotice = async (place: 'overview' | 'chat') => {
       for (const width of [390, 820, 1440]) {
         await page.setViewportSize({ width, height: width === 390 ? 844 : 900 })
@@ -1169,8 +1169,8 @@ it('creates an Agent from a template with core capabilities and navigates its Pe
 
     const form = page.getByRole('form', { name: '新建 Agent' })
     await expect.poll(() => form.getByLabel('名字').inputValue()).toBe('研发统筹')
-    await form.getByRole('switch', { name: '允许派出代码任务' }).waitFor()
-    expect(await form.getByRole('switch', { name: '允许派出代码任务' }).getAttribute('aria-checked')).toBe('true')
+    await form.getByRole('switch', { name: '允许派出代码会话' }).waitFor()
+    expect(await form.getByRole('switch', { name: '允许派出代码会话' }).getAttribute('aria-checked')).toBe('true')
     await page.screenshot({ path: `${OUT}/template-create-1440-light.png`, animations: 'disabled' })
     await form.getByRole('button', { name: '创建', exact: true }).click()
 

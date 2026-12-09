@@ -172,8 +172,16 @@ it('creates a PR through a fake gh, binds an open one instead of a second, and b
     expect(await creates()).toBe(1)
     await choose(page, first)
     await openDelivery(page)
-    await section.getByRole('button', { name: '后台提醒', exact: true }).click()
+    // Following starts on 只提醒; the mode is said beside 停止跟进 once it runs.
+    expect(
+      await section
+        .getByRole('radiogroup', { name: '跟进方式', exact: true })
+        .getByRole('radio', { name: '只提醒', exact: true })
+        .getAttribute('aria-checked'),
+    ).toBe('true')
+    await section.getByRole('button', { name: '开始跟进', exact: true }).click()
     await section.getByRole('button', { name: '停止跟进', exact: true }).waitFor()
+    await section.getByText('正在跟进 · 只提醒', { exact: true }).waitFor()
     await page.getByRole('button', { name: '侧边面板', exact: true }).first().click()
     await panel.waitFor({ state: 'hidden' })
 
@@ -238,7 +246,7 @@ it('creates a PR through a fake gh, binds an open one instead of a second, and b
     await feedback.click()
     await panel.waitFor()
     await section.getByRole('button', { name: '停止跟进', exact: true }).click()
-    await section.getByRole('button', { name: '后台提醒', exact: true }).waitFor()
+    await section.getByRole('button', { name: '开始跟进', exact: true }).waitFor()
     await section.getByRole('button', { name: '刷新' }).click()
     const failing = section.locator('.delivery-check[data-state="fail"]')
     await failing.getByText('test (node 24)').waitFor()

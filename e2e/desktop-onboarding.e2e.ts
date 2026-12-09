@@ -182,8 +182,11 @@ describe.skipIf(latchEnv(process.env, 'ELECTRON_E2E') !== '1' || process.platfor
         .poll(async () => (await fixture(application!)).opened)
         .toEqual(['x-apple.systempreferences:com.apple.Notifications-Settings.extension'])
       await shoot(application, page, '3-notifications')
+      // A switch saves at once, as in 设置 › 通用, and the switches shown are what is saved.
       await flow.getByRole('switch', { name: '通知中显示会话标题' }).click()
-      expect(await page.evaluate(() => window.latchShell!.notifications!.get())).toMatchObject({ consent: 'unasked', title: false })
+      await expect
+        .poll(() => page.evaluate(() => window.latchShell!.notifications!.get()))
+        .toMatchObject({ consent: 'accepted', completion: true, approval: true, title: true })
       await flow.getByRole('button', { name: /^继续/ }).click()
       await flow.getByText('4 / 4', { exact: true }).waitFor()
       expect(await page.evaluate(() => window.latchShell!.notifications!.get())).toMatchObject({

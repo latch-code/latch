@@ -88,13 +88,13 @@ async function open(page: Page, sessionId: string, title?: string) {
   await page.locator(`.transcript [data-message-id]`).first().waitFor()
 }
 
-/** 交给代码任务… from the newest reply's ⋯. */
+/** 交给代码会话… from the newest reply's ⋯. */
 async function handOffReply(page: Page) {
   const turn = page.locator('.turn').last()
   await turn.hover()
   await turn.getByRole('button', { name: '这一轮的更多操作', exact: true }).click()
-  await page.getByRole('menuitem', { name: '交给代码任务…', exact: true }).click()
-  return page.getByRole('dialog', { name: '交给代码任务', exact: true })
+  await page.getByRole('menuitem', { name: '交给代码会话…', exact: true }).click()
+  return page.getByRole('dialog', { name: '交给代码会话', exact: true })
 }
 
 const chip = (card: Locator, name: string) => card.locator('.handoff-chip', { hasText: name })
@@ -147,10 +147,10 @@ it('hands a reply and a file to a new code session, takes its result back, and c
 
     // Keys alone: the person's message's action opens the card with the keys in 要求, Tab walks the card to its button,
     // and Escape closes it and puts the keys back on the action. Reduced motion: the card only fades in.
-    const action = page.locator('.message-user').first().getByRole('button', { name: '交给代码任务…', exact: true })
+    const action = page.locator('.message-user').first().getByRole('button', { name: '交给代码会话…', exact: true })
     await action.focus()
     await page.keyboard.press('Enter')
-    const keyed = page.getByRole('dialog', { name: '交给代码任务', exact: true })
+    const keyed = page.getByRole('dialog', { name: '交给代码会话', exact: true })
     await chip(keyed, '你的消息').waitFor()
     await expect.poll(() => keyed.getByLabel('要求', { exact: true }).evaluate(element => element === document.activeElement)).toBe(true)
     // The dialog's entrance only fades in under reduced motion (motion.css): nothing moves or scales.
@@ -303,8 +303,8 @@ it('hands a reply and a file to a new code session, takes its result back, and c
     await page.setViewportSize({ width: 390, height: 844 })
     const prompt = page.locator('.message-user').first()
     await prompt.click()
-    await prompt.getByRole('button', { name: '交给代码任务…', exact: true }).click()
-    const phoneCard = page.getByRole('dialog', { name: '交给代码任务', exact: true })
+    await prompt.getByRole('button', { name: '交给代码会话…', exact: true }).click()
+    const phoneCard = page.getByRole('dialog', { name: '交给代码会话', exact: true })
     await chip(phoneCard, '你的消息').waitFor()
     await noHorizontalOverflow(page)
     await page.screenshot({ path: `${OUT}/card-390.png` })
@@ -555,7 +555,7 @@ it('lets the person deliver what an Agent drafted for the Code session it dispat
     expect(await gh.violations()).toEqual([])
 
     // Following the pull request is its own press.
-    await block.getByRole('button', { name: '后台提醒', exact: true }).click()
+    await block.getByRole('button', { name: '开始跟进', exact: true }).click()
     await block.getByRole('button', { name: '停止跟进', exact: true }).waitFor()
     await shootCard(page, card, 'delivery-draft-pr')
     await context.close()

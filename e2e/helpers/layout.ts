@@ -360,7 +360,7 @@ export function composerEntry(scope: Page | Locator): Locator {
   return scope.locator('[data-composer-control="model"] button.entry-picker').filter({ visible: true }).first()
 }
 
-/** 权限 on the input's line, right after the Harness: the mode's glyph, and its name where it is amber. */
+/** 权限 on the input's line, right after the Harness: the mode's glyph, and its name where it is amber or the session is not started yet. */
 export function permissionControl(scope: Page | Locator): Locator {
   return scope.locator('[data-composer-control="permission"] button.composer-permission').filter({ visible: true }).first()
 }

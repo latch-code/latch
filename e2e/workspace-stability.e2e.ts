@@ -95,7 +95,7 @@ it.skipIf(process.env.LATCH_WORKSPACE_SOAK !== '1')(
         const available = await settings.locator('[id^="settings-tab-"]').allTextContents()
         if (round === 1) sections = available
         expect(available).toEqual(sections)
-        expect(available).toContain('模型')
+        expect(available).toContain('模型服务')
         expect(available).toContain('Harness')
         for (const name of available) {
           await openSection(settings, name.trim())

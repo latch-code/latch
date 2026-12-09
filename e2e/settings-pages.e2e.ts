@@ -125,7 +125,7 @@ describe('settings pages', () => {
         await noHorizontalOverflow(page, settings)
         await shot('appearance')
 
-        await openSection(settings, '模型')
+        await openSection(settings, '模型服务')
         await settings.getByRole('heading', { name: '模型服务', exact: true }).waitFor()
         // Every service starts 检测中, and more than one may still be at it when the page is first drawn.
         await settings.getByText('检测中', { exact: true }).first().waitFor()
@@ -214,7 +214,7 @@ describe('settings pages', () => {
     const page = await context.newPage()
     await enrollBrowser(page, testHost, { name: 'row-and-sheet', scopes: ['view', 'run', 'approve:standard', 'admin'] })
     const settings = await openSettings(page)
-    await openSection(settings, '模型')
+    await openSection(settings, '模型服务')
     const row = settings.locator('.provider-row', { hasText: '后来拒绝的服务' })
     await row.getByText('已连接', { exact: true }).waitFor()
 
@@ -261,7 +261,7 @@ describe('settings pages', () => {
     const page = await context.newPage()
     await enrollBrowser(page, testHost, { name: 'protocols', scopes: ['view', 'run', 'approve:standard', 'admin'] })
     const settings = await openSettings(page)
-    await openSection(settings, '模型')
+    await openSection(settings, '模型服务')
 
     // OpenAI starts on Responses and still offers Chat Completions; a preset that speaks one protocol has no choice.
     await settings.getByRole('button', { name: '添加模型服务', exact: true }).click()
@@ -309,7 +309,7 @@ describe('settings pages', () => {
     // A reload reads the protocol back from the Host, on the list and on the page.
     await page.reload()
     const reloaded = await openSettings(page)
-    await openSection(reloaded, '模型')
+    await openSection(reloaded, '模型服务')
     const after = reloaded.locator('.provider-row', { hasText: '换协议的服务' })
     await after.getByText('Responses · 1 个模型', { exact: true }).waitFor()
     await after.getByRole('button', { name: '编辑 换协议的服务' }).click()

@@ -159,11 +159,13 @@ it('starts a session in a new worktree from the draft, keeps showing it, and say
     await noHorizontalOverflow(page)
     await page.screenshot({ path: `${OUT}/session-1280.png` })
 
-    // After a reload it still reads the same, and the next draft starts on the current folder again.
+    // After a reload it still reads the same, and the next draft in this project starts in a new worktree again, from
+    // the current commit: only that the last one used a worktree is remembered, and the control shows it.
     await page.reload()
     await page.locator('.topbar-crumb-worktree').waitFor()
     await page.getByRole('button', { name: '新建会话', exact: true }).first().click()
-    await expect.poll(() => folder.getAttribute('aria-label')).toBe('文件夹：当前文件夹')
+    await expect.poll(() => folder.getAttribute('aria-label')).toBe('文件夹：新工作树')
+    await expect.poll(() => row.innerText()).toContain(`从 main 的 ${head}`)
 
     // A project the Host cannot make one in: picked while it could, refused when sent, nothing started.
     await folder.click()

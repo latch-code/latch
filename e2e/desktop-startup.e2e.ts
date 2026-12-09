@@ -181,7 +181,7 @@ describe.skipIf(process.platform !== 'darwin' || latchEnv(process.env, 'ELECTRON
       })
       const fixture = async () => (await app.evaluate(() => Reflect.get(globalThis, 'fatalFixture'))) as FatalFixture
 
-      expect(await page.locator('p').allTextContents()).toEqual(['无法验证 Latch Host。', '请在终端中直接运行 pnpm desktop。'])
+      expect(await page.locator('p').allTextContents()).toEqual(['无法验证 Latch 服务。', '请在终端中直接运行 pnpm desktop。'])
       expect(await page.getByRole('link').allTextContents()).toEqual(['重试', '打开日志', '复制诊断'])
       const reason = page.locator('details pre')
       expect(await reason.isVisible()).toBe(false)
