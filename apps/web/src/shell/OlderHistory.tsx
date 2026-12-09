@@ -9,12 +9,17 @@ const COPY = defineCopy(
     failed: '没能载入更早的消息。',
     retry: '重试',
     more: '载入更早的消息',
+    printFailed: '没能载入全部历史，这次没有打印。请稍后再试。',
+    printPart: (turns: number) => `这份打印不含更早的 ${turns} 轮对话。用 ⌘P 或 Ctrl+P 打印可先载入全部历史。`,
   },
   {
     loading: 'Loading earlier messages…',
     failed: 'Couldn’t load earlier messages.',
     retry: 'Retry',
     more: 'Load earlier messages',
+    printFailed: 'Couldn’t load the whole history, so nothing was printed. Try again in a moment.',
+    printPart: (turns: number) =>
+      `This printout leaves out ${turns} earlier ${turns === 1 ? 'turn' : 'turns'}. Print with ⌘P or Ctrl+P to load the whole history first.`,
   },
 )
 
@@ -84,20 +89,52 @@ export function useOlderHistory(detail: Held | null, scroller: RefObject<HTMLEle
 
 /**
  * Printing prints what is drawn, so a session holding only its newest pages reads the rest first: the print shortcut
- * waits for it, and a print started otherwise (a menu) starts the reading for the next one.
+ * waits for it and prints only once every page is in and the same session is still open; a failed read prints nothing
+ * and says so. A print started otherwise (a menu) cannot wait: it starts the reading for the next one, and the paper
+ * says how many turns it leaves out (`OlderHistoryRow`).
  */
-export function usePrintWholeHistory(detail: Held | null): void {
+export function usePrintWholeHistory(detail: Held | null, onFailed: (text: string) => void): void {
   const sessionId = detail?.summary.id ?? null
   const older = holdsOlder(detail)
+  const open = useRef<string | null>(sessionId)
+  open.current = sessionId
+  const failed = useRef(onFailed)
+  failed.current = onFailed
+  const pending = useRef<string | null>(null)
+  useEffect(
+    () => () => {
+      open.current = null
+    },
+    [],
+  )
   useEffect(() => {
     if (sessionId === null || !older) return
     const key = (event: KeyboardEvent) => {
       if (event.key.toLowerCase() !== 'p' || !(event.metaKey || event.ctrlKey) || event.altKey || event.shiftKey) return
       event.preventDefault()
-      void loadAllHistory(sessionId).then(() => {
-        // After the rows read are drawn and their turns mounted for printing.
-        requestAnimationFrame(() => requestAnimationFrame(() => window.print()))
-      })
+      if (pending.current === sessionId) return
+      pending.current = sessionId
+      void loadAllHistory(sessionId).then(
+        whole => {
+          if (pending.current === sessionId) pending.current = null
+          // The reader moved to another session meanwhile: that one is not what they asked to print.
+          if (open.current !== sessionId) return
+          if (!whole) {
+            failed.current(COPY.printFailed)
+            return
+          }
+          // After the rows read are drawn and their turns mounted for printing.
+          requestAnimationFrame(() =>
+            requestAnimationFrame(() => {
+              if (open.current === sessionId) window.print()
+            }),
+          )
+        },
+        () => {
+          if (pending.current === sessionId) pending.current = null
+          if (open.current === sessionId) failed.current(COPY.printFailed)
+        },
+      )
     }
     const before = () => void loadAllHistory(sessionId)
     window.addEventListener('keydown', key, true)
@@ -116,6 +153,7 @@ export function OlderHistoryRow({ detail }: { detail: Held }) {
   const id = detail.summary.id
   return (
     <div className="older-history" data-older-history="" role="status" aria-live="polite">
+      <span className="older-history-print">{COPY.printPart(detail.history?.earlier.turns ?? 0)}</span>
       {load.loading ? (
         <span className="older-history-text">{COPY.loading}</span>
       ) : load.failed ? (
