@@ -1,0 +1,242 @@
+import { describe, expect, it } from 'vitest'
+import { taskDelta, taskMessages, type Message, type TaskDetail, type TaskMessagesEvent, type TaskStateEvent } from '@latch-code/protocol'
+import { TaskDeltaCache, TaskDeltaStream } from '../src/task-delta.ts'
+import { allTaskContent, workTaskContent } from '../src/task-content.ts'
+
+const at = '2026-11-14T00:00:00.000Z'
+function freeze<T>(value: T): T {
+  if (value && typeof value === 'object' && !Object.isFrozen(value)) {
+    Object.freeze(value)
+    for (const child of Object.values(value)) freeze(child)
+  }
+  return value
+}
+/** Rows as the drivers keep them: deep-frozen, and the same object while unchanged. */
+const row = (id: string, text = `row ${id}`): Message => freeze({ id, role: 'assistant', text, createdAt: at })
+const tool = (id: string, output: string, content = 'private-file-bytes'): Message =>
+  freeze({
+    id,
+    role: 'tool',
+    toolName: 'write_file',
+    text: output,
+    tool: { kind: 'edit', title: 'Edit', input: JSON.stringify({ path: 'a.txt', content }), output },
+  })
+const history = (count: number) => Array.from({ length: count }, (_, index) => row(`m${index}`, `历史 ${index} ${'x'.repeat(400)}`))
+
+function state(messages: Message[], revision: number, extra: Partial<TaskDetail> = {}): TaskStateEvent {
+  const time = new Date(Date.parse(at) + revision * 100).toISOString()
+  return {
+    type: 'task-state',
+    instanceId: 'instance-a',
+    sessionId: 'session-a',
+    revision,
+    hostTime: time,
+    detail: {
+      summary: { id: 'session-a', harnessId: 'standard', title: 'A', status: 'idle', updatedAt: time },
+      messages,
+      approvals: [],
+      liveText: '',
+      cursor: revision,
+      sync: { instanceId: 'instance-a', revision, hostTime: time },
+      ...extra,
+    },
+  }
+}
+const v2 = (cache = new TaskDeltaCache()) => new TaskDeltaStream('subscription-a', cache, 'delta-v2')
+
+/** What the page does with a frame, written out here so the Host's frames are checked against an independent reader. */
+function apply(base: TaskDetail, frame: TaskMessagesEvent): TaskDetail {
+  const parsed = taskMessages(JSON.parse(JSON.stringify(frame)))
+  expect(parsed).toBeDefined()
+  const { messages: changes } = parsed!
+  expect(changes.from).toBe(base.messages.length)
+  const messages = base.messages.slice(0, changes.keep)
+  for (const { index, message } of changes.update) {
+    expect(messages[index]!.id).toBe(message.id)
+    messages[index] = message
+  }
+  messages.push(...changes.append)
+  const { sync: _sync, ...rest } = base as TaskDetail & Record<string, unknown>
+  for (const key of parsed!.unset) delete rest[key]
+  return {
+    ...rest,
+    ...parsed!.set,
+    messages,
+    sync: { instanceId: frame.instanceId, revision: frame.revision, hostTime: frame.hostTime },
+  } as TaskDetail
+}
+const wire = (value: unknown) => JSON.parse(JSON.stringify(value)) as unknown
+
+describe('message-level changes negotiated with delta-v2', () => {
+  it('starts with a stamped complete state, then sends an appended message alone', () => {
+    const encoder = v2()
+    const rows = history(400)
+    const first = encoder.encode(state(rows, 1))
+    expect(first).toMatchObject({ type: 'task-state', stream: { protocol: 'delta-v2', subscriptionId: 'subscription-a', stateSeq: 1 } })
+    const settled = row('reply', '回答')
+    const next = state([...rows, settled], 2)
+    const frame = encoder.encode(next) as TaskMessagesEvent
+    expect(frame).toMatchObject({
+      type: 'task-messages',
+      baseSeq: 1,
+      stream: { protocol: 'delta-v2', stateSeq: 2 },
+      messages: { from: 400, keep: 400, update: [], append: [settled] },
+      unset: [],
+    })
+    expect(Object.keys(frame.set)).toEqual(['summary', 'cursor'])
+    expect(wire(apply((first as TaskStateEvent).detail, frame))).toEqual(wire(next.detail))
+    expect(JSON.stringify(frame).length * 50).toBeLessThan(JSON.stringify(next).length)
+  })
+
+  it('replaces a changed row in place by ID and leaves rows that are equal, even as new objects, out', () => {
+    const encoder = v2()
+    const rows = history(50)
+    let base = (encoder.encode(state(rows, 1)) as TaskStateEvent).detail
+    const changed = [...rows]
+    changed[20] = row('m20', '已更新')
+    // A new object with the same content, as a projection made again would give.
+    changed[30] = freeze(structuredClone(rows[30]!))
+    const next = state(changed, 2)
+    const frame = encoder.encode(next) as TaskMessagesEvent
+    expect(frame.messages).toEqual({ from: 50, keep: 50, update: [{ index: 20, message: changed[20] }], append: [] })
+    base = apply(base, frame)
+    expect(wire(base)).toEqual(wire(next.detail))
+  })
+
+  it('compares rows that are not frozen by content, since a driver may change one in place', () => {
+    const encoder = v2()
+    const mutable: Message = { id: 'live-tool', role: 'tool', text: 'running' }
+    const rows = [...history(10), mutable]
+    const base = (encoder.encode(state(rows, 1)) as TaskStateEvent).detail
+    // The page holds its own parsed copy, as it would over the wire.
+    const received = wire(base) as TaskDetail
+    mutable.text = 'done'
+    const next = state(rows, 2)
+    const frame = encoder.encode(next) as TaskMessagesEvent
+    expect(frame.messages.update).toEqual([{ index: 10, message: mutable }])
+    expect(wire(apply(received, frame))).toEqual(wire(next.detail))
+  })
+
+  it('drops removed rows and sends the tail after a removal or reorder, keeping the exact order', () => {
+    const encoder = v2()
+    const rows = history(60)
+    let base = (encoder.encode(state(rows, 1)) as TaskStateEvent).detail
+    const truncated = state(rows.slice(0, 55), 2)
+    let frame = encoder.encode(truncated) as TaskMessagesEvent
+    expect(frame.messages).toEqual({ from: 60, keep: 55, update: [], append: [] })
+    base = apply(base, frame)
+    expect(base.messages.map(message => message.id)).toEqual(truncated.detail.messages.map(message => message.id))
+    const reordered = [...rows.slice(0, 50), rows[51]!, rows[50]!, ...rows.slice(52, 55)]
+    const moved = state(reordered, 3)
+    frame = encoder.encode(moved) as TaskMessagesEvent
+    expect(frame.messages).toMatchObject({ from: 55, keep: 50, update: [] })
+    expect(frame.messages.append.map(message => message.id)).toEqual(['m51', 'm50', 'm52', 'm53', 'm54'])
+    base = apply(base, frame)
+    expect(wire(base)).toEqual(wire(moved.detail))
+  })
+
+  it('names changed and removed fields, never `sync`, and sends a complete state when most rows are new', () => {
+    const encoder = v2()
+    const rows = history(30)
+    const plan = [{ content: 'Step', status: 'pending' as const }]
+    const base = (encoder.encode(state(rows, 1, { plan, queue: [] })) as TaskStateEvent).detail
+    const next = state(rows, 2, { queue: [], approvals: [] })
+    next.detail.summary = { ...next.detail.summary, status: 'waiting-approval' }
+    const frame = encoder.encode(next) as TaskMessagesEvent
+    expect(frame.unset).toEqual(['plan'])
+    expect(frame.set).not.toHaveProperty('sync')
+    expect(frame.set).not.toHaveProperty('queue')
+    expect(frame.set.summary).toMatchObject({ status: 'waiting-approval' })
+    expect(wire(apply(base, frame))).toEqual(wire(next.detail))
+    expect(
+      encoder.encode(
+        state(
+          history(30).map((message, index) => row(message.id, `new ${index}`)),
+          3,
+        ),
+      ).type,
+    ).toBe('task-state')
+  })
+
+  it('keeps text-only growth as a task-delta with the delta-v2 stamp', () => {
+    const encoder = v2()
+    const running = (text: string, revision: number) =>
+      state(history(5), revision, {
+        summary: {
+          id: 'session-a',
+          harnessId: 'standard',
+          title: 'A',
+          status: 'running',
+          runId: 'run-a',
+          updatedAt: at,
+          live: { runId: 'run-a', activity: 'model', since: at, lastEventAt: at },
+        },
+        liveText: text,
+        liveMessageId: 'live-a',
+      })
+    encoder.encode(running('第一', 1))
+    const delta = encoder.encode(running('第一第二', 2))
+    expect(delta).toMatchObject({ type: 'task-delta', stream: { protocol: 'delta-v2', stateSeq: 2 }, text: { append: '第二' } })
+    expect(taskDelta(wire(delta))).toBeDefined()
+  })
+
+  it('never sends a message change to a delta-v1 reader', () => {
+    const encoder = new TaskDeltaStream('subscription-a', new TaskDeltaCache())
+    const rows = history(20)
+    encoder.encode(state(rows, 1))
+    const next = state([...rows, row('reply')], 2)
+    expect(encoder.encode(next)).toEqual({ ...next, stream: { protocol: 'delta-v1', subscriptionId: 'subscription-a', stateSeq: 2 } })
+  })
+
+  it('starts again from a complete state once its baseline is cleared, as when a frame was left out', () => {
+    const encoder = v2()
+    const rows = history(20)
+    encoder.encode(state(rows, 1))
+    encoder.clear()
+    expect(encoder.encode(state([...rows, row('reply')], 2))).toMatchObject({ type: 'task-state', stream: { stateSeq: 2 } })
+    expect(encoder.encode(state([...rows, row('reply'), row('more')], 3))).toMatchObject({ type: 'task-messages', baseSeq: 2 })
+  })
+
+  it('builds every frame from the reader’s own projection: work readers rebuild the work view, without file bytes', () => {
+    const work = v2(),
+      all = v2()
+    const rows = [...history(40), tool('edit-1', 'saved')]
+    const project = (event: TaskStateEvent, view: (detail: TaskDetail) => TaskDetail) => ({ ...event, detail: view(event.detail) })
+    const states = [
+      state(rows, 1),
+      state([...rows, tool('edit-2', 'saved', 'second-private-bytes')], 2),
+      state([...rows.slice(0, 40), tool('edit-1', 'updated', 'third-private-bytes'), tool('edit-2', 'saved')], 3),
+      state([...rows.slice(0, 40), tool('edit-1', 'updated', 'third-private-bytes')], 4, { plan: [{ content: 'a', status: 'completed' }] }),
+    ]
+    let workBase: TaskDetail | undefined, allBase: TaskDetail | undefined
+    for (const event of states) {
+      const workEvent = project(event, workTaskContent),
+        allEvent = project(event, allTaskContent)
+      const workFrame = work.encode(workEvent),
+        allFrame = all.encode(allEvent)
+      expect(JSON.stringify(workFrame)).not.toMatch(/private-file-bytes|second-private-bytes|third-private-bytes/u)
+      workBase = workFrame.type === 'task-messages' ? apply(workBase!, workFrame) : (workFrame as TaskStateEvent).detail
+      allBase = allFrame.type === 'task-messages' ? apply(allBase!, allFrame) : (allFrame as TaskStateEvent).detail
+      expect(wire(workBase)).toEqual(wire(workEvent.detail))
+      expect(wire(allBase)).toEqual(wire(allEvent.detail))
+    }
+    expect(JSON.stringify(allBase)).toContain('third-private-bytes')
+  })
+
+  it('costs the changed row on the wire for a tool update in a long session', () => {
+    const rows = [...history(2000), tool('running', 'started', 'x')]
+    const updated = [...rows.slice(0, -1), tool('running', 'finished with a short result', 'x')]
+    const before = state(rows, 1),
+      after = state(updated, 2, { lastOutputAt: at })
+    const v1 = new TaskDeltaStream('subscription-a', new TaskDeltaCache()),
+      encoder = v2()
+    v1.encode(before)
+    encoder.encode(before)
+    const fullBytes = Buffer.byteLength(JSON.stringify(v1.encode(after)))
+    const frame = encoder.encode(after)
+    const deltaBytes = Buffer.byteLength(JSON.stringify(frame))
+    expect(frame.type).toBe('task-messages')
+    expect(fullBytes).toBeGreaterThan(800_000)
+    expect(deltaBytes).toBeLessThan(1_024)
+  })
+})

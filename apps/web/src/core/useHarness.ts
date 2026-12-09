@@ -1006,7 +1006,7 @@ export function useHarness(startAtHome = false) {
         },
         onEvent: message => {
           if (disposed || repairing || !guard.current.current(ticket)) return
-          if (message.event === 'task-state' || message.event === 'task-delta') {
+          if (message.event === 'task-state' || message.event === 'task-delta' || message.event === 'task-messages') {
             const result = shadow?.receive(message)
             if (result?.kind === 'repair') {
               shadow?.reset()

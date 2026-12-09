@@ -6,6 +6,7 @@ export const TRAFFIC_BUCKETS: readonly number[] = [256, 1024, 4096, 16_384, 65_5
 export const TRAFFIC_KINDS = [
   'task-state',
   'task-delta',
+  'task-messages',
   'tasks-invalidated',
   'refresh',
   'host-state',
@@ -30,7 +31,7 @@ export interface TrafficCount {
 
 export interface SessionTraffic {
   sessionId: string
-  /** Event-stream frames naming this session (`task-state`, `task-delta`, `tasks-invalidated`), over all connections. */
+  /** Event-stream frames naming this session (`task-state`, `task-delta`, `task-messages`, `tasks-invalidated`), over all connections. */
   frames: number
   frameBytes: number
   /** Responses to `GET /tasks/:id`. */
@@ -85,6 +86,7 @@ export class TrafficMeter {
   private readonly kinds: Record<TrafficKind, TrafficCount> = {
     'task-state': emptyCount(),
     'task-delta': emptyCount(),
+    'task-messages': emptyCount(),
     'tasks-invalidated': emptyCount(),
     refresh: emptyCount(),
     'host-state': emptyCount(),
