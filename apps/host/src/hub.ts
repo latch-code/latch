@@ -783,10 +783,7 @@ export class HarnessHub implements Bridge {
    * starting, and none holds a session it could not read (`held`, by ID: on record, not deleted, yet not listed). A
    * project read presents only its members and the initiating chat, without scheduling branch reads.
    */
-  async listTasksProven(scope?: {
-    projectId?: string
-    sourceSessionId: string
-  }): Promise<{
+  async listTasksProven(scope?: { projectId?: string; sourceSessionId: string }): Promise<{
     tasks: TaskSummary[]
     complete: boolean
     listed: ReadonlySet<string>

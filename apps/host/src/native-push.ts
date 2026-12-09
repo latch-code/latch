@@ -378,7 +378,10 @@ export class NativePush {
   }
   /** A keyed tag of `sessionId` for this phone, as a slot keeps it: never the ID itself. */
   private sessionTag(deviceId: string, route: string, sessionId: string): string {
-    return createHmac('sha256', this.key).update(JSON.stringify(['session', deviceId, route, sessionId])).digest('hex').slice(0, 32)
+    return createHmac('sha256', this.key)
+      .update(JSON.stringify(['session', deviceId, route, sessionId]))
+      .digest('hex')
+      .slice(0, 32)
   }
   private getSlots(sub: Subscription): Record<string, Slot> {
     const slots: Record<string, Slot> = {}
