@@ -786,7 +786,14 @@ export class HarnessHub implements Bridge {
   async listTasksProven(scope?: {
     projectId?: string
     sourceSessionId: string
-  }): Promise<{ tasks: TaskSummary[]; complete: boolean; listed: ReadonlySet<string>; held: ReadonlySet<string> }> {
+  }): Promise<{
+    tasks: TaskSummary[]
+    complete: boolean
+    listed: ReadonlySet<string>
+    held: ReadonlySet<string>
+    /** Not `complete` only for `held`: every Harness listed, and the sessions it could not read are all it leaves out. */
+    onlyHeld: boolean
+  }> {
     const members = this.members().filter(
       member => !scope || scope.projectId !== undefined || this.ownerOf(scope.sourceSessionId) === member.driver.id,
     )
@@ -815,16 +822,16 @@ export class HarnessHub implements Bridge {
         heldUnknown = true
       }
     }
-    const complete =
+    const whole =
       discovered.length === members.length
-      && held.size === 0
       && !heldUnknown
       && [...this.entries.values()].every(entry => !entry.failure && !entry.starting)
       && (scope?.projectId === undefined
         || (this.members().length === members.length
           && members.every(member => this.member(member.driver.id) === member)
           && !this.meta.hasUnlistedCodeSession(scope.projectId, new Set(tasks.map(task => task.id)), id => this.agentPrivate(id))))
-    return { tasks, complete, listed: new Set(discovered.map(([member]) => member.driver.id)), held }
+    const complete = whole && held.size === 0
+    return { tasks, complete, listed: new Set(discovered.map(([member]) => member.driver.id)), held, onlyHeld: whole && !complete }
   }
 
   /**

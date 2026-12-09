@@ -14009,8 +14009,9 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
       privateNow: id => harnessHub.agentPrivate(id),
       settledApproval: id => harnessHub.receipts.approval(id) !== undefined,
       async pending() {
-        const { tasks, complete } = await harnessHub.listTasksProven()
-        if (!complete) throw new Error('incomplete-list')
+        // A session a Harness could not read must not stop every other session's decisions: what is listed is pushed,
+        // and only what the list speaks for is withdrawn (`PartialPending`).
+        const { tasks, complete, held, onlyHeld } = await harnessHub.listTasksProven()
         const listed = harnessHub.approvals()
         const reported = new Set(listed.map(approval => approval.sessionId))
         // Some drivers publish their pending decision only in detail(), never in the global approvals list.
@@ -14066,7 +14067,8 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
           for (const q of questions.view(task.id))
             if (q.state === 'pending') items.push({ ...owner, id: q.id, kind: 'question', scope: 'run' })
         }
-        return items
+        if (complete) return items
+        return { partial: true as const, items, present: new Set(tasks.map(task => task.id)), ...(onlyHeld ? { held } : {}) }
       },
       settlements() {
         return {
