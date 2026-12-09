@@ -121,6 +121,8 @@ import {
 import type { RuntimeState, RuntimeStore, StoredTask } from './store.ts'
 
 const DEFAULT_MAX_STEPS = 50
+/** How long a change that nothing waits on may stay in memory before it is written, unless another write takes it first. */
+const SOON_WRITE_MS = 1_000
 type JudgedOutcome = 'approved' | 'referred' | 'timed-out' | 'unknown' | 'ran-unasked'
 /** What every built-in session starts from; an agent's instructions and skills come after it. */
 const BASE_PROMPT = [
@@ -718,9 +720,41 @@ function deepFreezeMessage<T>(value: T): T {
   return value
 }
 
+/**
+ * Where the rows a session's changes may still edit begin: its turn's own user message (`turnMessageId`) or the latest
+ * one that is not a steer, whichever comes first. `toolMessage` never looks past the latter, and a turn's settlement edits
+ * only its prompt and the rows after it. Undefined when there is no such message.
+ */
+function editableFrom(messages: readonly Message[], turnMessageId: string | undefined): number | undefined {
+  for (let index = messages.length - 1; index >= 0; index--) {
+    const message = messages[index]!
+    if (message.id === turnMessageId) return index
+    if (message.role === 'user' && !message.steered) {
+      if (turnMessageId === undefined) return index
+      const turn = messages.findLastIndex(item => item.id === turnMessageId)
+      return turn >= 0 ? Math.min(turn, index) : index
+    }
+  }
+  return undefined
+}
+
+/**
+ * A copy of the task that `operation` may change freely, sharing only what it cannot change: the rows before `from`,
+ * frozen so that a change to one fails instead of altering an earlier snapshot, and the history's entries, which are only
+ * ever appended (a turn's start rewrites them, on a whole copy: `commit`).
+ */
+function editableCopy(task: StoredTask, from: number): StoredTask {
+  const { messages, history, ...rest } = task
+  const copy = structuredClone({ rest, tail: messages.slice(from) })
+  const kept = messages.slice(0, from)
+  for (const message of kept) deepFreezeMessage(message)
+  return { ...copy.rest, messages: kept.concat(copy.tail), history: history.slice() }
+}
+
 class HarnessRuntime implements Bridge {
   private readonly fileTracking: RunFileTracking
-  private readonly detailMessagesCache = new WeakMap<Message[], Message[]>()
+  /** A frozen copy of each row a session's detail has shown that is not frozen itself (`editableCopy`). */
+  private readonly detailMessagesCache = new WeakMap<Message, Message>()
   private readonly options: RuntimeOptions
   private readonly clock: () => number
   private state = emptyRuntimeState()
@@ -736,6 +770,9 @@ class HarnessRuntime implements Bridge {
   private closing?: Promise<void>
   private closed = false
   private storageFailure?: unknown
+  /** `state` holds changes made with `changeSoon` that no write has taken yet. */
+  private unwritten = false
+  private writeTimer?: ReturnType<typeof setTimeout>
 
   constructor(options: RuntimeOptions) {
     this.options = options
@@ -819,9 +856,20 @@ class HarnessRuntime implements Bridge {
     if (this.closed) return Promise.reject(new AppError(503, 'runtime-closed', '运行节点已关闭'))
     return (this.starting ??= (async () => {
       this.state = await this.store.load()
-      const recovered = structuredClone(this.state)
+      // Only the sessions recovery changes are copied: what was loaded stays as it was until the commit lands.
+      const recovered: RuntimeState = { ...this.state, tasks: { ...this.state.tasks } }
       let changed = false
-      for (const task of Object.values(recovered.tasks)) {
+      for (const [id, loaded] of Object.entries(recovered.tasks)) {
+        const recovers =
+          loaded.summary.mode === undefined
+          || loaded.summary.status === 'running'
+          || loaded.summary.status === 'waiting-approval'
+          || loaded.approval !== undefined
+          || loaded.batch !== undefined
+          || loaded.messages.some(message => message.outputsPending)
+        if (!recovers) continue
+        const task = structuredClone(loaded)
+        recovered.tasks[id] = task
         for (const message of task.messages)
           if (message.outputsPending) {
             delete message.outputsPending
@@ -869,6 +917,7 @@ class HarnessRuntime implements Bridge {
       for (const run of this.runs.values()) run.controller.abort(new Error('Runtime closed'))
       await Promise.all([...this.runs.values()].map(run => run.done))
       await this.fileTracking.close()
+      await this.flushSoon().catch(() => {})
       await this.queue
       await this.store.close()
       this.listeners.clear()
@@ -902,24 +951,73 @@ class HarnessRuntime implements Bridge {
     )
   }
 
-  /** Serializes state commits and their final authorization checks, never model calls, tools, or waiting approvals. */
-  private persist<T>(update: () => { draft?: RuntimeState; value: T }, sessionId?: string, authorize?: () => Promise<void>): Promise<T> {
+  /**
+   * Serializes state commits and their final authorization checks, never model calls, tools, or waiting approvals. A
+   * change made `soon` is the state at once and is written with the next write, or after `SOON_WRITE_MS`: it is for a
+   * change that nothing outside this runtime acts on before a later write (a run's next record, its settlement) takes it.
+   * Every write is the whole state, so it carries those changes too.
+   */
+  private persist<T>(
+    update: () => { draft?: RuntimeState; value: T },
+    sessionId?: string,
+    authorize?: () => Promise<void>,
+    when: 'now' | 'soon' = 'now',
+  ): Promise<T> {
     const result = this.queue.then(async () => {
       if (this.storageFailure) throw this.storageFailure
       if (authorize) await authorize()
       const { draft, value } = update()
       if (!draft) return value
-      try {
-        await this.store.commit(draft, { immutableTasks: true })
-      } catch (error) {
-        this.storageFailure = error
-        this.fileTracking.dispose()
-        for (const run of this.runs.values()) run.controller.abort(error)
-        throw error
+      if (when === 'soon') {
+        this.state = draft
+        this.unwritten = true
+        this.writeSoon()
+        this.notify(sessionId)
+        return value
       }
+      await this.write(draft)
       this.state = draft
       this.notify(sessionId)
       return value
+    })
+    this.queue = result.then(
+      () => {},
+      () => {},
+    )
+    return result
+  }
+
+  /** Writes `state`, which holds whatever `changeSoon` left in memory; a failed write stops every run. */
+  private async write(state: RuntimeState): Promise<void> {
+    if (this.writeTimer !== undefined) {
+      clearTimeout(this.writeTimer)
+      this.writeTimer = undefined
+    }
+    try {
+      await this.store.commit(state, { immutableTasks: true })
+    } catch (error) {
+      this.storageFailure = error
+      this.fileTracking.dispose()
+      for (const run of this.runs.values()) run.controller.abort(error)
+      throw error
+    }
+    this.unwritten = false
+  }
+
+  private writeSoon(): void {
+    if (this.writeTimer !== undefined) return
+    this.writeTimer = setTimeout(() => {
+      this.writeTimer = undefined
+      this.flushSoon().catch(() => {})
+    }, SOON_WRITE_MS)
+    this.writeTimer.unref()
+  }
+
+  /** Writes what `changeSoon` left in memory, in turn with every other commit. */
+  private flushSoon(): Promise<void> {
+    const result = this.queue.then(async () => {
+      if (this.storageFailure || !this.unwritten) return
+      await this.write(this.state)
     })
     this.queue = result.then(
       () => {},
@@ -934,17 +1032,33 @@ class HarnessRuntime implements Bridge {
     return task
   }
 
-  private change(id: string, operation: (task: StoredTask) => void, needed?: (current: StoredTask) => boolean): Promise<void> {
-    return this.persist(() => {
-      // Model and tool transitions only change this session. Reuse the other histories in the next snapshot.
-      const current = this.task(this.state, id)
-      if (needed && !needed(current)) return { value: undefined }
-      const task = structuredClone(current)
-      operation(task)
-      task.revision++
-      task.summary.updatedAt = this.now()
-      return { draft: { ...this.state, tasks: { ...this.state.tasks, [id]: task } }, value: undefined }
-    }, id)
+  private change(
+    id: string,
+    operation: (task: StoredTask) => void,
+    needed?: (current: StoredTask) => boolean,
+    when: 'now' | 'soon' = 'now',
+  ): Promise<void> {
+    return this.persist(
+      () => {
+        // Model and tool transitions only change this session, and of it only the current turn's rows: the other
+        // histories and the earlier rows are shared with the snapshot before, never copied again.
+        const current = this.task(this.state, id)
+        if (needed && !needed(current)) return { value: undefined }
+        const task = editableCopy(current, editableFrom(current.messages, this.runs.get(id)?.userMessageId) ?? 0)
+        operation(task)
+        task.revision++
+        task.summary.updatedAt = this.now()
+        return { draft: { ...this.state, tasks: { ...this.state.tasks, [id]: task } }, value: undefined }
+      },
+      id,
+      undefined,
+      when,
+    )
+  }
+
+  /** `change`, for a record that the run's next one is written with before anything acts on it (`persist`). */
+  private changeSoon(id: string, operation: (task: StoredTask) => void): Promise<void> {
+    return this.change(id, operation, undefined, 'soon')
   }
 
   /** The listed workspace that `cwd` resolves to, or undefined when it is not an allowed workspace. */
@@ -1063,12 +1177,17 @@ class HarnessRuntime implements Bridge {
     const requestContext = run?.contextStep ? latestRequest(run.contextStep) : task.requestContext
     const contextSteps = run?.contextStep ? withContextStep(task.contextSteps, run.contextStep) : task.contextSteps
     const fileChanges = this.fileTracking.projection(sessionId, task.summary.runId)
-    let clonedMessages = this.detailMessagesCache.get(task.messages)
-    if (!clonedMessages) {
-      clonedMessages = structuredClone(task.messages)
-      for (const message of clonedMessages) deepFreezeMessage(message)
-      this.detailMessagesCache.set(task.messages, clonedMessages)
-    }
+    // A frozen row is shared with earlier snapshots and never changes (`editableCopy`): it is shown as it is. Any other
+    // row is copied once and frozen, so a row the next change copies again is the only one copied again.
+    const messages = task.messages.map(message => {
+      if (Object.isFrozen(message)) return message
+      let shown = this.detailMessagesCache.get(message)
+      if (!shown) {
+        shown = deepFreezeMessage(structuredClone(message))
+        this.detailMessagesCache.set(message, shown)
+      }
+      return shown
+    })
     return {
       ...structuredClone({
         ...(requestContext ? { requestContext } : {}),
@@ -1088,7 +1207,7 @@ class HarnessRuntime implements Bridge {
         clearContext: true,
         ...this.permissionDetail(task),
       }),
-      messages: clonedMessages.slice(),
+      messages,
     }
   }
 
@@ -2066,7 +2185,8 @@ class HarnessRuntime implements Bridge {
         : 'unknown'
     const reasonText = verdict?.reason ? redactKnownSecrets(verdict.reason).slice(0, 300) : undefined
     if (usage) run.judgeUsage = addUsage(run.judgeUsage, usage)
-    await this.change(run.sessionId, current => {
+    // Written with the approval or the call's start that follows, before the call runs.
+    await this.changeSoon(run.sessionId, current => {
       if (usage) current.summary.usage = addUsage(current.summary.usage, usage)
       const message = toolMessage(current, call.id)
       if (message)
@@ -2154,7 +2274,8 @@ class HarnessRuntime implements Bridge {
       signal.removeEventListener('abort', abort)
       this.pending.delete(value.id)
       run.clock.closeWait(value.id)
-      await this.change(run.sessionId, task => {
+      // Written with the call's start, its refusal or the run's end, whichever follows: nothing runs before one of them.
+      await this.changeSoon(run.sessionId, task => {
         delete task.approval
         task.summary.status = 'running'
         const message = toolMessage(task, call.id)
@@ -2180,8 +2301,9 @@ class HarnessRuntime implements Bridge {
     const risk = classified.risk
     if (risk === 'R2' || classified.external === true || (!this.options.classifyToolCall && risk !== 'R0')) {
       run.outside = true
-      // The whole session's context holds what it read, until it starts over; recorded before the call runs.
-      await this.change(run.sessionId, task => {
+      // The whole session's context holds what it read, until it starts over; recorded before the call runs: with its
+      // approval, its start or its refusal, each written before anything goes on.
+      await this.changeSoon(run.sessionId, task => {
         task.outsideRead = true
       })
     }
@@ -2262,7 +2384,8 @@ class HarnessRuntime implements Bridge {
     if (tool.waitsForUser) {
       run.clock.openWait(waitKey)
       this.phase(run, { phase: 'approval', toolName: call.name })
-      await this.change(run.sessionId, task => {
+      // Only the shown status: a restart reads a running and a waiting session alike.
+      await this.changeSoon(run.sessionId, task => {
         task.summary.status = 'waiting-approval'
       })
     }
@@ -2324,7 +2447,7 @@ class HarnessRuntime implements Bridge {
     } finally {
       if (tool.waitsForUser) {
         run.clock.closeWait(waitKey)
-        await this.change(run.sessionId, task => {
+        await this.changeSoon(run.sessionId, task => {
           task.summary.status = 'running'
         })
       }
@@ -2693,7 +2816,8 @@ class HarnessRuntime implements Bridge {
           return
         }
         for (const call of calls) await this.execute(run, call, tools.get(call.name))
-        await this.change(run.sessionId, current => {
+        // Every call of the batch has its result written: a restart before the next record finds nothing open in it.
+        await this.changeSoon(run.sessionId, current => {
           delete current.batch
         })
       }

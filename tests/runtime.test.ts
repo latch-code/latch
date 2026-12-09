@@ -410,6 +410,103 @@ describe('independent harness runtime', () => {
     for (const snapshot of saved.slice(1)) expect(snapshot.tasks.history).toBe(initial.tasks.history)
   })
 
+  it('shares an earlier turn’s rows between snapshots, frozen, and shows them in the detail as they are', async () => {
+    const dataDir = await directory()
+    const disk = createSnapshotStore(dataDir)
+    const saved: RuntimeState[] = []
+    const provider = toolProvider('write_note')
+    const bridge = own(
+      createRuntime({
+        dataDir,
+        workspaceRoot: dataDir,
+        registry: registry(provider, [tool(async () => ({ text: 'saved' }), false)]),
+        providerId: provider.id,
+        store: {
+          ...disk,
+          async commit(state, options) {
+            saved.push(state)
+            await disk.commit(state, options)
+          },
+        },
+      }),
+    )
+    const { sessionId } = await bridge.createTask({ prompt: 'first', requestId: 'first-turn' })
+    await waitStatus(bridge, sessionId, 'idle')
+    const before = await bridge.detail(sessionId)
+    await bridge.prompt(sessionId, 'second', 'second-turn')
+    await waitStatus(bridge, sessionId, 'idle')
+    const after = await bridge.detail(sessionId)
+    const earlier = before.messages.length
+    // The first turn's rows: one copy after the second turn's start, then the same objects in every snapshot.
+    const second = saved.slice(saved.findIndex(state => state.tasks[sessionId]!.messages.some(message => message.text === 'second')) + 1)
+    expect(second.length).toBeGreaterThan(2)
+    for (const state of second.slice(1))
+      for (let index = 0; index < earlier; index++)
+        expect(state.tasks[sessionId]!.messages[index]).toBe(second[0]!.tasks[sessionId]!.messages[index])
+    for (const message of second.at(-1)!.tasks[sessionId]!.messages.slice(0, earlier)) expect(Object.isFrozen(message)).toBe(true)
+    expect(after.messages.slice(0, earlier)).toEqual(before.messages)
+    const again = await bridge.detail(sessionId)
+    for (let index = 0; index < after.messages.length; index++) expect(again.messages[index]).toBe(after.messages[index])
+    for (const message of after.messages) expect(Object.isFrozen(message)).toBe(true)
+    // What reached the disk is the whole state, the earlier rows included.
+    await bridge.close()
+    const reader = createSnapshotStore(dataDir)
+    expect((await reader.load()).tasks[sessionId]!.messages).toEqual(after.messages)
+    await reader.close()
+  })
+
+  it('writes an answered approval with the call’s start, never alone, and keeps every record across a restart', async () => {
+    const dataDir = await directory()
+    const disk = createSnapshotStore(dataDir)
+    const saved: string[] = []
+    const provider = toolProvider('write_note')
+    const write = vi.fn(async () => ({ text: 'saved' }))
+    const open = (store = createSnapshotStore(dataDir)) =>
+      own(createRuntime({ dataDir, workspaceRoot: dataDir, registry: registry(provider, [tool(write)]), providerId: provider.id, store }))
+    const bridge = open({
+      ...disk,
+      async commit(state, options) {
+        saved.push(JSON.stringify(state))
+        await disk.commit(state, options)
+      },
+    })
+    const { sessionId } = await bridge.createTask({ prompt: 'write a note', requestId: 'approved-write' })
+    await waitStatus(bridge, sessionId, 'waiting-approval')
+    const [approval] = (await bridge.detail(sessionId)).approvals
+    expect(await bridge.decide(approval!.id, 'allow')).toBe(true)
+    await waitStatus(bridge, sessionId, 'idle')
+    const states = saved.map(json => JSON.parse(json) as RuntimeState)
+    const row = (state: RuntimeState) => state.tasks[sessionId]!.messages.find(message => message.role === 'tool')
+    // Each snapshot either still asks, or has the answer and the start together.
+    for (const state of states) if (row(state)?.tool?.decision) expect(['running', 'completed']).toContain(row(state)!.state)
+    expect(states.some(state => row(state)?.state === 'running' && row(state)?.tool?.decision?.outcome === 'allowed')).toBe(true)
+    await bridge.close()
+    const restarted = open()
+    const detail = await restarted.detail(sessionId)
+    expect(detail.summary.status).toBe('idle')
+    expect(detail.messages.find(message => message.role === 'tool')).toMatchObject({
+      state: 'completed',
+      tool: { decision: { outcome: 'allowed' } },
+    })
+    expect(write).toHaveBeenCalledOnce()
+  })
+
+  it('writes a status that nothing waits on by itself soon after, and the next record with it', async () => {
+    const dataDir = await directory()
+    const answered = deferred<{ text: string }>()
+    const provider = toolProvider('write_note')
+    const asking: ToolDefinition = { ...tool(() => answered.promise, false), waitsForUser: true }
+    const bridge = own(createRuntime({ dataDir, workspaceRoot: dataDir, registry: registry(provider, [asking]), providerId: provider.id }))
+    const { sessionId } = await bridge.createTask({ prompt: 'ask me', requestId: 'waits-for-user' })
+    await waitStatus(bridge, sessionId, 'waiting-approval')
+    const onDisk = async () =>
+      (JSON.parse(await readFile(join(dataDir, 'runtime.json'), 'utf8')) as RuntimeState).tasks[sessionId]!.summary.status
+    await vi.waitFor(async () => expect(await onDisk()).toBe('waiting-approval'), { timeout: 3000 })
+    answered.resolve({ text: 'yes' })
+    await waitStatus(bridge, sessionId, 'idle')
+    expect(await onDisk()).toBe('idle')
+  })
+
   it('delivers steering after the current tool batch, preserves the run, and replays the receipts after a restart', async () => {
     const dataDir = await directory()
     const seen: ModelMessage[][] = []
@@ -3237,6 +3334,37 @@ describe('incremental snapshot store serialization', () => {
     try {
       const loaded = await reader.load()
       expect(loaded).toEqual(second)
+    } finally {
+      await reader.close()
+    }
+  })
+  it('writes replaced receipts and tombstones under immutableTasks, and the same ones again unchanged', async () => {
+    const dataDir = await directory()
+    const store = createSnapshotStore(dataDir)
+    const state = await store.load()
+    const task = {
+      summary: { id: 'a', title: 'A', mode: 'chat' as const, status: 'idle' as const, updatedAt: '2026-12-01T00:00:00.000Z' },
+      messages: [],
+      history: [],
+      revision: 1,
+    }
+    const first = { ...state, tasks: { a: task }, receipts: { one: { taskId: 'a', payloadHash: 'h1' } } }
+    await store.commit(first, { immutableTasks: true })
+    const second = { ...first, tasks: { a: { ...task, revision: 2 } } }
+    await store.commit(second, { immutableTasks: true })
+    const raw = async () => JSON.parse(await readFile(join(dataDir, 'runtime.json'), 'utf8')) as RuntimeState
+    expect(await raw()).toEqual(second)
+    const third = {
+      ...second,
+      receipts: { ...second.receipts, two: { taskId: 'gone', payloadHash: 'h2' } },
+      tombstones: { gone: { deletedAt: '2026-12-02T00:00:00.000Z' } },
+    }
+    await store.commit(third, { immutableTasks: true })
+    expect(await raw()).toEqual(third)
+    await store.close()
+    const reader = createSnapshotStore(dataDir)
+    try {
+      expect(await reader.load()).toEqual(third)
     } finally {
       await reader.close()
     }

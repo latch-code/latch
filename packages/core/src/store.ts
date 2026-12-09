@@ -82,6 +82,7 @@ export interface RuntimeState {
 /** A commit atomically publishes tasks and their idempotency receipts together. */
 export interface RuntimeStore {
   load(): Promise<RuntimeState>
+  /** With `immutableTasks` the caller replaces a task, the receipts or the tombstones it changes, never changing one in place. */
   commit(state: RuntimeState, options?: { immutableTasks?: boolean }): Promise<void>
   close(): Promise<void>
 }
@@ -374,6 +375,18 @@ export function createSnapshotStore(dataDir: string): RuntimeStore {
   let loaded = false
   let closed = false
   const taskJsonCache = new WeakMap<StoredTask, string>()
+  // Receipts and tombstones are replaced, never changed, under `immutableTasks`, like the tasks: the same objects
+  // serialize to the same text, which a write per tool call need not build again from every receipt.
+  let headerCache: { receipts: RuntimeState['receipts']; tombstones: RuntimeState['tombstones']; keys: string; json: string } | undefined
+
+  function serializeHeader(rest: Omit<RuntimeState, 'tasks'>): string {
+    const keys = Object.keys(rest).join(',')
+    const cached = headerCache
+    if (cached && cached.receipts === rest.receipts && cached.tombstones === rest.tombstones && cached.keys === keys) return cached.json
+    const json = JSON.stringify(rest)
+    headerCache = { receipts: rest.receipts, tombstones: rest.tombstones, keys, json }
+    return json
+  }
 
   function serializeState(state: RuntimeState, immutableTasks: boolean): string {
     if (!immutableTasks) return `${JSON.stringify(state)}\n`
@@ -387,7 +400,7 @@ export function createSnapshotStore(dataDir: string): RuntimeStore {
       }
       parts.push(`${JSON.stringify(id)}:${json}`)
     }
-    const header = JSON.stringify(rest)
+    const header = serializeHeader(rest)
     return `${header.slice(0, -1)},"tasks":{${parts.join(',')}}}\n`
   }
 
