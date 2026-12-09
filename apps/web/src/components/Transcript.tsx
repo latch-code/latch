@@ -97,6 +97,7 @@ import { QuestionResultCard } from '../composer/QuestionDrawer.tsx'
 import { TurnFooter, type TurnRetry } from './TurnFooter.tsx'
 import { VisibleText } from './VisibleText.tsx'
 import { transcriptMarkdown } from '../exportMarkdown.ts'
+import { wholeDetail } from '../core/sessionHistory.ts'
 import { useStableCallback } from '../hooks/useStableCallback.ts'
 import { useLiveDetail, type LiveDetail } from '../core/liveDetail.ts'
 import {
@@ -1199,10 +1200,13 @@ export const Transcript = memo(function Transcript({
   const revealSource = useStableCallback((id: string) => onReveal?.(id))
   const forkFrom = useStableCallback((messageId: string) => onFork?.(messageId))
   const copyUpTo = useStableCallback((messageId: string) => {
-    const index = detail.messages.findIndex(message => message.id === messageId)
-    writeClipboard(transcriptMarkdown({ ...detail, messages: detail.messages.slice(0, index + 1), liveText: '' })).catch(error =>
-      onCopyError?.(error),
-    )
+    // Everything up to here, older history the pages held do not reach included.
+    wholeDetail(detail)
+      .then(whole => {
+        const index = whole.messages.findIndex(message => message.id === messageId)
+        return writeClipboard(transcriptMarkdown({ ...whole, messages: whole.messages.slice(0, index + 1), liveText: '' }))
+      })
+      .catch(error => onCopyError?.(error))
   })
   const editFrom = useStableCallback((message: Message) => {
     if (active) return

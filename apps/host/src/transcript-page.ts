@@ -358,6 +358,7 @@ function appendSyncField(content: string, sync: { instanceId: string; revision: 
 function appendSyncWithEtag(
   payloadWithoutSync: Record<string, unknown>,
   sync: { instanceId: string; revision: number; hostTime?: string },
+  variant = '',
 ): { body: string; etag: string } {
   const rawMessages = payloadWithoutSync.messages
   const summary = payloadWithoutSync.summary
@@ -383,7 +384,7 @@ function appendSyncWithEtag(
     if (seenMessages) {
       const prefix = `{${beforeParts.join(',')}${beforeParts.length ? ',' : ''}"messages":[`
       const suffix = `]${afterParts.length ? `,${afterParts.join(',')}` : ''}}`
-      const cacheKey = `${sync.instanceId}\0${sessionId}`
+      const cacheKey = `${sync.instanceId}\0${sessionId}\0${variant}`
       const cached = ENTITY_CACHE.get(cacheKey)
       if (cached && cached.prefix === prefix && cached.suffix === suffix && sameMessageRefs(cached.messages, rawMessages)) {
         ENTITY_CACHE.delete(cacheKey)
@@ -425,13 +426,17 @@ function appendSyncWithEtag(
   return { body: appendSyncField(content, sync), etag }
 }
 
-/** Projects an already-authorized full TaskDetail with `sync` and a content ETag for conditional GET (`304`). */
+/**
+ * Projects an already-authorized TaskDetail with `sync` and a content ETag for conditional GET (`304`). `variant` keeps
+ * the serialized entity of a paged read apart from the full one, so readers of both do not evict each other's.
+ */
 export function taskDetailEntity(
   shown: TaskDetail,
   sync: { instanceId: string; revision: number; hostTime?: string },
+  variant?: 'tail',
 ): { body: string; etag: string } {
   const { sync: _ignoredSync, ...withoutSync } = shown
-  return appendSyncWithEtag(withoutSync, sync)
+  return appendSyncWithEtag(withoutSync, sync, variant)
 }
 
 /**

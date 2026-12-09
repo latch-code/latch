@@ -85,6 +85,7 @@ import {
 import { openSession } from '../core/blocking.ts'
 import { provideSessionLinks } from '../core/sessionLinks.ts'
 import { exportFileName, saveText, transcriptMarkdown } from '../exportMarkdown.ts'
+import { wholeDetail } from '../core/sessionHistory.ts'
 import { isActive } from '../format.ts'
 import { approvalActions, composerGate, deviceAccess, hostView } from '../core/permissions.ts'
 import { detailOwnsSummary } from '../core/projection.ts'
@@ -650,8 +651,9 @@ export function useSessionController({
       sessionId: selectedId,
       // The pending start temporarily owns the transcript space. Reconnect the reading observer when the session returns.
       ready: current !== null && !startingFromHome,
-      contentVersion: `${current?.cursor ?? 0}:${current?.liveText.length ?? 0}:${current?.liveReasoning?.length ?? 0}:${approvals.length}:${submission.sendingMessage?.submission.requestId ?? ''}`,
+      contentVersion: `${current?.cursor ?? 0}:${current?.history?.start ?? 0}:${current?.liveText.length ?? 0}:${current?.liveReasoning?.length ?? 0}:${approvals.length}:${submission.sendingMessage?.submission.requestId ?? ''}`,
     }),
+    current,
   )
   // Fade the content, not the masked scroller: animating the latter can leave Chromium's hit-test region empty.
   // Skip the switch fade when transitioning seamlessly from a just-submitted Home start into that accepted session.
@@ -2014,9 +2016,10 @@ export function useSessionController({
   })
   const exportTask = useStableCallback(async (task: TaskSummary) => {
     try {
+      // The open session's newest pages, or the whole of it from the Host when older turns were not read.
       const data =
         task.id === current?.summary.id
-          ? harness.liveDetail.freshest(current)
+          ? await wholeDetail(harness.liveDetail.freshest(current))
           : await api<TaskDetail>(`tasks/${encodeURIComponent(task.id)}`)
       await saveText(
         exportFileName(data.summary.title),
@@ -2044,9 +2047,10 @@ export function useSessionController({
   )
   const copyTask = useStableCallback(async (task: TaskSummary) => {
     try {
+      // The open session's newest pages, or the whole of it from the Host when older turns were not read.
       const data =
         task.id === current?.summary.id
-          ? harness.liveDetail.freshest(current)
+          ? await wholeDetail(harness.liveDetail.freshest(current))
           : await api<TaskDetail>(`tasks/${encodeURIComponent(task.id)}`)
       await writeClipboard(transcriptMarkdown(data))
       setToast({

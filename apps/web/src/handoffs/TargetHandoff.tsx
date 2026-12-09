@@ -19,6 +19,7 @@ import {
 import { fileHash, type SessionHandoffs } from './useHandoffs.ts'
 import { CONNECTION_COPY } from '../core/hostState.ts'
 import { defineCopy, formatList } from '../core/i18n.ts'
+import { useWholeHistory } from '../core/sessionHistory.ts'
 
 const COPY = defineCopy(
   {
@@ -91,6 +92,8 @@ export function TargetHandoffDock({ shell, handoffs }: { shell: ShellState; hand
   const [failure, setFailure] = useState<(WriteFailure & { named?: string[] }) | null>(null)
   const pending = useRef<{ id: string; body: HandoffReturn } | undefined>(undefined)
   const busy = useRef(false)
+  // The evidence offered is the whole session's files: with the card open, older turns not yet read are read.
+  useWholeHistory(current, open)
   if (!current || !catalog?.features?.handoffs) return null
   const here = current.summary.id
   const incoming = handoffs.handoffs

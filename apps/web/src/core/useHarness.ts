@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { publishAppData, publishAppUpdated } from './appEvents.ts'
-import type { AppSnapshot, ChangeEvent, TaskDetail } from '@latch-code/protocol'
+import type { AppSnapshot, ChangeEvent, TaskDetail, TaskHistoryPage } from '@latch-code/protocol'
 import { api, ApiError, errorMessage, setAuthHooks } from './api.ts'
 import { browserRenewal, RenewalScheduler } from './credentials.ts'
 import type { EnrolledResult } from './enrollment.ts'
@@ -19,6 +19,7 @@ import {
   type ProjectionTicket,
 } from './projection.ts'
 import { TaskStreamProjection } from './taskStream.ts'
+import { announceOlderRows, holdsMessage, registerHistoryLoader, setHistoryLoad } from './sessionHistory.ts'
 import type { EnrollmentReason } from './securityCopy.ts'
 import { currentShell } from './shell.ts'
 import { readStorage } from './storageKeys.ts'
@@ -59,7 +60,7 @@ async function readTaskDetail(
 ): Promise<{ detail: TaskDetail; etag?: string } | null> {
   try {
     let meta: { status: number; headers: Headers } | undefined
-    const data = await api<TaskDetail | undefined>(`tasks/${encodeURIComponent(id)}`, {
+    const data = await api<TaskDetail | undefined>(`tasks/${encodeURIComponent(id)}?history=tail`, {
       signal,
       ...(conditional ? { ifNoneMatch: conditional.etag, allowNotModified: true } : {}),
       onMeta: value => {
@@ -504,11 +505,9 @@ export function useHarness(startAtHome = false) {
                 if (earlyUsable && !detailOwnsSummary(next, early.detail)) {
                   if (early.etag) guard.current.rememberEtag(detailTicket.sessionId, early.etag)
                   // Show the authorized parallel read immediately as warm state while revalidating via 304/200.
-                  if (
-                    latestDetail.current.detail?.summary.id !== detailTicket.sessionId
-                    && guard.current.accept(detailTicket, early.detail)
-                  ) {
-                    publishDetail(early.detail, true)
+                  if (latestDetail.current.detail?.summary.id !== detailTicket.sessionId) {
+                    const shown = guard.current.admit(detailTicket, early.detail)
+                    if (shown) publishDetail(shown, true)
                   }
                 }
                 const conditional = sameAuthority
@@ -535,6 +534,7 @@ export function useHarness(startAtHome = false) {
                 if (!alive.current || !guard.current.current(detailTicket)) continue
                 settleSessionRead(detailTicket.sessionId)
                 const nextDetail = nextRead?.detail ?? null
+                let shownRead: TaskDetail | undefined
                 if (nextRead?.etag) guard.current.rememberEtag(detailTicket.sessionId, nextRead.etag)
                 // Missing while a Harness is off, starting or failed to list is not a deletion: only a whole listing
                 // proves the session is gone. Until then it stays selected with what was last read.
@@ -549,10 +549,10 @@ export function useHarness(startAtHome = false) {
                     guard.current.select(null)
                     publishRemoval(detailTicket.sessionId, true)
                   }
-                } else if (guard.current.accept(detailTicket, nextDetail)) {
-                  publishDetail(nextDetail)
+                } else if ((shownRead = guard.current.admit(detailTicket, nextDetail))) {
+                  publishDetail(shownRead)
                   setConfirmedDetailRead({ sessionId: detailTicket.sessionId, pass })
-                  publishSnapshot(mergeTaskSnapshot(holdForDetail ? next : (latestSnapshot.current ?? next), nextDetail), currentResync)
+                  publishSnapshot(mergeTaskSnapshot(holdForDetail ? next : (latestSnapshot.current ?? next), shownRead), currentResync)
                 } else {
                   // Authoritative HTTP/304 confirmed an equal-revision warm cached detail: clear `cached` so 30s polls
                   // use the `unchanged` fast path instead of re-fetching forever.
@@ -694,6 +694,75 @@ export function useHarness(startAtHome = false) {
       },
     }
   }, [synchronize, signOut])
+  /** The one read of older history under way, for the session it was asked for. */
+  const olderRead = useRef<{ ticket: ProjectionTicket; controller: AbortController; promise: Promise<boolean> } | null>(null)
+  /**
+   * Reads the whole turns just before what the open session shows and puts them in front (docs/STREAMING.md#分段读取历史).
+   * One read at a time; a failure keeps every row held and the next ask reads again. A cursor the Host no longer knows
+   * means the history changed: the session is read again from its newest page.
+   */
+  const loadOlder = useCallback(
+    (sessionId: string): Promise<boolean> => {
+      const ticket = guard.current.capture()
+      const history = guard.current.shown(ticket)?.history
+      if (ticket.sessionId !== sessionId || !history?.hasOlder || history.cursor === undefined) return Promise.resolve(false)
+      const running = olderRead.current
+      if (running && guard.current.current(running.ticket)) return running.promise
+      const controller = new AbortController()
+      const cursor = history.cursor
+      setHistoryLoad({ sessionId, loading: true, failed: false })
+      const promise = api<TaskHistoryPage>(`tasks/${encodeURIComponent(sessionId)}/history?before=${encodeURIComponent(cursor)}`, {
+        signal: controller.signal,
+      })
+        .then(page => {
+          if (!alive.current || !guard.current.current(ticket)) return false
+          const shown = guard.current.prepend(ticket, page)
+          if (shown) {
+            announceOlderRows(sessionId)
+            publishDetail(shown, latestDetail.current.cached)
+            setHistoryLoad({ sessionId, loading: false, failed: false })
+            return true
+          }
+          // What is shown moved on while the page was read (it now starts elsewhere): asking again reads the right one.
+          const moved = guard.current.shown(ticket)?.history?.cursor !== cursor
+          setHistoryLoad({ sessionId, loading: false, failed: !moved })
+          return moved
+        })
+        .catch((cause: unknown) => {
+          if (!alive.current || !guard.current.current(ticket)) return false
+          const stale = cause instanceof ApiError && cause.status === 409 && cause.code === 'history-cursor-stale'
+          setHistoryLoad({ sessionId, loading: false, failed: !stale })
+          if (stale) {
+            guard.current.distrustHistory()
+            void synchronize('all', true)
+          }
+          return false
+        })
+        .finally(() => {
+          if (olderRead.current?.controller === controller) olderRead.current = null
+        })
+      olderRead.current = { ticket, controller, promise }
+      return promise
+    },
+    [publishDetail, synchronize],
+  )
+  /** Older pages until `until` (a message ID) is held, or all of them for `'all'`. */
+  const loadUntil = useCallback(
+    async (sessionId: string, until: string): Promise<boolean> => {
+      for (;;) {
+        const shown = guard.current.shown(guard.current.capture())
+        if (!shown || shown.summary.id !== sessionId) return false
+        if (until !== 'all' && holdsMessage(shown, until)) return true
+        if (!shown.history?.hasOlder) return until === 'all'
+        if (!(await loadOlder(sessionId))) return false
+      }
+    },
+    [loadOlder],
+  )
+  useEffect(() => {
+    registerHistoryLoader({ older: loadOlder, until: loadUntil })
+    return () => registerHistoryLoader(null)
+  }, [loadOlder, loadUntil])
   const ahead = useRef<{
     id: string
     ticket: AheadTicket
@@ -731,12 +800,13 @@ export function useHarness(startAtHome = false) {
   const adoptDetail = useCallback(
     (next: TaskDetail): boolean => {
       if (guard.current.sessionId !== next.summary.id) return false
-      if (!guard.current.accept(guard.current.capture(), next, 'http')) return false
+      const shown = guard.current.admit(guard.current.capture(), next, 'http')
+      if (!shown) return false
       seededDetail.current = next.sync
         ? { sessionId: next.summary.id, instanceId: next.sync.instanceId, revision: next.sync.revision }
         : null
-      publishDetail(next, false)
-      if (latestSnapshot.current) publishSnapshot(mergeTaskSnapshot(latestSnapshot.current, next), false)
+      publishDetail(shown, false)
+      if (latestSnapshot.current) publishSnapshot(mergeTaskSnapshot(latestSnapshot.current, shown), false)
       return true
     },
     [publishDetail, publishSnapshot],
@@ -752,6 +822,9 @@ export function useHarness(startAtHome = false) {
       if (id !== guard.current.sessionId) {
         adoptedAhead.current?.controller.abort()
         adoptedAhead.current = null
+        olderRead.current?.controller.abort()
+        olderRead.current = null
+        setHistoryLoad({ sessionId: id, loading: false, failed: false })
         const listed = id !== null && latestSnapshot.current?.tasks.some(task => task.id === id) === true
         const cached = guard.current.select(id, listed)
         request.current?.abort()
@@ -927,7 +1000,8 @@ export function useHarness(startAtHome = false) {
     }
     const ticket = guard.current.capture()
     const shadow = ticket.sessionId === null ? null : new TaskStreamProjection(guard.current.instanceId!, ticket.sessionId)
-    const query = ticket.sessionId === null ? '' : `?sessionId=${encodeURIComponent(ticket.sessionId)}`
+    // The selected session's complete states carry only its newest page (docs/STREAMING.md#分段读取历史).
+    const query = ticket.sessionId === null ? '' : `?sessionId=${encodeURIComponent(ticket.sessionId)}&history=tail`
     // Selection already requested a full read. The opening refresh carries the Host revision and will request another
     // if anything changed while the subscription was rotating. Every later reconnect re-establishes state from scratch.
     const reused = selectionSync.current && guard.current.current(selectionSync.current.ticket) ? selectionSync.current.done : undefined
@@ -1010,6 +1084,7 @@ export function useHarness(startAtHome = false) {
             const result = shadow?.receive(message)
             if (result?.kind === 'repair') {
               shadow?.reset()
+              if (result.history) guard.current.distrustHistory()
               if (stream.repair()) {
                 repairing = true
               } else {
@@ -1020,11 +1095,12 @@ export function useHarness(startAtHome = false) {
             }
             if (result?.kind !== 'detail') return
             observeHostTime(result.detail.sync?.hostTime)
-            if (!guard.current.accept(ticket, result.detail, 'stream')) return
-            const merged = latestSnapshot.current ? mergeTaskSnapshot(latestSnapshot.current, result.detail) : null
-            if (message.event === 'task-delta') publishBody(result.detail, merged)
+            const shown = guard.current.admit(ticket, result.detail, 'stream', result.outside)
+            if (!shown) return
+            const merged = latestSnapshot.current ? mergeTaskSnapshot(latestSnapshot.current, shown) : null
+            if (message.event === 'task-delta') publishBody(shown, merged)
             else {
-              publishDetail(result.detail)
+              publishDetail(shown)
               if (merged) publishSnapshot(merged, false)
             }
           } else if (message.event === 'refresh' || message.event === 'tasks-invalidated') invalidate(message.data)

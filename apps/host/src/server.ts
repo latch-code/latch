@@ -553,6 +553,7 @@ import { HostLifecycle, hostStateInputSchema } from './lifecycle.ts'
 import { HostComputer, KEEP_AWAKE_HOLD_MS, desktopReportSchema } from './computer.ts'
 import { TrafficMeter, type FrameKind, type StreamMeter } from './traffic.ts'
 import { type TaskDeltaBatch, TaskDeltaCache, TaskDeltaStream } from './task-delta.ts'
+import { historyPage, historyTail } from './task-history.ts'
 import { shapeNativeTaskDetail, taskDetailEntity, transcriptResponseEntity, transcriptRow } from './transcript-page.ts'
 import {
   allApproval,
@@ -563,7 +564,15 @@ import {
   workApproval,
   workTaskContent,
 } from './task-content.ts'
-import { SESSION_PROMPT_CHARS, TASK_DELTA_HEADER, TASK_DELTA_PROTOCOL, TASK_MESSAGES_PROTOCOL } from '@latch-code/protocol'
+import {
+  SESSION_PROMPT_CHARS,
+  TASK_DELTA_HEADER,
+  TASK_DELTA_PROTOCOL,
+  TASK_HISTORY_QUERY,
+  TASK_HISTORY_TAIL,
+  TASK_INCLUDE_DETAIL_TAIL,
+  TASK_MESSAGES_PROTOCOL,
+} from '@latch-code/protocol'
 import { DiagnosticLog, diagnosticsBundle, type DiagnosticCategory } from './diagnostics.ts'
 import {
   checkProvider,
@@ -1431,6 +1440,8 @@ interface EventStream {
   lastBodyRefreshAt?: number
   meter: StreamMeter
   delta?: TaskDeltaStream
+  /** The reader holds the newest turns and reads older ones by cursor: complete states carry only the newest page. */
+  historyTail?: true
   scope: string
 }
 
@@ -4244,6 +4255,17 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
     }
     const workEvents = new WeakMap<TaskStateEvent, TaskStateEvent>()
     const filesEvents = new WeakMap<TaskStateEvent, TaskStateEvent>()
+    /** A reader's already-projected complete state cut to its newest page, made once for every paged reader. */
+    const tailEvents = new WeakMap<TaskStateEvent, TaskStateEvent>()
+    const tailEventOf = (event: TaskStateEvent): TaskStateEvent => {
+      let tailed = tailEvents.get(event)
+      if (!tailed) {
+        const tail = historyTail(event.detail, detail => detail)
+        tailed = { ...event, detail: event.detail.sync ? { ...tail, sync: event.detail.sync } : tail }
+        tailEvents.set(event, tailed)
+      }
+      return tailed
+    }
     // List hints about a private session: only a device that may read it hears them.
     const privateHints = new WeakSet<ChangeEvent | TaskStateEvent>()
     const nativeBodyHeld = (sessionId: string): boolean => {
@@ -13462,13 +13484,20 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
         event = projected
       }
       if (stream.delta && event.type === 'task-state' && (!stream.nativeOpening || nativeCursor !== undefined)) {
-        const projected = stream.delta.encode(event, batch)
+        // Changes are counted against the complete history, so a paged reader's indexes are the session's own.
+        let projected = stream.delta.encode(event, batch)
+        let source = event
+        if (stream.historyTail && projected.type === 'task-state') {
+          source = tailEventOf(event)
+          projected = { ...source, ...(projected.stream ? { stream: projected.stream } : {}) }
+        }
         // The stamp belongs only to this reader; neither the shared WeakMap nor native replay may retain it.
-        const frame = `id: ${nativeCursor ?? event.revision}\nevent: ${projected.type}\ndata: ${projectedJson(event, projected)}\n\n`
+        const frame = `id: ${nativeCursor ?? event.revision}\nevent: ${projected.type}\ndata: ${projectedJson(source, projected)}\n\n`
         write(res, stream, projected.type, frame, event.sessionId)
         stream.lastSentRevision = event.revision
         return
       }
+      if (stream.historyTail && event.type === 'task-state') event = tailEventOf(event)
       let frame = frames.get(event)
       if (stream.nativeOpening) {
         // An unretained checkpoint cannot become an acknowledged per-reader baseline.
@@ -14478,7 +14507,7 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
      * `x-latch-include: detail`. Runs the exact same view-scope, private-session and data-scope checks as `GET /tasks/:id`,
      * failing closed by omitting `detail` so an accepted write is never turned into a failure or allowed to leak data.
      */
-    async function optionalShownDetail(caller: Caller, id: string): Promise<TaskDetail | undefined> {
+    async function optionalShownDetail(caller: Caller, id: string, tail = false): Promise<TaskDetail | undefined> {
       // Native clients enforce reader-v1 shaping and 1 MiB response limits; only web/desktop requests inline detail.
       if (isNativeListener(caller.connection.listener)) return undefined
       try {
@@ -14490,11 +14519,20 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
         recheck(caller, 'view')
         privateAccess(caller, detail.summary)
         checkPrivateSession(caller, id)
-        return { ...shownDetail(caller, detail), sync: { instanceId, revision: detailRevision } }
+        const shown = tail ? historyTail(detail, source => shownDetail(caller, source)) : shownDetail(caller, detail)
+        return { ...shown, sync: { instanceId, revision: detailRevision } }
       } catch {
         return undefined
       }
     }
+
+    /** Whether a write's answer carries the session's detail (`x-latch-include`), and whether only its newest turns. */
+    const includedDetail = (req: IncomingMessage): 'full' | 'tail' | undefined =>
+      req.headers['x-latch-include'] === 'detail'
+        ? 'full'
+        : req.headers['x-latch-include'] === TASK_INCLUDE_DETAIL_TAIL
+          ? 'tail'
+          : undefined
 
     async function createTask(req: IncomingMessage, res: ServerResponse, caller: Caller): Promise<void> {
       requireScope(caller, 'run')
@@ -14527,16 +14565,16 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
         )
           throw new AppError(409, 'app-draft-folder', '创造模式使用新 Agent 会话自己的文件夹。')
       }
-      const includeDetail = req.headers['x-latch-include'] === 'detail'
+      const includeDetail = includedDetail(req)
       if (!input.customAgentId) {
         // The person's own start, typed in a composer of this device: the only one that may take a mode off this Mac.
         const started = await startPersonSession(req, caller, input, res, false, { byHand: true })
-        const detail = includeDetail ? await optionalShownDetail(caller, started.sessionId) : undefined
+        const detail = includeDetail ? await optionalShownDetail(caller, started.sessionId, includeDetail === 'tail') : undefined
         json(res, detail ? { ...started, detail } : started, 201)
         return
       }
       const started = await startAgentChatRequest(req, res, caller, input)
-      const detail = includeDetail ? await optionalShownDetail(caller, started.sessionId) : undefined
+      const detail = includeDetail ? await optionalShownDetail(caller, started.sessionId, includeDetail === 'tail') : undefined
       json(res, detail ? { ...started, detail } : started, 201)
     }
 
@@ -16654,8 +16692,10 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
             id,
           )
         } else {
-          const shown = shownDetail(caller, detail)
-          const { body, etag } = taskDetailEntity(shown, { instanceId, revision: detailRevision })
+          // A reader that opts in gets the newest whole turns and reads older ones by cursor; any other gets everything.
+          const tail = query.get(TASK_HISTORY_QUERY) === TASK_HISTORY_TAIL
+          const shown = tail ? historyTail(detail, source => shownDetail(caller, source)) : shownDetail(caller, detail)
+          const { body, etag } = taskDetailEntity(shown, { instanceId, revision: detailRevision }, tail ? 'tail' : undefined)
           recheck(caller, 'view')
           if (req.headers['if-none-match'] === etag) {
             res.writeHead(304, {
@@ -16677,6 +16717,29 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
             id,
           )
         }
+        return true
+      }
+      if (method === 'GET' && action === 'history') {
+        // The same checks and data scope as the detail, over only the older turns the cursor names.
+        requireScope(caller, 'view')
+        const detailRevision = revision
+        const query = new URL(req.url ?? '/', 'http://latch.invalid').searchParams
+        const detail = await decoratedDetail(id)
+        recheck(caller, 'view')
+        privateAccess(caller, detail.summary)
+        checkPrivateSession(caller, id)
+        const page = historyPage(detail, source => shownDetail(caller, source), query.get('before'), {
+          instanceId,
+          revision: detailRevision,
+        })
+        recheck(caller, 'view')
+        traffic.response(
+          'detail',
+          await jsonTextAsync(res, JSON.stringify(page), 200, {
+            skipCompression: isLocalListener(caller.connection.listener) || caller.connection.listener === 'loopback-tcp',
+          }),
+          id,
+        )
         return true
       }
       if (method === 'PATCH' && !action) {
@@ -16847,10 +16910,10 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
           json(res, { accepted: true })
           return true
         }
-        const includeDetail = req.headers['x-latch-include'] === 'detail'
+        const includeDetail = includedDetail(req)
         const input = queuedPromptSchema.parse(body)
         if (await replayAutomaticTeamRequest(caller, input.requestId, turnBodyHash(input), id)) {
-          const detail = includeDetail ? await optionalShownDetail(caller, id) : undefined
+          const detail = includeDetail ? await optionalShownDetail(caller, id, includeDetail === 'tail') : undefined
           json(res, detail ? { accepted: true, detail } : { accepted: true })
           return true
         }
@@ -16862,7 +16925,7 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
         if (moved) {
           // The Agent's chat starts anew in its current home: the answer names the chat that took the message.
           const started = await startAgentChatRequest(req, res, caller, moved)
-          const detail = includeDetail ? await optionalShownDetail(caller, started.sessionId) : undefined
+          const detail = includeDetail ? await optionalShownDetail(caller, started.sessionId, includeDetail === 'tail') : undefined
           json(res, { accepted: true, ...started, ...(detail ? { detail } : {}) })
           return true
         }
@@ -16888,10 +16951,10 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
             : undefined
         const memory = refused ? { memoryRefused: refused } : {}
         if (sent === 'steered' || sent === 'replayed-steered') {
-          const detail = includeDetail ? await optionalShownDetail(caller, id) : undefined
+          const detail = includeDetail ? await optionalShownDetail(caller, id, includeDetail === 'tail') : undefined
           json(res, { steered: true, ...memory, ...(detail ? { detail } : {}) })
         } else if (sent === 'accepted' || sent === 'replayed') {
-          const detail = includeDetail ? await optionalShownDetail(caller, id) : undefined
+          const detail = includeDetail ? await optionalShownDetail(caller, id, includeDetail === 'tail') : undefined
           json(res, { accepted: true, ...memory, ...(detail ? { detail } : {}) })
         } else json(res, sent.queued, 'queued' in sent.queued ? 202 : 200)
         return true
@@ -19227,6 +19290,7 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
           lastSentRevision: nativeOpening && resume?.kind === 'events' ? 0 : revision,
           meter,
           scope: JSON.stringify([caller.device.dataScope, caller.device.scopes.toSorted()]),
+          ...(sessionId && !nativeOpening && query.get(TASK_HISTORY_QUERY) === TASK_HISTORY_TAIL ? { historyTail: true as const } : {}),
           ...(sessionId && req.headers[TASK_DELTA_HEADER] === TASK_DELTA_PROTOCOL
             ? { delta: new TaskDeltaStream(randomUUID(), deltaCache) }
             : // Message changes have no place in the native replay log, so only a page's stream may ask for them.
@@ -19515,7 +19579,7 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
         return
       }
       const task = path.match(
-        /^\/link\/api\/tasks\/([^/]+)(?:\/(prompt|cancel|keep-waiting|config|stop-subagent|attend|computer-stop|conversation-references|browser-origins|side-questions))?$/,
+        /^\/link\/api\/tasks\/([^/]+)(?:\/(prompt|cancel|keep-waiting|config|stop-subagent|attend|computer-stop|conversation-references|browser-origins|side-questions|history))?$/,
       )
       if (task && (await handleTask(req, res, caller, safeDecode(task[1]!), task[2], method))) return
       const approval = path.match(/^\/link\/api\/approvals\/([^/]+)$/)

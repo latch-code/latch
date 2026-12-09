@@ -3,7 +3,7 @@ import { SHELL_COPY } from './copy.ts'
 import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { useStableCallback } from '../hooks/useStableCallback.ts'
 
-import { readsProjectFiles, type HarnessInfo } from '@latch-code/protocol'
+import { firstUserForked, holdsOlder, readsProjectFiles, type HarnessInfo } from '@latch-code/protocol'
 import { api, errorMessage } from '../core/api.ts'
 import { sessionReadOnly } from '../core/permissions.ts'
 import { draftConfig, findHarness, harnessName as harnessLabel, projectFor } from '../composerChoice.ts'
@@ -11,6 +11,7 @@ import { ownModelName } from '../composer/modelReasoning.ts'
 import { FORK_CONTINUATION_PROMPT, forkSource } from '../forkChoice.ts'
 import { APPROVAL_COPY, computerName, RECOVERY_COPY } from '../core/securityCopy.ts'
 import { FindBar } from '../components/FindBar.tsx'
+import { OlderHistoryRow, useFindWholeHistory, useOlderHistory, usePrintWholeHistory } from './OlderHistory.tsx'
 import { RebuildLostDialog } from '../history/RebuildLost.tsx'
 import { Banner } from '../components/Banner.tsx'
 import { JumpLatest } from '../components/JumpLatest.tsx'
@@ -226,6 +227,11 @@ export function ConversationView({
   const canMarkOpened = !source || (!source.messageId && !source.userMessageId) || (source.runId && current?.summary.runId === source.runId)
   useOpenedMark(current?.summary, !!canMarkOpened && visible && (access.legacy || access.scopes.has('view')), connection === 'connected')
   const projection = useTranscriptProjection(current)
+  // Only the newest whole turns are read on opening; older ones as the reader nears the top, and all of them to find or print.
+  useOlderHistory(current, reading.containerRef, reading.holdAnchor)
+  usePrintWholeHistory(current)
+  const findComplete = useFindWholeHistory(current, findOpen)
+  const olderHeld = holdsOlder(current)
   const handing = catalog?.features?.handoffs === true && current !== null && !current.summary.personal
   // A topic of 我的 Agent is a conversation with the helper: it answers, under its own face and name.
   const { customAgents, generalAgent } = snapshot
@@ -663,6 +669,7 @@ export function ConversationView({
                 sessionId={current.summary.id}
                 revision={current.sync?.revision ?? current.cursor}
                 messages={current.messages}
+                complete={findComplete}
                 focusRequest={findFocus}
                 fallbackFocus={composerRef}
                 onReveal={findReveal}
@@ -702,12 +709,13 @@ export function ConversationView({
                         <OutputsOpenContext.Provider value={shell.openOutputs}>
                           <TeamPageContext.Provider value={teamPage}>
                             <RoundPageContext.Provider value={roundPage}>
-                              {current.summary.worktree?.unfiltered !== undefined && (
+                              <OlderHistoryRow detail={current} />
+                              {!olderHeld && current.summary.worktree?.unfiltered !== undefined && (
                                 <div className="session-start-note" role="note">
                                   <Hint label={COPY.unfiltered(current.summary.worktree.unfiltered)}>{COPY.unfilteredHint}</Hint>
                                 </div>
                               )}
-                              {current.summary.teamOf && (
+                              {!olderHeld && current.summary.teamOf && (
                                 <MemberLine
                                   summary={current.summary}
                                   teams={snapshot.teams}
@@ -717,14 +725,14 @@ export function ConversationView({
                                   onOpen={choose}
                                 />
                               )}
-                              {current.summary.forkOf?.moved && (
+                              {!olderHeld && current.summary.forkOf?.moved && (
                                 <MoveHistory
                                   snapshot={snapshot}
                                   currentId={current.summary.id}
                                   fork={current.summary.forkOf}
                                   harnesses={catalog?.harnesses}
                                   to={{ name: harnessName, harness: harnessInfo }}
-                                  resumed={current.messages.find(message => message.role === 'user')?.nativeFork === true}
+                                  resumed={firstUserForked(current)}
                                 />
                               )}
                               <ReplyQuoteSource.Provider value={replyQuoteSource!}>
@@ -789,7 +797,12 @@ export function ConversationView({
                 key={`latest:${selectedId}`}
                 show={!reading.isFollowing}
                 onJump={jumpToLatest}
-                blocks={current ? current.messages.length + (isLive(current) && !projection.ids.has(liveMessageId(current)) ? 1 : 0) : 0}
+                blocks={
+                  current
+                    ? (current.history?.total ?? current.messages.length)
+                      + (isLive(current) && !projection.ids.has(liveMessageId(current)) ? 1 : 0)
+                    : 0
+                }
               />
             )}
           </div>

@@ -64,7 +64,7 @@ it('reads a session ahead of its opening, one at a time and never on a hidden pa
   const reads: Array<{ path: string; signal: AbortSignal | undefined; answer: (value: TaskDetail) => void }> = []
   vi.mocked(api).mockImplementation((path, options) => {
     if (path === 'snapshot') return Promise.resolve(snapshot())
-    if (path === 'tasks/open') return Promise.resolve(detail('open'))
+    if (path === 'tasks/open?history=tail') return Promise.resolve(detail('open'))
     return new Promise(resolve => {
       reads.push({ path, signal: options?.signal, answer: resolve as (value: TaskDetail) => void })
     })
@@ -92,7 +92,7 @@ it('reads a session ahead of its opening, one at a time and never on a hidden pa
     expect(reads).toEqual([])
     await act(async () => harness.prefetch('third'))
     await act(async () => harness.prefetch('next'))
-    expect(reads.map(read => read.path)).toEqual(['tasks/third', 'tasks/next'])
+    expect(reads.map(read => read.path)).toEqual(['tasks/third?history=tail', 'tasks/next?history=tail'])
     expect(reads[0]!.signal?.aborted).toBe(true)
     expect(reads[1]!.signal?.aborted).toBe(false)
     await act(async () => reads[1]!.answer(detail('next')))
@@ -101,7 +101,7 @@ it('reads a session ahead of its opening, one at a time and never on a hidden pa
     await act(async () => harness.select('next'))
     expect(harness.detail?.summary.id).toBe('next')
     expect(harness.cachedDetail).toBe(true)
-    expect(reads.at(-1)?.path).toBe('tasks/next')
+    expect(reads.at(-1)?.path).toBe('tasks/next?history=tail')
 
     // Leaving a row stops its read; a hidden page reads nothing ahead.
     await act(async () => harness.prefetch('third'))
@@ -191,7 +191,7 @@ it('adopts an in-flight prefetch when opening that session instead of issuing a 
         resolveHeldSnapshot = resolve
       })
     }
-    if (path === 'tasks/open') return Promise.resolve(detail('open'))
+    if (path === 'tasks/open?history=tail') return Promise.resolve(detail('open'))
     return new Promise(resolve => {
       reads.push({ path, signal: options?.signal, answer: resolve as (value: TaskDetail) => void })
     })
@@ -215,11 +215,11 @@ it('adopts an in-flight prefetch when opening that session instead of issuing a 
 
     // Start prefetch (e.g. on pointerdown), then immediately open before the prefetch resolves.
     await act(async () => harness.prefetch('next'))
-    expect(reads.map(read => read.path)).toEqual(['tasks/next'])
+    expect(reads.map(read => read.path)).toEqual(['tasks/next?history=tail'])
     holdSnapshot = true
     await act(async () => harness.select('next'))
     // The in-flight prefetch is adopted rather than aborted and duplicated.
-    expect(reads.map(read => read.path)).toEqual(['tasks/next'])
+    expect(reads.map(read => read.path)).toEqual(['tasks/next?history=tail'])
     expect(reads[0]!.signal?.aborted).toBe(false)
 
     // Resolving the adopted detail still waits for the matching snapshot before publishing.

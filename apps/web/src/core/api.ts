@@ -141,7 +141,7 @@ export interface ApiOptions {
   /** A consumed local confirmation (`x-latch-confirmation`) for a request the Host asked to confirm. */
   confirmation?: string
   /** Optional inline projection requested from the Host (`x-latch-include`). */
-  include?: 'detail'
+  include?: 'detail' | 'detail-tail'
   /** Renewal requests themselves, and retries after a renewal, must not trigger another renewal. */
   noRenew?: boolean
   /** Internal: the one automatic retry after `429 rate-limited` has been used. */

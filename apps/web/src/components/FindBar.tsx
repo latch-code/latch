@@ -55,6 +55,7 @@ export function FindBar({
   sessionId,
   revision,
   messages,
+  complete = true,
   focusRequest = 0,
   fallbackFocus,
   onReveal,
@@ -63,6 +64,8 @@ export function FindBar({
   sessionId: string
   revision: number
   messages: readonly Message[]
+  /** False while older history is still being read: the count can still grow. */
+  complete?: boolean
   /** A new value takes focus back to the field, with what it holds selected. */
   focusRequest?: number
   /** Where focus goes on closing when what had it is gone, as a palette that opened this is. */
@@ -256,7 +259,9 @@ export function FindBar({
         }
       }}>
       <SearchField ref={input} variant="ghost" label={COPY.label} placeholder={COPY.placeholder} value={query} onValueChange={setQuery} />
-      <span role="status">{query ? (found.length ? `${index + 1}/${found.length}${found.length === 500 ? '+' : ''}` : '0/0') : ''}</span>
+      <span role="status">
+        {query ? `${found.length ? `${index + 1}/${found.length}${found.length === 500 ? '+' : ''}` : '0/0'}${complete ? '' : '…'}` : ''}
+      </span>
       <IconButton
         label={COPY.previousMatch}
         tooltip={COPY.previous}

@@ -77,13 +77,20 @@ export function useTranscriptWindow({ scroller, sessionId, keys, enabled, keepId
   const [printing, setPrinting] = useState(false)
   const active = enabled && !printing && scroller !== undefined
   const count = keys.length
-  const [state, setState] = useState<{ sessionId: string; span: TurnSpan } | undefined>(undefined)
+  // `first`: the key of the span's first turn, so turns of older history put in front move the span with its turns.
+  const [state, setState] = useState<{ sessionId: string; span: TurnSpan; first: string | undefined } | undefined>(undefined)
   let span = state?.sessionId === sessionId ? state.span : undefined
   if (active && !span) {
     // Opening or switching to the conversation: the end until the turns can be measured where the view really is.
     const extent = (typeof window === 'undefined' ? 1000 : window.innerHeight) * (1 + WANT_MARGIN)
     span = initialSpan(count, index => turnHeights.height(sessionId, keys[index]!), extent)
-    setState({ sessionId, span })
+    setState({ sessionId, span, first: keys[span.start] })
+  } else if (span && state?.first !== undefined && keys[span.start] !== state.first) {
+    const moved = keys.indexOf(state.first) - span.start
+    if (moved > 0) {
+      span = { start: span.start + moved, end: Math.min(count, span.end + moved) }
+      setState({ sessionId, span, first: state.first })
+    }
   }
 
   const [focusKey, setFocusKey] = useState<string | undefined>(undefined)
@@ -142,7 +149,7 @@ export function useTranscriptWindow({ scroller, sessionId, keys, enabled, keepId
     if (sameSpan(now.span, next)) return
     // Before this frame paints: the turns now in reach take their slots' heights, so nothing in view moves.
     flushSync(() => {
-      setState({ sessionId: now.sessionId, span: next })
+      setState({ sessionId: now.sessionId, span: next, first: now.keys[next.start] })
     })
   }, [slots])
   const schedule = useCallback(() => {
