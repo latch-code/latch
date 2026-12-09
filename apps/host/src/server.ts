@@ -501,6 +501,7 @@ import {
   overlaps,
   safeDecode,
 } from './http-util.ts'
+import { compressedAsset, compressedKind } from './static-assets.ts'
 import {
   FOLDER_ID,
   HostConfig,
@@ -19807,10 +19808,14 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
       const root = resolve(options.uiDir)
       const file = resolve(root, relativePath)
       if (!file.startsWith(root + sep)) throw new AppError(403, 'invalid-path', '文件路径无效')
+      // The build's own compressed copy when the browser takes one (static-assets.ts): the page's scripts are most of
+      // what a remote device reads before it shows anything.
+      let compressed: Awaited<ReturnType<typeof compressedAsset>>
       let data: Buffer
       try {
         if (!(await stat(file)).isFile()) return sendNotFoundPage(res, method)
-        data = await readFile(file)
+        compressed = await compressedAsset(req, file, relativePath)
+        data = compressed?.data ?? (await readFile(file))
       } catch (error) {
         if (codeOf(error) === 'ENOENT' || codeOf(error) === 'EISDIR' || codeOf(error) === 'ENOTDIR') return sendNotFoundPage(res, method)
         throw error
@@ -19819,6 +19824,9 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
       res.writeHead(200, {
         'content-type': MIME[extname(file)] ?? 'application/octet-stream',
         'cache-control': relativePath.startsWith('assets/') ? 'public, max-age=31536000, immutable' : 'no-cache',
+        'content-length': data.length,
+        ...(compressed ? { 'content-encoding': compressed.encoding } : {}),
+        ...(compressedKind(relativePath) ? { vary: 'accept-encoding' } : {}),
       })
       res.end(req.method === 'HEAD' ? undefined : data)
     }

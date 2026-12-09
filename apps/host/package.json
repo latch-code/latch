@@ -22,7 +22,8 @@
     "./transports": "./src/transport-api.ts",
     "./desktop-host": "./scripts/desktop-host.ts",
     "./simulators": "./src/simulators.ts",
-    "./simulator-live": "./src/simulator-live.ts"
+    "./simulator-live": "./src/simulator-live.ts",
+    "./static-assets": "./src/static-assets.ts"
   },
   "dependencies": {
     "@latch-code/core": "workspace:*",
