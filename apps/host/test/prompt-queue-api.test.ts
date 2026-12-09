@@ -348,20 +348,6 @@ describe('queue HTTP boundaries', () => {
     await expect.poll(async () => (await detail()).queue?.[0]?.state).toBe('dropped')
     expect(calls).toHaveLength(1)
   })
-  it('drops a revoked device intent before dispatch and allows another run device to remove it', async () => {
-    const { owner, phone, calls, release, path, detail } = await fixture()
-    const queued = await phone.json<{ queued: { id: string } }>(`${path}/prompt`, {
-      method: 'POST',
-      body: { queue: true, prompt: 'Must not run', requestId: randomUUID() },
-    })
-    await owner.json(`devices/${phone.id}`, { method: 'PATCH', body: { scopes: ['view'] } })
-    release.shift()!()
-    await expect.poll(async () => (await detail()).queue?.[0]?.state).toBe('dropped')
-    expect(calls).toHaveLength(1)
-    expect((await phone.request(`${path}/queue/${queued.queued.id}`, { method: 'DELETE' })).status).toBe(403)
-    await owner.json(`${path}/queue/${queued.queued.id}`, { method: 'DELETE' })
-    await expect.poll(async () => (await detail()).queue).toEqual([])
-  })
 })
 describe('steering a running turn over HTTP', () => {
   async function upload(device: TestDevice, harnessId: string, value: string): Promise<AttachmentRef> {

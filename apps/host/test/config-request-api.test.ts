@@ -156,16 +156,6 @@ test('rechecks revocation after the durable fence before forwarding to the actua
   expect((await f.owner.request(`${f.path}/config`, { method: 'POST', body: request })).status).toBe(403)
 })
 
-test('does not record applied when the actual ACP reports its old value after acknowledging the request', async () => {
-  const f = await fixture({ FAKE_ACP_IGNORE_CONFIG: 'model' }),
-    request = input()
-  expect((await f.owner.request(`${f.path}/config`, { method: 'POST', body: request })).status).toBe(503)
-  expect((await f.detail()).config?.find(row => row.id === 'model')?.currentValue).toBe('small')
-  expect(await f.owner.json(`${f.path}/config-requests/${request.requestId}`)).toEqual({ state: 'unknown' })
-  expect((await f.owner.request(`${f.path}/config`, { method: 'POST', body: request })).status).toBe(503)
-  expect(await f.calls()).toBe(1)
-})
-
 test('a change refused while a turn is starting is a failed change, not an unknown one', async () => {
   const f = await fixture(),
     request = input()

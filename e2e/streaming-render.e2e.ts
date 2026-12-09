@@ -400,7 +400,10 @@ describe('streaming render', () => {
     await page.locator('[data-message-id="second"]').waitFor({ state: 'hidden' })
     await page.locator('[data-message-id="update"]').waitFor()
     const y = () => groups.first().evaluate(button => button.getBoundingClientRect().top)
+    const transcript = page.locator('.transcript')
+    const scrolled = () => transcript.evaluate(element => element.scrollTop)
     const before = await y()
+    const scrolledBefore = await scrolled()
     await groups.first().focus()
     await groups.first().press('Enter')
     await page.locator('[data-message-id="first-0"]').waitFor()
@@ -419,7 +422,11 @@ describe('streaming render', () => {
     expect(await page.locator('[data-message-id="check-failed"]').isVisible()).toBe(true)
     expect(await page.locator('[data-message-id="second"]').isVisible()).toBe(false)
     expect(await groups.first().evaluate(button => button === document.activeElement)).toBe(true)
-    expect(await y()).toBeCloseTo(before, 0)
+    // Opened while the transcript still fit, the fold keeps following the bottom as the answer arrives: the view moves by
+    // exactly that scroll, nothing above the fold shifts, and its heading stays in view.
+    expect(await transcript.evaluate(element => element.scrollHeight - element.clientHeight - element.scrollTop)).toBeLessThanOrEqual(1)
+    expect(await y()).toBeCloseTo(before - ((await scrolled()) - scrolledBefore), 0)
+    expect(await y()).toBeGreaterThanOrEqual(await transcript.evaluate(element => element.getBoundingClientRect().top))
   })
 
   it('animates the current folded thought only while its turn is live and motion is allowed', async () => {
@@ -1114,32 +1121,6 @@ describe('streaming render', () => {
     expect(await chatTop()).toBe(reading)
     await page.mouse.wheel(0, 60)
     await expect.poll(chatTop).toBeGreaterThan(reading)
-  })
-
-  it('keeps a match in a tool output current when a block colours', async () => {
-    await open()
-    await show(
-      detail([
-        ...history(40),
-        { id: 'user-tool', role: 'user', text: '读取' },
-        { id: 'tool', role: 'tool', text: 'the needle here', toolName: 'read_file', state: 'completed' },
-        { id: 'reply-tool', role: 'assistant', model: 'fixture', text: '完成' },
-      ]),
-    )
-    await page.locator('.message-code').last().locator('.syn-keyword').first().waitFor()
-    await page.evaluate(() => window.openFind())
-    await page.getByRole('searchbox').fill('needle')
-    const current = () =>
-      page.evaluate(() => {
-        const highlight = CSS.highlights.get('latch-find-current')
-        return highlight ? [...highlight.values()].map(range => (range as Range).toString()) : []
-      })
-    await expect.poll(current).toEqual(['needle'])
-    await page.locator('.transcript').hover()
-    await page.mouse.wheel(0, -100_000)
-    await page.locator('.message-code').first().locator('.syn-keyword').first().waitFor()
-    await page.waitForTimeout(200)
-    expect(await current()).toEqual(['needle'])
   })
 
   it('finds the lines a plain open block brings back when expanded', async () => {

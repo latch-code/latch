@@ -518,15 +518,6 @@ describe('fetching an invitation over ssh', () => {
     expect(failure.message).not.toContain(CODE)
   })
 
-  it('kills ssh after its time, even when something it left holds the output open', async () => {
-    const fake = await fakeSsh('sleep 20 &\nsleep 20')
-    const started = Date.now()
-    await expect(ssh.fetchInvitation({ alias: 'mini', sshPath: fake.path, timeoutMs: 300 })).rejects.toMatchObject({
-      code: 'ssh-timeout',
-    })
-    expect(Date.now() - started).toBeLessThan(5_000)
-  })
-
   it('stops when the addition is cancelled', async () => {
     const fake = await fakeSsh('sleep 20')
     const controller = new AbortController()

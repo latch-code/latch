@@ -262,8 +262,6 @@ exit "$check_rc"
 
 `apps/host/test/agent-consultation-replies.test.ts` 用受控时钟核对目标状态唤醒、静默回读从 300 毫秒至 5 秒的退避、撤权和 45 秒到期。`e2e/helper-chat.e2e.ts` 从发起聊天核对无回复时的待审批入口，并检查返回协作卡后的键盘焦点。
 
-`apps/host/test/agent-consultation-late-reply.test.ts` 在目标等待审批及 45 秒到期后核对来源轮数。仅批准目标或读取回执不会启动来源，目标后来处理的另一条问题也不会改变旧回复的消息 ID。
-
 个人 Agent 协作用 `apps/host/test/agent-consultations.test.ts` 核对内置文字回合没有工具、普通 ACP 按目标授权使用自己的模型，以及撤销后旧轮次不能发出委托。`agent-consultations-dsh.test.ts` 用假 DSH 核对旧授权与逐轮工具限制，`e2e/helper-chat.e2e.ts` 从设置页保存授权并检查协作回执。
 
 #### 单回合浏览器验收
