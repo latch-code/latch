@@ -121,4 +121,77 @@ describe('session SWR cache & shared reads', () => {
     await expect(p3).rejects.toMatchObject({ name: 'AbortError' })
     expect(listSignal?.aborted).toBe(true)
   })
+
+  it('starts a new read when asked again right after the sole caller left, instead of joining the aborted one', async () => {
+    bindSessionCacheAuthority('host-a:dev-1:all')
+    const undone: ChangeList = { scope: 'turn', files: [], totals: { files: 0, add: 0, del: 0 }, undone: true }
+    const fetchMock = vi.fn(
+      (_url: string, init?: RequestInit) =>
+        new Promise<Response>((resolve, reject) => {
+          init?.signal?.addEventListener('abort', () => {
+            reject(new DOMException('Aborted', 'AbortError'))
+          })
+          setTimeout(() => {
+            resolve(jsonResponse(undone))
+          }, 0)
+        }),
+    )
+    vi.stubGlobal('fetch', fetchMock)
+
+    // A card's effect re-runs: its cleanup aborts the read it alone waited on, and the next run asks in the same tick.
+    const first = new AbortController()
+    const before = fetchChangeListShared('s1', 'scope=turn&turn=t1', first.signal)
+    first.abort()
+    const after = fetchChangeListShared('s1', 'scope=turn&turn=t1', new AbortController().signal)
+    await expect(before).rejects.toMatchObject({ name: 'AbortError' })
+    await expect(after).resolves.toEqual(undone)
+    expect(fetchMock).toHaveBeenCalledTimes(2)
+    expect(changeListCache.get('s1\0scope=turn&turn=t1')).toEqual(undone)
+  })
+
+  it.each(['late answer first', 'early answer first'] as const)(
+    'neither joins nor caches a read started before a local write (%s)',
+    async order => {
+      bindSessionCacheAuthority('host-a:dev-1:all')
+      const answers: Array<(response: Response) => void> = []
+      const fetchMock = vi.fn(
+        () =>
+          new Promise<Response>(resolve => {
+            answers.push(resolve)
+          }),
+      )
+      vi.stubGlobal('fetch', fetchMock)
+      const kept: ChangeList = { scope: 'turn', files: [], totals: { files: 1, add: 1, del: 0 } }
+      const undone: ChangeList = { ...kept, undone: true }
+      const keptTurns: TurnChanges[] = [{ turnId: 't1', startedAt: '2026-01-01T00:00:00Z', state: 'settled', files: 1 }]
+      const undoneTurns: TurnChanges[] = []
+
+      // The reads reach the Host before the undo and are still on their way back when the undo lands.
+      const earlyList = fetchChangeListShared('s1', 'scope=turn&turn=t1', new AbortController().signal)
+      const earlyTurns = fetchTurnChangesShared('s1', new AbortController().signal)
+      forgetSessionChangesCache('s1')
+      const lateList = fetchChangeListShared('s1', 'scope=turn&turn=t1', new AbortController().signal)
+      const lateTurns = fetchTurnChangesShared('s1', new AbortController().signal)
+      expect(fetchMock).toHaveBeenCalledTimes(4)
+
+      const early = () => {
+        answers[0]!(jsonResponse(kept))
+        answers[1]!(jsonResponse({ turns: keptTurns }))
+      }
+      const late = () => {
+        answers[2]!(jsonResponse(undone))
+        answers[3]!(jsonResponse({ turns: undoneTurns }))
+      }
+      if (order === 'late answer first') late()
+      else early()
+      if (order === 'late answer first') early()
+      else late()
+      await expect(earlyList).resolves.toEqual(kept)
+      await expect(earlyTurns).resolves.toEqual(keptTurns)
+      await expect(lateList).resolves.toEqual(undone)
+      await expect(lateTurns).resolves.toEqual(undoneTurns)
+      expect(changeListCache.get('s1\0scope=turn&turn=t1')).toEqual(undone)
+      expect(turnListCache.get('s1')).toEqual(undoneTurns)
+    },
+  )
 })

@@ -120,6 +120,10 @@ interface SharedFlight<T> {
 
 const inflightTurns = new Map<string, SharedFlight<TurnChanges[]>>()
 const inflightChangeLists = new Map<string, SharedFlight<ChangeList>>()
+// Local writes per session: a read started before one may answer from before it, so later reads neither join it nor
+// let it fill the cache.
+const changesWrites = new Map<string, number>()
+const writesOf = (sessionId: string) => changesWrites.get(sessionId) ?? 0
 
 function abortFlights<T>(flights: Map<string, SharedFlight<T>>): void {
   for (const flight of flights.values()) flight.controller.abort()
@@ -134,6 +138,7 @@ export function bindSessionCacheAuthority(authority: string | null): void {
   for (const cache of ALL_CACHES) cache.clear()
   abortFlights(inflightTurns)
   abortFlights(inflightChangeLists)
+  changesWrites.clear()
 }
 
 /** Drops every cached entry owned by a deleted or hidden session. */
@@ -143,6 +148,7 @@ export function forgetSessionCache(sessionId: string): void {
 
 /** Drops cached change/delivery reads for a session after a local write (undo/redo/discard/commit/stage). */
 export function forgetSessionChangesCache(sessionId: string): void {
+  changesWrites.set(sessionId, writesOf(sessionId) + 1)
   changeListCache.deleteByPrefix(`${sessionId}\0`)
   turnListCache.delete(sessionId)
   deliveryStateCache.delete(sessionId)
@@ -183,7 +189,11 @@ function shareFlight<T>(
       done = true
       signal.removeEventListener('abort', onAbort)
       flight.waiters--
-      if (aborted && flight.waiters <= 0) flight.controller.abort()
+      if (aborted && flight.waiters <= 0) {
+        // An effect's next run asks again in the same commit: it must start a read, not join the one ending here.
+        if (flights.get(key) === flight) flights.delete(key)
+        flight.controller.abort()
+      }
       return true
     }
     const onAbort = () => {
@@ -204,7 +214,8 @@ function shareFlight<T>(
 /** Coalesces concurrent `/changes/turns` reads for the same session and populates `turnListCache`. */
 export function fetchTurnChangesShared(sessionId: string, signal?: AbortSignal): Promise<TurnChanges[]> {
   const version = authorityVersion
-  const key = `${version}\0${sessionId}`
+  const writes = writesOf(sessionId)
+  const key = `${version}\0${writes}\0${sessionId}`
   return shareFlight(
     inflightTurns,
     key,
@@ -212,7 +223,7 @@ export function fetchTurnChangesShared(sessionId: string, signal?: AbortSignal):
       const answer = await api<{ turns: TurnChanges[] }>(`tasks/${encodeURIComponent(sessionId)}/changes/turns`, {
         signal: sharedSignal,
       })
-      if (version === authorityVersion) turnListCache.set(sessionId, answer.turns)
+      if (version === authorityVersion && writes === writesOf(sessionId)) turnListCache.set(sessionId, answer.turns)
       return answer.turns
     },
     signal,
@@ -222,8 +233,9 @@ export function fetchTurnChangesShared(sessionId: string, signal?: AbortSignal):
 /** Coalesces concurrent `/changes?...` reads for the same session+query and populates `changeListCache`. */
 export function fetchChangeListShared(sessionId: string, search: string, signal?: AbortSignal): Promise<ChangeList> {
   const version = authorityVersion
+  const writes = writesOf(sessionId)
   const cacheKey = `${sessionId}\0${search}`
-  const flightKey = `${version}\0${cacheKey}`
+  const flightKey = `${version}\0${writes}\0${cacheKey}`
   return shareFlight(
     inflightChangeLists,
     flightKey,
@@ -231,7 +243,7 @@ export function fetchChangeListShared(sessionId: string, search: string, signal?
       const list = await api<ChangeList>(`tasks/${encodeURIComponent(sessionId)}/changes?${search}`, {
         signal: sharedSignal,
       })
-      if (version === authorityVersion) changeListCache.set(cacheKey, list)
+      if (version === authorityVersion && writes === writesOf(sessionId)) changeListCache.set(cacheKey, list)
       return list
     },
     signal,

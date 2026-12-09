@@ -185,16 +185,28 @@ export function useDelivery(input: {
 
   useEffect(() => {
     let lastBackAt = 0
+    let later: ReturnType<typeof setTimeout> | undefined
     const back = () => {
       if (document.visibilityState !== 'visible' || !openRef.current) return
       const now = Date.now()
-      if (now - lastBackAt < 1_500) return
+      if (now - lastBackAt < 1_500) {
+        // A second return this soon is not dropped: what changed while away is read once the pause is over.
+        later ??= setTimeout(
+          () => {
+            later = undefined
+            back()
+          },
+          lastBackAt + 1_500 - now,
+        )
+        return
+      }
       lastBackAt = now
       void load()
     }
     window.addEventListener('focus', back)
     document.addEventListener('visibilitychange', back)
     return () => {
+      clearTimeout(later)
       window.removeEventListener('focus', back)
       document.removeEventListener('visibilitychange', back)
     }
