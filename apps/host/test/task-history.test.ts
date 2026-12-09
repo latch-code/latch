@@ -14,7 +14,7 @@ import {
   type TaskStateEvent,
 } from '@latch-code/protocol'
 import { startTestHost } from './helpers/host.ts'
-import { historyCursor, historyPage, historyTail } from '../src/task-history.ts'
+import { historyCursor, historyPage, historyTail, observeHistory } from '../src/task-history.ts'
 import { allTaskContent, workTaskContent } from '../src/task-content.ts'
 
 function freeze<T>(value: T): T {
@@ -73,6 +73,37 @@ function chain(detail: TaskDetail, project: (detail: TaskDetail) => TaskDetail =
 }
 
 describe('paged history', () => {
+  it('tells the newest revision at which a row before the page changed, so a reader can tell whether its rows still hold', () => {
+    const messages = session(40)
+    const id = `rewrites-${randomUUID()}`
+    const read = (rows: Message[], revision: number) =>
+      historyTail({ ...detailOf(rows), summary: { ...detailOf(rows).summary, id } }, detail => detail, { revision })
+    // First seen at revision 10: nothing is known of before it.
+    expect(read(messages, 10).history?.earlierSince).toBe(10)
+    // Rows only appended: unchanged.
+    const grown = [...messages, ...turn(40)]
+    expect(read(grown, 14).history?.earlierSince).toBe(10)
+    // A row inside the newest page changes: the rows before it are still as they were.
+    const live = grown.map((row, index) => (index === grown.length - 2 ? freeze({ ...row, text: 'edited' }) : row))
+    expect(read(live, 15).history?.earlierSince).toBe(10)
+    // A row before the newest page changes in place (same ID): every reader that held it from before 18 reads again.
+    const changed = live.map((row, index) => (index === 5 ? freeze({ ...row, text: 'edited' }) : row))
+    const told = read(changed, 18)
+    expect(told.history?.earlierSince).toBe(18)
+    // The older page holds the changed row itself: before it, only what was known when the session was first seen.
+    const older = historyPage({ ...detailOf(changed), summary: { ...detailOf(changed).summary, id } }, detail => detail, told.history!.cursor!, sync, {
+      revision: 19,
+    })
+    expect(older.history).toMatchObject({ start: 0, earlierSince: 10 })
+    observeHistory(id, changed, 19)
+    expect(read(changed, 20).history?.earlierSince).toBe(18)
+    // A row that is not frozen may have changed under the same object: it counts as changed.
+    const open = changed.slice()
+    open[3] = { ...open[3]! }
+    read(open, 21)
+    expect(read(open, 22).history?.earlierSince).toBe(22)
+  })
+
   it('opens on the newest ten whole turns with what the earlier ones add', () => {
     const messages = session(30)
     const tail = historyTail(detailOf(messages), allTaskContent)

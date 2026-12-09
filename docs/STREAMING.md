@@ -183,6 +183,8 @@ Provider.stream             Standard Runtime             Host                   
 - `cursor` 是 `索引.该索引消息 ID 的 SHA-256 前 16 个 base64url 字符`。格式不对回 400 `history-cursor-invalid`；索引越界或该处已是别的消息（回退、压缩改写了历史）回 409 `history-cursor-stale`，客户端此时重新读取最新页。
 - 两者走与整份详情相同的权限、私有会话检查与数据范围投影（`work`、`files`、`all`），只投影被返回的那一段；压缩不变。最新页有自己的 ETag（缓存键带 `tail`），304 照常。
 
+**早期行是否仍有效。** `history.earlierSince` 是 `start` 之前的行最近一次可能被原地改写或删除的 Host revision。Host 记住每个会话（至多 256 个）上次读到的行：行冻结且未变时共享同一对象，所以逐行比对象就知道从哪一行起变了，按读到时的 revision 记下（没看到的改动在下一次读到时记，只会偏晚，不会偏早）；只追加不算改写。网页在重连或断开一段时间后的完整状态、HTTP 读取里，只有 `earlierSince` 不晚于已持有行所在的 revision 时才把旧页接上，否则新页单独显示，旧页按需重读；同一订阅里接在基线上的 `task-messages`、`task-delta` 帧本身就让旧行保持最新，不做这项检查。读取中的旧页若在读取后被流里的改动或更新的 `earlierSince` 覆盖，就丢弃并重读（至多两次）。
+
 **早期事实。** `earlier` 汇总 `[0, start)` 中客户端原本从整份消息算出的事实：轮数、步数、计时轮数与 `activeMs`、所有用户消息上记录的路由用量、首条用户消息是否原生分叉、是否产生过输出。会话用量、计时与概览因此不必读完全部历史。
 
 **流。** 选中会话的事件流带 `history=tail` 时，完整的 `task-state` 与 HTTP 最新页同形；`task-delta` 不变。`task-messages` 的基线仍是整份消息，所以 `from`、`keep` 与 `update[].index` 都是会话自己的索引。客户端把 `history.start` 当作偏移：要求 `from === start + 已持有条数`；索引在 `start` 之前的 `update` 不改它持有的行，交给已读到的早期页替换同 ID 的行；`keep < start`（或丢掉全部已持有行）表示偏移之前的历史变了，走一次修复并让下一份分页详情单独成立，不与旧行拼接。revision 从不回退，这些检查与整份帧相同。

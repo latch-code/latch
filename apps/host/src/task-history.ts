@@ -74,14 +74,79 @@ export function historyFacts(messages: readonly Message[], end: number): TaskHis
   return facts
 }
 
-function describe(messages: readonly Message[], start: number): TaskHistory {
+/**
+ * What the Host last saw of a session's rows, and where they changed since: each entry is a revision and the lowest
+ * index that changed or went at it. An entry dominated by a later one (no newer, at no lower index) is dropped, so the
+ * list grows in revision and index alike. `floor` stands for every revision before the session was first seen here.
+ */
+interface Rewrites {
+  messages: readonly Message[]
+  floor: number
+  entries: Array<{ revision: number; index: number }>
+}
+const REWRITES = new Map<string, Rewrites>()
+const REWRITE_SESSIONS = 256
+const REWRITE_ENTRIES = 64
+
+/**
+ * Records `messages`, the session's rows as the Host holds them at `revision` (the current one, never older than the
+ * content), against what it last saw. Rows are frozen and shared while unchanged, so a row that is not the same frozen
+ * object is a changed one. Changes the Host did not see are stamped when next seen: later than they were, never earlier.
+ */
+export function observeHistory(sessionId: string, messages: readonly Message[], revision: number): void {
+  let seen = REWRITES.get(sessionId)
+  if (seen) REWRITES.delete(sessionId)
+  if (!seen) seen = { messages, floor: revision, entries: [] }
+  else {
+    // Compared row by row even for the same array: a row that is not frozen may have changed inside it.
+    const before = seen.messages
+    const shared = Math.min(before.length, messages.length)
+    let index = 0
+    while (index < shared && before[index] === messages[index] && Object.isFrozen(messages[index])) index++
+    // Only appended rows (or none changed) leave every earlier row as it was.
+    if (index < before.length) {
+      const entries = seen.entries
+      const at = Math.max(revision, entries.at(-1)?.revision ?? revision)
+      while (entries.length && entries.at(-1)!.index >= index) entries.pop()
+      entries.push({ revision: at, index })
+      if (entries.length > REWRITE_ENTRIES) {
+        // The two oldest become one that covers both: as new as the newer, from the lower index.
+        const [first, second] = entries.splice(0, 2) as [{ revision: number; index: number }, { revision: number; index: number }]
+        entries.unshift({ revision: second.revision, index: first.index })
+      }
+    }
+    seen.messages = messages
+  }
+  REWRITES.set(sessionId, seen)
+  while (REWRITES.size > REWRITE_SESSIONS) REWRITES.delete(REWRITES.keys().next().value!)
+}
+
+/** The newest revision at which a row before `start` may have changed, as `TaskHistory.earlierSince` tells it. */
+export function earlierSince(sessionId: string, start: number): number | undefined {
+  const seen = REWRITES.get(sessionId)
+  if (!seen) return undefined
+  let since = seen.floor
+  for (const entry of seen.entries) if (entry.index < start) since = Math.max(since, entry.revision)
+  return since
+}
+
+function describe(messages: readonly Message[], start: number, sessionId?: string): TaskHistory {
+  const since = sessionId === undefined ? undefined : earlierSince(sessionId, start)
   return {
     total: messages.length,
     start,
     hasOlder: start > 0,
     ...(start > 0 ? { cursor: historyCursor(messages, start), previousId: messages[start - 1].id } : {}),
     earlier: historyFacts(messages, start),
+    ...(since !== undefined ? { earlierSince: since } : {}),
   }
+}
+
+/** How a read tells the Host's current revision, so it can stamp changes to the rows it reads (`observeHistory`). */
+export interface HistoryWatch {
+  revision: number
+  /** The session's rows as the Host holds them, when `detail` is already a reader's projection of them. */
+  messages?: readonly Message[]
 }
 
 /**
@@ -110,14 +175,15 @@ function fitted(
  * The newest whole turns of an already-authorized detail, projected by `project` (the caller's data scope), with the
  * history descriptor. Everything but `messages` is the full detail's.
  */
-export function historyTail(detail: TaskDetail, project: (detail: TaskDetail) => TaskDetail): TaskDetail {
+export function historyTail(detail: TaskDetail, project: (detail: TaskDetail) => TaskDetail, watch?: HistoryWatch): TaskDetail {
   const all = detail.messages
+  if (watch) observeHistory(detail.summary.id, watch.messages ?? all, watch.revision)
   const starts = turnStarts(all, all.length, HISTORY_TAIL_TURNS)
   const from = starts.at(-1) ?? 0
   const shown = project(from === 0 ? detail : { ...detail, messages: all.slice(from) })
   const { start, messages } = fitted(shown.messages, from, starts, HISTORY_TAIL_BYTES)
   const { sync: _sync, ...rest } = shown
-  return { ...rest, messages: messages as Message[], history: describe(all, start) }
+  return { ...rest, messages: messages as Message[], history: describe(all, start, watch && detail.summary.id) }
 }
 
 /** The whole turns ending right before `cursor`'s message, as `project` shows them. */
@@ -126,13 +192,15 @@ export function historyPage(
   project: (detail: TaskDetail) => TaskDetail,
   cursor: string | null,
   sync: { instanceId: string; revision: number },
+  watch?: HistoryWatch,
 ): TaskHistoryPage {
   const all = detail.messages
+  if (watch) observeHistory(detail.summary.id, watch.messages ?? all, watch.revision)
   const end = historyCursorIndex(all, cursor)
   const starts = turnStarts(all, end, HISTORY_PAGE_TURNS)
   const from = starts.at(-1) ?? 0
   // Only the rows this page carries are projected; the rest of the detail is the newest page's concern.
   const shown = project({ summary: detail.summary, messages: all.slice(from, end), approvals: [], liveText: '', cursor: detail.cursor })
   const { start, messages } = fitted(shown.messages, from, starts, HISTORY_PAGE_BYTES)
-  return { sessionId: detail.summary.id, messages: messages as Message[], history: describe(all, start), sync }
+  return { sessionId: detail.summary.id, messages: messages as Message[], history: describe(all, start, watch && detail.summary.id), sync }
 }

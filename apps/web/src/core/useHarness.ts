@@ -699,10 +699,11 @@ export function useHarness(startAtHome = false) {
   /**
    * Reads the whole turns just before what the open session shows and puts them in front (docs/STREAMING.md#分段读取历史).
    * One read at a time; a failure keeps every row held and the next ask reads again. A cursor the Host no longer knows
-   * means the history changed: the session is read again from its newest page.
+   * means the history changed: the session is read again from its newest page. A page that a change after it was read
+   * covers is read again, at most twice.
    */
   const loadOlder = useCallback(
-    (sessionId: string): Promise<boolean> => {
+    (sessionId: string, attempt = 0): Promise<boolean> => {
       const ticket = guard.current.capture()
       const history = guard.current.shown(ticket)?.history
       if (ticket.sessionId !== sessionId || !history?.hasOlder || history.cursor === undefined) return Promise.resolve(false)
@@ -717,7 +718,11 @@ export function useHarness(startAtHome = false) {
         .then(page => {
           if (!alive.current || !guard.current.current(ticket)) return false
           const shown = guard.current.prepend(ticket, page)
-          if (shown) {
+          if (shown === 'stale' && attempt < 2) {
+            olderRead.current = null
+            return loadOlder(sessionId, attempt + 1)
+          }
+          if (shown && shown !== 'stale') {
             announceOlderRows(sessionId)
             publishDetail(shown, latestDetail.current.cached)
             setHistoryLoad({ sessionId, loading: false, failed: false })
@@ -1095,7 +1100,7 @@ export function useHarness(startAtHome = false) {
             }
             if (result?.kind !== 'detail') return
             observeHostTime(result.detail.sync?.hostTime)
-            const shown = guard.current.admit(ticket, result.detail, 'stream', result.outside)
+            const shown = guard.current.admit(ticket, result.detail, 'stream', result.outside, result.continuous === true)
             if (!shown) return
             const merged = latestSnapshot.current ? mergeTaskSnapshot(latestSnapshot.current, shown) : null
             if (message.event === 'task-delta') publishBody(shown, merged)

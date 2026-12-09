@@ -4261,10 +4261,12 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
     const filesEvents = new WeakMap<TaskStateEvent, TaskStateEvent>()
     /** A reader's already-projected complete state cut to its newest page, made once for every paged reader. */
     const tailEvents = new WeakMap<TaskStateEvent, TaskStateEvent>()
-    const tailEventOf = (event: TaskStateEvent): TaskStateEvent => {
+    const tailEventOf = (event: TaskStateEvent, canonical: TaskStateEvent): TaskStateEvent => {
       let tailed = tailEvents.get(event)
       if (!tailed) {
-        const tail = historyTail(event.detail, detail => detail)
+        // The Host's own rows (not a reader's projection of them), at the revision they are of, are what a later reader's
+        // earlier rows are checked by.
+        const tail = historyTail(event.detail, detail => detail, { revision: canonical.revision, messages: canonical.detail.messages })
         tailed = { ...event, detail: event.detail.sync ? { ...tail, sync: event.detail.sync } : tail }
         tailEvents.set(event, tailed)
       }
@@ -13516,7 +13518,7 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
         let projected = stream.delta.encode(event, batch)
         let source = event
         if (stream.historyTail && projected.type === 'task-state') {
-          source = tailEventOf(event)
+          source = tailEventOf(event, canonical as TaskStateEvent)
           projected = { ...source, ...(projected.stream ? { stream: projected.stream } : {}) }
         }
         // The stamp belongs only to this reader; neither the shared WeakMap nor native replay may retain it.
@@ -13525,7 +13527,7 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
         stream.lastSentRevision = event.revision
         return
       }
-      if (stream.historyTail && event.type === 'task-state') event = tailEventOf(event)
+      if (stream.historyTail && event.type === 'task-state') event = tailEventOf(event, canonical as TaskStateEvent)
       let frame = frames.get(event)
       if (stream.nativeOpening) {
         // An unretained checkpoint cannot become an acknowledged per-reader baseline.
@@ -14583,7 +14585,7 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
         recheck(caller, 'view')
         privateAccess(caller, detail.summary)
         checkPrivateSession(caller, id)
-        const shown = tail ? historyTail(detail, source => shownDetail(caller, source)) : shownDetail(caller, detail)
+        const shown = tail ? historyTail(detail, source => shownDetail(caller, source), { revision }) : shownDetail(caller, detail)
         return { ...shown, sync: { instanceId, revision: detailRevision } }
       } catch {
         return undefined
@@ -16758,7 +16760,7 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
         } else {
           // A reader that opts in gets the newest whole turns and reads older ones by cursor; any other gets everything.
           const tail = query.get(TASK_HISTORY_QUERY) === TASK_HISTORY_TAIL
-          const shown = tail ? historyTail(detail, source => shownDetail(caller, source)) : shownDetail(caller, detail)
+          const shown = tail ? historyTail(detail, source => shownDetail(caller, source), { revision }) : shownDetail(caller, detail)
           const { body, etag } = taskDetailEntity(shown, { instanceId, revision: detailRevision }, tail ? 'tail' : undefined)
           recheck(caller, 'view')
           if (req.headers['if-none-match'] === etag) {
@@ -16792,10 +16794,13 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
         recheck(caller, 'view')
         privateAccess(caller, detail.summary)
         checkPrivateSession(caller, id)
-        const page = historyPage(detail, source => shownDetail(caller, source), query.get('before'), {
-          instanceId,
-          revision: detailRevision,
-        })
+        const page = historyPage(
+          detail,
+          source => shownDetail(caller, source),
+          query.get('before'),
+          { instanceId, revision: detailRevision },
+          { revision },
+        )
         recheck(caller, 'view')
         traffic.response(
           'detail',

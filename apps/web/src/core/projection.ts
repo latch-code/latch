@@ -134,6 +134,13 @@ export class ProjectionGuard {
   private joined: { held: readonly Message[]; incoming: readonly Message[]; count: number; messages: Message[] } | null = null
   /** The next paged detail replaces what is held instead of joining it: the older rows may no longer be the session's. */
   private distrust = false
+  /**
+   * What the open session's admitted details told of changes to rows before what they hold, for an older page read
+   * meanwhile: the newest `history.earlierSince`, and the rows the stream changed before what is held, at their revision.
+   * A page read at an older revision than a change it covers is refused, and read again.
+   */
+  private rewrittenSince = -1
+  private rewrittenRows: Array<{ index: number; revision: number }> = []
   private readonly recent = new Map<string, ReadDetail & { cost: number }>()
   private recentCost = 0
   /**
@@ -164,6 +171,8 @@ export class ProjectionGuard {
     this.displayed = null
     this.joined = null
     this.distrust = false
+    this.rewrittenSince = -1
+    this.rewrittenRows = []
   }
   /** A change of authority (or sign-out) also invalidates every cached detail. */
   invalidate(): void {
@@ -308,8 +317,10 @@ export class ProjectionGuard {
     detail: TaskDetail,
     source: DetailSource = 'http',
     outside: readonly OutsideUpdate[] = [],
+    continuous = false,
   ): TaskDetail | undefined {
     if (!this.current(ticket) || detail.summary.id !== this.sessionId) return
+    const before = this.revision
     if (detail.sync) {
       if (detail.sync.instanceId !== this.instanceId || detail.sync.revision < this.revision) return
       const priority = source === 'stream' ? 2 : 1
@@ -319,14 +330,32 @@ export class ProjectionGuard {
       this.revision = detail.sync.revision
       this.sourcePriority = priority
     } else if (this.revision >= 0) return
-    const shown = this.join(detail, outside)
+    this.noteRewrites(detail, outside)
+    const shown = this.join(detail, outside, continuous ? undefined : before)
     this.dropRecent(detail.summary.id)
     this.displayed = { detail: shown, source }
     this.trimRecent(RECENT_DETAILS - 1)
     return shown
   }
-  /** The older rows held kept before a page that starts later, when it still joins on where they end. */
-  private join(detail: TaskDetail, outside: readonly OutsideUpdate[]): TaskDetail {
+  private noteRewrites(detail: TaskDetail, outside: readonly OutsideUpdate[]): void {
+    const since = detail.history?.earlierSince
+    if (since !== undefined && since > this.rewrittenSince) this.rewrittenSince = since
+    const revision = detail.sync?.revision
+    if (revision === undefined) return
+    for (const { index } of outside) this.rewrittenRows.push({ index, revision })
+    // Kept bounded: the oldest are folded into `rewrittenSince`, which covers every row.
+    if (this.rewrittenRows.length > 256) {
+      for (const row of this.rewrittenRows.splice(0, this.rewrittenRows.length - 256))
+        this.rewrittenSince = Math.max(this.rewrittenSince, row.revision)
+    }
+  }
+  /**
+   * The older rows held kept before a page that starts later, when it still joins on where they end. A detail that is not
+   * a continuous frame of the stream (`before` given: the revision they were held at) keeps them only when the Host tells
+   * that none of them changed after it: a reconnect or a fresh read after a gap cannot otherwise tell a row changed in
+   * place from the one held.
+   */
+  private join(detail: TaskDetail, outside: readonly OutsideUpdate[], before: number | undefined): TaskDetail {
     const held = this.displayed?.detail
     const history = detail.history
     if (this.distrust && history) {
@@ -338,6 +367,10 @@ export class ProjectionGuard {
     const from = held.history?.start ?? 0
     const count = history.start - from
     if (count <= 0 || count > held.messages.length) return detail
+    if (before !== undefined && (history.earlierSince === undefined || before < 0 || history.earlierSince > before)) {
+      this.joined = null
+      return detail
+    }
     const last = this.joined
     let messages: Message[]
     if (last && outside.length === 0 && last.held === held.messages && last.incoming === detail.messages && last.count === count)
@@ -372,12 +405,13 @@ export class ProjectionGuard {
    * Older whole turns read by cursor, put before what is shown when they end exactly where it starts. Neither the
    * revision nor anything else changes: a page only adds rows the shown state did not hold.
    */
-  prepend(ticket: ProjectionTicket, page: TaskHistoryPage): TaskDetail | undefined {
+  prepend(ticket: ProjectionTicket, page: TaskHistoryPage): TaskDetail | 'stale' | undefined {
     const held = this.displayed
     const history = held?.detail.history
     if (!this.current(ticket) || !held || !history?.hasOlder || page.sessionId !== this.sessionId) return
     if (page.sync.instanceId !== this.instanceId || page.messages.length === 0) return
     if (page.history.start + page.messages.length !== history.start || page.messages.at(-1)!.id !== history.previousId) return
+    if (this.staleAt(page)) return 'stale'
     const messages = page.messages.concat(held.detail.messages)
     if (new Set(messages.map(message => message.id)).size !== messages.length) return
     // The count is the shown state's: the page may have been read while newer rows arrived.
@@ -385,6 +419,13 @@ export class ProjectionGuard {
     this.joined = null
     this.displayed = { ...held, detail }
     return detail
+  }
+  /** Whether a change after the page was read covers it: then it holds rows as they no longer are. */
+  private staleAt(page: TaskHistoryPage): boolean {
+    const read = page.sync.revision
+    if (this.rewrittenSince > read) return true
+    const end = page.history.start + page.messages.length
+    return this.rewrittenRows.some(row => row.revision > read && row.index >= page.history.start && row.index < end)
   }
   /** What is shown, as the stream and HTTP last left it (with older pages joined). */
   shown(ticket: ProjectionTicket): TaskDetail | undefined {
