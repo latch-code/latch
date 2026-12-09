@@ -1098,10 +1098,7 @@ export function SessionComposer({
   const prompts = useMemo(() => (sentMessages ? sentPrompts(sentMessages) : undefined), [sentMessages])
   // ↑ past the oldest prompt held reads one page before it, only then.
   const olderSessionId = current?.history?.hasOlder ? current.summary.id : undefined
-  const olderPrompts = useMemo(
-    () => (olderSessionId ? () => loadOlderHistory(olderSessionId) : undefined),
-    [olderSessionId],
-  )
+  const olderPrompts = useMemo(() => (olderSessionId ? () => loadOlderHistory(olderSessionId) : undefined), [olderSessionId])
   const referenceTarget =
     current?.canReferenceConversation && current.summary.id === selectedId && !answer && gate.kind === 'open' && canSend
       ? current.summary

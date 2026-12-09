@@ -91,9 +91,15 @@ describe('paged history', () => {
     const told = read(changed, 18)
     expect(told.history?.earlierSince).toBe(18)
     // The older page holds the changed row itself: before it, only what was known when the session was first seen.
-    const older = historyPage({ ...detailOf(changed), summary: { ...detailOf(changed).summary, id } }, detail => detail, told.history!.cursor!, sync, {
-      revision: 19,
-    })
+    const older = historyPage(
+      { ...detailOf(changed), summary: { ...detailOf(changed).summary, id } },
+      detail => detail,
+      told.history!.cursor!,
+      sync,
+      {
+        revision: 19,
+      },
+    )
     expect(older.history).toMatchObject({ start: 0, earlierSince: 10 })
     observeHistory(id, changed, 19)
     expect(read(changed, 20).history?.earlierSince).toBe(18)

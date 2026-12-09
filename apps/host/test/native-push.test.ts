@@ -815,7 +815,10 @@ it('keeps pushing the decisions a partial list has, and ends only what that list
   await s.push.flush()
   expect(s.messages[2]).toMatchObject({ kind: 'end', token: updateA, ticket: first!.ticket })
   // A Harness not listed at all: its session's question is absent, but nothing says it is over.
-  s.pending.splice(s.pending.findIndex(item => item.id === 'question-B'), 1)
+  s.pending.splice(
+    s.pending.findIndex(item => item.id === 'question-B'),
+    1,
+  )
   s.listing.partial = { present: new Set(['sensitive-session-name']) }
   await s.push.flush()
   expect(s.messages).toHaveLength(3)

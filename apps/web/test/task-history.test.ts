@@ -192,7 +192,15 @@ describe('paged history in the projection', () => {
     const changed = { ...all[5]!, text: 'changed' }
     guard.admit(ticket, tail(all, 8, 7), 'stream', [{ index: 5, message: changed }], true)
     expect(guard.prepend(ticket, page(all, 4, 8, 6))).toBe('stale')
-    const again = guard.prepend(ticket, page(all.map((row, index) => (index === 5 ? changed : row)), 4, 8, 7))
+    const again = guard.prepend(
+      ticket,
+      page(
+        all.map((row, index) => (index === 5 ? changed : row)),
+        4,
+        8,
+        7,
+      ),
+    )
     expect(again).not.toBe('stale')
     expect((again as TaskDetail).messages[1]!.text).toBe('changed')
     // A complete state that tells of a change before what it holds refuses a page read before that change.
