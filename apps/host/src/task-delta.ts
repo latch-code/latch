@@ -60,20 +60,27 @@ interface Projection {
 }
 
 /**
- * What a `delta-v2` reader last received apart from the live text: its messages (a copy of the array, since a driver may
- * grow its own), a digest for each one that is not deep-frozen (frozen rows are compared by identity, then by their
- * cached digest), and a print of every other top-level field but `sync`.
+ * What a `delta-v2` reader last received apart from the live text, as only what a comparison needs: each message's ID,
+ * its digest, and for a deep-frozen one an identity token (an unchanged frozen row costs one comparison), plus a print
+ * of every other top-level field but `sync`. The messages themselves are not kept, so `bytes` counts all that is.
  */
 interface Body {
-  rows: readonly Message[]
-  digests: ReadonlyArray<string | undefined>
+  ids: readonly string[]
+  /** Per row: the frozen object's token from `frozenRowTokens`, or 0 for a row that is not deep-frozen. */
+  tokens: readonly number[]
+  digests: readonly string[]
   fields: ReadonlyMap<string, string>
   bytes: number
+}
+/** A projection's body and the messages it was taken from, which only the broadcast under way holds. */
+interface BodyCapture {
+  rows: readonly Message[]
+  body: Body
 }
 /** Both parts of one authorized projection, each computed at most once per broadcast. */
 interface Capture {
   text?: Projection | undefined
-  body?: Body
+  body?: BodyCapture
 }
 interface Baseline {
   stateSeq: number
@@ -175,15 +182,35 @@ function fieldPrint(value: unknown): string | undefined {
   return json.length <= FIELD_PRINT_CHARS ? json : `#${createHash('sha256').update(json).digest('hex')}`
 }
 
-function body(detail: TaskDetail): Body {
+/**
+ * A token per deep-frozen message object: equal tokens mean the same object, unchanged since it cannot change. Held
+ * weakly, so a baseline remembers a row it sent without keeping the row alive.
+ */
+const frozenRowTokens = new WeakMap<Message, number>()
+let nextRowToken = 1
+
+function body(detail: TaskDetail): BodyCapture {
+  // A copy, since a driver may grow its own array while the broadcast is under way.
   const rows = detail.messages.slice()
-  // Only deep-frozen rows may be trusted by identity or a cached digest; any other row is hashed as it is now.
-  const digests = rows.map(message =>
-    isDeepFrozen(message) ? undefined : createHash('sha256').update(JSON.stringify(message)).digest('hex'),
-  )
+  const ids: string[] = []
+  const tokens: number[] = []
+  const digests: string[] = []
   const fields = new Map<string, string>()
-  let bytes = 512 + 16 * rows.length
-  for (const digest of digests) if (digest !== undefined) bytes += 2 * digest.length
+  let bytes = 512
+  for (const message of rows) {
+    // Only deep-frozen rows may be trusted by identity or a cached digest; any other row is hashed as it is now.
+    let token = 0
+    if (isDeepFrozen(message)) {
+      token = frozenRowTokens.get(message) ?? 0
+      if (!token) frozenRowTokens.set(message, (token = nextRowToken++))
+    }
+    const digest = token ? messageDigest(message) : createHash('sha256').update(JSON.stringify(message)).digest('hex')
+    ids.push(message.id)
+    tokens.push(token)
+    digests.push(digest)
+    // The ID and digest strings, the token and the array slots: everything kept for this row.
+    bytes += 2 * (message.id.length + digest.length) + 64
+  }
   for (const [key, value] of Object.entries(detail)) {
     if (key === 'messages' || key === 'sync') continue
     // A field JSON leaves out (`undefined`) reads as absent, as on a complete frame.
@@ -192,30 +219,28 @@ function body(detail: TaskDetail): Body {
     fields.set(key, print)
     bytes += 2 * (key.length + print.length) + 32
   }
-  return { rows, digests, fields, bytes }
+  return { rows, body: { ids, tokens, digests, fields, bytes } }
 }
 
-const digestAt = (rows: Body, index: number) => rows.digests[index] ?? messageDigest(rows.rows[index]!)
-
 /**
- * The changes from `previous` to `next`, or undefined when sending them would be no smaller than the complete state. A
- * row identical to the one sent and deep-frozen costs one comparison; another row is compared by digest.
+ * The changes from `previous` to `next` (whose messages are `rows`), or undefined when sending them would be no
+ * smaller than the complete state. A row identical to the one sent and deep-frozen costs one comparison; another row
+ * is compared by digest.
  */
-function messageChanges(previous: Body, next: Body): TaskMessageChanges | undefined {
-  const limit = Math.min(previous.rows.length, next.rows.length)
+function messageChanges(previous: Body, next: Body, rows: readonly Message[]): TaskMessageChanges | undefined {
+  const limit = Math.min(previous.ids.length, rows.length)
   const update: TaskMessageChanges['update'] = []
   let keep = 0
   for (; keep < limit; keep++) {
-    const before = previous.rows[keep]!,
-      after = next.rows[keep]!
-    if (before === after && previous.digests[keep] === undefined && next.digests[keep] === undefined) continue
-    if (before.id !== after.id) break
-    if (digestAt(previous, keep) !== digestAt(next, keep)) update.push({ index: keep, message: after })
+    const token = next.tokens[keep]!
+    if (token !== 0 && token === previous.tokens[keep]) continue
+    if (previous.ids[keep] !== next.ids[keep]) break
+    if (previous.digests[keep] !== next.digests[keep]) update.push({ index: keep, message: rows[keep]! })
   }
-  const append = next.rows.slice(keep)
+  const append = rows.slice(keep)
   // Mostly new rows: the complete state costs about the same and resets every reader-side assumption.
-  if (2 * (update.length + append.length) > next.rows.length + 16) return
-  return { from: previous.rows.length, keep, update, append }
+  if (2 * (update.length + append.length) > rows.length + 16) return
+  return { from: previous.ids.length, keep, update, append }
 }
 
 /** Called only after the current device projection is authorized. No shared event is stamped or mutated. */
@@ -247,7 +272,8 @@ export class TaskDeltaStream {
     if (!('text' in captured)) captured.text = capture(event)
     if (messages && !captured.body) captured.body = body(event.detail)
     const next = captured.text,
-      nextBody = messages ? captured.body : undefined
+      nextCapture = messages ? captured.body : undefined,
+      nextBody = nextCapture?.body
     const stream: TaskStreamStamp = { protocol: this.protocol, subscriptionId: this.subscriptionId, stateSeq: nextSeq }
     let incremental: TaskDeltaEvent | TaskMessagesEvent | undefined
     const textPrevious = previous?.text
@@ -292,7 +318,7 @@ export class TaskDeltaStream {
         })
     }
     if (!incremental && nextBody && previous?.body && event.hostTime !== undefined && event.revision >= previous.revision)
-      incremental = messagesFrame(event, stream, previous.stateSeq, previous.body, nextBody)
+      incremental = messagesFrame(event, stream, previous.stateSeq, previous.body, nextCapture!)
     const bytes = (next?.bytes ?? 0) + (nextBody?.bytes ?? 0)
     this.cache.put(
       this.subscriptionId,
@@ -308,9 +334,10 @@ function messagesFrame(
   stream: TaskStreamStamp,
   baseSeq: number,
   previous: Body,
-  next: Body,
+  captured: BodyCapture,
 ): TaskMessagesEvent | undefined {
-  const changes = messageChanges(previous, next)
+  const next = captured.body
+  const changes = messageChanges(previous, next, captured.rows)
   if (!changes) return
   const detail = event.detail as unknown as Record<string, unknown>
   const set: Record<string, unknown> = {}

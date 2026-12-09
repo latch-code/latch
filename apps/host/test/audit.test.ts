@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
 import { canonicalJson, sha256Hex } from '@latch-code/core/node-kit'
-import { AuditLog, verifyAuditFile, type AuditFs } from '../src/audit.ts'
+import { AuditLog, splitTornTail, verifyAuditFile, type AuditFs } from '../src/audit.ts'
 
 const cleanups: Array<() => Promise<void> | void> = []
 afterEach(async () => {
@@ -169,6 +169,40 @@ describe('audit chain', () => {
     const record = JSON.parse(text.trimEnd().split('\n')[4]!)
     expect(record).toMatchObject({ seq: 5, action: 'audit.torn-tail-removed', detail: { bytes: Buffer.byteLength(torn) } })
     expect(await verifyAuditFile(file)).toMatchObject({ ok: true, records: 5 })
+  })
+
+  it('measures a torn tail in bytes on disk, even when it ends inside a UTF-8 sequence', () => {
+    // Ten bytes of complete lines, then one byte that starts a three-byte character: the cut is at byte 10, not 8.
+    const sample = Buffer.concat([Buffer.from('{"a":1}\n0\n', 'utf8'), Buffer.from([0xe4])])
+    expect(sample.length).toBe(11)
+    expect(splitTornTail(sample)).toEqual({ complete: 10, tail: Buffer.from([0xe4]) })
+    expect(splitTornTail(Buffer.from('中\n文', 'utf8'))).toEqual({ complete: 4, tail: Buffer.from('文', 'utf8') })
+    expect(splitTornTail(Buffer.from('无换行', 'utf8')).complete).toBe(0)
+    expect(splitTornTail(Buffer.alloc(0))).toEqual({ complete: 0, tail: Buffer.alloc(0) })
+  })
+
+  it.each([
+    ['one byte of a three-byte character', Buffer.from([0xe4])],
+    [
+      'two bytes of a three-byte character after text',
+      Buffer.concat([Buffer.from('{"v":1,"seq":5,"note":"审', 'utf8'), Buffer.from([0xe8, 0xae])]),
+    ],
+    ['whole multi-byte characters', Buffer.from('{"v":1,"seq":5,"note":"审计中文', 'utf8')],
+  ])('cuts a torn tail of %s at the last newline and keeps the record before it', async (_name, torn) => {
+    const { path, file, lines } = await populated()
+    appendFileSync(file, torn)
+    const log = await openLog(path, { now: () => 1_700_000_000_001 })
+    expect(log.head().seq).toBe(5)
+    expect(readFileSync(join(path, 'audit.jsonl.torn-1700000000001')).equals(torn)).toBe(true)
+    const text = readFileSync(file, 'utf8')
+    expect(text.startsWith(`${lines.join('\n')}\n`)).toBe(true)
+    const record = JSON.parse(text.trimEnd().split('\n')[4]!)
+    expect(record).toMatchObject({ seq: 5, action: 'audit.torn-tail-removed', detail: { bytes: torn.length } })
+    expect(await verifyAuditFile(file)).toMatchObject({ ok: true, records: 5 })
+    await log.close()
+    cleanups.pop()
+    // The next start sees an unbroken chain.
+    expect((await openLog(path)).head().seq).toBe(5)
   })
 
   it('refuses the action when the append cannot be made durable, without moving the head', async () => {
