@@ -14,7 +14,7 @@ import {
   type TaskStateEvent,
 } from '@latch-code/protocol'
 import { startTestHost } from './helpers/host.ts'
-import { historyCursor, historyPage, historyTail, observeHistory } from '../src/task-history.ts'
+import { historyCursor, historyFacts, historyPage, historyTail, observeHistory } from '../src/task-history.ts'
 import { allTaskContent, workTaskContent } from '../src/task-content.ts'
 
 function freeze<T>(value: T): T {
@@ -174,6 +174,41 @@ describe('paged history', () => {
     }
     expect(pages.at(-1)!.start).toBe(0)
     expect(pages.length).toBe(1 + Math.ceil((500 - HISTORY_TAIL_TURNS) / HISTORY_PAGE_TURNS))
+  })
+
+  it('tells each page the same earlier facts as counting from the first row, while rows are appended and changed', () => {
+    const id = `facts-${randomUUID()}`
+    let messages = session(300)
+    const detail = () => ({ ...detailOf(messages), summary: { ...detailOf(messages).summary, id } })
+    let revision = 1
+    const walk = () => {
+      const tail = historyTail(detail(), allTaskContent, { revision })
+      expect(tail.history!.earlier).toEqual(historyFacts(messages, tail.history!.start))
+      let history = tail.history!
+      while (history.hasOlder) {
+        const page = historyPage(detail(), allTaskContent, history.cursor!, sync, { revision })
+        expect(page.history.earlier).toEqual(historyFacts(messages, page.history.start))
+        history = page.history
+      }
+    }
+    walk()
+    walk()
+    // Appended turns keep what was counted over the rows before them.
+    messages = [...messages, ...turn(300), ...turn(301)]
+    revision++
+    walk()
+    // A row changed in place, early in the session, is counted again from there on.
+    const changed = freeze({ ...messages[9]!, turn: { activeMs: 99_000, endedAt: '2026-12-01T00:00:00.000Z' } }) as Message
+    messages = messages.map((message, index) => (index === 9 ? changed : message))
+    revision++
+    walk()
+    // A row that is not frozen may change inside the same array: it is never taken as counted.
+    messages = [...messages]
+    messages[600] = { ...messages[600]!, outputs: [{ root: '/w', path: 'a.txt', change: 'modified' }] } as Message
+    revision++
+    walk()
+    ;(messages[600] as { outputs?: unknown }).outputs = undefined
+    walk()
   })
 
   it('refuses a malformed cursor and one the history no longer matches', () => {
