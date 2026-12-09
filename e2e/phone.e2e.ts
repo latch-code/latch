@@ -162,8 +162,9 @@ describe('the phone stack', () => {
       await reachable(header.getByRole('button', { name: '返回会话列表', exact: true }))
       await reachable(header.getByRole('button', { name: '侧边面板', exact: true }))
       await reachable(header.locator('.topbar-title-button'))
-      // The full-width input, then one line: 「+」, the Harness by its mark, its permission's glyph, and the one entry
-      // (模型 · 思考) beside send at the line's end. No row of chips and no separate 思考.
+      // The full-width input, then one line: 「+」, the Harness by its mark, its permission's glyph, and at the line's end
+      // the one entry (模型 · 思考), the microphone when there is one, and send, each beside the next. No row of chips and
+      // no separate 思考.
       const composer = page.locator('.composer-dock form.composer')
       expect(await composer.locator('.composer-chips, .composer-line, [data-rows], .composer-prompt').count()).toBe(0)
       expect(await composer.getByRole('button', { name: '／', exact: true }).count()).toBe(0)
@@ -175,22 +176,27 @@ describe('the phone stack', () => {
       const rows = await composer.evaluate(form => {
         const box = (selector: string) => form.querySelector(selector)?.getBoundingClientRect()
         const control = (name: string) => box(`.composer-toolbar [data-composer-control="${name}"]`)
-        const [input, harness, entry, send, add, line] = [
+        const [input, harness, entry, microphone, send, add, line] = [
           box('.composer-input .cm-scroller'),
           control('harness'),
           control('model'),
+          box('.composer-toolbar .composer-microphone'),
           box('.composer-toolbar .send-button'),
           box('.composer-toolbar .attachment-button, .composer-toolbar button'),
           box('.composer-toolbar'),
         ]
         const frame = form.getBoundingClientRect()
         const level = (a?: DOMRect, b?: DOMRect) => !!a && !!b && Math.abs(a.top + a.height / 2 - (b.top + b.height / 2)) < 2
+        const end = [entry, ...(microphone ? [microphone] : []), send]
         return {
           found: [input, harness, entry, send, add, line].every(Boolean),
-          oneRow: level(add, harness) && level(harness, entry) && level(entry, send),
+          oneRow: level(add, harness) && end.every(item => level(harness, item)),
           inOrder: add!.right <= harness!.left + 1 && harness!.right <= entry!.left + 1,
           inputOverLine: input!.bottom <= line!.top + 1,
-          entryBesideSend: Math.abs(entry!.right - send!.left) < 12,
+          entryBesideSend: end.slice(1).every((next, index) => {
+            const gap = next!.left - end[index]!.right
+            return gap >= 0 && gap < 12
+          }),
           sendAtEnd: frame.right - send!.right < 16,
           inside: line!.left >= frame.left && entry!.right <= frame.right && send!.right <= frame.right,
         }

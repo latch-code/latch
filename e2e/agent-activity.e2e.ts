@@ -172,15 +172,21 @@ it('a run comes back to the conversation as a card, the Agent proposes a schedul
     await page.getByRole('menuitemradio', { name: 'news', exact: true }).click()
     await still(page)
     await page.screenshot({ path: `${OUT}/editor-prefilled-1440-light.png` })
-    await form.getByRole('button', { name: '保存为关闭', exact: true }).click()
+    // Under the default unattended ceiling (L3) the added Harness may run schedules, so saving creates it switched on.
+    await form.getByRole('button', { name: '创建', exact: true }).click()
     await expect.poll(async () => (await owner.json<AutomationList>('automations')).automations.length).toBe(2)
     const created = (await owner.json<AutomationList>('automations')).automations.find(item => item.name === '晚间精选')!
     expect(created).toMatchObject({
-      enabled: false,
+      enabled: true,
       customAgentId: agent.id,
       projectId: project.id,
       prompt: '整理今天的新闻',
       schedule: { kind: 'daily', time: '20:00' },
+    })
+    // Off for the rest of the test, so a run at 20:00 cannot join the cards and files counted below.
+    await owner.json(`automations/${created.id}/enabled`, {
+      method: 'POST',
+      body: { requestId: randomUUID(), baseRevision: created.revision, enabled: false },
     })
     const proposals = await owner.json<MemoryProposalList>(`custom-agents/${agent.id}/proposals`)
     expect(proposals.proposals[0]).toMatchObject({ kind: 'schedule', state: 'saved', automationId: created.id })

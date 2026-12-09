@@ -1,4 +1,4 @@
-import { chromium, type Page } from '@playwright/test'
+import { chromium, type Locator, type Page } from '@playwright/test'
 import { mkdir, readFile, stat } from 'node:fs/promises'
 import { join } from 'node:path'
 import { randomUUID } from 'node:crypto'
@@ -18,6 +18,16 @@ const pick = (page: Page, name: string) =>
     .or(page.getByRole('radio', { name, exact: true }))
     .filter({ visible: true })
     .first()
+/** Model and thinking are one entry: its panel stays open while choosing, and Esc closes it. */
+const chooseInEntry = async (page: Page, scope: Locator, ...names: string[]) => {
+  await scope.locator('button.model-picker').click()
+  for (const name of names) await pick(page, name).click()
+  await page.keyboard.press('Escape')
+  await page
+    .getByRole('menu', { name: '模型', exact: true })
+    .or(page.getByRole('dialog', { name: '模型', exact: true }))
+    .waitFor({ state: 'hidden' })
+}
 
 const writer: HarnessPlugin = {
   id: 'home-writer',
@@ -270,10 +280,7 @@ it('keeps one profile, unsaved defaults, focus and an unknown write across deskt
     await panel.getByRole('button', { name: '设置', exact: true }).click()
     await panel.getByLabel('名称', { exact: true }).fill('尚未保存')
     await panel.getByLabel('指令', { exact: true }).fill('跨断点仍然保留这份草稿')
-    await form.locator('button.thinking-picker').click()
-    await pick(page, 'High').click()
-    await form.locator('button.model-picker').click()
-    await pick(page, 'Large').click()
+    await chooseInEntry(page, form, 'Large', 'High')
     await form.locator('button.chip-permission').click()
     await pick(page, 'plan').click()
     const textarea = await panel.getByLabel('指令', { exact: true }).elementHandle()
@@ -430,8 +437,7 @@ it.each([false, true])('saves native defaults and retains the same home; permiss
     await page.getByRole('button', { name: '关闭资料', exact: true }).filter({ visible: true }).click()
     expect(await send(2)).toBe(first)
     panel = await openSettings()
-    await defaults.locator('button.thinking-picker').click()
-    await pick(page, 'High').click()
+    await chooseInEntry(page, defaults, 'High')
     await defaults.locator('button.chip-permission').click()
     await pick(page, 'plan').click()
     await panel.getByRole('button', { name: '保存', exact: true }).click()
@@ -456,8 +462,7 @@ it.each([false, true])('saves native defaults and retains the same home; permiss
           await shot(page, `permission-${width}-${colorScheme}`)
           await page.keyboard.press('Escape')
         }
-    await currentChat.locator('button.thinking-picker').click()
-    await pick(page, 'High').click()
+    await chooseInEntry(page, currentChat, 'High')
     await expect
       .poll(async () => (await owner.json<TaskDetail>(`tasks/${first}`)).config?.find(item => item.id === 'effort')?.currentValue)
       .toBe('high')
@@ -513,6 +518,8 @@ it.each([false, true])('saves native defaults and retains the same home; permiss
         }
     } else {
       expect(events.filter(event => event.event === 'prompt-mode').at(-1)?.mode).toBe('plan')
+      // A Harness above the unattended ceiling runs only by hand. The default ceiling (L3) admits this one: tighten it.
+      await owner.json('policy', { method: 'PATCH', body: { unattended: { maxLevel: 'L1' } } })
       panel = await openSettings()
       await panel.getByRole('button', { name: '守家', exact: true }).click()
       await panel.getByRole('button', { name: '新建定时', exact: true }).click()

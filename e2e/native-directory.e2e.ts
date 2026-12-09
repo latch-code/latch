@@ -25,15 +25,29 @@ vi.mock('node:https', async importOriginal => {
     request(url: URL, options: import('node:https').RequestOptions) {
       if (!['old-relay.example', 'relay.example'].includes(url.hostname)) return original.request(url, options)
       dials.push(url.hostname)
-      // Model an unreachable old public address and a reachable new public address without contacting a real network.
-      return original.request(url, {
+      // Model an unreachable old public address and a reachable new public address without contacting a real network:
+      // the public address the Host chose leads to the local relay (or nowhere), and the connection says it reached that
+      // address, as it would have, since the Host refuses a connection that ended up anywhere else.
+      const address = url.hostname === 'relay.example' ? '127.0.0.1' : '127.0.0.2'
+      let chosen: string | undefined
+      const request = original.request(url, {
         ...options,
-        lookup(_hostname, lookupOptions, callback) {
-          const address = url.hostname === 'relay.example' ? '127.0.0.1' : '127.0.0.2'
-          if (typeof lookupOptions === 'object' && lookupOptions.all) callback(null, [{ address, family: 4 }])
-          else callback(null, address, 4)
+        lookup(hostname, lookupOptions, callback) {
+          const answer = () => {
+            if (typeof lookupOptions === 'object' && lookupOptions.all) callback(null, [{ address, family: 4 }])
+            else callback(null, address, 4)
+          }
+          if (!options.lookup) return answer()
+          options.lookup(hostname, { all: true }, (error, addresses) => {
+            chosen = error ? undefined : (addresses as unknown as Array<{ address: string }>)[0]?.address
+            answer()
+          })
         },
       })
+      request.once('upgrade', (_response, socket) => {
+        if (chosen) Object.defineProperty(socket, 'remoteAddress', { value: chosen, configurable: true })
+      })
+      return request
     },
   }
 })

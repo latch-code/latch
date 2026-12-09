@@ -592,6 +592,15 @@ describe('设置 › 连接转发', () => {
         const rows = page.getByTestId('relay-own')
         await expect.poll(() => rows.nth(0).innerText()).toContain('latch-relay-ne.example.workers.dev')
         await expect.poll(() => rows.nth(1).innerText()).toContain('203.0.113.10')
+        // The section pushes in on a phone and rises into place on a desktop: measure the rows where they come to rest.
+        await page.locator('.settings-page').evaluate(element =>
+          Promise.all(
+            element
+              .getAnimations({ subtree: true })
+              .filter(animation => animation.effect?.getComputedTiming().endTime !== Infinity)
+              .map(animation => animation.finished.catch(() => undefined)),
+          ),
+        )
 
         // Drag the faster bare-IP server all the way toward 直接连接: it clamps below 直接连接 and lands at relay #1, never above 直接连接.
         const directBox = await directRow.boundingBox()

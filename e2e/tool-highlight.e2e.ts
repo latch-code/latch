@@ -135,6 +135,9 @@ describe('read output highlighting', () => {
     })
     await open(390, 844)
     await show(detail(turn(commands), true))
+    // Finished commands fold into one counted row that lists 8 steps when opened: open it and the rest to reach them all.
+    await page.getByRole('button', { name: `运行 ${commands.length} 条命令`, exact: true }).click()
+    await page.getByRole('button', { name: `显示其余 ${commands.length - 8} 步`, exact: true }).click()
     const headings = page.locator('.tool-card-header .process-object')
     await headings.last().waitFor({ state: 'attached' })
     expect(await headings.count()).toBe(commands.length)
