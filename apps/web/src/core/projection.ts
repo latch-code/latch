@@ -141,6 +141,8 @@ export class ProjectionGuard {
    */
   private rewrittenSince = -1
   private rewrittenRows: Array<{ index: number; revision: number }> = []
+  /** The IDs of the rows shown, kept while the same rows are, so each page read checks only its own rows. */
+  private heldIds: { messages: readonly Message[]; ids: Set<string> } | null = null
   private readonly recent = new Map<string, ReadDetail & { cost: number }>()
   private recentCost = 0
   /**
@@ -173,6 +175,7 @@ export class ProjectionGuard {
     this.distrust = false
     this.rewrittenSince = -1
     this.rewrittenRows = []
+    this.heldIds = null
   }
   /** A change of authority (or sign-out) also invalidates every cached detail. */
   invalidate(): void {
@@ -412,8 +415,20 @@ export class ProjectionGuard {
     if (page.sync.instanceId !== this.instanceId || page.messages.length === 0) return
     if (page.history.start + page.messages.length !== history.start || page.messages.at(-1)!.id !== history.previousId) return
     if (this.staleAt(page)) return 'stale'
+    // No row may come twice: the rows shown are checked once, and each page only for its own rows.
+    let ids = this.heldIds?.messages === held.detail.messages ? this.heldIds.ids : undefined
+    if (!ids) {
+      ids = new Set(held.detail.messages.map(message => message.id))
+      if (ids.size !== held.detail.messages.length) return
+    }
+    const added = new Set<string>()
+    for (const message of page.messages) {
+      if (ids.has(message.id) || added.has(message.id)) return
+      added.add(message.id)
+    }
     const messages = page.messages.concat(held.detail.messages)
-    if (new Set(messages.map(message => message.id)).size !== messages.length) return
+    for (const id of added) ids.add(id)
+    this.heldIds = { messages, ids }
     // The count is the shown state's: the page may have been read while newer rows arrived.
     const detail: TaskDetail = { ...held.detail, messages, history: { ...page.history, total: history.total } }
     this.joined = null
