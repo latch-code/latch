@@ -7,6 +7,7 @@ sources:
   - packages/protocol/src/types.ts
   - packages/protocol/src/sessions.ts
   - packages/protocol/src/task-delta.ts
+  - packages/protocol/src/task-history.ts
   - packages/harness-acp/src/mapping.ts
   - packages/harness-acp/src/runtime.ts
   - packages/core/src/node-kit/timing.ts
@@ -16,6 +17,7 @@ sources:
   - apps/host/src/session-meta.ts
   - apps/host/src/traffic.ts
   - apps/host/src/task-delta.ts
+  - apps/host/src/task-history.ts
   - apps/host/src/native-replay.ts
   - apps/web/src/core
   - apps/web/src/components
@@ -164,6 +166,30 @@ Provider.stream             Standard Runtime             Host                   
 **客户端。** 校验 `baseSeq`、revision、`from`、每条 `update` 的 ID 后，未变的消息与未提及的字段沿用影子里的同一对象（什么都没变时连 `messages` 数组也沿用），`useTranscriptProjection` 与 `projectTurns` 因而按引用跳过未变的消息与回合。帧按非正文变化立即发布。缺帧（`baseSeq` 不符）、基线不符或无法识别时走与追加帧相同的一次修复：以完整帧协议重连，之后经 HTTP 同步；重连或换会话是新订阅，第一帧是完整基线。
 
 **流量。** 2000 条约 480 字节的历史消息加一个工具行时，一次工具更新的完整 `task-state` 约 988 KB，`task-messages` 约 0.7 KB（`apps/host/test/task-messages.test.ts`）。`GET /link/api/traffic` 单列 `task-messages`。
+
+### 分段读取历史
+
+源码：[task-history.ts](../packages/protocol/src/task-history.ts)（常量、描述与早期事实）、Host 的 [task-history.ts](../apps/host/src/task-history.ts)，网页的 [sessionHistory.ts](../apps/web/src/core/sessionHistory.ts)、[projection.ts](../apps/web/src/core/projection.ts) 与 [OlderHistory.tsx](../apps/web/src/shell/OlderHistory.tsx)。
+
+打开或切换到长会话只读最新几轮，费用随这一页而不是整段历史增长。
+
+**回合。** 一轮从一条非 `steered` 的用户消息开始，到下一轮开始前结束；第一条用户消息之前的行与最早一轮同页。分页只按整轮切，从不切开一轮。
+
+**选择加入。** 不选择加入的读者（桌面端、Swift App、旧网页、导出与其他整份读取）得到的响应与以前逐字节相同，没有 `history` 字段。
+
+- `GET /link/api/tasks/:id?history=tail` 返回最新的整轮：至多 10 轮，序列化后至多约 1 MiB（超出时从最旧的一轮起丢弃，至少保留最新一轮，哪怕它本身更大）。其余字段与整份详情相同，另带 `history: { total, start, hasOlder, cursor?, previousId?, earlier }`。
+- `GET /link/api/tasks/:id/history?before=<cursor>` 返回 `cursor` 之前的整轮：至多 40 轮、约 2 MiB，形如 `{ sessionId, messages, history, sync }`。`history.start` 是这一页首条消息的会话索引，`hasOlder` 为真时其 `cursor` 指向更早一页。
+- `POST /tasks` 与回合写入的 `include=detail-tail` 内联同样的最新页。
+- `cursor` 是 `索引.该索引消息 ID 的 SHA-256 前 16 个 base64url 字符`。格式不对回 400 `history-cursor-invalid`；索引越界或该处已是别的消息（回退、压缩改写了历史）回 409 `history-cursor-stale`，客户端此时重新读取最新页。
+- 两者走与整份详情相同的权限、私有会话检查与数据范围投影（`work`、`files`、`all`），只投影被返回的那一段；压缩不变。最新页有自己的 ETag（缓存键带 `tail`），304 照常。
+
+**早期事实。** `earlier` 汇总 `[0, start)` 中客户端原本从整份消息算出的事实：轮数、步数、计时轮数与 `activeMs`、所有用户消息上记录的路由用量、首条用户消息是否原生分叉、是否产生过输出。会话用量、计时与概览因此不必读完全部历史。
+
+**流。** 选中会话的事件流带 `history=tail` 时，完整的 `task-state` 与 HTTP 最新页同形；`task-delta` 不变。`task-messages` 的基线仍是整份消息，所以 `from`、`keep` 与 `update[].index` 都是会话自己的索引。客户端把 `history.start` 当作偏移：要求 `from === start + 已持有条数`；索引在 `start` 之前的 `update` 不改它持有的行，交给已读到的早期页替换同 ID 的行；`keep < start`（或丢掉全部已持有行）表示偏移之前的历史变了，走一次修复并让下一份分页详情单独成立，不与旧行拼接。revision 从不回退，这些检查与整份帧相同。
+
+**网页。** 打开会话（含预热缓存的再次打开）只读最新页。新的流帧或 HTTP 读取若比已持有的起点更晚，且 `previousId` 与已持有的对应行相同，就接在已读到的早期行之后（拼接结果按引用缓存，只改正文的帧沿用同一数组）；对不上时单独显示新页。读者滚到距顶部 1.25 屏内时读更早一页，连续至多 3 页，读者再次操作后继续；正文顶部显示「正在载入更早的消息…」一行，失败时保留已显示的行，显示重试，下次滚动再读。插入前阅读位置控制器重新记录锚点（`holdAnchor`），1 秒内即使在手势中也做锚点补偿，读者看的那一行留在原处。会话内查找、打印（Cmd/Ctrl+P 与 `beforeprint`）先读完全部；`reveal`、深链接、提及、待办来源、项目恢复与回到原位先读到目标所在页再定位。复制、导出、从这里复制、工作区恢复、交接、概览与改动面板需要整段时读完全部或另取整份详情。
+
+**度量。** 2,001 条消息（约 1.8 MB JSON）的会话，打开时的详情从约 1.84 MB、本机中位约 21 ms 降到约 35 KB、约 1.5 ms（`apps/host/test/task-history.test.ts` 覆盖形状与一致性）。
 
 ### 文件差异的设备投影
 
@@ -756,7 +782,7 @@ Codex 的原生委派在同一会话的详情里沿用 `Message.subagent`。
 - **挂载窗口。** 已结算轮次超过 40 个时，只挂载视口上下约 1.5 屏内的轮次（至多 64 个）、最新 4 个已结算轮次与流式尾部；其余轮次是同高的空槽（`data-turn-slot`，`aria-hidden`），高度取该轮次上次在 ResizeObserver 里测得的高度，从未测量的轮次取会话均值或 400px，且估计在测量前不变。挂载的轮次按缓存的内容高度设 `contain-intrinsic-block-size`，在视野外挂载时仍占空槽的高度，所以窗口移动不改变布局，`scrollTop` 仍只由阅读位置控制器写入。窗口在滚动事件里按轮次的实际位置同步计算，挂载在绘制前提交；滚动不越出必须挂载的范围（上下各 0.75 屏）时窗口不变。持有焦点的轮次、选区覆盖的轮次、`reveal` 或其他跳转请求的行（`requestTranscriptRow`）、`revealMessageId`、审批与提问所在轮次保持挂载。页内查找打开期间与打印前挂载全部轮次。切换会话先挂载末尾的轮次，再按恢复后的位置移动窗口。窗口外轮次里的本地展开状态在卸载后不保留。
 - **会话定位条**与消息列表共用已提交轮次的投影，跳转用 `reveal`；只让正文变长的帧沿用同一份投影。
 
-消息列表没有历史分页：详情仍整份加载，挂载窗口只限制渲染。浏览器自带的页内查找（非 Cmd+F 打开的会话内查找）找不到未挂载的轮次。手机视口变化经 ResizeObserver 参与布局，但浏览器尺寸的验收不等于真机软键盘与惯性滚动。
+消息列表按[整轮分段读取](#分段读取历史)：打开时只有最新页，读者接近顶部时向前补页，挂载窗口仍只限制渲染。浏览器自带的页内查找（非 Cmd+F 打开的会话内查找）找不到未挂载的轮次。手机视口变化经 ResizeObserver 参与布局，但浏览器尺寸的验收不等于真机软键盘与惯性滚动。
 
 ### 搜索定位与阅读标记
 

@@ -957,7 +957,7 @@ export function SessionComposer({
         ?? startOwnModel)
   const spendRevision = shell.active
     ? `active:${summary?.id ?? ''}:${Math.floor((Date.parse(summary?.updatedAt ?? '') || 0) / 15_000)}`
-    : `settled:${summary?.id ?? ''}:${summary?.status ?? ''}:${current?.messages.length ?? 0}`
+    : `settled:${summary?.id ?? ''}:${summary?.status ?? ''}:${current?.history?.total ?? current?.messages.length ?? 0}`
   const usageChip = !catalog ? undefined : serviceId ? (
     <ServiceBudgetChip
       providerId={serviceId}

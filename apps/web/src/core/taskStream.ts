@@ -11,7 +11,7 @@ import {
   type TaskStreamStamp,
 } from '@latch-code/protocol'
 import type { StreamEvent } from './eventStream.ts'
-import { parseTaskState } from './projection.ts'
+import { parseTaskState, type OutsideUpdate } from './projection.ts'
 
 interface Baseline {
   event: TaskStateEvent
@@ -19,7 +19,14 @@ interface Baseline {
   textBytes: number | undefined
   reasoningBytes: number | undefined
 }
-export type TaskStreamResult = { kind: 'detail'; detail: TaskDetail } | { kind: 'ignore' } | { kind: 'repair' }
+/**
+ * `outside`: changes to rows before the newest page this connection holds, for older pages read meanwhile. A repair with
+ * `history` means rows before or within what is held were removed or reordered: older pages held may no longer join.
+ */
+export type TaskStreamResult =
+  | { kind: 'detail'; detail: TaskDetail; outside?: OutsideUpdate[] }
+  | { kind: 'ignore' }
+  | { kind: 'repair'; history?: true }
 
 /** A connection's immutable shadow, separate from HTTP and the currently published ProjectionGuard state. */
 export class TaskStreamProjection {
@@ -146,14 +153,21 @@ export class TaskStreamProjection {
     if (!previous || !sameSubscription(frame.stream, previous.stream)) return { kind: 'repair' }
     if (frame.stream.stateSeq <= previous.stream.stateSeq) return { kind: 'ignore' }
     if (frame.baseSeq !== previous.stream.stateSeq || frame.revision < previous.event.revision) return { kind: 'repair' }
-    const messages = applyMessages(previous.event.detail.messages, frame.messages)
-    if (!messages) return { kind: 'repair' }
+    const history = previous.event.detail.history
+    const start = history?.start ?? 0
+    // Only the newest whole turns are held: rows before `start` are not this connection's to change.
+    if (start > 0 && (frame.messages.keep < start || (frame.messages.keep === start && previous.event.detail.messages.length > 0)))
+      return { kind: 'repair', history: true }
+    const applied = applyMessages(previous.event.detail.messages, frame.messages, start)
+    if (!applied) return { kind: 'repair' }
+    const { messages, outside } = applied
     const { sync: _sync, ...retained } = previous.event.detail as TaskDetail & Record<string, unknown>
     for (const key of frame.unset) delete retained[key]
     const next = {
       ...retained,
       ...frame.set,
       messages,
+      ...(history ? { history: { ...history, total: start + messages.length } } : {}),
       sync: { instanceId: frame.instanceId, revision: frame.revision, hostTime: frame.hostTime },
     } as TaskDetail
     // The same checks a complete frame passes.
@@ -173,7 +187,7 @@ export class TaskStreamProjection {
       Object.hasOwn(frame.set, 'liveText') || frame.unset.includes('liveText') ? undefined : previous.textBytes,
       Object.hasOwn(frame.set, 'liveReasoning') || frame.unset.includes('liveReasoning') ? undefined : previous.reasoningBytes,
     )
-    return { kind: 'detail', detail: next }
+    return { kind: 'detail', detail: next, ...(outside.length ? { outside } : {}) }
   }
 }
 
@@ -194,15 +208,30 @@ function baselineOf(event: TaskStateEvent, stream: TaskStreamStamp, textBytes?: 
   }
 }
 
-/** The baseline's messages changed as the frame says, or undefined when the frame does not fit them exactly. */
-function applyMessages(base: readonly Message[], changes: TaskMessagesEvent['messages']): Message[] | undefined {
-  if (changes.from !== base.length) return
-  if (changes.keep === base.length && changes.update.length === 0 && changes.append.length === 0) return base as Message[]
-  const next = base.slice(0, changes.keep)
+/**
+ * The baseline's messages changed as the frame says, or undefined when the frame does not fit them exactly. `base` is
+ * the session's messages from `start` on; the frame's indexes are the session's own.
+ */
+function applyMessages(
+  base: readonly Message[],
+  changes: TaskMessagesEvent['messages'],
+  start: number,
+): { messages: Message[]; outside: OutsideUpdate[] } | undefined {
+  if (changes.from !== start + base.length) return
+  const outside: OutsideUpdate[] = []
+  if (changes.keep === changes.from && changes.append.length === 0) {
+    if (changes.update.length === 0) return { messages: base as Message[], outside }
+    if (changes.update.every(update => update.index < start)) return { messages: base as Message[], outside: changes.update.slice() }
+  }
+  const next = base.slice(0, changes.keep - start)
   for (const { index, message } of changes.update) {
-    if (next[index]?.id !== message.id) return
-    next[index] = message
+    if (index < start) {
+      outside.push({ index, message })
+      continue
+    }
+    if (next[index - start]?.id !== message.id) return
+    next[index - start] = message
   }
   for (const message of changes.append) next.push(message)
-  return next
+  return { messages: next, outside }
 }

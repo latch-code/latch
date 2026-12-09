@@ -95,7 +95,7 @@ it('shares the authoritative read when the browser comes online and its new subs
     })
     await act(async () => window.dispatchEvent(new Event('online')))
     await act(async () => document.dispatchEvent(new Event('visibilitychange')))
-    expect(vi.mocked(api).mock.calls.map(([path]) => path)).toEqual(['snapshot', 'tasks/session'])
+    expect(vi.mocked(api).mock.calls.map(([path]) => path)).toEqual(['snapshot', 'tasks/session?history=tail'])
     open = true
     await act(async () => handlers.onOpen())
     await act(async () => {
@@ -103,7 +103,7 @@ it('shares the authoritative read when the browser comes online and its new subs
     })
     expect(harness.connection).toBe('connected')
     expect(harness.detail).toEqual(detail())
-    expect(vi.mocked(api).mock.calls.map(([path]) => path)).toEqual(['snapshot', 'tasks/session'])
+    expect(vi.mocked(api).mock.calls.map(([path]) => path)).toEqual(['snapshot', 'tasks/session?history=tail'])
 
     // If the HTTP read finishes while disconnected, a later open must still read the changes made in the gap.
     vi.mocked(api).mockClear()
@@ -113,7 +113,12 @@ it('shares the authoritative read when the browser comes online and its new subs
     open = true
     await act(async () => handlers.onOpen())
     expect(harness.detail).toEqual(detail())
-    expect(vi.mocked(api).mock.calls.map(([path]) => path)).toEqual(['snapshot', 'tasks/session', 'snapshot', 'tasks/session'])
+    expect(vi.mocked(api).mock.calls.map(([path]) => path)).toEqual([
+      'snapshot',
+      'tasks/session?history=tail',
+      'snapshot',
+      'tasks/session?history=tail',
+    ])
   } finally {
     act(() => root.unmount())
     container.remove()

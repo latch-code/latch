@@ -58,6 +58,7 @@ import {
 import { fileHash, unansweredCreate, type SessionHandoffs } from './useHandoffs.ts'
 import { CONNECTION_COPY } from '../core/hostState.ts'
 import { defineCopy, formatList, formatNumber, plural } from '../core/i18n.ts'
+import { useWholeHistory } from '../core/sessionHistory.ts'
 
 const COPY = defineCopy(
   {
@@ -224,6 +225,8 @@ export function SourceHandoffDock({
   const from = useRef<string[]>([])
   const pins = useRef(new AbortController())
   useEffect(() => () => pins.current.abort(), [])
+  // The files offered are the whole session's: with the card open, older turns not yet read are read.
+  useWholeHistory(current, open)
 
   /** Pins each new chip to its version: a message by its text, a file by its bytes. */
   const pin = (next: MaterialChip[], messages: readonly Message[]) => {

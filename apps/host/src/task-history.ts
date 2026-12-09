@@ -1,0 +1,138 @@
+import { createHash } from 'node:crypto'
+import {
+  HISTORY_PAGE_BYTES,
+  HISTORY_PAGE_TURNS,
+  HISTORY_TAIL_BYTES,
+  HISTORY_TAIL_TURNS,
+  addHistoryFacts,
+  emptyHistoryFacts,
+  messageFacts,
+  opensTurn,
+} from '@latch-code/protocol'
+import type { Message, TaskDetail, TaskHistory, TaskHistoryFacts, TaskHistoryPage } from '@latch-code/protocol'
+import { AppError } from '@latch-code/sdk'
+import { isDeepFrozen } from './task-content.ts'
+
+/**
+ * Paged reading of a session's history (docs/STREAMING.md#分段读取历史). Pages are whole turns: a page never starts
+ * inside a turn, so the newest turn is kept whole even when it alone is larger than the page's size.
+ */
+
+const CURSOR = /^(0|[1-9]\d{0,9})\.([A-Za-z0-9_-]{16})$/
+const SIZES = new WeakMap<Message, number>()
+
+function messageBytes(message: Message): number {
+  const known = SIZES.get(message)
+  if (known !== undefined) return known
+  const size = Buffer.byteLength(JSON.stringify(message) ?? 'null') + 1
+  if (isDeepFrozen(message)) SIZES.set(message, size)
+  return size
+}
+
+const idHash = (id: string) => createHash('sha256').update(id).digest('base64url').slice(0, 16)
+
+/** The cursor of the page that starts at `index`: bound to that message, so a changed history is noticed. */
+export function historyCursor(messages: readonly Message[], index: number): string {
+  return `${index}.${idHash(messages[index].id)}`
+}
+
+/** The index a cursor names, checked against the history as it is now. */
+export function historyCursorIndex(messages: readonly Message[], cursor: string | null): number {
+  const parsed = cursor === null ? null : CURSOR.exec(cursor)
+  if (!parsed) throw new AppError(400, 'history-cursor-invalid', '历史位置无效。')
+  const index = Number(parsed[1])
+  const message = messages[index]
+  if (index <= 0 || !message || idHash(message.id) !== parsed[2])
+    throw new AppError(409, 'history-cursor-stale', '会话的历史已经变化，请重新读取。')
+  return index
+}
+
+/** The starts of up to `turns` whole turns ending right before `end`, newest first; 0 closes the list when reached. */
+function turnStarts(messages: readonly Message[], end: number, turns: number): number[] {
+  const starts: number[] = []
+  for (let index = end - 1; index >= 0 && starts.length < turns; index--) if (opensTurn(messages[index])) starts.push(index)
+  // Rows before the first turn belong to the oldest page, never to a page of their own unless nothing else is left.
+  if (starts.length < turns && starts.at(-1) !== 0 && end > 0) starts.push(0)
+  else if (starts.length === turns && starts.at(-1) !== 0) {
+    let opener = false
+    for (let index = starts.at(-1)! - 1; index >= 0 && !opener; index--) opener = opensTurn(messages[index]!)
+    // Only rows that lead the first turn are left: they come with this page rather than as a page alone.
+    if (!opener) starts[starts.length - 1] = 0
+  }
+  return starts
+}
+
+/** Facts over `messages[0, end)`. */
+export function historyFacts(messages: readonly Message[], end: number): TaskHistoryFacts {
+  let facts = emptyHistoryFacts()
+  let first = true
+  for (let index = 0; index < end; index++) {
+    const message = messages[index]!
+    facts = addHistoryFacts(facts, messageFacts(message, first && message.role === 'user'))
+    if (message.role === 'user') first = false
+  }
+  return facts
+}
+
+function describe(messages: readonly Message[], start: number): TaskHistory {
+  return {
+    total: messages.length,
+    start,
+    hasOlder: start > 0,
+    ...(start > 0 ? { cursor: historyCursor(messages, start), previousId: messages[start - 1].id } : {}),
+    earlier: historyFacts(messages, start),
+  }
+}
+
+/**
+ * The shown messages `[from, end)` of whole turns, dropping the oldest turns while the page is over `limit` and more
+ * than one turn is left. `starts` are the turn starts, newest first, the last being `from`.
+ */
+function fitted(
+  shown: readonly Message[],
+  from: number,
+  starts: readonly number[],
+  limit: number,
+): { start: number; messages: readonly Message[] } {
+  let size = 0
+  for (const message of shown) size += messageBytes(message)
+  let turn = starts.length - 1
+  while (size > limit && turn > 0) {
+    const next = starts[turn - 1]!
+    for (let index = starts[turn]; index < next; index++) size -= messageBytes(shown[index - from])
+    turn--
+  }
+  const start = starts[turn] ?? from
+  return { start, messages: start === from ? shown : shown.slice(start - from) }
+}
+
+/**
+ * The newest whole turns of an already-authorized detail, projected by `project` (the caller's data scope), with the
+ * history descriptor. Everything but `messages` is the full detail's.
+ */
+export function historyTail(detail: TaskDetail, project: (detail: TaskDetail) => TaskDetail): TaskDetail {
+  const all = detail.messages
+  const starts = turnStarts(all, all.length, HISTORY_TAIL_TURNS)
+  const from = starts.at(-1) ?? 0
+  const shown = project(from === 0 ? detail : { ...detail, messages: all.slice(from) })
+  const { start, messages } = fitted(shown.messages, from, starts, HISTORY_TAIL_BYTES)
+  const { sync: _sync, ...rest } = shown
+  return { ...rest, messages: messages as Message[], history: describe(all, start) }
+}
+
+/** The whole turns ending right before `cursor`'s message, as `project` shows them. */
+export function historyPage(
+  detail: TaskDetail,
+  project: (detail: TaskDetail) => TaskDetail,
+  cursor: string | null,
+  sync: { instanceId: string; revision: number },
+): TaskHistoryPage {
+  const all = detail.messages
+  const end = historyCursorIndex(all, cursor)
+  const starts = turnStarts(all, end, HISTORY_PAGE_TURNS)
+  const from = starts.at(-1) ?? 0
+  // Only the rows this page carries are projected; the rest of the detail is the newest page's concern.
+  const shown = project({ summary: detail.summary, messages: all.slice(from, end), approvals: [], liveText: '', cursor: detail.cursor })
+  const { start, messages } = fitted(shown.messages, from, starts, HISTORY_PAGE_BYTES)
+  return { sessionId: detail.summary.id, messages: messages as Message[], history: describe(all, start), sync }
+}

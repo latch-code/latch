@@ -1,4 +1,4 @@
-import type { Message, TaskDetail, TaskSummary, TokenUsage } from '@latch-code/protocol'
+import { addHistoryUsage, earlierFacts, type Message, type TaskDetail, type TaskSummary, type TokenUsage } from '@latch-code/protocol'
 import { contextTotals, type ContextTotals } from './sessionTotals.ts'
 
 /** From this share of the window on, the context ring turns amber. */
@@ -72,13 +72,16 @@ function scanMessages(messages: readonly Message[]): MessageVitalsScan {
 
 export function sessionVitals(
   summary: Pick<TaskSummary, 'id' | 'usage' | 'status'>,
-  detail: Pick<TaskDetail, 'summary' | 'messages' | 'usageReport'> | null | undefined,
+  detail: Pick<TaskDetail, 'summary' | 'messages' | 'usageReport' | 'history'> | null | undefined,
 ): SessionVitals {
   const own = detail?.summary.id === summary.id ? detail : undefined
   const vitals: SessionVitals = {}
   const scan = own?.messages ? scanMessages(own.messages) : undefined
-  if (scan && scan.turns > 0) vitals.turns = { turns: scan.turns, steps: scan.steps }
-  const routed = summary.usage ? undefined : scan?.routed
+  // The turns before the pages held count as the Host counted them (docs/STREAMING.md#分段读取历史).
+  const earlier = earlierFacts(own)
+  const turns = (scan?.turns ?? 0) + earlier.turns
+  if (scan && turns > 0) vitals.turns = { turns, steps: scan.steps + earlier.steps }
+  const routed = summary.usage ? undefined : scan && addHistoryUsage(earlier.routed, scan.routed)
   const usage = summary.usage ?? routed
   if (usage && usage.inputTokens + usage.outputTokens > 0) {
     const cached =

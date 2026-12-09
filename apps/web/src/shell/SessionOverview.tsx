@@ -1,5 +1,6 @@
 import { useMemo, type ReactNode } from 'react'
 import { readsProjectFiles, type TaskSummary } from '@latch-code/protocol'
+import { useWholeHistory } from '../core/sessionHistory.ts'
 import { Button, Icon, BranchGlyph, PullRequestGlyph, LockGlyph, WarningGlyph, Tooltip, type IconComponent } from '@latch-code/ui'
 import { overviewAgents } from './overviewAgents.ts'
 import { OverviewChangesSection } from './OverviewChangesSection.tsx'
@@ -116,6 +117,8 @@ export function SessionOverview({ shell, summary }: { shell: ShellState; summary
   const detail = shell.current?.summary.id === summary.id ? shell.current : null
   const panelActive =
     shell.route.entry === 'sessions' && !shell.route.start && !shell.board && (shell.pageMode ? shell.infoPage : shell.columnOpen)
+  // The roster is every agent the session ever started: with the panel shown, older turns not yet read are read.
+  useWholeHistory(detail, panelActive)
   const roster = useMemo(
     () => overviewAgents(summary.id, shell.snapshot.teams, detail?.messages ?? [], detail?.approvals ?? []),
     [summary.id, shell.snapshot.teams, detail?.messages, detail?.approvals],

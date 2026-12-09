@@ -26,6 +26,7 @@ import type { PanelKey } from '../panel/panelTabs.ts'
 import { currentShell } from '../core/shell.ts'
 import { sessionReadOnly } from '../core/permissions.ts'
 import { shortcutKeys } from '../workbenchShortcuts.ts'
+import { useWholeHistory } from '../core/sessionHistory.ts'
 
 const COPY = defineCopy(
   {
@@ -137,6 +138,8 @@ export function RightPanel({ shell, stagingWrites }: { shell: ShellState; stagin
     phone,
     topHarness,
   } = shell
+  // Changes and outputs list the whole session's turns and files: shown, they read older turns not yet read.
+  useWholeHistory(current, panelVisible && (panelSelected === 'changes' || panelSelected === 'outputs'))
   if (!(summary || filesVisible)) return null
   if (shell.profileColumn && shell.profileShown) return <ProfileSlot owner={shell.profileShown.owner} />
   const folderShell = access.local && access.admin ? shellFolders() : null

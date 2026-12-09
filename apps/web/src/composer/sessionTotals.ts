@@ -1,4 +1,4 @@
-import type { HarnessInfo, TaskDetail, TaskSummary, TokenUsage, UsageReport } from '@latch-code/protocol'
+import { earlierFacts, type HarnessInfo, type TaskDetail, type TaskSummary, type TokenUsage, type UsageReport } from '@latch-code/protocol'
 import { parseDuration } from '../core/hostClock.ts'
 import { currencyAmount, formatDuration, tokenLines } from '../format.ts'
 import { harnessName } from '../core/harnessName.ts'
@@ -54,7 +54,7 @@ export const costClause = (reporter: string) => TOTALS_COPY.costClause(reporter)
 /** The session's totals from its summary and, when it is the open one, its detail. */
 export function sessionTotals(input: {
   summary: Pick<TaskSummary, 'id' | 'usage'>
-  detail: Pick<TaskDetail, 'summary' | 'messages' | 'usageReport'> | null | undefined
+  detail: Pick<TaskDetail, 'summary' | 'messages' | 'usageReport' | 'history'> | null | undefined
   harness: Pick<HarnessInfo, 'capabilities'> | undefined
 }): SessionTotals {
   const { summary, harness } = input
@@ -75,8 +75,10 @@ export function sessionTotals(input: {
       text: cost.amount > 0 && cost.amount < 0.01 ? '<$0.01' : currencyAmount(cost.amount, cost.currency),
       reporter: name,
     }
-  let ms = 0
-  let turns = 0
+  // The turns before the pages held, as the Host timed them (docs/STREAMING.md#分段读取历史).
+  const earlier = earlierFacts(own)
+  let ms = earlier.activeMs
+  let turns = earlier.timedTurns
   for (const message of own?.messages ?? []) {
     if (message.role !== 'user' || message.steered || message.turn?.endedAt === undefined) continue
     const active = parseDuration(message.turn.activeMs)

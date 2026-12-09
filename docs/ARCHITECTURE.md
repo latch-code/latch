@@ -1083,7 +1083,7 @@ iOS 遇到首次发言失去回执时保留原请求。用户点核对后，App 
 
 ## 多端同步
 
-Host 约每 40ms 合并一次变化，把选中会话的状态推送给订阅它的连接；浏览器重连通过 HTTP 重新同步，不重放历史；断开 SSE 不取消任务。帧、增量与门禁见 [STREAMING.md](./STREAMING.md)。
+Host 约每 40ms 合并一次变化，把选中会话的状态推送给订阅它的连接；浏览器重连通过 HTTP 重新同步，不重放历史；断开 SSE 不取消任务。帧、增量与门禁见 [STREAMING.md](./STREAMING.md)。网页只读选中会话最新的整轮（`?history=tail`，流同形），更早的轮次按游标逐页读取（`GET /tasks/:id/history?before=`）；不选择加入的读者得到与以前相同的整份详情（[STREAMING.md](./STREAMING.md#分段读取历史)）。
 
 **流量计数。** Host 在内存中计数自己发出的字节（事件流的帧、快照与会话详情的响应体），只含数字、时间、入口类别与会话 ID，重启清零。`GET /traffic` 与 `pnpm latch traffic` 读取它（[STREAMING.md](./STREAMING.md#流量计数)）。
 
@@ -1137,6 +1137,7 @@ Host 约每 40ms 合并一次变化，把选中会话的状态推送给订阅它
 | 路径 | 谁可调用 | 说明 |
 | --- | --- | --- |
 | `GET /snapshot`、`GET /events?sessionId=`、`GET /tasks/:id` | `view` | 状态、事件流、详情；`GET /snapshot?part=attention` 只给桌面端主进程要读的部分（会话、审批、通知、Agent 与定时、Host 与设备、`catalog` 只留 `features` 与项目的 ID 和名字），检查与完整快照相同，不认识的 `part` 400 `snapshot-part-invalid`；同一时刻的快照共用一次会话列表，期间只有个别会话变化时重读这几个会话的列表项 |
+| `GET /tasks/:id/history?before=` | `view` | 游标之前的整轮历史，至多 40 轮或约 2 MiB；权限、私有会话与数据范围投影同详情（[STREAMING.md](./STREAMING.md#分段读取历史)） |
 | `POST /tasks` | `run` | 带 `pluginCreation` 仅限本机管理端、完整数据范围和显式支持的 Harness，Host 绑定专用目录及创作归属（[插件开发](PLUGIN-DEVELOPMENT.md#创造模式与插件市场)）；L3 写启动审计，不弹确认；带 `via` 时是插件页面开始会话（[APP-PAGES.md](APP-PAGES.md#会话)）；`startMode` 只在人亲手开的会话里采用，且要 Host 自己读回同一档（[HARNESSES](HARNESSES.md#起始档)） |
 | `POST /tasks/:id/prompt` | `run` | L3 会话也可以从任何设备输入；`queue: true` 见「排队输入」 |
 | `PATCH`/`DELETE /tasks/:id`、`POST /tasks/batch` | `run` | 重命名、置顶、归档、标签、优先级（`high`、`mid`、`low`）、删除；私有会话另需 `all`；批处理见「会话搜索与批处理」 |
@@ -1276,7 +1277,7 @@ Latch 不再提供个人助手、助手群聊与它们的定时任务，数据�
 
 尚未在真机上验证：Host 进程遇到 macOS「隐私与安全性」（TCC）时的行为与提示、外接与网络卷上的「在访达中显示」、iCloud「桌面与文稿」文件夹的真实路径。
 
-其他限制：外部 Harness 与 Standard 分别保存历史，会话不能在 Harness 之间迁移；运行中的任务不能迁移到其他电脑；会话详情没有分页，长会话只挂载视野附近的轮次（见 STREAMING.md「挂载窗口」）。
+其他限制：外部 Harness 与 Standard 分别保存历史，会话不能在 Harness 之间迁移；运行中的任务不能迁移到其他电脑；网页的会话详情按整轮分段读取，打开时只读最新几轮，长会话另只挂载视野附近的轮次（见 [STREAMING.md](STREAMING.md#分段读取历史) 与「挂载窗口」）；其他客户端仍整份读取。
 
 ## 会话搜索与批处理
 

@@ -1,3 +1,4 @@
+import type { TaskHistory } from './task-history.ts'
 import type { SessionOrigin } from './apps.ts'
 import type { FileChange, FileObservationReason } from './files.ts'
 import type { FileMention } from './file-refs.ts'
@@ -952,6 +953,11 @@ export interface TaskDetail {
    * detail is not the complete one. `clipped` names the other fields left out or shortened.
    */
   messageWindow?: { start: number; total: number; clipped?: string[] }
+  /**
+   * Only on a paged read (`?history=tail`, a paged stream, an older page): `messages` are whole turns from `start` of
+   * `total`, every message whole and unchanged. Absent: `messages` is the complete history.
+   */
+  history?: TaskHistory
   queue?: PromptQueueItem[]
   questions?: AgentQuestion[]
   /** The person's 「记住…」 in this session that the Host did not keep, by the message's request, with why; never the text. */

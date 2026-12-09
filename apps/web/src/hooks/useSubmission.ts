@@ -750,7 +750,7 @@ export function useSubmission({
           method: 'POST',
           body,
           timeoutMs: SUBMISSION_TIMEOUT_MS,
-          ...(wantsDetail ? { include: 'detail' as const } : {}),
+          ...(wantsDetail ? { include: 'detail-tail' as const } : {}),
           ...(confirmation ? { confirmation } : {}),
         })
       })

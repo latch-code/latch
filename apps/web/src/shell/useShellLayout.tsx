@@ -6,10 +6,12 @@ import { codeSession } from '../board/items.ts'
 import { requestBoard } from '../board/requests.ts'
 import {
   escapeSecurityText,
+  holdsOlder,
   readsProjectFiles,
   type AgentMention,
   type AppSnapshot,
   type BoardGroup,
+  type TaskDetail,
   type TerminalTarget,
   type WorkspaceInfo,
 } from '@latch-code/protocol'
@@ -129,6 +131,7 @@ import { SessionSearchResults } from '../components/SessionSearchResults.tsx'
 import { ArchiveBatch } from '../components/ArchiveBatch.tsx'
 import { offersPluginPanel, surfaceKey, type PanelSurface } from '../components/SessionPanels.tsx'
 import { requestTranscriptRow } from '../components/transcriptWindow.ts'
+import { awaitingHistory, holdsMessage, loadHistoryUntil, wholeDetail } from '../core/sessionHistory.ts'
 import {
   closePanelTab,
   freshPanelMemory,
@@ -1465,7 +1468,11 @@ export function useShellLayout({ harness, snapshot }: { harness: Harness; snapsh
     const { origin, target } = restoringProject
     if (origin.kind === 'chat' && (!conversationVisible || selectedId !== origin.sessionId || current?.summary.id !== selectedId))
       return undefined
-    if (origin.kind === 'chat') requestTranscriptRow(origin.anchor)
+    if (origin.kind === 'chat') {
+      // Its turn may be in older history than the newest pages read: those are read first, then this runs again.
+      if (awaitingHistory(current, [origin.anchor])) return undefined
+      requestTranscriptRow(origin.anchor)
+    }
     const frame = requestAnimationFrame(() => {
       const selector = `[data-project-session-link="${CSS.escape(target.sessionId)}"]`
       if (origin.kind === 'overview') {
@@ -1487,7 +1494,7 @@ export function useShellLayout({ harness, snapshot }: { harness: Harness; snapsh
       setProjectVisit(undefined)
     })
     return () => cancelAnimationFrame(frame)
-  }, [restoringProject, conversationVisible, selectedId, current?.summary.id, reading.contentRef, composerRef, reveal])
+  }, [restoringProject, conversationVisible, selectedId, current, reading.contentRef, composerRef, reveal])
   const consumeAgentDraftSeed = useStableCallback((owner: string) => {
     if (agentDraftSeed?.owner === owner) setAgentDraftSeed(undefined)
   })
@@ -1768,7 +1775,7 @@ export function useShellLayout({ harness, snapshot }: { harness: Harness; snapsh
       setComputerTurn(null)
       return
     }
-    if (current?.summary.id !== computerTurn.id) return
+    if (current?.summary.id !== computerTurn.id || awaitingHistory(current, [computerTurn.messageId])) return
     requestTranscriptRow(computerTurn.messageId)
     const frame = requestAnimationFrame(() => {
       const row = reading.contentRef.current?.querySelector(`[data-message-id="${CSS.escape(computerTurn.messageId)}"]`)
@@ -2499,8 +2506,15 @@ export function useShellLayout({ harness, snapshot }: { harness: Harness; snapsh
     const message = readContextRow(sessionId, kind, messageId)
     return message && message.contextToolId === resultId
   })
-  const revealContextRow = (sessionId: string, kind: ContextRow['kind'], messageId: string) => {
+  const revealContextRow = (sessionId: string, kind: ContextRow['kind'], messageId: string, tries = 0): boolean => {
     const message = readContextRow(sessionId, kind, messageId)
+    if (!message && current?.summary.id === sessionId && holdsOlder(current) && !holdsMessage(current, messageId) && tries < 8) {
+      // A row of older turns than the pages held: read up to it, then show it as any other.
+      void loadHistoryUntil(sessionId, messageId).then(found => {
+        if (found) requestAnimationFrame(() => revealContextRow(sessionId, kind, messageId, tries + 1))
+      })
+      return true
+    }
     if (!message) return false
     setContextRow({ sessionId, kind, messageId, resultId: message.contextToolId })
     return true
@@ -2512,35 +2526,50 @@ export function useShellLayout({ harness, snapshot }: { harness: Harness; snapsh
     setRevealMessageId(undefined)
   }, [selectedId])
   /** Open each enclosing process disclosure before giving the exact row to the reading position. */
-  const revealRow = useStableCallback((messageId: string, offset?: number, hold?: boolean, scoped?: ContextRow) => {
-    if (scoped && !canRevealContextRow(scoped)) return
-    const selector = `[data-message-id="${CSS.escape(messageId)}"]`
-    const openEnclosing = () => {
-      const rows = reading.contentRef.current?.querySelectorAll(selector)
-      if (!rows?.length) return false
-      if (scoped && rows.length !== 1) return true
-      const row = rows[0]
-      for (
-        let hidden: Element | null = row?.closest('[hidden="until-found"]') ?? null;
-        hidden;
-        hidden = hidden.parentElement?.closest('[hidden="until-found"]') ?? null
-      ) {
-        hidden.dispatchEvent(new Event('beforematch'))
-      }
-      requestAnimationFrame(() => {
-        if (scoped && (!canRevealContextRow(scoped) || reading.contentRef.current?.querySelectorAll(selector).length !== 1)) return
-        reveal(messageId, offset, hold)
-      })
-      return true
-    }
-    if (openEnclosing()) return
-    // The row lives inside a deferred closed disclosure: mount its enclosing disclosure first, then open and reveal it.
-    setRevealMessageId(messageId)
-    requestAnimationFrame(() => {
+  const revealRow = useStableCallback(
+    (messageId: string, offset?: number, hold?: boolean, scoped?: ContextRow, tries: number = 0): void => {
       if (scoped && !canRevealContextRow(scoped)) return
-      openEnclosing()
-    })
-  })
+      // A row in older history than the pages held: read up to it, then reveal it once its turn is drawn.
+      if (current && holdsOlder(current) && !holdsMessage(current, messageId)) {
+        if (tries >= 8) return
+        const sessionId = current.summary.id
+        void loadHistoryUntil(sessionId, messageId).then(found => {
+          if (!found || selectedId !== sessionId) return
+          requestAnimationFrame(() => {
+            requestTranscriptRow(messageId)
+            revealRow(messageId, offset, hold, scoped, tries + 1)
+          })
+        })
+        return
+      }
+      const selector = `[data-message-id="${CSS.escape(messageId)}"]`
+      const openEnclosing = () => {
+        const rows = reading.contentRef.current?.querySelectorAll(selector)
+        if (!rows?.length) return false
+        if (scoped && rows.length !== 1) return true
+        const row = rows[0]
+        for (
+          let hidden: Element | null = row?.closest('[hidden="until-found"]') ?? null;
+          hidden;
+          hidden = hidden.parentElement?.closest('[hidden="until-found"]') ?? null
+        ) {
+          hidden.dispatchEvent(new Event('beforematch'))
+        }
+        requestAnimationFrame(() => {
+          if (scoped && (!canRevealContextRow(scoped) || reading.contentRef.current?.querySelectorAll(selector).length !== 1)) return
+          reveal(messageId, offset, hold)
+        })
+        return true
+      }
+      if (openEnclosing()) return
+      // The row lives inside a deferred closed disclosure: mount its enclosing disclosure first, then open and reveal it.
+      setRevealMessageId(messageId)
+      requestAnimationFrame(() => {
+        if (scoped && !canRevealContextRow(scoped)) return
+        openEnclosing()
+      })
+    },
+  )
   useEffect(() => {
     if (!activeContextRow || !conversationVisible || (pageMode && infoPage) || shownContextRow.current === activeContextRow)
       return undefined
@@ -2603,6 +2632,7 @@ export function useShellLayout({ harness, snapshot }: { harness: Harness; snapsh
     if (!mentionVisit.messageId || current?.summary.id !== mentionVisit.targetSession || revealedMention.current === mentionVisit) return
     // An empty source page can cover an already-selected target. Reveal after that transcript is back on screen.
     const id = mentionVisit.messageId
+    if (awaitingHistory(current, [id])) return
     requestTranscriptRow(id)
     const frame = requestAnimationFrame(() => {
       const decision = mentionVisit.approval
@@ -2712,6 +2742,8 @@ export function useShellLayout({ harness, snapshot }: { harness: Harness; snapsh
     )
       return
     const { target } = itemReturn
+    // The original turn may be older than the pages read so far: unavailable only once the whole history is held.
+    if (awaitingHistory(current, [target.messageId, target.userMessageId])) return
     for (const id of [target.userMessageId, target.messageId]) if (id !== undefined) requestTranscriptRow(id)
     const frame = requestAnimationFrame(() => {
       const transcript = document.querySelector('.workspace-view .transcript')
@@ -2741,7 +2773,7 @@ export function useShellLayout({ harness, snapshot }: { harness: Harness; snapsh
     return () => cancelAnimationFrame(frame)
   }, [itemReturn, conversationVisible, current])
   useEffect(() => {
-    if (!searchTarget || current?.summary.id !== searchTarget.sessionId) return
+    if (!searchTarget || current?.summary.id !== searchTarget.sessionId || awaitingHistory(current, [searchTarget.messageId])) return
     requestTranscriptRow(searchTarget.messageId)
     const frame = requestAnimationFrame(() => {
       revealRow(searchTarget.messageId)
@@ -2756,7 +2788,7 @@ export function useShellLayout({ harness, snapshot }: { harness: Harness; snapsh
       cancelAnimationFrame(frame)
       clearTimeout(timer)
     }
-  }, [searchTarget, current?.summary.id])
+  }, [searchTarget, current?.summary.id, current?.history?.start])
   const selectSearchHit = (hit: SearchHit) => {
     setSearchTarget(hit)
     choose(hit.sessionId)
@@ -2800,9 +2832,23 @@ export function useShellLayout({ harness, snapshot }: { harness: Harness; snapsh
     }
     if (selectedId === null || !target.path) return
     // The per-file history is built from the tools' own edits, so a file only a command changed opens as itself.
-    const edited = current?.messages.some(message => message.tool?.diffs?.some(diff => diff.path === target.path))
+    const editedIn = (detail: TaskDetail | null | undefined) =>
+      detail?.messages.some(message => message.tool?.diffs?.some(diff => diff.path === target.path)) === true
+    if (current && !editedIn(current) && holdsOlder(current)) {
+      // Older turns than the pages held may have edited it: the whole session decides.
+      const sessionId = selectedId
+      void wholeDetail(current)
+        .then(whole => editedIn(whole))
+        .catch(() => false)
+        .then(edited => openChangesFile(sessionId, target, edited))
+      return
+    }
+    openChangesFile(selectedId, target, editedIn(current))
+  })
+  const openChangesFile = useStableCallback((sessionId: string, target: ChangesTarget, edited: boolean) => {
+    if (selectedId !== sessionId || !target.path) return
     openFile({
-      sessionId: selectedId,
+      sessionId,
       reference: target.path,
       ...(target.root ? { rootId: target.root } : {}),
       ...(edited ? { view: 'changes' as const } : {}),

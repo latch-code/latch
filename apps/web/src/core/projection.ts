@@ -1,4 +1,12 @@
-import type { AppSnapshot, TaskDetail, TaskStateEvent, TaskSummary } from '@latch-code/protocol'
+import {
+  emptyHistoryFacts,
+  type AppSnapshot,
+  type Message,
+  type TaskDetail,
+  type TaskHistoryPage,
+  type TaskStateEvent,
+  type TaskSummary,
+} from '@latch-code/protocol'
 import { structuralShare } from './structuralShare.ts'
 
 export interface ProjectionTicket {
@@ -14,6 +22,8 @@ export interface AheadTicket {
 
 type DetailSource = 'http' | 'stream'
 type ReadDetail = { detail: TaskDetail; source: DetailSource }
+/** A change the stream named for a row before the newest page's start: applied to an older page held, if it matches. */
+export type OutsideUpdate = { index: number; message: Message }
 export const RECENT_DETAILS = 24
 export const RECENT_DETAIL_BUDGET = 64 * 1024 * 1024
 export const MAX_SINGLE_DETAIL_COST = 32 * 1024 * 1024
@@ -120,6 +130,10 @@ export class ProjectionGuard {
   private revision = -1
   private sourcePriority = 0
   private displayed: ReadDetail | null = null
+  /** The last join of older rows held with a newer page, so a frame that changes only text keeps the same rows. */
+  private joined: { held: readonly Message[]; incoming: readonly Message[]; count: number; messages: Message[] } | null = null
+  /** The next paged detail replaces what is held instead of joining it: the older rows may no longer be the session's. */
+  private distrust = false
   private readonly recent = new Map<string, ReadDetail & { cost: number }>()
   private recentCost = 0
   /**
@@ -148,6 +162,8 @@ export class ProjectionGuard {
     this.revision = -1
     this.sourcePriority = 0
     this.displayed = null
+    this.joined = null
+    this.distrust = false
   }
   /** A change of authority (or sign-out) also invalidates every cached detail. */
   invalidate(): void {
@@ -281,20 +297,102 @@ export class ProjectionGuard {
     return current
   }
   accept(ticket: ProjectionTicket, detail: TaskDetail, source: DetailSource = 'http'): boolean {
-    if (!this.current(ticket) || detail.summary.id !== this.sessionId) return false
+    return this.admit(ticket, detail, source) !== undefined
+  }
+  /**
+   * `accept`, returning what is now shown: a newer page of history joined after the older rows already held
+   * (docs/STREAMING.md#分段读取历史), or `detail` itself.
+   */
+  admit(
+    ticket: ProjectionTicket,
+    detail: TaskDetail,
+    source: DetailSource = 'http',
+    outside: readonly OutsideUpdate[] = [],
+  ): TaskDetail | undefined {
+    if (!this.current(ticket) || detail.summary.id !== this.sessionId) return
     if (detail.sync) {
-      if (detail.sync.instanceId !== this.instanceId || detail.sync.revision < this.revision) return false
+      if (detail.sync.instanceId !== this.instanceId || detail.sync.revision < this.revision) return
       const priority = source === 'stream' ? 2 : 1
       // At the same revision, a streamed slice supersedes HTTP; delayed HTTP
       // and duplicate stream frames cannot undo the already accepted slice.
-      if (detail.sync.revision === this.revision && priority <= this.sourcePriority) return false
+      if (detail.sync.revision === this.revision && priority <= this.sourcePriority) return
       this.revision = detail.sync.revision
       this.sourcePriority = priority
-    } else if (this.revision >= 0) return false
+    } else if (this.revision >= 0) return
+    const shown = this.join(detail, outside)
     this.dropRecent(detail.summary.id)
-    this.displayed = { detail, source }
+    this.displayed = { detail: shown, source }
     this.trimRecent(RECENT_DETAILS - 1)
-    return true
+    return shown
+  }
+  /** The older rows held kept before a page that starts later, when it still joins on where they end. */
+  private join(detail: TaskDetail, outside: readonly OutsideUpdate[]): TaskDetail {
+    const held = this.displayed?.detail
+    const history = detail.history
+    if (this.distrust && history) {
+      this.distrust = false
+      this.joined = null
+      return detail
+    }
+    if (!held || !history || held.summary.id !== detail.summary.id) return detail
+    const from = held.history?.start ?? 0
+    const count = history.start - from
+    if (count <= 0 || count > held.messages.length) return detail
+    const last = this.joined
+    let messages: Message[]
+    if (last && outside.length === 0 && last.held === held.messages && last.incoming === detail.messages && last.count === count)
+      messages = last.messages
+    else {
+      // The newest page names the row before it; anything else means the history changed under what is held.
+      if (held.messages[count - 1]!.id !== history.previousId) return detail
+      const prefix = held.messages.slice(0, count)
+      for (const { index, message } of outside) {
+        const at = index - from
+        if (at >= 0 && at < count && prefix[at].id === message.id) prefix[at] = message
+      }
+      messages = prefix.concat(detail.messages)
+      if (new Set(messages.map(message => message.id)).size !== messages.length) return detail
+    }
+    this.joined = { held: messages, incoming: detail.messages, count, messages }
+    const kept = held.history
+    return {
+      ...detail,
+      messages,
+      history: {
+        total: history.total,
+        start: from,
+        hasOlder: from > 0,
+        ...(kept?.cursor !== undefined ? { cursor: kept.cursor } : {}),
+        ...(kept?.previousId !== undefined ? { previousId: kept.previousId } : {}),
+        earlier: kept?.earlier ?? emptyHistoryFacts(),
+      },
+    }
+  }
+  /**
+   * Older whole turns read by cursor, put before what is shown when they end exactly where it starts. Neither the
+   * revision nor anything else changes: a page only adds rows the shown state did not hold.
+   */
+  prepend(ticket: ProjectionTicket, page: TaskHistoryPage): TaskDetail | undefined {
+    const held = this.displayed
+    const history = held?.detail.history
+    if (!this.current(ticket) || !held || !history?.hasOlder || page.sessionId !== this.sessionId) return
+    if (page.sync.instanceId !== this.instanceId || page.messages.length === 0) return
+    if (page.history.start + page.messages.length !== history.start || page.messages.at(-1)!.id !== history.previousId) return
+    const messages = page.messages.concat(held.detail.messages)
+    if (new Set(messages.map(message => message.id)).size !== messages.length) return
+    // The count is the shown state's: the page may have been read while newer rows arrived.
+    const detail: TaskDetail = { ...held.detail, messages, history: { ...page.history, total: history.total } }
+    this.joined = null
+    this.displayed = { ...held, detail }
+    return detail
+  }
+  /** What is shown, as the stream and HTTP last left it (with older pages joined). */
+  shown(ticket: ProjectionTicket): TaskDetail | undefined {
+    return this.current(ticket) ? this.displayed?.detail : undefined
+  }
+  /** The stream found the history changed before what it holds: the next page stands alone. */
+  distrustHistory(): void {
+    this.distrust = true
   }
 }
 

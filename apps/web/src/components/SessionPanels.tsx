@@ -29,6 +29,7 @@ import { isBundledContextPanel, panelFace, type PanelChoice, type PanelKey } fro
 import { referenceIcon } from '../fileReference.ts'
 import { SessionContextPanel } from '../panel/SessionContextPanel.tsx'
 import { useSessionContext } from '../panel/sessionContext.ts'
+import { useWholeHistory } from '../core/sessionHistory.ts'
 
 /** The preview stack (editors, documents, sheets) loads on first use; the shell warms it when idle. */
 export const FilePreview = deferredComponent<Parameters<typeof FilePreviewBody>[0]>(
@@ -265,6 +266,8 @@ export const SessionPanels = memo(function SessionPanels({
   const deviceStarted = useStarted(showing('device'))
   const terminalStarted = useStarted(showing('terminal'))
   const treeStarted = useStarted(showing('files'))
+  // A file's history is the whole session's edits: with its preview open, older turns not yet read are read.
+  useWholeHistory(detail, activeFile !== undefined)
   // Only parse tool call histories when a file preview tab is actually open, memoized per detail reference.
   const histories = useMemo(() => (activeFile && detail ? fileHistories(detail) : []), [activeFile !== undefined, detail])
   const observedFiles = useMemo(() => {

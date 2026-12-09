@@ -755,6 +755,35 @@ body:has(dialog[open], :popover-open:not(.ui-tooltip), .sidebar.is-open) .titleb
 .session-start-note > .ui-hint {
   max-width: 100%;
 }
+/* The top of a transcript that holds only its newest turns: one line of the same height while it waits, reads or failed. */
+.older-history {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: var(--sp-8);
+  min-height: 32px;
+  margin: 0 0 var(--sp-16);
+  color: var(--muted);
+  font-size: var(--fs-ui);
+}
+.older-history-action {
+  border: 0;
+  padding: 0;
+  background: none;
+  color: inherit;
+  font: inherit;
+  text-decoration: underline;
+  text-underline-offset: 2px;
+  cursor: pointer;
+}
+.older-history-action:hover {
+  color: var(--ink);
+}
+@media print {
+  .older-history {
+    display: none;
+  }
+}
 /*
  * 「回到最新」: a 32 pill centred in the last 40 of the conversation, right above the input, saying 「回到最新」 or how many
  * blocks arrived while the reader was away. While it shows, the conversation fades out over that strip, so the pill

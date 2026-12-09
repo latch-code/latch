@@ -1,5 +1,5 @@
 import { useMemo, type ReactNode } from 'react'
-import type { ChangeStatus, FileChange, Message, TaskDetail, TaskSummary } from '@latch-code/protocol'
+import { earlierFacts, type ChangeStatus, type FileChange, type Message, type TaskDetail, type TaskSummary } from '@latch-code/protocol'
 import { Button, DiffGlyph, Icon, LockGlyph, WarningGlyph } from '@latch-code/ui'
 import { VisibleText } from '../components/VisibleText.tsx'
 import { defineCopy, formatNumber, plural } from '../core/i18n.ts'
@@ -181,7 +181,8 @@ function observedTurn(detail: TaskDetail) {
   const partial = live ? live.truncated : turn.some(message => message.outputsTruncated)
   const notice: Notice | undefined = unavailable ? 'unavailable' : pending ? 'pending' : partial ? 'partial' : undefined
   const earlier = start > 0 ? history.slice(0, start) : []
-  const hasEarlier = earlier.some(message => message.outputs?.some(file => !file.gitIgnored))
+  // Turns before the pages held count as the Host found them (docs/STREAMING.md#分段读取历史).
+  const hasEarlier = earlierFacts(detail).outputs === true || earlier.some(message => message.outputs?.some(file => !file.gitIgnored))
   if (!files.length && !notice && hasEarlier) {
     const partialHistory = earlier.some(message => message.outputsTruncated || message.outputsUnavailable || message.outputsPending)
     return {
