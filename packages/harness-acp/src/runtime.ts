@@ -1594,10 +1594,20 @@ export class AgentRuntime implements Bridge {
     const stopsKey = this.stopsKey(sessionId)
     let cached = this.detailMessagesCache.get(sessionId)
     if (!cached || cached.revision !== task.revision || cached.stopsKey !== stopsKey) {
-      const cloned = structuredClone(task.messages)
-      this.markStops(sessionId, cloned)
-      for (const message of cloned) deepFreeze(message)
-      cached = { revision: task.revision, stopsKey, messages: cloned }
+      // Rows are changed in place as well as replaced, so only a row equal to its last frozen copy keeps that copy: the
+      // same object, whose digest and projection the Host already holds, instead of all of them anew per revision. A
+      // copy marked stoppable never equals its row; under the same `stopsKey` an equal row would be marked the same.
+      const earlier = cached?.stopsKey === stopsKey ? new Map(cached.messages.map(message => [message.id, message])) : undefined
+      const fresh: number[] = []
+      const messages = task.messages.map((message, index) => {
+        const kept = earlier?.get(message.id)
+        if (kept && isDeepStrictEqual(message, kept)) return kept
+        fresh.push(index)
+        return structuredClone(message)
+      })
+      this.markStops(sessionId, fresh.map(index => messages[index]!))
+      for (const index of fresh) deepFreeze(messages[index])
+      cached = { revision: task.revision, stopsKey, messages }
       this.detailMessagesCache.delete(sessionId)
       this.detailMessagesCache.set(sessionId, cached)
       while (this.detailMessagesCache.size > 32) this.detailMessagesCache.delete(this.detailMessagesCache.keys().next().value!)
@@ -5895,8 +5905,15 @@ export class AgentRuntime implements Bridge {
     task.revision++
     task.summary.updatedAt = this.now()
     this.serializedTasks.delete(task.summary.id)
-    this.detailMessagesCache.delete(task.summary.id)
+    this.staleDetailMessages(task.summary.id)
     this.detailStaticCache.delete(task.summary.id)
+  }
+
+  /** The session's detail is built again on its next read, from the frozen rows of this one where they are unchanged. */
+  private staleDetailMessages(taskId: string): void {
+    const cached = this.detailMessagesCache.get(taskId)
+    // No revision is negative.
+    if (cached) cached.revision = -1
   }
 
   /** A turn whose running output may wait for `lag`: nothing about it is being stopped, woken or queued. */
@@ -7164,7 +7181,7 @@ export class AgentRuntime implements Bridge {
   private invalidateCaches(taskId?: string): void {
     if (taskId !== undefined) {
       this.serializedTasks.delete(taskId)
-      this.detailMessagesCache.delete(taskId)
+      this.staleDetailMessages(taskId)
       this.detailStaticCache.delete(taskId)
     } else {
       this.serializedTasks.clear()
@@ -11123,9 +11140,15 @@ export class AgentRuntime implements Bridge {
     if (run) this.recordOutput(run)
     const asked = run !== undefined && this.openApprovals(task.summary.id).length > 0
     if (run && !run.cancelRequested && !asked) {
+      // Output of one of several running calls says nothing new of what the turn does: the call shown stays, or two
+      // printing in turn would move the phase, and announce the session, with every chunk (see `lag`).
+      const shown = run.activity.phase === 'tool' ? run.runningTool : undefined
+      const another = progress && shown !== undefined && shown !== state && streaming(shown)
       if (state.status === 'in_progress' && !state.coalescedSubagent) {
-        run.runningTool = state
-        this.phase(run, 'tool', toolLabel(state))
+        if (!another) {
+          run.runningTool = state
+          this.phase(run, 'tool', toolLabel(state))
+        }
       } else if (state.status === 'completed' || state.status === 'failed') this.working(run)
     }
     // Still running, still the turn's phase, nobody asked: the row is current, the notice waits.

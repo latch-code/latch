@@ -2033,12 +2033,18 @@ export class CodexWire implements AgentWire {
     if (!this.turn || previous?.phase === 'settled' || (child && !previous)) return
     const current = child ? previous?.turnId : this.turn.id
     if (turnId && (turnId === this.previousNativeTurnId || (current && turnId !== current))) return
-    // Past the limit the kept text is its redacted head, which more output no longer changes: it is sent again as it is
-    // (the turn still hears from the command) without scanning the whole of it twice per delta.
+    // Past the limit the kept text is its redacted head, which more output no longer changes and which was sent with
+    // the delta that passed it: the turn still hears that the command runs, without 64 KB more to mask, parse and
+    // compare per delta. (Under the limit the whole text is redacted again each time: a secret's shape can run on
+    // without bound, so no tail of it is safe to redact alone.)
     const full = previous !== undefined && previous.text.length > TOOL_TEXT_LIMIT
-    const output = full ? previous.text : bufferCommandOutput((previous?.text ?? '') + params.delta)
-    if (!full || previous.turnId === undefined)
-      this.output.set(call, { text: output, turnId: previous?.turnId ?? turnId, phase: previous?.phase ?? 'delta' })
+    if (full) {
+      if (previous.turnId === undefined && turnId !== undefined) this.output.set(call, { ...previous, turnId })
+      this.update(this.marked({ sessionUpdate: 'tool_call_update', toolCallId, status: 'in_progress' }, child))
+      return
+    }
+    const output = bufferCommandOutput((previous?.text ?? '') + params.delta)
+    this.output.set(call, { text: output, turnId: previous?.turnId ?? turnId, phase: previous?.phase ?? 'delta' })
     const text = output.length > TOOL_TEXT_LIMIT ? output : clip(redactKnownSecrets(output), TOOL_TEXT_LIMIT)
     this.update(
       this.marked(
