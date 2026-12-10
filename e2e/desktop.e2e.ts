@@ -1047,13 +1047,16 @@ describe.skipIf(latchEnv(process.env, 'ELECTRON_E2E') !== '1' || process.platfor
         model: { providerId: 'e2e-desktop', model: 'e2e' },
       })
       await waitFor(() => host.bridge.approvals().some(approval => approval.sessionId === sessionId))
-      // ⌘1 moves from the current session to the first row in the sidebar.
-      const firstSession = page.locator('#session-navigation [data-task-id]').first()
-      const runningSession = page.locator(`#session-navigation [data-task-id="${longTask.id}"]`)
-      await expect.poll(() => firstSession.getAttribute('data-task-id')).toBe(sessionId)
+      // Pin the approval session so activity in the running session cannot change the ⌘1 target.
+      await host.bridge.updateMeta(sessionId, { pinned: true })
+      const sidebar = page.locator('#session-navigation')
+      const approvalSession = sidebar.locator(`[data-shelf="pinned"] [data-task-id="${sessionId}"]`)
+      const runningSession = sidebar.locator(`[data-task-id="${longTask.id}"]`)
+      await approvalSession.waitFor()
+      expect(await sidebar.locator('[data-task-id]').first().getAttribute('data-task-id')).toBe(sessionId)
       expect(await runningSession.getAttribute('aria-current')).toBe('page')
       await runningSession.press('Meta+Digit1')
-      await expect.poll(() => firstSession.getAttribute('aria-current'), { timeout: 5000 }).toBe('page')
+      await expect.poll(() => approvalSession.getAttribute('aria-current'), { timeout: 5000 }).toBe('page')
       await page.locator('[data-approval-id] .approval-clause').waitFor()
       const card = page.locator('[data-approval-id]')
       // The buttons arm a moment after the card shows and then fade in: compare the armed card.

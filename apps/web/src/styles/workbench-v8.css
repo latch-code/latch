@@ -176,10 +176,14 @@
   font-family: var(--font);
 }
 .sidebar .session-list {
-  padding-top: var(--sp-12);
+  --session-list-top: var(--sp-8);
+  padding-top: var(--session-list-top);
 }
 .sidebar .session-group {
   margin-top: var(--sp-12);
+}
+.sidebar .session-list > :is(.session-group, .sidebar-group-label):first-child {
+  margin-top: 0;
 }
 .sidebar .shelf-head {
   height: 30px;
@@ -195,7 +199,7 @@
 .sidebar .session-group > .shelf-head {
   position: sticky;
   /* Sticky offsets count from inside the list's padding; the name sits at the list's visible top edge. */
-  top: calc(-1 * var(--sp-12));
+  top: calc(-1 * var(--session-list-top));
   z-index: 1;
 }
 .sidebar .session-list[data-shelf-held] .session-group > .shelf-head {
