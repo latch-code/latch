@@ -119,7 +119,7 @@ function OutputThumbnail({ file, active }: { file: FileChange; active: boolean }
   const displaySrc = resolved ? (fallbackKey === key || !resolved.thumbUrl ? resolved.url : resolved.thumbUrl) : undefined
   const cachedReady = !!displaySrc && (typeof window === 'undefined' || isImageLoaded(displaySrc))
   const loaded = cachedReady || (!!displaySrc && loadedSrc === displaySrc)
-  const { allowed, done } = useMediaLoadSlot(active && failureKey !== key ? displaySrc : undefined, loaded)
+  const { src: imageSrc, done } = useMediaLoadSlot(active && failureKey !== key ? displaySrc : undefined, loaded, imgRef)
 
   useEffect(() => {
     if (!active || !session || !open || !seen || resolved || failureKey === key) return
@@ -138,14 +138,14 @@ function OutputThumbnail({ file, active }: { file: FileChange; active: boolean }
   }, [active, seen, resolved, failureKey, key, session, open, file.path, file.root])
 
   useLayoutEffect(() => {
-    if (!displaySrc || loaded || !allowed) return
+    if (!imageSrc || loaded) return
     const element = imgRef.current
     if (element?.complete && element.naturalWidth > 0) {
-      markImageLoaded(displaySrc)
+      markImageLoaded(imageSrc)
       done()
-      setLoadedSrc(displaySrc)
+      setLoadedSrc(imageSrc)
     }
-  }, [displaySrc, loaded, allowed, done])
+  }, [loaded, imageSrc, done])
 
   if (failureKey === key || !session || !open) return null
   return (
@@ -162,19 +162,21 @@ function OutputThumbnail({ file, active }: { file: FileChange; active: boolean }
             ref={imgRef}
             data-loaded={loaded ? '' : undefined}
             data-instant={cachedReady ? '' : undefined}
-            {...(allowed && displaySrc ? { src: displaySrc } : {})}
+            src={imageSrc}
             alt=""
             width={resolved.width}
             height={resolved.height}
-            loading="lazy"
+            loading={loaded ? 'lazy' : 'eager'}
             decoding="async"
             onLoad={() => {
-              if (displaySrc) markImageLoaded(displaySrc)
+              if (!imageSrc) return
+              markImageLoaded(imageSrc)
               done()
-              setLoadedSrc(displaySrc)
+              setLoadedSrc(imageSrc)
             }}
             onError={() => {
-              if (displaySrc) unmarkImageLoaded(displaySrc)
+              if (!imageSrc) return
+              unmarkImageLoaded(imageSrc)
               done()
               if (resolved.thumbUrl && fallbackKey !== key) {
                 setFallbackKey(key)

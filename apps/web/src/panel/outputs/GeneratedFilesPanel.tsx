@@ -199,7 +199,7 @@ function OutputVisual({ sessionId, file, large = false }: { sessionId: string; f
   const displaySrc = resolved ? (fallbackKey === key || !resolved.thumbUrl ? resolved.url : resolved.thumbUrl) : undefined
   const cachedReady = !!displaySrc && (typeof window === 'undefined' || isImageLoaded(displaySrc))
   const loaded = cachedReady || (!!displaySrc && loadedSrc === displaySrc)
-  const { allowed, done } = useMediaLoadSlot(isImage && failedKey !== key ? displaySrc : undefined, loaded)
+  const { src: imageSrc, done } = useMediaLoadSlot(isImage && failedKey !== key ? displaySrc : undefined, loaded, imgRef)
 
   useEffect(() => {
     if (!isImage || !seen || resolved || failedKey === key) return
@@ -218,14 +218,14 @@ function OutputVisual({ sessionId, file, large = false }: { sessionId: string; f
   }, [isImage, seen, resolved, failedKey, key, sessionId, file.path, file.root])
 
   useLayoutEffect(() => {
-    if (!displaySrc || loaded || !allowed) return
+    if (!imageSrc || loaded) return
     const element = imgRef.current
     if (element?.complete && element.naturalWidth > 0) {
-      markImageLoaded(displaySrc)
+      markImageLoaded(imageSrc)
       done()
-      setLoadedSrc(displaySrc)
+      setLoadedSrc(imageSrc)
     }
-  }, [displaySrc, loaded, allowed, done])
+  }, [loaded, imageSrc, done])
 
   const Glyph = KIND_ICONS[file.kind ?? ''] ?? PageGlyph
   if (!isImage || failedKey === key) {
@@ -246,19 +246,21 @@ function OutputVisual({ sessionId, file, large = false }: { sessionId: string; f
           ref={imgRef}
           data-loaded={loaded ? '' : undefined}
           data-instant={cachedReady ? '' : undefined}
-          {...(allowed && displaySrc ? { src: displaySrc } : {})}
+          src={imageSrc}
           alt=""
           width={resolved.width}
           height={resolved.height}
-          loading="lazy"
+          loading={loaded ? 'lazy' : 'eager'}
           decoding="async"
           onLoad={() => {
-            if (displaySrc) markImageLoaded(displaySrc)
+            if (!imageSrc) return
+            markImageLoaded(imageSrc)
             done()
-            setLoadedSrc(displaySrc)
+            setLoadedSrc(imageSrc)
           }}
           onError={() => {
-            if (displaySrc) unmarkImageLoaded(displaySrc)
+            if (!imageSrc) return
+            unmarkImageLoaded(imageSrc)
             done()
             if (resolved.thumbUrl && fallbackKey !== key) {
               setFallbackKey(key)

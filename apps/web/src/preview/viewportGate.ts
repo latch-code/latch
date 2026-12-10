@@ -19,7 +19,8 @@ function scrollParent(element: Element): Element | null {
 
 const observers = new Map<Element | null, { observer: IntersectionObserver; waiting: Map<Element, () => void> }>()
 
-function onceSeen(element: Element, root: Element | null, seen: () => void): () => void {
+export function onceNearViewport(element: Element, knownRoot: Element | null | undefined, seen: () => void): () => void {
+  const root = knownRoot?.contains(element) ? knownRoot : scrollParent(element)
   let entry = observers.get(root)
   if (!entry) {
     const waiting = new Map<Element, () => void>()
@@ -44,7 +45,7 @@ function onceSeen(element: Element, root: Element | null, seen: () => void): () 
   return () => {
     waiting.delete(element)
     observer.unobserve(element)
-    if (waiting.size === 0) {
+    if (waiting.size === 0 && observers.get(root) === entry) {
       observer.disconnect()
       observers.delete(root)
     }
@@ -59,9 +60,7 @@ export function useSeen(ref: RefObject<Element | null>, viewport?: RefObject<Ele
   useEffect(() => {
     const element = ref.current
     if (seen || !element) return
-    const knownRoot = effectiveViewport?.current
-    const root = knownRoot?.contains(element) ? knownRoot : scrollParent(element)
-    return onceSeen(element, root, () => {
+    return onceNearViewport(element, effectiveViewport?.current, () => {
       setSeen(true)
     })
   }, [seen, ref, effectiveViewport])

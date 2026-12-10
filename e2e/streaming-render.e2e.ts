@@ -123,7 +123,9 @@ describe('streaming render', () => {
   const show = (value: TaskDetail) => page.evaluate(next => window.showDetail(next), value)
   const scrollTop = (top: number) =>
     page.evaluate(value => {
-      document.querySelector('.transcript')!.scrollTop = value
+      const element = document.querySelector('.transcript')!
+      element.dispatchEvent(new WheelEvent('wheel', { deltaY: value - element.scrollTop, bubbles: true }))
+      element.scrollTop = value
     }, top)
 
   beforeAll(async () => {
@@ -195,8 +197,13 @@ describe('streaming render', () => {
     const near = await coloured()
     expect(near).toBeLessThan(40)
     expect(await page.locator('[class^="syn-"]').count()).toBeLessThan(40 * 60)
+    const initial = await viewport.jsonValue()
+    expect(initial.observed).toBeGreaterThanOrEqual(near)
+    expect(initial.observed).toBeLessThan(600)
+    expect(await page.locator('[data-turn-slot="user-0"]').count()).toBe(1)
     for (const top of [0, 60_000, 30_000]) {
       await scrollTop(top)
+      if (top === 0) await page.locator('[data-message-id="reply-0"] .syn-keyword').first().waitFor()
       await expect
         .poll(
           () =>
@@ -214,7 +221,8 @@ describe('streaming render', () => {
     }
     expect(await coloured()).toBeLessThan(600)
     const counts = await viewport.jsonValue()
-    expect(counts.observed).toBe(600)
+    expect(counts.observed).toBeGreaterThan(initial.observed)
+    expect(counts.observed).toBeLessThan(600)
     expect(counts.wrongRoot).toBe(0)
     expect(counts.lookups).toBe(0)
     await viewport.dispose()
@@ -260,9 +268,12 @@ describe('streaming render', () => {
     await page.evaluate(({ value, count }) => window.watchHistory(value, count), { value, count: past.length })
     const live = page.locator('[data-message-id="reply-live"]')
     await expect.poll(() => live.textContent()).toContain('正在回复')
-    expect(await page.locator('[data-message-id]').count()).toBe(602)
-    const first = page.locator('[data-message-id="user-0"]')
-    await first.evaluate(element => element.setAttribute('data-owned-node', 'history'))
+    const mounted = page.locator('[data-message-id]')
+    // Far history stays in slots. The settled row beside the active turn is mounted throughout.
+    expect(await page.locator('[data-turn-slot="user-0"]').count()).toBe(1)
+    expect(await mounted.count()).toBeLessThan(past.length)
+    const settled = page.locator('[data-message-id="reply-299"]')
+    await settled.evaluate(element => element.setAttribute('data-owned-node', 'history'))
     expect(await page.evaluate(() => window.takeHistoryReads())).toBeGreaterThan(0)
     const railRenders = await page.evaluate(() => window.renders.ConversationRail)
     expect(railRenders).toBeGreaterThan(0)
@@ -272,9 +283,9 @@ describe('streaming render', () => {
       await expect.poll(() => live.textContent()).toContain(`新片段${frame}`)
       counts.push(await page.evaluate(() => window.takeHistoryReads()))
     }
-    expect(await first.getAttribute('data-owned-node')).toBe('history')
-    expect(await page.locator('[data-message-id]').count()).toBe(602)
-    expect(await page.locator('[data-message-id="reply-299"]').textContent()).toContain('word299x0')
+    expect(await settled.getAttribute('data-owned-node')).toBe('history')
+    expect(await mounted.count()).toBeLessThan(past.length)
+    expect(await settled.textContent()).toContain('word299x0')
     expect(counts, 'settled history field reads in three actual DOM commits').toEqual([0, 0, 0])
     expect(await page.evaluate(() => window.renders.ConversationRail)).toBe(railRenders)
     for (let frame = 1; frame <= 3; frame++) {
@@ -1627,14 +1638,15 @@ describe('streaming render', () => {
           const current = [...CSS.highlights.get('latch-find-current')!.values()][0] as Range,
             view = document.querySelector('.transcript')!.getBoundingClientRect(),
             top = current.getBoundingClientRect().top
-          return top >= view.top && top < view.top + 200
+          // A distant match is positioned one third down the pane, including its offset within the message.
+          return Math.abs(top - (view.top + view.height / 3)) <= 1
         })
       await expect.poll(seen).toBe(true)
       await page.waitForTimeout(800)
       expect(await seen()).toBe(true)
     })
 
-    it('returns to the same paragraph after visiting another session', async () => {
+    it('returns to the same paragraph on the first frame after visiting another session', async () => {
       await open()
       const past = detail(prose(40, paragraphs))
       await show(past)
@@ -1645,24 +1657,49 @@ describe('streaming render', () => {
         await page.waitForTimeout(200)
       }
       await page.waitForTimeout(1000)
-      const reading = () =>
-        page.evaluate(() => {
-          const view = document.querySelector('.transcript')!.getBoundingClientRect()
-          for (let y = 300; y < 600; y += 20) {
-            const paragraph = document.elementFromPoint(view.left + view.width / 2, view.top + y)?.closest('.message-content p')
-            if (paragraph) return { text: paragraph.textContent, at: Math.round(paragraph.getBoundingClientRect().top - view.top) }
-          }
-          return null
-        })
-      const before = await reading()
+      const reading = () => {
+        const view = document.querySelector('.transcript')!.getBoundingClientRect()
+        for (let y = 300; y < 600; y += 20) {
+          const paragraph = document.elementFromPoint(view.left + view.width / 2, view.top + y)?.closest('.message-content p')
+          if (paragraph) return { text: paragraph.textContent, at: Math.round(paragraph.getBoundingClientRect().top - view.top) }
+        }
+        return null
+      }
+      const before = await page.evaluate(reading)
       expect(before).not.toBeNull()
       await show(detail(prose(3, 5, 'other-'), { id: 'other' }))
-      await page.waitForTimeout(300)
-      await show(past)
-      await page.waitForTimeout(1000)
-      const after = await reading()
-      expect(after?.text).toBe(before!.text)
-      expect(Math.abs(after!.at - before!.at)).toBeLessThanOrEqual(1)
+      await page.locator('[data-message-id="other-user-2"]').waitFor()
+      // Earlier history arrived while away. A saved pixel offset alone would now show another paragraph.
+      const earlier = prose(3, paragraphs, 'older-')
+      const samples = await page.evaluate(
+        async value => {
+          const frames: (number | null)[] = []
+          const channel = new MessageChannel()
+          const next = () => requestAnimationFrame(() => channel.port2.postMessage(0))
+          return new Promise<(number | null)[]>(done => {
+            channel.port1.onmessage = () => {
+              if (!document.querySelector('[data-message-id="other-user-2"]')) {
+                const view = document.querySelector('.transcript')!.getBoundingClientRect()
+                const paragraph = document.elementFromPoint(view.left + view.width / 2, view.top + value.y)?.closest('.message-content p')
+                frames.push(paragraph?.textContent === value.text ? Math.round(paragraph.getBoundingClientRect().top - view.top) : null)
+              }
+              if (frames.length < 12) next()
+              else {
+                channel.port1.close()
+                channel.port2.close()
+                done(frames)
+              }
+            }
+            window.showDetail(value.detail)
+            next()
+          })
+        },
+        { detail: detail([...earlier, ...past.messages]), text: before!.text, y: before!.at + 2 },
+      )
+      expect(
+        samples.every(at => at !== null && Math.abs(at - before!.at) <= 1),
+        JSON.stringify(samples),
+      ).toBe(true)
     })
   })
 

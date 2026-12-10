@@ -101,7 +101,7 @@ interface RequestCounts {
 const FIXTURE_REVISION = 100_000
 
 async function pinDetailRevision(page: Page, id: string): Promise<void> {
-  await page.route(`**/link/api/tasks/${id}`, async route => {
+  await page.route(`**/link/api/tasks/${id}?history=tail`, async route => {
     const response = await route.fetch()
     if (response.status() === 304) {
       await route.fulfill({ response, headers: { ...response.headers(), 'x-latch-revision': String(FIXTURE_REVISION) } })
@@ -1194,26 +1194,32 @@ describe('streamed messages in the real workspace', () => {
     const { page, context, counts } = await open(1440, 900)
     const listing = pauseRequest()
     try {
-      await watchAnimations(page)
-      const before = { ...counts }
+      let selecting = false
       await pinDetailRevision(page, id)
       await page.route('**/link/api/snapshot', async route => {
-        await listing.waiting
+        if (selecting) await listing.waiting
         const response = await route.fetch()
         const snapshot = (await response.json()) as AppSnapshot
         expect(response.ok()).toBe(true)
         expect(snapshot.tasksComplete).toBe(true)
         await route.fulfill({ response, json: { ...snapshot, revision: FIXTURE_REVISION } })
       })
+      // Start the reader on the same fixed revision, so unrelated changes on this suite's shared Host do not ask it to sync.
+      await page.reload()
+      await connected(page)
+      await watchAnimations(page)
+      const before = { ...counts }
+      selecting = true
       const read = page.waitForResponse(response => new URL(response.url()).pathname === `/link/api/tasks/${id}` && response.ok())
-      await page.locator(`[data-task-id="${id}"]`).filter({ visible: true }).click()
+      // Keyboard activation opens the cold row directly, without starting a separate pointer prefetch.
+      await page.locator(`[data-task-id="${id}"]`).filter({ visible: true }).press('Enter')
       await read
       expect(counts.snapshot - before.snapshot).toBe(1)
       const answer = page.locator('.transcript').getByText(text, { exact: true })
       expect(await answer.count()).toBe(0)
       listing.release()
       await answer.waitFor()
-      expect(await seenAnimations(page)).toContain('animate:transcript-content')
+      expect(await seenAnimations(page)).not.toContain('animate:transcript-content')
       await connected(page)
       expect(counts.detail - before.detail).toBe(1)
       expect(counts.snapshot - before.snapshot).toBe(1)

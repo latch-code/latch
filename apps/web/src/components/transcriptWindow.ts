@@ -80,21 +80,21 @@ export function nextSpan(previous: TurnSpan | undefined, need: TurnSpan, want: T
   return { start: Math.max(span.start, end - max), end }
 }
 
-/** The turns from the end that fill `extent` pixels by their known or estimated heights, before anything is measured. */
-export function initialSpan(
-  count: number,
-  heightOf: (index: number) => number,
-  extent: number,
-  min = INITIAL_TURNS,
-  max = MAX_WINDOW_TURNS,
-): TurnSpan {
-  let start = count
-  let filled = 0
-  while (start > 0 && count - start < max && (count - start < min || filled < extent)) {
-    start--
-    filled += heightOf(start)
+/** Mounts around the saved reading row on a return visit, or at the end when following, before boxes can be measured. */
+export function initialSpan(count: number, heightOf: (index: number) => number, extent: number, anchor?: number): TurnSpan {
+  let start = anchor ?? count
+  let end = start
+  let below = 0
+  while (end < count && end - start < MAX_WINDOW_TURNS && (end === start || below < extent)) {
+    below += heightOf(end)
+    end++
   }
-  return { start, end: count }
+  let above = 0
+  while (start > 0 && end - start < MAX_WINDOW_TURNS && (end - start < INITIAL_TURNS || above < extent)) {
+    start--
+    above += heightOf(start)
+  }
+  return { start, end }
 }
 
 /** Whether turn `index` of `count` is mounted, given the window and the turns kept for other reasons. */

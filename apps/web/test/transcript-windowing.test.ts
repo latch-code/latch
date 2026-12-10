@@ -363,6 +363,44 @@ describe('jumping to a far row', () => {
 })
 
 describe('revealing a far row with the reading position', () => {
+  it('mounts the saved reading row on the first layout when revisiting a session whose history grew above it', async () => {
+    const element = document.createElement('div')
+    document.body.append(element)
+    layOut(element)
+    const root = createRoot(element)
+    const detail = longDetail(120)
+    let reading!: ReturnType<typeof useReadingPosition>
+    function Page({ detail }: { detail: TaskDetail }) {
+      reading = useReadingPosition({ sessionId: detail.summary.id, ready: true, contentVersion: detail.cursor })
+      reading.containerRef.current = element
+      return createElement(
+        'div',
+        { ref: reading.contentRef },
+        createElement(Transcript, {
+          detail,
+          approvals: [],
+          harnessName: 'Claude',
+          replyViewport: reading.containerRef,
+          getReadingMessageId: reading.getReadingMessageId,
+        }),
+      )
+    }
+    const draw = (next: TaskDetail) => act(async () => root.render(createElement(Page, { detail: next })))
+    try {
+      await draw(detail)
+      await scrollTo(32 * TURN)
+      await act(async () => reading.reveal('u32', -20))
+      expect(element.scrollTop).toBe(32 * TURN + 20)
+      await draw(longDetail(100, { summary: { ...detail.summary, id: 'other' } }))
+      const older = longDetail(3).messages.map(message => ({ ...message, id: `older-${message.id}` }))
+      await draw({ ...detail, messages: [...older, ...detail.messages], cursor: detail.cursor + older.length })
+      expect(isMountedTurn('u32')).toBe(true)
+      expect(element.scrollTop).toBe(35 * TURN + 20)
+    } finally {
+      await close(root, element)
+    }
+  })
+
   it('mounts the row’s turn and scrolls to it', async () => {
     const element = document.createElement('div')
     document.body.append(element)

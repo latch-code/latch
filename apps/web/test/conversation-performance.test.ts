@@ -126,7 +126,7 @@ describe('heavy multi-step transcript rendering and memoization', () => {
     const root = createRoot(container)
     const first = heavyDetail(50)
     let latest!: TranscriptProjection
-    function Probe({ detail }: { detail: TaskDetail }) {
+    function Probe({ detail }: { detail: TaskDetail | null }) {
       latest = useTranscriptProjection(detail)
       return null
     }
@@ -153,6 +153,19 @@ describe('heavy multi-step transcript rendering and memoization', () => {
       }
       expect(latest.turns[0]!.replies[49]).not.toBe(initialReplies[49])
       expect(latest.turns[0]!.replies).toHaveLength(52)
+
+      // On revisiting a snapshot that was already compared, the cache need not inspect its history again.
+      const refreshed = structuredClone(cloned)
+      const readPrompt = vi.fn(() => first.messages[0]!.text)
+      Object.defineProperty(refreshed.messages[0]!, 'text', { enumerable: true, get: readPrompt })
+      await act(async () => root.render(createElement(Probe, { detail: refreshed })))
+      expect(readPrompt).toHaveBeenCalled()
+      const retained = latest
+      await act(async () => root.render(createElement(Probe, { detail: null })))
+      readPrompt.mockClear()
+      await act(async () => root.render(createElement(Probe, { detail: refreshed })))
+      expect(latest).toBe(retained)
+      expect(readPrompt).not.toHaveBeenCalled()
     } finally {
       await act(async () => root.unmount())
       container.remove()

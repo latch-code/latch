@@ -125,7 +125,7 @@ describe('the picture viewer’s state', () => {
   })
 })
 
-describe('pressing a picture in a message', () => {
+describe('pictures in a message', () => {
   let root: Root | undefined
   let host: HTMLElement | undefined
   afterEach(() => {
@@ -148,6 +148,46 @@ describe('pressing a picture in a message', () => {
     return [...host.querySelectorAll<HTMLButtonElement>('button.inline-media-open')]
   }
   const viewer = () => document.querySelector<HTMLDialogElement>('dialog.picture-viewer')
+
+  it('gives a visible picture a load slot before six offscreen pictures with resolved handles', () => {
+    let enter!: (target: Element) => void
+    vi.stubGlobal(
+      'IntersectionObserver',
+      class extends IntersectionObserver {
+        constructor(callback: IntersectionObserverCallback, options?: IntersectionObserverInit) {
+          super(callback, options)
+          enter = target => callback([{ target, isIntersecting: true } as IntersectionObserverEntry], this)
+        }
+      },
+    )
+    try {
+      host = document.body.appendChild(document.createElement('div'))
+      root = createRoot(host)
+      act(() =>
+        root!.render(
+          Array.from({ length: 7 }, (_, index) =>
+            createElement(InlineMedia, {
+              key: index,
+              media: { kind: 'image', url: url(index), width: 100, height: 100 },
+              label: String(index),
+            }),
+          ),
+        ),
+      )
+      const images = [...host.querySelectorAll('img')]
+      expect(images).toHaveLength(7)
+      expect(images.filter(image => image.hasAttribute('src'))).toHaveLength(0)
+      act(() => enter(images[6]!))
+      expect(images.filter(image => image.hasAttribute('src'))).toEqual([images[6]])
+      expect(images[6]!.getAttribute('loading')).toBe('eager')
+      act(() => images.slice(0, 6).forEach(enter))
+      expect(images.filter(image => image.hasAttribute('src'))).toHaveLength(6)
+      act(() => images[6]!.dispatchEvent(new Event('load')))
+      expect(images.filter(image => image.hasAttribute('src'))).toHaveLength(7)
+    } finally {
+      vi.unstubAllGlobals()
+    }
+  })
 
   it('shows it large over the page instead of opening the file pane, steps, and gives focus back on close', () => {
     const openInFiles = vi.fn()

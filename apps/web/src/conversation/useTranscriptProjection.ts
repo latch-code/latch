@@ -49,6 +49,7 @@ export function useTranscriptProjection(detail: TaskDetail | null): TranscriptPr
     const previous = cache.current.get(sessionId)
     // Fast O(1) hit when returning to a warm session with the exact cached messages array, or unchanged history on live ticks.
     if (previous && previous.locale === locale && (previous.rawMessages === messages || sameData(previous.messages, messages))) {
+      previous.rawMessages = messages
       cache.current.delete(sessionId)
       cache.current.set(sessionId, previous)
       return previous.projection

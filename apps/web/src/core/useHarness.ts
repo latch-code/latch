@@ -375,7 +375,6 @@ export function useHarness(startAtHome = false) {
           const ticket = guard.current.capture()
           const controller = new AbortController()
           request.current = controller
-          let adoptedController: AbortController | null = null
           let listingSucceeded = false
           let detailSession: string | null = null
           try {
@@ -387,7 +386,8 @@ export function useHarness(startAtHome = false) {
             let earlyDetail: Promise<{ detail: TaskDetail; etag?: string } | null> | undefined
             if (prefetch && ticket.sessionId !== null && guard.current.current(prefetch) && !currentResync) {
               if (adopted && adopted.ticket === prefetch) {
-                adoptedController = adopted.controller
+                // A newer selection or invalidation must release this pass even while it awaits the adopted read.
+                controller.signal.addEventListener('abort', () => adopted.controller.abort(), { once: true })
                 earlyDetail = adopted.promise.catch(() => null)
               } else {
                 adopted?.controller.abort()
@@ -631,7 +631,6 @@ export function useHarness(startAtHome = false) {
             }
           } finally {
             controller.abort() // Also cancel an unused prefetched detail if the listing failed or removed the selection.
-            adoptedController?.abort()
             if (detailRequest.current === controller) detailRequest.current = null
             if (request.current === controller) request.current = null
             if (alive.current) setLoading(false)
@@ -879,7 +878,8 @@ export function useHarness(startAtHome = false) {
         } else {
           reusableAhead?.controller.abort()
         }
-        const reuse = activeStream.current?.stream.open && isOnline() && noticeRef.current === null
+        // A second switch can precede the replacement stream's open event while the Host is still connected.
+        const reuse = connectionRef.current === 'connected' && isOnline() && noticeRef.current === null
         const done = synchronize('all')
         selectionSync.current = reuse ? { ticket, done } : null
       } else {

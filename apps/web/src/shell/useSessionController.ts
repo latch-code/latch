@@ -128,7 +128,6 @@ import { useDraftSelect } from '../hooks/draftStore.ts'
 import { useStableCallback } from '../hooks/useStableCallback.ts'
 import { useRunStart } from '../hooks/useRunStart.ts'
 import { useSubmission, type StartDisplay } from '../hooks/useSubmission.ts'
-import { useSwitchFade } from '../hooks/useSwitchFade.ts'
 import { type RunState } from '../composer/Composer.tsx'
 import { type MenuSection } from '../components/overlays.tsx'
 import { type ApprovalStatus } from '../composer/ApprovalDrawer.tsx'
@@ -586,7 +585,6 @@ export function useSessionController({
     clearAttachmentTray(`session:${sent.sessionId}`)
     clearSessionMentions(sent.sessionId)
   }
-  const justAcceptedSessionId = useRef<string | null>(null)
   const submission = useSubmission({
     creating,
     creatorAllowed: creatorAvailable,
@@ -608,7 +606,6 @@ export function useSessionController({
       // The message went; only its 「记住…」 was not kept, and the Host says why.
       if (memoryRefused) setToast({ text: memoryRefused, tone: 'error' })
       if (!foreground || sent.queue) return
-      if (sent.sessionId === undefined) justAcceptedSessionId.current = sessionId
       if (startDisplay) setAcceptedStart({ ...startDisplay, sessionId, requestId: sent.requestId })
       draftSessionId.current = sessionId
       onForegroundSent()
@@ -655,13 +652,6 @@ export function useSessionController({
     }),
     current,
   )
-  // Fade the content, not the masked scroller: animating the latter can leave Chromium's hit-test region empty.
-  // Skip the switch fade when transitioning seamlessly from a just-submitted Home start into that accepted session.
-  const seamlessAccepted = current !== null && justAcceptedSessionId.current === current.summary.id
-  useSwitchFade(reading.contentRef, current?.summary.id ?? null, cachedDetail || seamlessAccepted)
-  useEffect(() => {
-    if (seamlessAccepted) justAcceptedSessionId.current = null
-  }, [seamlessAccepted])
   /**
    * The open session can start its next prompt on a new context: the harness takes it and this device may send. Not
    * when the Host has cleared it already, since nothing is left to keep, nor in a session that only opens to be read.

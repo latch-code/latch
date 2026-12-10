@@ -140,7 +140,11 @@ function Media({
   const imgRef = useRef<HTMLImageElement>(null)
   const videoRef = useRef<HTMLVideoElement>(null)
   const loaded = cachedReady || (!!activeSrc && loadedSrc === activeSrc)
-  const { allowed, done } = useMediaLoadSlot(type === 'image' && activeSrc && broken !== activeSrc ? activeSrc : undefined, loaded)
+  const { src: imageSrc, done } = useMediaLoadSlot(
+    type === 'image' && activeSrc && broken !== activeSrc ? activeSrc : undefined,
+    loaded,
+    imgRef,
+  )
 
   useEffect(() => {
     setBroken(undefined)
@@ -148,7 +152,7 @@ function Media({
   }, [src])
 
   useLayoutEffect(() => {
-    if (type === 'image' && activeSrc && !loaded && allowed) {
+    if (type === 'image' && activeSrc && !loaded && imageSrc) {
       const element = imgRef.current
       if (element?.complete && element.naturalWidth > 0) {
         markImageLoaded(activeSrc)
@@ -159,7 +163,7 @@ function Media({
       const element = videoRef.current
       if (element && element.readyState >= 2) setVideoReadySrc(activeSrc)
     }
-  }, [type, activeSrc, loaded, allowed, done, videoReadySrc])
+  }, [type, activeSrc, loaded, imageSrc, done, videoReadySrc])
 
   if (activeSrc && broken !== activeSrc && type === 'image')
     return (
@@ -169,10 +173,10 @@ function Media({
           ref={imgRef}
           data-loaded={loaded ? '' : undefined}
           data-instant={cachedReady ? '' : undefined}
-          {...(allowed ? { src: activeSrc } : {})}
+          src={imageSrc}
           alt=""
           decoding="async"
-          loading="lazy"
+          loading={loaded ? 'lazy' : 'eager'}
           draggable={false}
           onLoad={() => {
             markImageLoaded(activeSrc)

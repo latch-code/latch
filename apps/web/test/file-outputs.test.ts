@@ -1,12 +1,67 @@
-import { createElement } from 'react'
+// @vitest-environment happy-dom
+import { act, createElement } from 'react'
+import { createRoot } from 'react-dom/client'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { describe, expect, it, vi } from 'vitest'
 import type { FileChange } from '@latch-code/protocol'
 import { OutputNotes, ProducedFiles } from '../src/components/FileOutputs.tsx'
+import { FileSession } from '../src/components/FileChip.tsx'
+import { FileOpenContext } from '../src/preview/fileContext.ts'
+import * as mediaCache from '../src/preview/mediaCache.ts'
 import { OutputsOpenContext } from '../src/conversation/changesLink.ts'
 import { producedFiles, turnSummary } from '../src/conversation/turnChanges.ts'
 
 describe('produced files', () => {
+  it('only assigns a resolved thumbnail URL while its file list is expanded and the image has a load slot', () => {
+    vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
+    let enter!: (target: Element) => void
+    vi.stubGlobal(
+      'IntersectionObserver',
+      class extends IntersectionObserver {
+        constructor(callback: IntersectionObserverCallback, options?: IntersectionObserverInit) {
+          super(callback, options)
+          enter = target => callback([{ target, isIntersecting: true } as IntersectionObserverEntry], this)
+        }
+      },
+    )
+    const resolved = { url: '/link/api/files/test', width: 50, height: 50 }
+    const preview = vi.spyOn(mediaCache, 'peekFileMediaThumb').mockReturnValue(resolved)
+    const host = document.body.appendChild(document.createElement('div'))
+    const root = createRoot(host)
+    try {
+      act(() =>
+        root.render(
+          createElement(FileSession.Provider, {
+            value: { id: 'session' },
+            children: createElement(FileOpenContext.Provider, {
+              value: vi.fn(),
+              children: createElement(ProducedFiles, { files: [{ root: 'main', path: 'chart.png', change: 'created', kind: 'image' }] }),
+            }),
+          }),
+        ),
+      )
+      const toggle = host.querySelector<HTMLButtonElement>('button[aria-expanded]')!
+      const image = host.querySelector('img')!
+      expect(image.hasAttribute('src')).toBe(false)
+      act(() => toggle.click())
+      expect(image.hasAttribute('src')).toBe(false)
+      act(() => enter(image))
+      expect(image.getAttribute('src')).toBe(resolved.url)
+      act(() => toggle.click())
+      expect(image.hasAttribute('src')).toBe(false)
+      // Folded during the download: opening again must win a new slot.
+      act(() => toggle.click())
+      expect(image.hasAttribute('src')).toBe(false)
+      act(() => enter(image))
+      expect(image.getAttribute('src')).toBe(resolved.url)
+    } finally {
+      act(() => root.unmount())
+      host.remove()
+      preview.mockRestore()
+      vi.unstubAllGlobals()
+    }
+  })
+
   it('draws nothing without documents, and says what the watch could not vouch for without implying Agent attribution', () => {
     expect(renderToStaticMarkup(createElement(ProducedFiles, { files: [] }))).toBe('')
     expect(renderToStaticMarkup(createElement(OutputNotes, {}))).toBe('')

@@ -52,10 +52,10 @@ export function InlineMedia({
   // is empty until it has decoded, and its box is held for it until then.
   const [drawnUrl, setDrawnUrl] = useState<string>()
   const drawn = drawnUrl === media.url
-  const { allowed, done } = useMediaLoadSlot(isImage ? media.url : undefined, loaded)
+  const { src: imageSrc, done } = useMediaLoadSlot(isImage ? media.url : undefined, loaded, imageRef)
 
   useLayoutEffect(() => {
-    if (!isImage || drawn || !allowed) return
+    if (!isImage || drawn || !imageSrc) return
     const element = imageRef.current
     if (element?.complete && element.naturalWidth > 0) {
       markImageLoaded(media.url)
@@ -63,7 +63,7 @@ export function InlineMedia({
       setLoadedUrl(media.url)
       setDrawnUrl(media.url)
     }
-  }, [isImage, drawn, allowed, media.url, done])
+  }, [isImage, drawn, imageSrc, media.url, done])
 
   const { open, viewer, menu } = usePictureViewer(
     isImage
@@ -111,11 +111,11 @@ export function InlineMedia({
       className="inline-media-image"
       data-loaded={drawn ? '' : undefined}
       data-instant={cachedReady ? '' : undefined}
-      {...(allowed ? { src: media.url } : {})}
+      src={imageSrc}
       alt={name}
       width={media.width}
       height={media.height}
-      loading="lazy"
+      loading={loaded ? 'lazy' : 'eager'}
       decoding="async"
       onLoad={() => {
         markImageLoaded(media.url)

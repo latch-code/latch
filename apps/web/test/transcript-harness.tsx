@@ -7,6 +7,7 @@ import { isLive, liveMessageId } from '../src/conversation.ts'
 import { JumpLatest } from '../src/components/JumpLatest.tsx'
 import { Transcript } from '../src/components/Transcript.tsx'
 import { useReadingPosition } from '../src/core/useReadingPosition.ts'
+import { useWindowedReading } from '../src/hooks/useWindowedReading.ts'
 import { announceChangesWrite } from '../src/conversation/useTurnChanges.ts'
 import { useTranscriptProjection } from '../src/conversation/useTranscriptProjection.ts'
 import '../src/styles/index.css'
@@ -29,9 +30,6 @@ declare global {
 const noApprovals = new Map<string, string>()
 const none: never[] = []
 const onDecide = () => {}
-const onReveal = (id: string) => {
-  window.revealMessage(id)
-}
 let historyReads = 0
 
 /** The real transcript, reading position and find bar in the page's own layout, with no Host behind them. */
@@ -40,11 +38,14 @@ function Harness() {
   const [options, setOptions] = useState<Partial<Omit<ComponentProps<typeof Transcript>, 'detail' | 'projection'>>>({})
   const [find, setFind] = useState(false)
   const projection = useTranscriptProjection(detail)
-  const reading = useReadingPosition({
-    sessionId: detail?.summary.id ?? null,
-    ready: detail !== null,
-    contentVersion: `${detail?.cursor ?? 0}:${detail?.liveText.length ?? 0}`,
-  })
+  const reading = useWindowedReading(
+    useReadingPosition({
+      sessionId: detail?.summary.id ?? null,
+      ready: detail !== null,
+      contentVersion: `${detail?.cursor ?? 0}:${detail?.liveText.length ?? 0}`,
+    }),
+    detail,
+  )
   window.showDetail = next => {
     setDetail(JSON.parse(JSON.stringify(next)) as TaskDetail)
   }
@@ -86,7 +87,7 @@ function Harness() {
           sessionId={detail.summary.id}
           revision={0}
           messages={detail.messages}
-          onReveal={onReveal}
+          onReveal={reading.reveal}
           onClose={() => {
             setFind(false)
           }}
@@ -109,6 +110,9 @@ function Harness() {
               detail={detail}
               projection={projection}
               replyViewport={reading.containerRef}
+              getReadingMessageId={reading.getReadingMessageId}
+              findOpen={find}
+              onReveal={reading.reveal}
               approvals={detail.approvals ?? none}
               harnessName="夹具"
               active={detail.summary.status === 'running' || detail.summary.status === 'waiting-approval'}

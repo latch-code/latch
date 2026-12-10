@@ -34,6 +34,7 @@ export interface TranscriptWindowInput {
   /** The transcript's scrollport. Without one every turn is mounted. */
   scroller: RefObject<Element | null> | undefined
   sessionId: string
+  getReadingMessageId?: ((sessionId: string) => string | null) | undefined
   /** The settled turns' keys, in order. */
   keys: readonly string[]
   /** Long enough to window, and nothing (in-session find) needs every turn in the document. */
@@ -73,7 +74,15 @@ function blockPadding(element: Element): number {
  * selection, a row being revealed or asked for, an approval or a question. The window moves by scroll position math on
  * the turns' own boxes, so it is right however wrong an estimate was; each mounted turn's height is kept for its slot.
  */
-export function useTranscriptWindow({ scroller, sessionId, keys, enabled, keepIds, indexOf }: TranscriptWindowInput): TranscriptWindow {
+export function useTranscriptWindow({
+  scroller,
+  sessionId,
+  getReadingMessageId,
+  keys,
+  enabled,
+  keepIds,
+  indexOf,
+}: TranscriptWindowInput): TranscriptWindow {
   const [printing, setPrinting] = useState(false)
   const active = enabled && !printing && scroller !== undefined
   const count = keys.length
@@ -81,9 +90,9 @@ export function useTranscriptWindow({ scroller, sessionId, keys, enabled, keepId
   const [state, setState] = useState<{ sessionId: string; span: TurnSpan; first: string | undefined } | undefined>(undefined)
   let span = state?.sessionId === sessionId ? state.span : undefined
   if (active && !span) {
-    // Opening or switching to the conversation: the end until the turns can be measured where the view really is.
     const extent = (typeof window === 'undefined' ? 1000 : window.innerHeight) * (1 + WANT_MARGIN)
-    span = initialSpan(count, index => turnHeights.height(sessionId, keys[index]!), extent)
+    const anchor = getReadingMessageId?.(sessionId)
+    span = initialSpan(count, index => turnHeights.height(sessionId, keys[index]!), extent, anchor ? indexOf(anchor) : undefined)
     setState({ sessionId, span, first: keys[span.start] })
   } else if (span && state?.first !== undefined && keys[span.start] !== state.first) {
     const moved = keys.indexOf(state.first) - span.start

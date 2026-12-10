@@ -176,7 +176,7 @@ it('starts a read once the pointer has rested on a sidebar row, stops it on leav
   }
 })
 
-it('adopts an in-flight prefetch when opening that session instead of issuing a second detail read', async () => {
+it('adopts the selected prefetch and lets a newer selection proceed while the previous subscription is opening', async () => {
   vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
   const container = document.createElement('div')
   document.body.append(container)
@@ -192,14 +192,26 @@ it('adopts an in-flight prefetch when opening that session instead of issuing a 
       })
     }
     if (path === 'tasks/open?history=tail') return Promise.resolve(detail('open'))
-    return new Promise(resolve => {
+    return new Promise((resolve, reject) => {
       reads.push({ path, signal: options?.signal, answer: resolve as (value: TaskDetail) => void })
+      options?.signal?.addEventListener('abort', () => reject(new DOMException('Aborted', 'AbortError')), { once: true })
     })
   })
   let handlers!: EventStreamHandlers
+  let open = false
   vi.mocked(connectEventStream).mockImplementation((_url, next) => {
     handlers = next
-    return { open: true, close() {}, reconnect() {}, repair: () => false, suspend() {}, deferReconnect() {} }
+    open = false
+    return {
+      get open() {
+        return open
+      },
+      close() {},
+      reconnect() {},
+      repair: () => false,
+      suspend() {},
+      deferReconnect() {},
+    }
   })
   let harness!: ReturnType<typeof useHarness>
   function App() {
@@ -208,8 +220,10 @@ it('adopts an in-flight prefetch when opening that session instead of issuing a 
   }
   try {
     await act(async () => root.render(createElement(App)))
+    open = true
     await act(async () => handlers.onOpen())
     await act(async () => harness.select('open'))
+    open = true
     await act(async () => handlers.onOpen())
     expect(harness.detail?.summary.id).toBe('open')
 
@@ -229,6 +243,20 @@ it('adopts an in-flight prefetch when opening that session instead of issuing a 
     await act(async () => resolveHeldSnapshot?.(snapshot()))
     expect(harness.detail?.summary.id).toBe('next')
     expect(harness.cachedDetail).toBe(false)
+
+    // Keep the replacement streams opening while the person advances through two more rows.
+    holdSnapshot = false
+    await act(async () => harness.prefetch('third'))
+    await act(async () => harness.select('third'))
+    expect(harness.connection).toBe('connected')
+    const abandoned = reads.at(-1)!
+    expect(abandoned.path).toBe('tasks/third?history=tail')
+    expect(abandoned.signal?.aborted).toBe(false)
+    await act(async () => harness.select('open'))
+    expect(abandoned.signal?.aborted).toBe(true)
+    expect(harness.detail?.summary.id).toBe('open')
+    expect(harness.cachedDetail).toBe(false)
+    expect(harness.connection).toBe('connected')
   } finally {
     await act(async () => root.unmount())
     container.remove()

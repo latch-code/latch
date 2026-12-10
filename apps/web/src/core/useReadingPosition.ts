@@ -72,7 +72,12 @@ export class ReadingPositionController {
   get isFollowing(): boolean {
     return this.following
   }
-  readonly getReadingMessageId = (): string | null => this.readingMessageId
+  /** A returning transcript asks for its own anchor before its first layout; the rail reads the current one. */
+  readonly getReadingMessageId = (sessionId?: string): string | null => {
+    if (sessionId === undefined) return this.readingMessageId
+    const position = this.positions.get(sessionId)
+    return position?.mode === 'read' ? (position.anchor?.messageId ?? null) : null
+  }
   readonly subscribeToReadingAnchor = (listener: () => void): (() => void) => {
     this.readingListeners.add(listener)
     return () => {

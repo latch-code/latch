@@ -1096,6 +1096,8 @@ interface TranscriptProps {
   /** The open conversation's newest text, drawn here ahead of `detail` while a reply streams (`useHarness`). */
   live?: LiveDetail | undefined
   projection?: TranscriptProjection
+  /** The row to mount before the reading position restores a returning session. */
+  getReadingMessageId?: (sessionId: string) => string | null
   /** The known nearest scrollport for ordinary reply Markdown. */
   replyViewport?: RefObject<Element | null>
   approvals: Approval[]
@@ -1335,6 +1337,7 @@ export const Transcript = memo(function Transcript({
   const windowing = useTranscriptWindow({
     scroller: replyViewport,
     sessionId,
+    getReadingMessageId: props.getReadingMessageId,
     keys: historyKeys,
     enabled: !findOpen && historyKeys.length > WINDOW_FROM_TURNS,
     keepIds,

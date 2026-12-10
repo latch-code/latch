@@ -748,6 +748,7 @@ export function ConversationView({
                                     observeStream={showTranscript && frozenAt === undefined}
                                     projection={projection}
                                     replyViewport={reading.containerRef}
+                                    getReadingMessageId={reading.getReadingMessageId}
                                     onSource={choose}
                                     failureSteps={failureSteps}
                                     checkUnknown={access.scopes.has('run')}

@@ -1,9 +1,10 @@
-import { useCallback, useLayoutEffect, useRef, useState } from 'react'
+import { useCallback, useContext, useLayoutEffect, useRef, useState, type RefObject } from 'react'
 import { isFileMetadata, type AttachmentRef, type FileContext, type FileMetadata } from '@latch-code/protocol'
 import { api, ApiError } from '../core/api.ts'
 import { fileContextBody, fileRoute } from './fileContext.ts'
 import { DRAWING_LIMITS } from './diagram-svg.ts'
 import { drawingFromAnswer, mediaBytes, mediaFromAnswer, thumbnailUrlFor, type MediaKind, type ResolvedMedia } from './fileImages.ts'
+import { onceNearViewport, ReplyViewport } from './viewportGate.ts'
 
 /** Resolved preview handle for an attachment, cached in memory for the current authority only. */
 export interface ResolvedAttachmentMedia {
@@ -830,17 +831,21 @@ export async function resolveFileDrawingCached(
 const NOOP = () => {}
 
 /**
- * Limits concurrent uncached `<img>` requests to stay below the Host's per-device `FileReadQuota` (8), preventing
- * Electron/HTTP2 burst 429s while letting SSR, blob URLs, already-loaded images, and the first 6 visible images start
- * before first paint.
+ * Only pictures near their scrollport compete for the six Host reads. Once admitted the image loads eagerly, so native
+ * lazy loading cannot hold a slot without making a request if the person scrolls away.
  */
-export function useMediaLoadSlot(url: string | undefined, immediate: boolean): { allowed: boolean; done: () => void } {
+export function useMediaLoadSlot(
+  url: string | undefined,
+  immediate: boolean,
+  image: RefObject<HTMLImageElement | null>,
+): { src: string | undefined; done: () => void } {
+  const viewport = useContext(ReplyViewport)
   const bypass = typeof window === 'undefined' || !url || immediate || url.startsWith('blob:') || isImageLoaded(url)
   const [grantedUrl, setGrantedUrl] = useState<string | undefined>(bypass ? url : undefined)
   const releaseRef = useRef<(() => void) | null>(null)
 
   useLayoutEffect(() => {
-    if (bypass || !url) return undefined
+    if (bypass || !url || !image.current) return
     let active = true
     let held = false
     let safetyTimer: ReturnType<typeof setTimeout> | undefined
@@ -866,23 +871,23 @@ export function useMediaLoadSlot(url: string | undefined, immediate: boolean): {
       safetyTimer = setTimeout(release, LOAD_SLOT_SAFETY_MS)
       setGrantedUrl(url)
     }
-    if (activeMediaLoads < MAX_CONCURRENT_MEDIA_LOADS) {
-      activeMediaLoads++
-      grant()
-    } else {
+    const stop = onceNearViewport(image.current, viewport?.current, () => {
       mediaLoadWaiters.push(grant)
-    }
+      drainMediaLoadQueue()
+    })
     return () => {
       active = false
+      setGrantedUrl(undefined)
+      stop()
       const idx = mediaLoadWaiters.indexOf(grant)
       if (idx >= 0) mediaLoadWaiters.splice(idx, 1)
       release()
     }
-  }, [url, bypass])
+  }, [url, bypass, image, viewport])
 
   const done = useCallback(() => {
     releaseRef.current?.()
   }, [])
 
-  return { allowed: bypass || grantedUrl === url, done: bypass ? NOOP : done }
+  return { src: bypass || grantedUrl === url ? url : undefined, done: bypass ? NOOP : done }
 }
