@@ -23,6 +23,7 @@ import type { DeviceAccess } from '../core/permissions.ts'
 import { type ConsultationScope, draftOf, normalizedDraft, patchOf, rebaseDraft, saveWaits, type AgentDraft } from './model.ts'
 import { isolationBrief } from './helpers.ts'
 import { writeFor, type AgentWrites, type WriteState } from './useAgentWrites.ts'
+import { PersonalSkills, personalSkillProblem, type SkillChatSource } from './PersonalSkills.tsx'
 import { AgentDefaults } from './AgentDefaults.tsx'
 import { GitHubSetting } from './GitHubSetting.tsx'
 import { BudgetControl, useModelSpend } from '../settings/ModelSpend.tsx'
@@ -370,6 +371,7 @@ export function AgentCapabilities({
   tools,
   disabled,
   onSkills,
+  personalSkills,
   onTools,
 }: {
   catalog: HostCatalog
@@ -380,6 +382,7 @@ export function AgentCapabilities({
   tools: string[] | undefined
   disabled: boolean
   onSkills: (skills: string[]) => void
+  personalSkills?: ReactNode
   onTools: (tools: string[] | undefined) => void
 }) {
   const toolPlugins = plugins?.filter(plugin => plugin.capabilities.some(item => item.startsWith('tool:'))) ?? []
@@ -389,6 +392,7 @@ export function AgentCapabilities({
         title={COPY.skills}
         aside={!acceptsSkills ? <Hint label={COPY.skillsUnavailable}>{COPY.skillsUnavailableDetail}</Hint> : undefined}>
         <SkillChoice catalog={catalog} value={skills} disabled={disabled} onChange={onSkills} />
+        {acceptsSkills && personalSkills}
       </Section>
       {builtIn && (
         <Section
@@ -449,12 +453,14 @@ export function AgentForm({
   onManageProviders,
   onOptionsRead,
   projectless = false,
+  chatSource,
 }: {
   catalog: HostCatalog
   access: DeviceAccess
   agent: CustomAgentDetail['agent']
   /** A kept 通用: the Host keeps its chat out of projects, so there is no default project to choose. */
   projectless?: boolean
+  chatSource?: SkillChatSource | undefined
   plugins: CustomAgentList['plugins']
   writes: AgentWrites
   /** Offline or held by another write. */
@@ -471,6 +477,16 @@ export function AgentForm({
   // The Agent's monthly budget is kept beside its definition, not in it: it saves on its own and needs no 保存 here.
   const spending = useModelSpend(catalog.features?.modelUsage === true, agent.id)
   const [draft, setDraft] = useState<AgentDraft>(base)
+  const [copied, setCopied] = useState<{ source: string; ids: string[] }>()
+  // Discard unsaved excerpts before rendering or saving under another chat or permission window.
+  if (copied && copied.source !== chatSource?.key) {
+    setCopied(undefined)
+    setDraft(current => ({
+      ...current,
+      ownSkills:
+        current.ownSkills?.filter(skill => !copied.ids.includes(skill.id) || base.ownSkills?.some(saved => saved.id === skill.id)) ?? [],
+    }))
+  }
   const [deleting, setDeleting] = useState(false)
   // A new revision from the Host (a save, a new avatar, an edit elsewhere) keeps what the person is in the middle of
   // changing, laid over the new definition; a field changed both here and there says so.
@@ -491,7 +507,7 @@ export function AgentForm({
   const harness = catalog.harnesses.find(item => item.id === draft.harnessId)
   const canInitiateConsultation = draft.mode === 'agent' && (draft.harnessId === 'standard' || harness?.skills === 'server')
   // The Harness is fixed, so one that cannot run now does not hold back a new name or instructions.
-  const problem = draft.name.trim() ? undefined : COPY.nameRequired
+  const problem = draft.name.trim() ? personalSkillProblem(draft.ownSkills ?? []) : COPY.nameRequired
   const normalized = normalizedDraft(catalog, draft)
   const changes = patchOf(draftOf(agent), normalized)
   const changed = Object.keys(changes).length > 0
@@ -509,12 +525,16 @@ export function AgentForm({
     })
     if (saved) {
       setConflicts([])
+      setCopied(undefined)
       onSaved(saved)
     }
   }
   const retry = async () => {
     const saved = await writes.retry<CustomAgent>()
-    if (saved) onSaved(saved)
+    if (saved) {
+      setCopied(undefined)
+      onSaved(saved)
+    }
   }
   const isolation = harness ? isolationBrief(harness) : undefined
   const builtIn = harness?.agentContext === 'private'
@@ -650,6 +670,21 @@ export function AgentForm({
         tools={draft.tools}
         disabled={locked}
         onSkills={skills => update({ skills })}
+        personalSkills={
+          !agent.workComputer && (
+            <PersonalSkills
+              key={agent.id}
+              skills={draft.ownSkills ?? []}
+              disabled={locked}
+              chatSource={chatSource}
+              copiedReplies={copied?.ids}
+              onCopyReply={id => {
+                if (chatSource) setCopied(known => ({ source: chatSource.key, ids: [...(known?.ids ?? []), id] }))
+              }}
+              onChange={ownSkills => update({ ownSkills })}
+            />
+          )
+        }
         onTools={tools => {
           const { tools: _previous, ...rest } = draft
           setDraft(tools === undefined ? rest : { ...rest, tools })

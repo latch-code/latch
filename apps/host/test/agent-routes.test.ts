@@ -71,6 +71,25 @@ async function fixture(options: Parameters<typeof startTestHost>[0] = {}, before
 const settled = (owner: Awaited<ReturnType<TestHost['enroll']>>, id: string, timeout?: number) =>
   expect.poll(async () => (await owner.json<TaskDetail>(`tasks/${id}`)).summary.status, { timeout }).toBe('idle')
 
+test('accepts private Agent definitions with multi-byte instructions and Markdown skills at their supported sizes', async () => {
+  const { owner } = await fixture()
+  const ownSkills = Array.from({ length: 3 }, (_, i) => ({
+    id: randomUUID(),
+    name: `周报规则${i}`,
+    description: '整理周报时',
+    content: '文'.repeat(8000),
+  }))
+  const body = definition({ instructions: '令'.repeat(32000), ownSkills })
+  expect(Buffer.byteLength(JSON.stringify(body))).toBeGreaterThan(128 * 1024)
+  const saved = await owner.json<CustomAgent>('custom-agents', { method: 'POST', body })
+  await owner.json(`custom-agents/${saved.id}`, {
+    method: 'PATCH',
+    body: { requestId: randomUUID(), baseRevision: saved.revision, instructions: body.instructions, ownSkills },
+  })
+  const detail = await owner.json<CustomAgentDetail>(`custom-agents/${saved.id}`)
+  expect(detail.agent.ownSkills).toEqual(ownSkills)
+})
+
 test('mentions start only the addressed Agent, replay once, and show only the addressed turn', async () => {
   const { host, owner, seen } = await fixture()
   const source = await owner.json<CustomAgent>('custom-agents', {

@@ -97,11 +97,13 @@ const groupItemProperties = {
   },
 }
 const MAX_LINE = 1024 * 1024
+const sessionRead = { readOnlyHint: true, destructiveHint: false, openWorldHint: false }
 const tools = [
-  { name: 'list_skills', description: 'List the skills this agent may use.', inputSchema: { type: 'object', properties: {}, additionalProperties: false } },
+  { name: 'list_skills', description: 'List the skills this agent may use.', annotations: sessionRead, inputSchema: { type: 'object', properties: {}, additionalProperties: false } },
   {
     name: 'read_skill',
     description: 'Read one skill by its id.',
+    annotations: sessionRead,
     inputSchema: { type: 'object', properties: { id: { type: 'string' } }, required: ['id'], additionalProperties: false },
   },
   ...(proposing

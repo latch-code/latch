@@ -40,6 +40,7 @@ import { computerName } from '../core/securityCopy.ts'
 import type { DeviceAccess } from '../core/permissions.ts'
 import type { AgentCreationToken } from '../core/agentCreation.ts'
 import { AgentAvatar } from './AgentAvatar.tsx'
+import { PersonalSkills, personalSkillProblem } from './PersonalSkills.tsx'
 import { AgentCapabilities, WriteNotice } from './AgentForm.tsx'
 import { DraftAvatarPicker } from './AvatarPicker.tsx'
 import { GitHubSetting } from './GitHubSetting.tsx'
@@ -273,6 +274,7 @@ interface HelperDraft {
   description: string
   instructions: string
   skills?: string[]
+  ownSkills?: CustomAgent['ownSkills']
   tools?: string[]
   model?: ModelRef
   engineOptions?: Record<string, string>
@@ -300,6 +302,7 @@ export function helperRequest(
     harnessId: harness.id,
     mode,
     skills: harness.skills ? (draft.skills ?? []) : [],
+    ...(!workComputer && harness.skills && draft.ownSkills?.length ? { ownSkills: draft.ownSkills } : {}),
     ...(harness.agentContext === 'private' && draft.tools !== undefined ? { tools: draft.tools } : {}),
     avatar: draft.avatar,
     ...(draft.model ? { model: draft.model } : {}),
@@ -499,6 +502,7 @@ export function HelperCreate({
   const choose = (candidate: HelperCandidate) => {
     setDraft(previous => ({
       ...(previous?.skills ? { skills: previous.skills } : {}),
+      ...(previous?.ownSkills ? { ownSkills: previous.ownSkills } : {}),
       ...(previous?.tools ? { tools: previous.tools } : {}),
       instructions: previous?.instructions ?? templateExtras.instructions,
       harnessId: candidate.harness.id,
@@ -664,7 +668,11 @@ export function HelperCreate({
     )
   }
   const harness = chosen.harness
-  const problem = name.trim() ? undefined : COPY.nameRequired
+  const problem = !name.trim()
+    ? COPY.nameRequired
+    : !workComputer && harness.skills
+      ? personalSkillProblem(draft.ownSkills ?? [])
+      : undefined
   // Said where the person decides: Latch does not isolate an external Harness, and one that never asks says that too.
   const isolation = isolationBrief(harness)
   // The same defaults an existing Agent's settings edit, so a pick here is stored as it is there.
@@ -793,6 +801,11 @@ export function HelperCreate({
               tools={draft.tools}
               disabled={locked}
               onSkills={skills => update({ skills })}
+              personalSkills={
+                !workComputer && (
+                  <PersonalSkills skills={draft.ownSkills ?? []} disabled={locked} onChange={ownSkills => update({ ownSkills })} />
+                )
+              }
               onTools={tools => {
                 const { tools: _previous, ...rest } = draft
                 setDraft(tools === undefined ? rest : { ...rest, tools })

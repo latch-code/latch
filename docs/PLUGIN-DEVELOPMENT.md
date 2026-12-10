@@ -622,6 +622,17 @@ interface ModelServiceOffer {
 
 ### 连接本包托管服务与触发我的 Agent
 
+**可选的原消息回复。** 插件在激活时检查 `context.agents?.registerReplyHandler`。支持时调用 `registerReplyHandler(handler, { outboundTools })`，其中列出本插件在原消息回复轮次应收起的常规外发工具。Standard 对这些工具同时限制展示和执行，其余轮次沿用原有设置。外部 Harness 的本机命令仍按它自己的权限运行。
+
+接收事件后给 `trigger` 增加 `reply: { account, destination, message, target }`。前三项是实际账号、收件会话和原消息的可读说明；`target` 是插件从已核验事件取出的有界字符串映射，仅保存在 Host。字段中不得携带凭据。需要起草时，提示助手把**仅供对方看到的正文**作为最后一条助手消息，用语言标记为 `latch-reply` 的单个 Markdown 围栏包住。普通文字留在 Latch；各 Harness 均可由人从原话题手写草稿。回复正文最多 4,000 个字符。
+
+只有 `context.agents.conversationReplies === true` 时，插件才可在 `reply` 中附带 `conversation: { key, kind }`，使人能在该会话的回复详情改变后续回复方式。key 是从实际路由、平台账号和会话身份导出的 SHA-256 小写十六进制摘要，私聊还需包含发送者。它在同一会话中稳定，各条消息各有自己的 `target`。kind 可为 `private` 或 `group-mention`。后者需要平台结构化提及与当前机器人的身份匹配。身份不能核实时只提供单条草稿。外部正文和模型都不能选择会话权限。
+
+Host 报告 `conversationReplyTiming: true` 时，连接器可以在 `reply.receivedAt` 提供原消息的可信时间（UTC ISO 8601）。应从已验证的平台创建时间与首次入站时间取较早者，重试保留来源；时间缺失时保持单条审阅。只支持旧会话授权协议的 Host 应使用单条审阅路径。
+
+用户批准单条草稿或该轮具备有效的会话授权后，Host 调用 `handler({ target, text, operationId, signal, authorize })`。插件必须核对原路由仍启用及实际发送账号，在完成异步检查后、向平台写入之前调用 `authorize()`。使用 `operationId` 作为平台支持的幂等标识。获得具体平台回执返回 `{ status: 'sent', receipt }`，确认从未提交返回 `{ status: 'unavailable' }`，可能已提交但没有确证返回 `{ status: 'unknown' }`。处理器不自行重发。旧 Host 没有该注册方法，插件应保留常规路由，对显式选择原消息回复的路由显示需要更新 Host。
+
+
 - **`context.service(id)`**：只返回**同一插件包当前已发布且启用代**的托管服务本机回环连接 `{ state, baseURL?, token? }`（未声明服务返回 `undefined`，未就绪时无 `baseURL`，未使用 `{tokenFile}` 时无 `token`）。供同一包的 Host 模块拉取本包服务队列或转发内部调用，不跨插件共享，也不把端口与 `lst1.` 令牌交给客户端页面。
 - **`context.agents`**：`list()` 返回当前我的 Agent 摘要与在当前 `unattended.maxLevel` 下是否可触发（`canTrigger`）；新数据目录里一个都没有，列表可以是空的，`general` 只在旧版本留下的「通用」还在时有效（它被删掉后和别的已删 Agent 一样，触发答 404 `agent-not-found`，绝不改投别的 Agent）；`trigger({ requestId, agentId, prompt, title?, threadKey?, projectId? })` 把已验签的外部事件送入指定 Agent 的独立无人值守话题会话（绝不改写人的唯一聊天）。同一 `(pluginId, ownerKey, requestId)` 幂等重放，同一 `(pluginId, ownerKey, agentId, threadKey)` 续聊同一话题会话：会话有一轮正在运行或等审批时，这次调用一直挂起到那一轮结束再送入，不另开会话；至多等 30 分钟，超过答 409 `plugin-trigger-busy`；同一话题至多 5 个在等，再来的答 429 `plugin-trigger-queue-full`。话题会话已删、已归档、不再属于这个 Agent，或空闲却有待答的提问或排队内容时，新开一个。调用须满足：插件当前代已发布且启用、Host 上有一台仍可用（原生接入的凭据仍在有效期内）、带 `run` 与数据范围 `all`、在 `unattended.pauseAfterIdleDays` 内用过的已登记设备（任何接入方式，不限本机）、目标 Agent 的 Harness 等级不超过 `policy.json` 的 `unattended.maxLevel`、每插件每分钟不超过 12 次（被拒绝的触发不计入）；正文经 `redactKnownSecrets` 并标为外部事件内容，启动或续聊前写 `plugin.agent.triggered`；触发的一轮遇到审批时与定时一样按 `approvalTtlHours` 到期取消。
 

@@ -152,6 +152,10 @@ function privateContext(value: AgentExecutionContext | undefined): AgentExecutio
     || typeof value.instructions !== 'string'
     || value.instructions.length > 600_000
     || !/^[a-f0-9]{64}$/u.test(value.revision)
+    || (value.sourceReplyPlugin !== undefined
+      && (!value.sourceReplyPlugin
+        || !PLUGIN_ID.test(value.sourceReplyPlugin.id)
+        || !/^[a-f0-9]{64}$/u.test(value.sourceReplyPlugin.revision)))
     || (value.pluginIds !== undefined && !idList(value.pluginIds, 64, id => PLUGIN_ID.test(id)))
     || (value.skillIds !== undefined && !idList(value.skillIds, 256, id => id.length <= 256))
     || (value.proposals !== undefined && value.proposals !== true)
@@ -1831,6 +1835,7 @@ class HarnessRuntime implements Bridge {
         ? { tools: false, skillIds: [] }
         : {
             tools: runMode === 'agent',
+            ...(agentContext?.sourceReplyPlugin ? { sourceReplyPlugin: agentContext.sourceReplyPlugin } : {}),
             ...(agentContext?.pluginIds ? { pluginIds: agentContext.pluginIds } : {}),
             ...(agentContext?.skillIds ? { skillIds: agentContext.skillIds } : {}),
             ...(agentContext?.expectedRevisions ? { expectedRevisions: agentContext.expectedRevisions } : {}),

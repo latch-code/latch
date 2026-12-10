@@ -27,7 +27,7 @@ import { AgentExport } from './AgentTransfer.tsx'
 import { AgentForm, WriteNotice } from './AgentForm.tsx'
 import { CurrentAgentOptions } from './AgentDefaults.tsx'
 import { AvatarPicker } from './AvatarPicker.tsx'
-import type { ProfileSection } from './chat.ts'
+import { personalChat, topicOwner, type ProfileSection } from './chat.ts'
 import { ActivityTab, LibraryTab } from './Activity.tsx'
 import { activityVersion, type SchedulePrefill } from './activity.ts'
 import { MemoryTab } from './Memory.tsx'
@@ -238,6 +238,22 @@ export function AgentProfile({
   // A kept 通用 is an ordinary Agent, except where the Host still sets it apart: no project, no export, MCP scopes name
   // only `agt_` IDs, and its memories are what 「认识你」 shares with the others.
   const general = owner === GENERAL_AGENT_ID
+  const chat = personalChat(snapshot, owner)
+  const currentChat =
+    shell.route.entry === 'sessions'
+    && !shell.route.start
+    && !shell.board
+    && !offline
+    && access.scopes.has('view')
+    && access.scopes.has('run')
+    && snapshot.device.dataScope === 'all'
+    && chat?.state === 'ready'
+    && chat.sessionId === shell.selectedId
+    && shell.current?.summary.id === chat.sessionId
+    && topicOwner(shell.current.summary) === owner
+    && !shell.current.summary.archived
+      ? { key: JSON.stringify([snapshot.instanceId, snapshot.device.id, owner, chat.sessionId]), messages: shell.current.messages }
+      : undefined
   const { read: listRead, reload: reloadList } = useAgentList(snapshot)
   const detail = useAgentDetail(snapshot, owner)
   const home = useAgentHome(snapshot, owner)
@@ -630,6 +646,7 @@ export function AgentProfile({
             catalog={catalog}
             access={access}
             agent={value.detail.agent}
+            chatSource={currentChat}
             projectless={general}
             plugins={plugins}
             writes={writes}

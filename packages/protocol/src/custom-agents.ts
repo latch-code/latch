@@ -126,6 +126,16 @@ export interface AgentWorkComputer {
   agentId: string
 }
 
+/** A Markdown procedure written for one Agent. Its ID is local to the owner. */
+export interface PersonalAgentSkill {
+  id: string
+  name: string
+  description: string
+  content: string
+}
+
+export const PERSONAL_SKILL_LIMITS = { count: 8, name: 80, description: 200, content: 8_000, total: 24_000 } as const
+
 /** 名称、图标、说明、指令、技能、Harness 与模型 of one of 我的 Agent. */
 export interface CustomAgentConfig {
   /** Explicit destination for new work. The paired client opens this assistant on that Host. */
@@ -148,6 +158,7 @@ export interface CustomAgentConfig {
   instructions: string
   /** `pluginId:skillId` from `catalog.skills`. */
   skills: string[]
+  ownSkills?: PersonalAgentSkill[]
   /** 「可以使用」, built-in engine only: plugin IDs whose tools it may call. Absent: every enabled plugin. */
   tools?: string[]
   /** Project a new session starts in unless the client names another. */
@@ -209,7 +220,7 @@ export interface CustomAgent extends CustomAgentConfig, AgentConsultationSetting
   updatedAt: string
 }
 /** Without instructions or skills: they stay in the detail route, behind the same gates as the memories. */
-export type CustomAgentSummary = Omit<CustomAgent, 'instructions' | 'skills' | 'tools' | 'createdAt' | 'updatedAt'> & {
+export type CustomAgentSummary = Omit<CustomAgent, 'instructions' | 'skills' | 'ownSkills' | 'tools' | 'createdAt' | 'updatedAt'> & {
   skillCount: number
   memoryCount: number
   sessionCount: number
@@ -485,7 +496,7 @@ export interface CustomAgentList {
   plugins: Array<Pick<PluginInfo, 'id' | 'name' | 'description' | 'capabilities'>>
 }
 export interface CustomAgentDetail {
-  agent: CustomAgentSummary & Pick<CustomAgent, 'instructions' | 'skills' | 'tools' | 'createdAt' | 'updatedAt'>
+  agent: CustomAgentSummary & Pick<CustomAgent, 'instructions' | 'skills' | 'ownSkills' | 'tools' | 'createdAt' | 'updatedAt'>
   memories: AgentMemory[]
   /** Each memory's last edit or delete that can still be undone, newest first. */
   memoryChanges: AgentMemoryChange[]
@@ -643,6 +654,8 @@ export interface AgentExecutionContext {
   note?: AgentNote
   /** For a driver with `skills: 'server'`, which attaches a read-only skills server at session start. */
   skillBodies?: AgentSkillBody[]
+  /** Host-bound inbound turn: hides the originating plugin’s ordinary outbound tools for this turn. */
+  sourceReplyPlugin?: { id: string; revision: string }
   /** Plugins whose tools it may call, and with no `skillIds`, whose skills it may load. Absent: every enabled plugin. */
   pluginIds?: string[]
   /** `pluginId:skillId`. Absent: the skills of `pluginIds`. */

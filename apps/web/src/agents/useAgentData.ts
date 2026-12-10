@@ -6,9 +6,12 @@ import type {
   CustomAgentDetail,
   CustomAgentList,
   MemoryProposalList,
+  PluginReplySummary,
+  PluginReplyView,
   ScheduleResultList,
 } from '@latch-code/protocol'
 import { resultsVersion } from './activity.ts'
+import { hostNow } from '../core/hostClock.ts'
 import { api, ApiError, errorMessage } from '../core/api.ts'
 import { topicOwner } from './chat.ts'
 import { findAgent, listedAgents, lockedRead, readsAgents } from './model.ts'
@@ -59,9 +62,9 @@ function writeCachedAgent(path: string, version: string, value: unknown): void {
  * full data scope is locked without asking: the Host would refuse. Cached reads under the same authority draw on Frame 0
  * when switching between Agents and skip redundant network calls when `version` is unchanged.
  */
-function useAgentRead<T>(snapshot: Pick<AppSnapshot, 'device'>, path: string | null, version: string) {
+function useAgentRead<T>(snapshot: Pick<AppSnapshot, 'device'>, path: string | null, version: string, cache = true) {
   const locked = !readsAgents(snapshot)
-  const cached = !locked ? readCachedAgent<T>(path) : undefined
+  const cached = !locked && cache ? readCachedAgent<T>(path) : undefined
   const [read, setRead] = useState<AgentRead<T>>(() =>
     locked ? { state: 'locked' } : cached ? { state: 'ready', value: cached.value } : { state: 'loading' },
   )
@@ -75,7 +78,7 @@ function useAgentRead<T>(snapshot: Pick<AppSnapshot, 'device'>, path: string | n
       return undefined
     }
     if (path === null) return undefined
-    const hit = readCachedAgent<T>(path)
+    const hit = cache ? readCachedAgent<T>(path) : undefined
     const manualReload = reloadToken.current !== attempt
     reloadToken.current = attempt
     if (hit) {
@@ -88,7 +91,7 @@ function useAgentRead<T>(snapshot: Pick<AppSnapshot, 'device'>, path: string | n
     api<T>(path, { signal: controller.signal })
       .then(value => {
         if (controller.signal.aborted) return
-        writeCachedAgent(path, version, value)
+        if (cache) writeCachedAgent(path, version, value)
         shown.current = value
         setRead({ state: 'ready', value })
       })
@@ -114,7 +117,7 @@ function useAgentRead<T>(snapshot: Pick<AppSnapshot, 'device'>, path: string | n
       controller.abort()
       clearTimeout(retry)
     }
-  }, [locked, path, version, attempt])
+  }, [locked, path, version, attempt, cache])
   const reload = useCallback(() => {
     setAttempt(value => value + 1)
   }, [])
@@ -138,6 +141,65 @@ export function useProposals(snapshot: Pick<AppSnapshot, 'device' | 'customAgent
   const state = owner === null ? undefined : snapshot.agentProposals?.[owner]
   const version = `${state?.pending ?? 0}:${state?.at ?? ''}:${snapshot.customAgents === undefined ? 'absent' : 'present'}`
   return useAgentRead<MemoryProposalList>(snapshot, owner === null ? null : `custom-agents/${encodeURIComponent(owner)}/proposals`, version)
+}
+
+type SourceReplySnapshot = Pick<AppSnapshot, 'device' | 'sourceReplyAttention' | 'sourceReplyRevision'>
+type ReplyList = { replies: PluginReplySummary[] }
+type ReplyDetail = { reply: PluginReplyView }
+
+const replyListPath = (sessionId: string) => `tasks/${encodeURIComponent(sessionId)}/source-replies`
+export const sourceReplyPath = ({ sessionId, id }: Pick<PluginReplyView, 'sessionId' | 'id'>) =>
+  `${replyListPath(sessionId)}/${encodeURIComponent(id)}`
+
+/** A changed draft, settled turn or delivery can update the topic list and the open review independently. */
+function useReplyRead<T extends ReplyList | ReplyDetail>(
+  snapshot: SourceReplySnapshot,
+  sessionId: string | null,
+  path: string | null,
+  sessionVersion: string,
+  connected: boolean,
+) {
+  const drafts =
+    snapshot.sourceReplyAttention
+      ?.filter(item => item.sessionId === sessionId)
+      .map(item => `${item.id}:${item.revision}`)
+      .join() ?? ''
+  // A draft can be both approved and sent while this screen is closed, leaving no item in the attention list.
+  const result = useAgentRead<T>(snapshot, path, `${sessionVersion}|${drafts}|${snapshot.sourceReplyRevision ?? ''}`, false)
+  const value = 'value' in result.read ? result.read.value : undefined
+  const rows = value && ('replies' in value ? value.replies : [value.reply])
+  const own = rows?.filter(row => row.sessionId === sessionId)
+  const sending = own?.some(row => row.status === 'sending')
+  const deadline = Math.min(
+    ...(own ?? []).filter(row => row.status === 'draft' || row.status === 'available').map(row => Date.parse(row.expiresAt)),
+  )
+  const reload = result.reload
+  useEffect(() => {
+    if (!connected || !path) return
+    if (sending) {
+      // Start the next check only after the previous read settles, including on a slow link.
+      const timer = window.setTimeout(reload, 2500)
+      return () => window.clearTimeout(timer)
+    }
+    if (Number.isFinite(deadline)) {
+      const timer = window.setTimeout(reload, Math.max(1000, Math.min(deadline - hostNow(), 2_147_483_647)))
+      return () => window.clearTimeout(timer)
+    }
+  }, [connected, path, sending, deadline, reload, result.read])
+  return result
+}
+
+export function useSourceReplies(snapshot: SourceReplySnapshot, sessionId: string | null, version: string, connected: boolean) {
+  return useReplyRead<ReplyList>(snapshot, sessionId, sessionId && `${replyListPath(sessionId)}?summary=1`, version, connected)
+}
+
+export function useSourceReply(
+  snapshot: SourceReplySnapshot,
+  target: Pick<PluginReplyView, 'sessionId' | 'id'> | null,
+  version: string,
+  connected: boolean,
+) {
+  return useReplyRead<ReplyDetail>(snapshot, target?.sessionId ?? null, target && sourceReplyPath(target), version, connected)
 }
 
 /** An owner's result cards still waiting for a topic, read again whenever the snapshot says its cards changed. */

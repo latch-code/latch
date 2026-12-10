@@ -203,6 +203,23 @@ const SAMPLES: Record<AuditAction, Record<string, unknown>> = {
   'file.edit': { sessionId, pathHash: hex, type: 'other', protection: 'none', before: 10, after: 12 },
   'file.list': { workspaceId: 'ws-1', rootHash: hex, dirHash: hex, hidden: false, count: 3, truncated: false },
   'action.failed': { refSeq: 7 },
+  'plugin.reply.edited': { sessionId, textHash: hex },
+  'plugin.reply.rejected': { sessionId },
+  'plugin.reply.policy': { sessionId, pluginId: 'lark', scopeHash: hex, mode: 'direct' },
+  'plugin.reply.direct': {
+    sessionId,
+    pluginId: 'lark',
+    operationId: 'a895bc11-8294-445a-a1ae-f9afe18298dc',
+    sourceHash: hex,
+    textHash: hex,
+  },
+  'plugin.reply.approved': {
+    sessionId,
+    pluginId: 'connector',
+    operationId: '00000000-0000-4000-8000-000000000000',
+    sourceHash: hex,
+    textHash: hex,
+  },
   'plugin.agent.triggered': {
     pluginId: 'webhook-connector',
     agentId: 'agt_1',

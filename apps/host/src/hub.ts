@@ -95,6 +95,8 @@ export interface HubCreateInput extends CreateTaskInput {
   generalChat?: true
   /** Started from a 待办 whose 要求 came from outside content; kept in the Host's metadata, never sent to the driver. */
   outsideStart?: true
+  /** Only the plugin trigger service may start a reusable external conversation. */
+  pluginTopic?: true
 }
 
 /** Host-level session metadata; it applies to every harness. `title: null` removes an override. */
@@ -999,7 +1001,17 @@ export class HarnessHub implements Bridge {
     }
   }
 
-  async createTask(input: HubCreateInput): Promise<{ sessionId: string }> {
+  private pendingPluginStarts = 0
+
+  createTask(input: HubCreateInput): Promise<{ sessionId: string }> {
+    if (!input.pluginTopic) return this.create(input)
+    this.pendingPluginStarts++
+    return this.create(input).finally(() => {
+      this.pendingPluginStarts--
+    })
+  }
+
+  private async create(input: HubCreateInput): Promise<{ sessionId: string }> {
     const {
       harnessId,
       workspaceId,
@@ -1013,6 +1025,7 @@ export class HarnessHub implements Bridge {
       automationId,
       generalChat,
       outsideStart,
+      pluginTopic,
       authorizeMention,
       extensionReportReady: _extensionReportReady,
       ...rest
@@ -1089,6 +1102,25 @@ export class HarnessHub implements Bridge {
       this.generalChats.add(result.sessionId)
     }
     const existing = this.meta.get(result.sessionId)
+    // A driver can return an old task on a retried create after the Host lost its first metadata write.
+    const isolatedStart =
+      pluginTopic
+      && !existing
+      && (await entry.bridge
+        .detail(result.sessionId)
+        .then(detail => {
+          const inputs = detail.messages.filter(message => message.role === 'user')
+          const first = inputs[0]
+          return (
+            inputs.length === 1
+            && first?.requestId === input.requestId
+            && !first.imported
+            && !first.steered
+            && !first.clipped?.includes('text')
+            && first.text === input.prompt
+          )
+        })
+        .catch(() => false))
     const needsAgentWrite = agentOwner !== undefined && existing?.agent?.customAgentId !== agentOwner.customAgentId
     const needsPrivateWrite = agentPrivate && !existing?.agentPrivate
     const needsGeneralWrite = Boolean(generalChat) && !existing?.generalChat
@@ -1121,6 +1153,7 @@ export class HarnessHub implements Bridge {
             ...(needsPrivateWrite ? { agentPrivate: true as const } : {}),
             ...(automationId ? { automationId, ...(trimmedTitle ? { title: trimmedTitle } : {}) } : {}),
             ...(outsideStart ? { outsideStart: true as const } : {}),
+            ...(isolatedStart && !Object.keys(current).length ? { pluginContext: 'external' as const } : {}),
             ...(input.workProposals ? { workProposals: true as const } : {}),
             ...(proposals ? { proposals: true as const } : {}),
             ...(needsGeneralWrite ? { generalChat: true as const } : {}),
@@ -1263,6 +1296,20 @@ export class HarnessHub implements Bridge {
     // A session brought in from a CLI's own record holds whatever was ever in it.
     return this.outsideStarts.has(sessionId) || meta?.outsideStart === true || meta?.imported !== undefined
   }
+  /** Older topics and topics where another writer has spoken stay readable but stop accepting external turns. */
+  pluginContextOf(sessionId: string): boolean {
+    return this.meta.get(sessionId)?.pluginContext === 'external'
+  }
+
+  private closePluginContext(sessionId: string): Promise<void> | undefined {
+    const existing = this.meta.get(sessionId)
+    // A driver can announce a new session before createTask has committed its ownership.
+    if (existing ? existing.pluginContext !== 'external' : !this.pendingPluginStarts) return
+    return this.meta.update(sessionId, current =>
+      current.pluginContext === 'external' || !Object.keys(current).length ? { ...current, pluginContext: 'closed' } : current,
+    )
+  }
+
   /** Started by a plugin page: it proposes nothing to the board. */
   pageOriginOf(sessionId: string): boolean {
     return this.meta.get(sessionId)?.origin !== undefined
@@ -1550,6 +1597,7 @@ export class HarnessHub implements Bridge {
     requestId: string,
     options?: PromptOptions,
     authorizeMention?: () => void,
+    origin?: 'plugin',
   ): Promise<void> {
     const member = await this.route(sessionId)
     if (options?.outsideContent) this.options.outsideContent?.(sessionId, 'prompt')
@@ -1567,6 +1615,8 @@ export class HarnessHub implements Bridge {
     if (this.options.lifecycle?.watchedRun(sessionId)) await this.readRunNow(member.bridge, sessionId)
     // As above: without a note to read, `accept` follows the route directly.
     const text = this.promptNote ? await this.withNote(this.promptNote, sessionId, prompt, requestId) : prompt
+    const closingContext = origin === 'plugin' ? undefined : this.closePluginContext(sessionId)
+    if (closingContext) await closingContext
     try {
       await this.accept(member, bridge => {
         const submit = () =>
@@ -1574,6 +1624,8 @@ export class HarnessHub implements Bridge {
             this.options.assertAgentWorksHere?.(this.agentOf(sessionId)?.customAgentId)
             const authorize = authorizeMention ?? options?.authorizeConsultation
             authorize?.()
+            if (origin === 'plugin' && !this.pluginContextOf(sessionId))
+              throw new AppError(409, 'plugin-topic-context-changed', '这个话题已有其他输入，来信需要进入新的外部话题。')
             this.options.onSessionActive?.(sessionId)
             return options ? bridge.prompt(sessionId, text, requestId, options) : bridge.prompt(sessionId, text, requestId)
           })
@@ -1628,6 +1680,8 @@ export class HarnessHub implements Bridge {
         ? bridge.steerQueued?.bind(bridge, sessionId, prompt, requestId, queued)
         : bridge.steer?.bind(bridge, sessionId, prompt, requestId, options)
     if (!send) return 'prompt-required'
+    const closingContext = this.closePluginContext(sessionId)
+    if (closingContext) await closingContext
     const outcome = await this.accept(member, () =>
       withHarnessPromptSource({ method: 'steer', sessionId, requestId, text: prompt }, () => {
         this.options.assertAgentWorksHere?.(this.agentOf(sessionId)?.customAgentId)

@@ -823,3 +823,24 @@ test('supports explicit capability grants at creation time with consultation con
   await expect(store.create({ ...definition(), canDispatchCode: true }, actor)).rejects.toThrow('audit disk full')
   expect(store.list()).toHaveLength(beforeCount)
 })
+
+test('personal skill edits persist per owner, participate in the run definition, and keep their text out of audit', async () => {
+  const { store, open: reopen, audit } = await fixture()
+  const skill = { id: randomUUID(), name: '周报方法', description: '整理周报时', content: '先写定案，再写待确认的问题。' }
+  const first = (await store.create(definition(), actor)).value
+  const second = (await store.create(definition(), actor)).value
+  const before = store.definitionHash(first.id)
+  const write = { requestId: randomUUID(), baseRevision: first.revision, ownSkills: [skill] }
+  await store.patch(first.id, write, actor)
+  await store.patch(first.id, write, actor)
+  expect(store.definitionHash(first.id)).not.toBe(before)
+  expect(store.get(second.id).ownSkills).toBeUndefined()
+  await expect(store.patch(first.id, { ...write, requestId: randomUUID() }, actor)).rejects.toMatchObject({ status: 409 })
+  expect(JSON.stringify(audit.append.mock.calls)).not.toContain(skill.content)
+  await store.close()
+  const saved = await reopen()
+  stores.push(saved)
+  expect(saved.get(first.id).ownSkills).toEqual([skill])
+  await saved.patch(first.id, { requestId: randomUUID(), baseRevision: saved.get(first.id).revision, ownSkills: [] }, actor)
+  expect(saved.definitionHash(first.id)).toBe(before)
+})

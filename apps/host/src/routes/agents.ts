@@ -59,6 +59,9 @@ export interface AgentRouteDeps {
   archiveLabel: (owner: string) => string
 }
 
+// A definition can include both the Agent's instructions and its own Markdown skills.
+const AGENT_DEFINITION_BYTES = 2 * CONFIG_BODY_LIMIT
+
 const deletion = z.strictObject({ requestId: z.string().regex(/^[A-Za-z0-9_-]{8,128}$/u) })
 /**
  * Deleting an Agent: `folder: 'delete'` with `seen` removes for good the homes the dialog showed, each only if it still
@@ -188,6 +191,7 @@ export function createAgentRoutes(context: RouteContext, deps: AgentRouteDeps): 
         agentMentions: true,
         agentMentionLookup: true,
         agentDelivery: true,
+        sourceReplies: true,
       }) satisfies HostFeatures,
     async route({ req, res, caller, path, method }) {
       const delivery = path === DELIVERIES || path.startsWith(DELIVERIES + '/')
@@ -259,9 +263,13 @@ export function createAgentRoutes(context: RouteContext, deps: AgentRouteDeps): 
           const tasks = await deps.sessions()
           actor.authorize()
           const general = agents.general()
+          const generalList = general && { ...general }
+          if (generalList) delete generalList.ownSkills
           const list: CustomAgentList = {
             // Apart from the list and from its cap, so older pages keep reading it where it exists.
-            ...(general ? { general: { ...general, id: GENERAL_AGENT_ID, memoryCount: agents.memories(GENERAL_AGENT_ID).length } } : {}),
+            ...(generalList
+              ? { general: { ...generalList, id: GENERAL_AGENT_ID, memoryCount: agents.memories(GENERAL_AGENT_ID).length } }
+              : {}),
             agents: agents.list().map(agent => plans.summary(agent, tasks)),
             plugins: deps.plugins(),
           }
@@ -269,7 +277,7 @@ export function createAgentRoutes(context: RouteContext, deps: AgentRouteDeps): 
           return true
         }
         if (method === 'POST') {
-          const body = await jsonBody(req, CONFIG_BODY_LIMIT)
+          const body = await jsonBody(req, AGENT_DEFINITION_BYTES)
           checkWorkComputer(body)
           reply(await agents.create(body as Parameters<CustomAgents['create']>[0], actor), 201)
           return true
@@ -625,9 +633,17 @@ export function createAgentRoutes(context: RouteContext, deps: AgentRouteDeps): 
         const tasks = await deps.sessions()
         actor.authorize()
         const agent = agents.record(id),
-          { instructions, skills, tools, createdAt, updatedAt } = agent
+          { instructions, skills, ownSkills, tools, createdAt, updatedAt } = agent
         const detail: CustomAgentDetail & Partial<GeneralAgentDetail> = {
-          agent: { ...plans.summary(agent, tasks), instructions, skills, ...(tools ? { tools } : {}), createdAt, updatedAt },
+          agent: {
+            ...plans.summary(agent, tasks),
+            instructions,
+            skills,
+            ...(ownSkills?.length ? { ownSkills } : {}),
+            ...(tools ? { tools } : {}),
+            createdAt,
+            updatedAt,
+          },
           // The same record where an older page reads it; its chat records no `agent`, so it has no sessions of its own there.
           ...(general ? { general: { ...agent, id: GENERAL_AGENT_ID } } : {}),
           memories: agents.memories(id),
@@ -636,7 +652,7 @@ export function createAgentRoutes(context: RouteContext, deps: AgentRouteDeps): 
         }
         json(res, detail)
       } else if (method === 'PATCH') {
-        const body = await jsonBody(req, CONFIG_BODY_LIMIT)
+        const body = await jsonBody(req, AGENT_DEFINITION_BYTES)
         checkWorkComputer(body)
         // The 通用 patch an older page sends: its Harness may only repeat the Agent's own, and it no longer takes
         // 「every enabled skill」 by leaving the skills out.

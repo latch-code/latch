@@ -643,6 +643,8 @@ export class CodexWire implements AgentWire {
   private attributedContext = false
   /** Items whose text arrived in pieces, so their completion does not repeat it. */
   private readonly streamed = new Set<string>()
+  /** Some model backends supply a phase when the item starts but omit it when it completes. */
+  private readonly progressItems = new Map<string, 'commentary' | 'partial_answer'>()
   /** The summary part a reasoning item last streamed: a new part is a new section of the thought. */
   private readonly summaryPart = new Map<string, number>()
   /** Command output so far, per item. */
@@ -1921,6 +1923,7 @@ export class CodexWire implements AgentWire {
     this.turn = undefined
     this.teamItems.length = 0
     this.streamed.clear()
+    this.progressItems.clear()
     this.summaryPart.clear()
     this.output.clear()
     this.answered.clear()
@@ -2115,7 +2118,12 @@ export class CodexWire implements AgentWire {
           const ms = item.completedAtMs - item.startedAtMs
           if (Number.isFinite(ms) && ms > 0 && ms < 86_400_000) this.turn.call = { ...this.turn.call, ms: (this.turn.call?.ms ?? 0) + ms }
         }
-        if (child || !done || this.streamed.has(id)) return
+        if (child) return
+        const progress = item.phase === 'commentary' || item.phase === 'partial_answer' ? item.phase : undefined
+        if (!done) {
+          if (item.type === 'agentMessage' && progress && this.turn && nativeTurn === this.turn.id) this.progressItems.set(id, progress)
+          return
+        }
         const text =
           item.type === 'agentMessage'
             ? typeof item.text === 'string'
@@ -2123,12 +2131,17 @@ export class CodexWire implements AgentWire {
               : ''
             : // Each part of a summary is a section of its own: a title line and what was thought under it.
               (Array.isArray(item.summary) ? item.summary : []).filter(part => typeof part === 'string').join('\n\n')
-        if (text)
+        if (text && !this.streamed.has(id))
           emit({
             sessionUpdate: item.type === 'agentMessage' ? 'agent_message_chunk' : 'agent_thought_chunk',
             messageId: id,
             content: { type: 'text', text },
           })
+        if (item.type === 'agentMessage' && this.turn?.id && nativeTurn === this.turn.id) {
+          const reported = progress ?? this.progressItems.get(id) ?? (item.phase === 'final_answer' ? 'final_answer' : 'unknown')
+          this.progressItems.delete(id)
+          emit({ sessionUpdate: 'latch/codex-message-completed', messageId: id, phase: reported, text })
+        }
         return
       }
       case 'commandExecution': {

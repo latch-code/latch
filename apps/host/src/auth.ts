@@ -113,6 +113,7 @@ const storedDevice = z.strictObject({
   scopesBeforeReview: z.array(scopeEnum).optional(),
   /** Rotates atomically with a reduction of PR-follow authority, so a later expansion cannot revive an earlier grant. */
   prFollowEpoch: z.string().uuid().optional(),
+  replyEpoch: z.string().uuid().optional(),
   dataScope: z.enum(DATA_SCOPES),
   pairedBy: z.strictObject({
     method: z.enum(['lpc', 'offline', 'invitation', 'migration']),
@@ -336,6 +337,7 @@ function sameBase(device: StoredDevice, base: DeviceScopeBase): boolean {
 
 /** View only until an admin restores it; the previous scopes are kept for that. */
 function demote(device: StoredDevice): void {
+  device.replyEpoch = randomUUID()
   if (device.scopes.includes('run')) device.prFollowEpoch = randomUUID()
   device.status = 'review'
   device.scopesBeforeReview = device.scopes
@@ -436,6 +438,7 @@ export class DeviceStore {
             for (const device of this.state.devices)
               if (device.native && device.status !== 'revoked') {
                 const removed = device.scopes.filter(scope => scope !== 'view')
+                if (removed.length) device.replyEpoch = randomUUID()
                 if (removed.includes('run')) device.prFollowEpoch = randomUUID()
                 device.scopes = ['view']
                 delete device.scopesBeforeReview
@@ -865,6 +868,11 @@ export class DeviceStore {
       pending = this.queue
       await pending
     } while (pending !== this.queue)
+  }
+
+  /** Changes atomically when a device loses authority to grant a standing reply permission. */
+  replyEpoch(deviceId: string): string | undefined {
+    return this.find(deviceId)?.replyEpoch
   }
 
   prFollowEpoch(deviceId: string): string | undefined {
@@ -1346,11 +1354,13 @@ export class DeviceStore {
       const lostFollowAuthority = removed.includes('run') || removed.includes('view') || widensDataScope(dataScope, device.dataScope)
       const before = {
         prFollowEpoch: device.prFollowEpoch,
+        replyEpoch: device.replyEpoch,
         scopes: device.scopes,
         dataScope: device.dataScope,
         status: device.status,
         scopesBeforeReview: device.scopesBeforeReview,
       }
+      if (lostFollowAuthority || removed.includes('approve:elevated') || removed.includes('admin')) device.replyEpoch = randomUUID()
       if (lostFollowAuthority) device.prFollowEpoch = randomUUID()
       device.scopes = scopes
       device.dataScope = dataScope

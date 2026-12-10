@@ -6163,8 +6163,9 @@ describe('agent context', () => {
       return lines.find(line => line.id === id)!
     }
     await ask('initialize', { protocolVersion: '2025-06-18' })
-    const listed = (await ask('tools/list')).result as { tools: Array<{ name: string }> }
+    const listed = (await ask('tools/list')).result as { tools: Array<{ name: string; annotations?: { readOnlyHint?: boolean } }> }
     expect(listed.tools.map(tool => tool.name)).toEqual(['list_skills', 'read_skill', 'propose_memory', 'propose_schedule'])
+    expect(listed.tools.filter(tool => tool.annotations?.readOnlyHint).map(tool => tool.name)).toEqual(['list_skills', 'read_skill'])
     const propose = (args: unknown) => ask('tools/call', { name: 'propose_memory', arguments: args })
     expect((await propose({ content: '' })).result).toMatchObject({ isError: true })
     expect((await propose({ content: 'x'.repeat(4001) })).result).toMatchObject({ isError: true })

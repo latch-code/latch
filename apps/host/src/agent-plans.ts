@@ -116,11 +116,11 @@ export class AgentPlans {
   }
 
   summary(agent: CustomAgent, tasks: readonly TaskSummary[]): CustomAgentSummary {
-    const { instructions: _i, skills, tools: _t, createdAt: _c, updatedAt: _u, ...rest } = agent
+    const { instructions: _i, skills, ownSkills, tools: _t, createdAt: _c, updatedAt: _u, ...rest } = agent
     const unavailableReason = this.unavailable(agent)
     return {
       ...rest,
-      skillCount: skills.length,
+      skillCount: skills.length + (ownSkills?.length ?? 0),
       memoryCount: this.options.agents.memories(agent.id).length,
       sessionCount: tasks.filter(task => task.agent?.customAgentId === agent.id).length,
       available: unavailableReason === undefined,
@@ -330,20 +330,29 @@ export class AgentPlans {
     const ref = agent.id === GENERAL_AGENT_ID ? {} : { agent: { customAgentId: agent.id } }
     const facts = personal && !agent.generalFactsOff && agent.id !== GENERAL_AGENT_ID ? generalFacts(this.generalMemories()).facts : []
     const digest = personal ? this.options.digest?.(agent.id) : undefined
+    const ownSkills = agent.ownSkills ?? []
+    const methods =
+      harness.skills === 'native'
+        ? ownSkills.map(
+            skill => `# ${skill.name}
+适用时机：${skill.description}
+${skill.content}`,
+          )
+        : []
     return agentContext({
       ...ref,
       delivery: harness.agentContext,
       revision: this.options.agents.definitionHash(agent.id),
       ...(agent.tools ? { pluginIds: agent.tools } : {}),
-      ...this.skillDelivery(harness, agent.skills),
+      ...this.skillDelivery(harness, agent),
       proposals: canPropose(harness),
       brief: {
         consultation,
         agentName: agent.name,
         engineName: harness.capabilities.display.label,
-        instructions: agent.instructions,
+        instructions: [agent.instructions, ...methods].filter(Boolean).join('\n\n'),
         memories: this.options.agents.memories(agent.id),
-        skillNames: this.skillNames(harness, agent.skills),
+        skillNames: harness.skills === 'server' ? [...this.skillNames(harness, agent.skills), ...ownSkills.map(skill => skill.name)] : [],
         ...(facts.length ? { facts } : {}),
         ...(digest ? { digest } : {}),
         ...(agent.canUseGitHub && !agent.workComputer && !consultation ? { github: true } : {}),
@@ -353,10 +362,15 @@ export class AgentPlans {
   }
 
   /** On an engine that cannot take skills they are simply not sent, and the agent's page says so. */
-  private skillDelivery(harness: HarnessInfo, skills: string[] | undefined): { skillIds?: string[]; skillBodies?: AgentSkillBody[] } {
-    if (!skills) return {}
+  private skillDelivery(harness: HarnessInfo, agent: CustomAgent): { skillIds?: string[]; skillBodies?: AgentSkillBody[] } {
+    const skills = agent.skills
     if (harness.skills === 'native') return { skillIds: skills }
-    return harness.skills === 'server' && skills.length ? { skillBodies: this.options.skillBodies(skills) } : {}
+    if (harness.skills !== 'server') return {}
+    const skillBodies = [
+      ...(skills.length ? this.options.skillBodies(skills) : []),
+      ...(agent.ownSkills ?? []).map(skill => ({ ...skill, id: `agent/${agent.id}/${skill.id}` })),
+    ]
+    return skillBodies.length ? { skillBodies } : {}
   }
 
   private skillNames(harness: HarnessInfo, ids: readonly string[]): string[] {

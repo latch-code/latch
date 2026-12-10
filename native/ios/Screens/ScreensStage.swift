@@ -574,6 +574,19 @@ import UIKit
         case "agents", "agents-locked", "agent-create": model.tab = .agents
         case let name where name.hasPrefix("agent-project"):
             stageProjectActivity(model, name: name)
+        case "agent-source-reply":
+            model.tab = .agents
+            model.snapshot = patched(model.snapshot) { root in
+                var catalog = root["catalog"]!.object, features = catalog["features"]!.object
+                features["sourceReplies"] = .bool(true); catalog["features"] = .object(features); root["catalog"] = .object(catalog)
+                root["device"] = patched(root["device"]!) { $0["scopes"] = .array([.string("view"), .string("run"), .string("approve:elevated")]) }
+                let topic = patched(model.snapshot["tasks"].array[0]) { record in
+                    record["id"] = .string("reply-topic"); record["agent"] = .object(["customAgentId": .string(review)])
+                    record["automationId"] = nil
+                }
+                root["tasks"] = .array((root["tasks"]?.array ?? []) + [topic])
+                root["sourceReplyAttention"] = .array([patched(sourceReply) { $0["agentId"] = .string(review) }])
+            }
         case "agent-delegated", "agent-delegated-chat", "agent-delegated-open":
             stageDelegatedTask(model, name: name)
         case "agents-loading":
@@ -833,8 +846,15 @@ import UIKit
         }
         return true
     }
+    private static var sourceReply: NativeJSON {
+        json(#"{"id":"33330000-1111-4555-8555-333300000000","sessionId":"reply-topic","turnRequestId":"12340000-1111-4555-8555-123400000000","account":"文档助手（工作账号）","destination":"林舟 · 原私聊","message":"这次发布说明整理好了吗？","text":"发布说明已整理。请发来需要补充的项目，我再更新一下。","revision":2,"status":"draft","policy":{"mode":"review","revision":0,"audience":"private"}}"#)
+    }
     static func read(_ path: String) -> PhoneAgentRead {
         if locked { return .locked }
+        if scene == "agent-source-reply" {
+            if path == PhoneSourceReply.Target(sourceReply)?.path { return .ready(.object(["reply": sourceReply])) }
+            if path == PhoneSourceReply.listPath("reply-topic") { return .ready(.object(["replies": .array([sourceReply])])) }
+        }
         if scene.hasPrefix("code-side-question"),
            path == PhoneSideQuestions.path(scene.contains("-diff") ? "ses_actions" : "ses_side_question") {
             return .ready(sideQuestionListing)

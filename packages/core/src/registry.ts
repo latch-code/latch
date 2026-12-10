@@ -12,6 +12,7 @@ import {
   AppError,
   type PluginAgentBridge,
   type PluginAgentTriggerInput,
+  type PluginReplyHandler,
   type PluginMethodContext,
   type PluginMethodDefinition,
   type PluginServiceConnection,
@@ -142,6 +143,7 @@ interface Entry {
   skills: SkillDefinition[]
   modelServices: Array<Readonly<ModelServiceOffer>>
   harnessOffers: Array<Readonly<HarnessOffer>>
+  reply?: { handler: PluginReplyHandler; outboundTools: ReadonlySet<string> }
   methods: RegisteredMethod[]
   disposers: Array<() => void | Promise<void>>
   cleanupFailures: unknown[]
@@ -158,6 +160,7 @@ export interface ReplaceOptions extends RegisterOptions {
   preserveEnabled?: boolean
 }
 export interface AcquireOptions {
+  sourceReplyPlugin?: { id: string; revision: string }
   /** A saved execution grant must still name exactly these enabled plugin revisions. */
   expectedRevisions?: Readonly<Record<string, string>>
   /** `pluginId:skillId` to lease, from any enabled plugin; `pluginIds` then limits tools only. */
@@ -509,6 +512,18 @@ export class PluginRegistry implements RuntimeRegistry {
           ...(rawAgents
             ? {
                 agents: Object.freeze({
+                  ...(rawAgents.conversationReplies ? { conversationReplies: true as const } : {}),
+                  ...(rawAgents.conversationReplyTiming ? { conversationReplyTiming: true as const } : {}),
+                  registerReplyHandler: (handler: PluginReplyHandler, options: { outboundTools: readonly string[] }) => {
+                    assertLive()
+                    if (entry.enabled || entry.reply || typeof handler !== 'function')
+                      throw new AppError(409, 'plugin-reply-registration', '此插件只能在启用时登记一次回复处理器。')
+                    const names = z
+                      .array(z.string().regex(/^[a-zA-Z0-9_-]{1,100}$/u))
+                      .max(64)
+                      .parse(options.outboundTools)
+                    entry.reply = { handler, outboundTools: new Set(names) }
+                  },
                   list: async () => {
                     assertLive()
                     return rawAgents.list()
@@ -623,6 +638,7 @@ export class PluginRegistry implements RuntimeRegistry {
     entry.skills = []
     entry.modelServices = []
     entry.harnessOffers = []
+    delete entry.reply
     entry.methods = []
     const disposers = entry.disposers.splice(0).reverse()
     for (const dispose of disposers) {
@@ -699,6 +715,11 @@ export class PluginRegistry implements RuntimeRegistry {
       if (ids.some(id => current.revisions[id] !== options.expectedRevisions![id]))
         throw new AppError(409, 'plugin-revision-changed', '插件已更新，原执行授权暂停，请重新确认设置。')
     }
+    if (options.sourceReplyPlugin) {
+      const { id, revision } = options.sourceReplyPlugin
+      if (this.revisionSnapshot([id]).revisions[id] !== revision)
+        throw new AppError(409, 'plugin-revision-changed', '来源插件已更新，不能继续原消息回复。')
+    }
     const selected = [...this.entries.values()].filter(e => e.enabled)
     const owner = selected.find(e => e.providers.some(p => p.id === providerId))
     const provider = owner?.providers.find(p => p.id === providerId)
@@ -721,7 +742,13 @@ export class PluginRegistry implements RuntimeRegistry {
     if (contributors.some(entry => this.mutating.has(entry.plugin.id))) {
       throw new AppError(409, 'plugin-busy', '本次任务需要的插件正在更新，请稍后重试')
     }
-    const tools = withTools ? capabilities.flatMap(e => e.tools) : []
+    const tools = withTools
+      ? capabilities.flatMap(entry => {
+          if (entry.plugin.id !== options.sourceReplyPlugin?.id) return entry.tools
+          // A replacement without a reply handler cannot provide a parallel outbound path.
+          return entry.reply ? entry.tools.filter(tool => !entry.reply!.outboundTools.has(tool.name)) : []
+        })
+      : []
     const skills = skillOwners
       .flatMap(entry => entry.skills.map(skill => ({ ...skill, id: `${entry.plugin.id}:${skill.id}` })))
       .filter(skill => skillIds === undefined || skillIds.has(skill.id))
@@ -782,6 +809,18 @@ export class PluginRegistry implements RuntimeRegistry {
     return [...this.entries.values()].flatMap(entry =>
       entry.harnessOffers.map(offer => ({ pluginId: entry.plugin.id, pluginName: entry.plugin.name, enabled: entry.enabled, offer })),
     )
+  }
+
+  /** Pins the verified plugin generation until its approved source reply settles. */
+  acquireReplyHandler(id: string, revision: string): { handler: PluginReplyHandler; isCurrent(): boolean; release(): void } {
+    const entry = this.entries.get(id)
+    if (this.revisionSnapshot([id]).revisions[id] !== revision || !entry?.reply)
+      throw new AppError(409, 'plugin-reply-unavailable', '来源插件已变更或不再支持回复。')
+    return {
+      handler: entry.reply.handler,
+      isCurrent: () => this.entries.get(id) === entry && entry.enabled && !this.mutating.has(id),
+      release: this.lease([entry], false),
+    }
   }
 
   /** Tools registered by an enabled plugin, for Settings › Plugins tool-approval trust. */

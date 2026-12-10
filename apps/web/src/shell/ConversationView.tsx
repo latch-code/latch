@@ -48,6 +48,7 @@ import { projectQueryAvailable } from '../agents/projectWork.ts'
 import type { ProjectSessionContextValue } from '../conversation/ProjectSessionSources.tsx'
 import { ReturnedResult } from '../handoffs/ReturnedResult.tsx'
 import { placeByTime, quotedSummary } from '../handoffs/model.ts'
+import { useTopicSourceReplies } from '../agents/SourceReplies.tsx'
 import { useTopicProposals } from '../agents/TopicProposals.tsx'
 import { useSessionBoardProposals } from '../board/SessionProposals.tsx'
 import { MemberLine } from '../teams/MemberLine.tsx'
@@ -262,6 +263,7 @@ export function ConversationView({
         : undefined,
     [projectIndex, shell.projectWorkDecisions, shell.stopping, projectTime, connection, shell.openProjectSession],
   )
+  const sourceReplies = useTopicSourceReplies(shell, current, projection.turns, showTranscript)
   const placeProposals = useTopicProposals(shell, current)
   const placeResults = useTopicResults(shell, current)
   const placeBoard = useSessionBoardProposals(shell, current)
@@ -452,7 +454,16 @@ export function ConversationView({
     )
   }
   const transcriptPlaced = useMemo(() => {
-    if (!returned.length && !placeProposals && !placeResults && !placeBoard && !placeOwnTeams && !mentions?.rows.length) return undefined
+    if (
+      !returned.length
+      && !placeProposals
+      && !placeResults
+      && !placeBoard
+      && !sourceReplies.cards
+      && !placeOwnTeams
+      && !mentions?.rows.length
+    )
+      return undefined
     return (turns: ReadonlyArray<{ key: string; at: number | undefined }>) =>
       // After a turn, what it proposed comes first (想定时), then the results of what was
       // set up since, which can only come later.
@@ -462,9 +473,9 @@ export function ConversationView({
           // A team started from a turn's proposal stands where that proposal stood.
           placeOwnTeams?.(turns),
         ),
-        joinPlaced(placeResults?.(turns), placeMentions(turns)),
+        joinPlaced(joinPlaced(placeResults?.(turns), placeMentions(turns)), sourceReplies.cards),
       )
-  }, [returned, placeProposals, placeBoard, placeOwnTeams, placeResults, mentions])
+  }, [returned, placeProposals, placeBoard, placeOwnTeams, placeResults, mentions, sourceReplies.cards])
   const forkChoice = () => ({
     harnessId: current?.summary.harnessId,
     workspaceId: projectFor(catalog, current?.summary),
@@ -935,6 +946,7 @@ export function ConversationView({
           </div>
         </div>
       ) : null}
+      {sourceReplies.dialog}
       {editFrom.dialog}
     </div>
   )

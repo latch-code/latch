@@ -12,6 +12,7 @@
 - 可选的 `Bridge.taskSummary` 返回与该会话详情一致的当前摘要，包含实时状态。Host 仍按列表权限裁剪。可选的 `taskMessage` 按下标取单条副本，总数与摘要取自同次读取。
 - `TaskSummary.runId` 在每次运行开始时换新并持久化；`Bridge.cancel` 带 `runId` 时只在它仍是当前运行时取消，并在开始取消的同一步核对，迟到的取消不会停止之后开始的运行（`tests/runtime.test.ts#names each run on the session, keeps the name across a restart, and leaves a run alone when a cancel names another`）。
 - `Bridge.steer` 等追加入口在实际交付前复核授权并调用 `beforeSteer`，重放回执不触发。队列追加核对目标轮次，保存排队时间。
+- 回复绑定来源，按会话授权，未知不重发。
 - 改接口时同步 [docs/PLUGIN-DEVELOPMENT.md](../../docs/PLUGIN-DEVELOPMENT.md) 的签名。
 - `CreateTaskInput` 和 `PromptOptions` 的 `outsideContent` 由 Host 设置，与对应消息同时保留。
 - `WorkTodoProposal.group.size` 由驱动从整组工具调用填入。Host 核对自动组队授权，独立分工的 `teamPlanning` 与验收用的 `PromptOptions.teamReview` 也只由 Host 设置。

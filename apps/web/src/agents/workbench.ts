@@ -21,6 +21,7 @@ export interface AgentWorkbenchData {
   readyDeliveries: DelegatedWorkItem[]
   /** Pending memory and schedule proposals reported by the Host snapshot. */
   pendingProposals: number
+  replyDrafts: NonNullable<AppSnapshot['sourceReplyAttention']>
   /** Total items currently needing user attention for this Agent. */
   needsYouCount: number
   /** Running topics of this Agent. */
@@ -69,7 +70,7 @@ function classifyHandoff(
  * Every active topic and delegated handoff of `owner` is partitioned cleanly with zero duplication.
  */
 export function agentWorkbenchData(
-  snapshot: Pick<AppSnapshot, 'tasks' | 'handoffs' | 'automations' | 'agentChats' | 'agentProposals' | 'catalog'>,
+  snapshot: Pick<AppSnapshot, 'tasks' | 'handoffs' | 'automations' | 'agentChats' | 'agentProposals' | 'sourceReplyAttention' | 'catalog'>,
   owner: string,
   stopping: ReadonlySet<string> = new Set(),
 ): AgentWorkbenchData {
@@ -108,13 +109,18 @@ export function agentWorkbenchData(
     .toSorted((a, b) => b.run.at.localeCompare(a.run.at))
 
   const pendingProposals = snapshot.agentProposals?.[owner]?.pending ?? 0
-  const needsYouCount = attentionSessions.length + attentionDelegated.length + readyDeliveries.length + pendingProposals
+  const replyDrafts = (snapshot.sourceReplyAttention ?? []).filter(
+    item => item.agentId === owner && ownOpen.some(task => task.id === item.sessionId),
+  )
+  const needsYouCount =
+    replyDrafts.length + attentionSessions.length + attentionDelegated.length + readyDeliveries.length + pendingProposals
 
   return {
     attentionSessions,
     attentionDelegated,
     readyDeliveries,
     pendingProposals,
+    replyDrafts,
     needsYouCount,
     runningSessions,
     runningDelegated,
@@ -128,7 +134,7 @@ export function agentWorkbenchData(
 
 /** Number of waiting items across an Agent's chat, topics, delegated Code handoffs, delivery drafts, and proposals. */
 export function agentNeedsYouCount(
-  snapshot: Pick<AppSnapshot, 'tasks' | 'handoffs' | 'automations' | 'agentChats' | 'agentProposals' | 'catalog'>,
+  snapshot: Pick<AppSnapshot, 'tasks' | 'handoffs' | 'automations' | 'agentChats' | 'agentProposals' | 'sourceReplyAttention' | 'catalog'>,
   owner: string,
   stopping: ReadonlySet<string> = new Set(),
 ): number {

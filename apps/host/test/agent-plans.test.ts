@@ -26,8 +26,8 @@ function agent(change: Partial<CustomAgent>): CustomAgent {
 /** Plans over one saved Agent and two Harnesses, with a project whose default model both can use. */
 function plans(saved: CustomAgent) {
   const harnesses: Record<string, HarnessInfo> = {
-    standard: { ...testHarness('standard', { kind: 'builtin', label: 'Latch 内置' }), agentContext: 'private' },
-    codex: { ...testHarness('codex', { kind: 'agent', label: 'Codex' }), agentContext: 'first-turn' },
+    standard: { ...testHarness('standard', { kind: 'builtin', label: 'Latch 内置' }), agentContext: 'private', skills: 'native' },
+    codex: { ...testHarness('codex', { kind: 'agent', label: 'Codex' }), agentContext: 'first-turn', skills: 'server' },
   }
   return new AgentPlans({
     agents: {
@@ -95,4 +95,20 @@ describe("the model of an Agent's scheduled run", () => {
       model: 'own-model',
     })
   })
+})
+
+it('delivers a personal procedure only to its owner through the selected Harness', () => {
+  const skill = {
+    id: '00000000-0000-4000-8000-000000000001',
+    name: 'Weekly notes',
+    description: 'When preparing a weekly brief',
+    content: 'Start with the decisions from Friday.',
+  }
+  const owner = agent({ ownSkills: [skill] })
+  const acp = run(owner).agentContext!
+  expect(acp.skillBodies).toEqual([{ ...skill, id: `agent/${owner.id}/${skill.id}` }])
+  expect(acp.brief?.segments.map(item => item.text).join(' ')).toContain(skill.name)
+  expect(run(agent({ ownSkills: [skill], harnessId: 'standard' })).agentContext?.instructions).toContain(skill.content)
+  expect(run(agent({})).agentContext?.skillBodies).toBeUndefined()
+  expect(run(agent({ harnessId: 'standard' })).agentContext?.instructions).not.toContain(skill.content)
 })

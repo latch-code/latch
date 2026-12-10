@@ -433,6 +433,7 @@ const message = z.object({
   nativeFork: z.literal(true).optional(),
   imported: z.literal(true).optional(),
   toolName: z.string().optional(),
+  codexPhase: z.enum(['commentary', 'partial_answer', 'final_answer', 'unknown', 'unconfirmed']).optional(),
   state: z.enum(['queued', 'awaiting-approval', 'running', 'completed', 'failed', 'cancelled']).optional(),
   interrupted: z.literal(true).optional(),
   errorCode: z.string().regex(ERROR_CODE).optional(),

@@ -231,6 +231,28 @@ export interface PluginAgentTarget {
   /** Whether `policy.json`'s `unattended.maxLevel` currently permits unattended triggers on this Agent. */
   canTrigger: boolean
 }
+/** Source supplied by the receiving plugin. Routing keys stay on the Host. */
+export interface PluginReplySource {
+  account: string
+  destination: string
+  message: string
+  target: Record<string, string>
+  /** Verified original receipt time as UTC ISO 8601, from the trusted connector. Required for direct delivery. */
+  receivedAt?: string
+  /** Stable identity of an eligible conversation, derived from verified event metadata, never the message body. */
+  conversation?: { key: string; kind: 'private' | 'group-mention' }
+}
+export type PluginReplyResult = { status: 'sent'; receipt: string } | { status: 'unavailable' | 'unknown' }
+export interface PluginReplyDispatch {
+  target: Readonly<Record<string, string>>
+  text: string
+  operationId: string
+  signal: AbortSignal
+  /** Check again after account lookup, immediately before the platform write. */
+  authorize(): void
+}
+export type PluginReplyHandler = (input: PluginReplyDispatch) => Promise<PluginReplyResult>
+
 export interface PluginAgentTriggerInput {
   /** Caller-chosen idempotency key (`^[A-Za-z0-9_.:-]{8,128}$`). */
   requestId: string
@@ -241,6 +263,8 @@ export interface PluginAgentTriggerInput {
   agentId: string
   /** Optional external thread key (`^[A-Za-z0-9_.:/-]{1,128}$`); continues a dedicated topic session per `(pluginId, agentId, threadKey)`. */
   threadKey?: string
+  /** Opt in to a reply to this exact incoming event under the owner’s selected policy. */
+  reply?: PluginReplySource
   /** Optional title for a newly created topic session. */
   title?: string
   /** Untrusted external event prompt delivered to the Agent (`1..16000` chars). */
@@ -254,6 +278,12 @@ export interface PluginAgentTriggerResult {
   replayed: boolean
 }
 export interface PluginAgentBridge {
+  /** Hosts supporting a person's standing permission for replies to one verified conversation. */
+  readonly conversationReplies?: true
+  /** Accepts original receipt times; older Hosts can only safely review drafts from a buffered connector. */
+  readonly conversationReplyTiming?: true
+  /** Available on Hosts with source-bound replies. Register during plugin activation. */
+  registerReplyHandler?(handler: PluginReplyHandler, options: { outboundTools: readonly string[] }): void
   list(): Promise<PluginAgentTarget[]>
   trigger(input: PluginAgentTriggerInput): Promise<PluginAgentTriggerResult>
 }
@@ -386,6 +416,11 @@ export interface RuntimeRegistry {
   /** `tools: false` leases only the provider's plugin, e.g. for chat runs. */
   acquire(
     providerId: string,
-    options?: { tools?: boolean; pluginIds?: ReadonlyArray<string>; expectedRevisions?: Readonly<Record<string, string>> },
+    options?: {
+      tools?: boolean
+      sourceReplyPlugin?: { id: string; revision: string }
+      pluginIds?: ReadonlyArray<string>
+      expectedRevisions?: Readonly<Record<string, string>>
+    },
   ): CapabilityLease
 }

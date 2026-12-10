@@ -206,6 +206,7 @@ const SCENES = [
   'agent-consultation-person',
   'agent-consultation-approval',
   'agent-consultation-failed',
+  'agent-source-reply',
   'agent-delegated',
   'agent-delegated-chat',
   'agent-delegated-open',
@@ -711,13 +712,18 @@ it.skipIf(process.platform !== 'darwin' || process.env.LATCH_IOS_SCREENS !== '1'
                 { timeout: 20_000, interval: 500 },
               )
               await copyFile(candidate, shot)
-            } else if (scene.startsWith('agent-delegated')) {
+            } else if (scene === 'agent-source-reply' || scene.startsWith('agent-delegated')) {
               await vi.waitFor(
                 async () => {
                   await captureReadableFrame(udid, scene, theme)
                   const opened = scene === 'agent-delegated-open'
                   // The row reads 「代码审阅派出的代码会话」 in caption size; text recognition splits it, so only its end is matched.
-                  const visible = opened ? ['更新发布说明', '需要你允许', 'ReleaseNotes.md'] : ['更新发布说明', '代码会话', '查看原请求']
+                  const visible =
+                    scene === 'agent-source-reply'
+                      ? ['发送账号', '原消息', '批准并发送']
+                      : opened
+                        ? ['更新发布说明', '需要你允许', 'ReleaseNotes.md']
+                        : ['更新发布说明', '代码会话', '查看原请求']
                   const hidden = opened ? ['Package.swift', '查看原请求'] : ['需要你允许', 'ReleaseNotes.md']
                   const positions = JSON.parse((await run(textReader, [candidate, ...visible, ...hidden])).stdout) as Record<
                     string,

@@ -223,6 +223,7 @@ const sessionEntrySchema = z.object({
     .optional(),
   /** Started from a 待办 whose 要求 came from outside content: what it proposes is external. */
   outsideStart: z.literal(true).optional(),
+  pluginContext: z.enum(['external', 'closed']).optional(),
   origin: z
     .strictObject({
       app: z.string().regex(APP_REF),
@@ -326,6 +327,7 @@ export interface StoredMeta {
   pluginCreation?: string
   /** Host-recorded outside provenance from the start, or a delegated turn whose plugin lacks its own marker. */
   outsideStart?: true
+  pluginContext?: 'external' | 'closed'
   /** The plugin page that started the session, with the page's own request ID. */
   origin?: PageOrigin
   agentPrivate?: true

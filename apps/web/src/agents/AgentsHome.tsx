@@ -50,6 +50,7 @@ const HOME_COPY = defineCopy(
     openChat: '对话',
     openHome: '主页',
     pendingProposals: (count: number) => `${formatNumber(count)} 条待确认提议`,
+    pendingReplies: (count: number) => `${formatNumber(count)} 条待审回复`,
     reviewInHome: '去主页处理',
     deliveryReady: '交付草稿就绪',
     goDeliver: '去交付',
@@ -71,6 +72,7 @@ const HOME_COPY = defineCopy(
     openChat: 'Chat',
     openHome: 'Home',
     pendingProposals: (count: number) => plural(count, { one: '{n} pending proposal', other: '{n} pending proposals' }),
+    pendingReplies: (count: number) => plural(count, { one: '{n} reply to review', other: '{n} replies to review' }),
     reviewInHome: 'Review in Home',
     deliveryReady: 'Delivery draft ready',
     goDeliver: 'Deliver',
@@ -323,7 +325,14 @@ export function AgentsHome({ shell, compact = false }: { shell: ShellState; comp
   )
   const extraAttention = useMemo(() => {
     if (locked) return { proposals: [], deliveries: [], failedStarts: [], held: [], runningDelegated: [] }
-    const proposals = liveAgents.map(row => ({ row, count: workbenches.get(row.id)?.pendingProposals ?? 0 })).filter(item => item.count > 0)
+    const proposals = liveAgents.flatMap(row => {
+      const bench = workbenches.get(row.id)
+      if (!bench) return []
+      return [
+        ...(bench.pendingProposals ? [{ row, kind: 'proposal', title: HOME_COPY.pendingProposals(bench.pendingProposals) }] : []),
+        ...(bench.replyDrafts.length ? [{ row, kind: 'reply', title: HOME_COPY.pendingReplies(bench.replyDrafts.length) }] : []),
+      ]
+    })
     const deliveries = liveAgents.flatMap(row => (workbenches.get(row.id)?.readyDeliveries ?? []).map(item => ({ row, item })))
     const failedStarts = liveAgents.flatMap(row =>
       (workbenches.get(row.id)?.attentionDelegated ?? [])
@@ -441,15 +450,15 @@ export function AgentsHome({ shell, compact = false }: { shell: ShellState; comp
                   />
                 </li>
               ))}
-              {extraAttention.proposals.map(({ row, count }) => (
-                <li key={`proposals:${row.id}`}>
+              {extraAttention.proposals.map(({ row, kind, title }) => (
+                <li key={`${kind}:${row.id}`}>
                   <Button
                     variant="ghost"
                     className="agents-home-schedule-row"
                     onClick={() => shell.openMyAgent({ id: row.id, tab: 'home' })}>
                     <AgentAvatar avatar={row.avatar} size={22} />
                     <span className="agents-home-schedule-text">
-                      <span className="work-overview-row-title">{HOME_COPY.pendingProposals(count)}</span>
+                      <span className="work-overview-row-title">{title}</span>
                       <span className="work-overview-row-context">
                         <VisibleText text={row.name} />
                       </span>

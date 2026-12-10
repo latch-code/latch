@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { withConfirmation } from '../core/confirmations.ts'
 import type { AppSnapshot, CustomAgentCreate } from '@latch-code/protocol'
 import {
   api,
@@ -94,7 +95,7 @@ function retainedCreation(store: AgentCreation): Extract<WriteState, { kind: 'un
 export function useAgentWrites(
   onSettled: () => void,
   creation?: { origin: string; deviceId: string; allowed: boolean },
-  scope?: { deviceId: string; allowed: boolean },
+  scope?: { deviceId: string; allowed: boolean; localConfirmation?: boolean },
 ) {
   const retained = useMemo(
     () => (creation ? new AgentCreation(creation.origin, creation.deviceId, creation.allowed) : undefined),
@@ -140,6 +141,7 @@ export function useAgentWrites(
     read()
     return retained.subscribe(read)
   }, [retained])
+  const localConfirmation = scope?.localConfirmation === true
   const send = useCallback(
     async <T>(write: AgentWrite, retrying = false): Promise<T | undefined> => {
       if (busy.current || !allowed.current) return undefined
@@ -166,7 +168,11 @@ export function useAgentWrites(
             }
           }
           dispatched = true
-          const result = await api<T>(write.path, { method: write.method, body: write.body })
+          const submit = (confirmation?: string) => {
+            if (localConfirmation && (!mounted.current || !current())) throw new DOMException('Aborted', 'AbortError')
+            return api<T>(write.path, { method: write.method, body: write.body, confirmation })
+          }
+          const result = localConfirmation ? await withConfirmation(submit) : await submit()
           if (!current()) return undefined
           if (store) {
             try {
@@ -230,7 +236,7 @@ export function useAgentWrites(
         if (busy.current === attempt) busy.current = undefined
       }
     },
-    [onSettled, owner, retained],
+    [onSettled, owner, retained, localConfirmation],
   )
   const run = useCallback(
     <T>(key: string, path: string, method: AgentWrite['method'], body: Record<string, unknown>) =>

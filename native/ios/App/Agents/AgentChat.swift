@@ -213,6 +213,7 @@ struct AgentConversationPage: View {
 
     var body: some View {
         ConversationView(id: sessionId, frame: frame, openChanges: openChanges)
+            .safeAreaInset(edge: .top, spacing: 0) { SourceReplyTopicEntry(session: sessionId) }
             .navigationDestination(item: $review) { target in
                 if target.sessionId == sessionId, canReview { ReviewView(target: target) }
             }

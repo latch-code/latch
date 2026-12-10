@@ -22,6 +22,13 @@ const presenceAction = z.enum([
 ])
 /** Plugin, page, project and Harness IDs as manifests and projects spell them. */
 const pageId = z.string().regex(/^[A-Za-z0-9_-]{1,64}$/u)
+const replySend = z.strictObject({
+  sessionId: opaqueId,
+  pluginId: pageId,
+  operationId: z.string().uuid(),
+  sourceHash: hex64,
+  textHash: hex64,
+})
 const fieldPath = z
   .string()
   .regex(/^[A-Za-z][A-Za-z0-9]*(?:\.[A-Za-z][A-Za-z0-9]*)*$/u)
@@ -122,7 +129,12 @@ export const HOST_ACTIONS = {
     method: z.string().regex(/^[a-z][a-zA-Z0-9_.-]{0,63}$/u),
     local: z.boolean(),
   }),
-  /** A plugin dispatched an untrusted external event to a Personal Agent topic session, written before starting/sending. */
+  'plugin.reply.edited': z.strictObject({ sessionId: opaqueId, textHash: hex64 }),
+  'plugin.reply.rejected': z.strictObject({ sessionId: opaqueId }),
+  'plugin.reply.approved': replySend,
+  'plugin.reply.direct': replySend,
+  'plugin.reply.policy': z.strictObject({ sessionId: opaqueId, pluginId: pageId, scopeHash: hex64, mode: z.enum(['review', 'direct']) }),
+  /** Written before an external event starts or continues its Agent topic. */
   'plugin.agent.triggered': z.strictObject({
     pluginId: pageId,
     agentId: opaqueId,

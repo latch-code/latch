@@ -51,6 +51,14 @@ import {
 } from './side-questions.ts'
 import { DataInventoryService } from './data-inventory.ts'
 import { Automations, automationSummary, type AutomationStartInput } from './automations.ts'
+import { PluginReplies, type PluginReplyDelivery } from './plugin-replies.ts'
+import {
+  collectSourceReplyDrafts,
+  recoverSourceReplyBindings,
+  sourceReplyDecisionSchema,
+  sourceReplyPolicySchema,
+  sourceReplyDraftSchema,
+} from './source-reply-turn.ts'
 import { PluginTriggers } from './plugin-triggers.ts'
 import { Handoffs, type HandoffPrNews } from './handoffs.ts'
 import { prFollowLive, type PrFollowNews } from './pr-follow.ts'
@@ -232,6 +240,7 @@ import {
   type TeamNoteInput,
   type HostProject,
   type ModelProvider,
+  type PluginReplyResult,
   type ModelRoute,
   type ProjectFolder,
   type ToolRisk,
@@ -887,6 +896,8 @@ type AutoTeamTurn = AutoTeamInput & {
 type TurnWriters = {
   coauthors?: readonly string[]
   narrower?: boolean
+  authorizeTrigger?: () => void
+  sourceReplyPlugin?: { id: string; revision: string }
   keepMode?: boolean
   agentConsultation?: AgentConsultationMode
   authorizeMention?: () => void
@@ -2104,13 +2115,16 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
     // The same lookup as for Harness and service login commands, so a plugin sees a program where the Host does.
     registry.useCommands(name => resolveCommand(name))
     let pluginTriggers: PluginTriggers | undefined
+    let recoveringTriggerReceipts = false
     registry.useAgents(id =>
       pluginSettingsOwner(id)
         ? {
+            conversationReplies: true,
+            conversationReplyTiming: true,
             list: () =>
               pluginTriggers ? pluginTriggers.bridgeFor(id).list() : Promise.reject(new AppError(503, 'host-starting', 'Latch 正在启动。')),
             trigger: input =>
-              pluginTriggers
+              pluginTriggers && !recoveringTriggerReceipts
                 ? pluginTriggers.bridgeFor(id).trigger(input)
                 : Promise.reject(new AppError(503, 'host-starting', 'Latch 正在启动。')),
           }
@@ -6463,10 +6477,12 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
       authorize,
       generalChat,
       outsideStart,
+      pluginTopic,
     }: Omit<AutomationStartInput, 'automationId'> & {
       automationId?: string
       generalChat?: true
       outsideStart?: true
+      pluginTopic?: true
     }) {
       return withProjectLock(projectId ?? 'default', 'shared', async () => {
         authorize()
@@ -6489,6 +6505,7 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
           ...(automationId ? { automationId } : {}),
           ...(generalChat ? { generalChat: true as const } : {}),
           ...(outsideStart ? { outsideStart: true as const } : {}),
+          ...(pluginTopic ? { pluginTopic: true as const } : {}),
           initialTitle: title,
           ...(plan.agentContext ? { agentContext: plan.agentContext } : {}),
           // Only where memory and schedule proposals are already allowed (an Agent's schedule): all it proposes is external.
@@ -6589,16 +6606,95 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
         .catch(() => undefined)
       unattendedRuns.watch(id, release, runId)
     }
+    let sourceReplyRevision: string | undefined
+    const pluginReplies = await PluginReplies.open({
+      dataDir,
+      now,
+      bindingCurrent: binding =>
+        replyOwner(binding.pluginId) === binding.ownerKey
+        && registry.revisionSnapshot([binding.pluginId]).revisions[binding.pluginId] === binding.pluginRevision
+        && replySettingsRevision(binding.pluginId, binding.ownerKey) === binding.settingsRevision,
+      grantCurrent: (id, epoch) => {
+        const device = devices.get(id)
+        return (
+          devices.replyEpoch(id) === epoch
+          && !!device
+          && device.status === 'active'
+          && device.dataScope === 'all'
+          && (['view', 'admin', 'run', 'approve:elevated'] as const).every(scope => device.scopes.includes(scope))
+        )
+      },
+      changed: () => {
+        sourceReplyRevision = randomUUID()
+        if (!starting && !closing) refreshPrivate()
+      },
+    })
+    startupCleanup.push(() => pluginReplies.close())
+    recoveringTriggerReceipts = pluginReplies.hasPendingTriggerReceipts()
+    const replyOwner = (id: string): string | undefined => {
+      if (!registry.list().some(plugin => plugin.id === id && plugin.enabled)) return undefined
+      if (pluginAssets.has(id) && (!pluginAssets.get(id).enabled || heldPlugins.isHeld(id))) return undefined
+      return pluginSettingsOwner(id)
+    }
+    const reconcileReplyDrafts = async (sessionId: string) => {
+      await collectSourceReplyDrafts(
+        pluginReplies,
+        sessionId,
+        () => hub!.detail(sessionId),
+        harnessId => {
+          const record = config.settings().agents.find(agent => agent.id === harnessId)
+          return record !== undefined && selectProfile(record).profile?.wire === 'codex'
+        },
+        async (input, reviewOnly) => {
+          if (!reviewOnly && pluginReplies.directDevice(sessionId, input.id)) {
+            try {
+              await pluginReplies.decide(
+                { ...input, decision: 'direct' },
+                sourceReplyEffects(sessionId, () => {}, { listener: 'host' }, true),
+              )
+              return
+            } catch (cause) {
+              // An ended grant leaves the original answer available for a person's decision.
+              if (!(cause instanceof AppError && (cause.status === 403 || cause.status === 409))) throw cause
+            }
+          }
+          await pluginReplies.saveDraft(
+            input,
+            () => {},
+            async () => {
+              await audited({
+                action: 'plugin.reply.edited',
+                actor: { listener: 'host' },
+                target: input.id,
+                detail: { sessionId, textHash: sha256Hex(input.text) },
+              })
+            },
+          )
+        },
+      )
+    }
+    const onReplySettled = (sessionId: string) => {
+      void reconcileReplyDrafts(sessionId).catch(() => log('外部消息的回复草稿暂未同步。'))
+    }
     pluginTriggers = await PluginTriggers.open({
       dataDir,
       audit,
       now,
-      ownerKey: id => {
-        if (!registry.list().some(plugin => plugin.id === id && plugin.enabled)) return undefined
-        const owner = pluginSettingsOwner(id)
-        if (!owner) return undefined
-        if (pluginAssets.has(id) && (!pluginAssets.get(id).enabled || heldPlugins.isHeld(id))) return undefined
-        return owner
+      ownerKey: replyOwner,
+      replies: {
+        store: pluginReplies,
+        settingsRevision: replySettingsRevision,
+        revision: id => {
+          const revision = registry.revisionSnapshot([id]).revisions[id]!
+          // Reject an opted-in trigger before starting a turn if the plugin has no published sender.
+          registry.acquireReplyHandler(id, revision).release()
+          return revision
+        },
+        expiresAt: agentId => {
+          const kind = customAgents.record(agentId).harnessId === STANDARD ? 'standard' : 'acp'
+          return new Date(now() + policy.get().unattended.approvalTtlHours[kind] * 3_600_000).toISOString()
+        },
+        attached: onReplySettled,
       },
       targets: () => {
         const maxLevel = policy.get().unattended.maxLevel
@@ -6648,7 +6744,8 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
       },
       threadState: async (sessionId, agentId) => {
         if (
-          sessionOwner(sessionId) !== agentId
+          !hub!.pluginContextOf(sessionId)
+          || sessionOwner(sessionId) !== agentId
           || hub!.automationOf(sessionId)
           || hub!.pageOriginOf(sessionId)
           || hub!.personalOf(sessionId)
@@ -6665,10 +6762,14 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
           ? 'gone'
           : 'idle'
       },
-      startSession: async ({ requestId, agentId, title, prompt, projectId, authorize }) => {
+      startSession: async ({ requestId, agentId, title, prompt, projectId, authorize, sourceReplyPlugin }) => {
         authorize()
         refuseWhileUpdating('session')
         const plan = agentPlans.automation({ customAgentId: agentId, ...(projectId ? { projectId } : {}) }, 'schedule')
+        if (sourceReplyPlugin) {
+          if (!plan.agentContext) throw new AppError(409, 'agent-unavailable', '缺少目标 Agent 的执行上下文。')
+          plan.agentContext = { ...plan.agentContext, sourceReplyPlugin }
+        }
         const started = await tracked(startRequests, `plugin-trigger:${requestId}`, () =>
           unattendedAgentStart({
             requestId,
@@ -6679,17 +6780,39 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
             authorize,
             ...(agentId === GENERAL_AGENT_ID ? { generalChat: true as const } : {}),
             outsideStart: true,
+            pluginTopic: true,
           }),
         )
         await watchUnattendedRun(started.sessionId, requestId)
         return started
       },
-      continueSession: async ({ deviceId, sessionId, requestId, prompt }) => {
+      continueSession: async ({ deviceId, sessionId, requestId, prompt, sourceReplyPlugin, authorize }) => {
         const device = devices.get(deviceId)
         if (!device) throw new AppError(403, 'plugin-trigger-owner', '授权设备已不可用。')
         const caller = queuedCaller({ deviceId, listener: device.listener, dataScope: 'all' })
-        await sendPrompt(caller, sessionId, queuedPromptSchema.parse({ requestId, prompt }), false, true, { narrower: true }, true)
-        await watchUnattendedRun(sessionId, requestId)
+        if (hub!.pluginContextOf(sessionId)) {
+          try {
+            await sendPrompt(
+              caller,
+              sessionId,
+              queuedPromptSchema.parse({ requestId, prompt }),
+              true,
+              true,
+              { narrower: true, sourceReplyPlugin, authorizeTrigger: authorize },
+              true,
+            )
+            await watchUnattendedRun(sessionId, requestId)
+            return
+          } catch (error) {
+            if (codeOf(error) !== 'plugin-topic-context-changed') throw error
+          }
+        }
+        // A retry may already have reached this topic before a person spoke. Never submit that turn to a second session.
+        const history = await hub!.detail(sessionId)
+        const seen = history.messages.filter(message => message.role === 'user' && message.requestId === requestId)
+        if (!seen.length) return 'new-topic'
+        if (seen.length !== 1 || seen[0]!.steered || seen[0]!.imported || seen[0]!.clipped?.includes('text') || seen[0]!.text !== prompt)
+          throw new AppError(409, 'plugin-trigger-unconfirmed', '原话题的收件结果未能核对，没有再次投递。')
       },
       changed: () => refresh(),
     })
@@ -7326,8 +7449,12 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
       }
     }
     lifecycleListeners.on('runSettled', ({ sessionId, runId }) => {
+      onReplySettled(sessionId)
       unattendedRuns.settled(sessionId, runId)
       agentCodeReturns.poke()
+    })
+    lifecycleListeners.on('sessionDeleted', ({ sessionId }) => {
+      void pluginReplies.deleteSession(sessionId).catch(() => log('已删除话题的回复记录暂未清理。'))
     })
     const reviewNotes = await ReviewNotes.open({ dataDir, now, log })
     startupCleanup.push(() => reviewNotes.close())
@@ -11882,6 +12009,8 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
         ...(snapshot.tasksComplete ? { tasksComplete: snapshot.tasksComplete, tasksAsOf: snapshot.tasksAsOf } : {}),
         approvals: snapshot.approvals,
         ...(snapshot.notifications ? { notifications: snapshot.notifications } : {}),
+        ...(snapshot.sourceReplyRevision ? { sourceReplyRevision: snapshot.sourceReplyRevision } : {}),
+        ...(snapshot.sourceReplyAttention ? { sourceReplyAttention: snapshot.sourceReplyAttention } : {}),
         ...(snapshot.customAgents ? { customAgents: snapshot.customAgents } : {}),
         ...(snapshot.generalAgent ? { generalAgent: snapshot.generalAgent } : {}),
         ...(snapshot.automations ? { automations: snapshot.automations } : {}),
@@ -13190,6 +13319,228 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
         }),
       )
       return { realCwd, folder, target, newTextHash, oldTextHash, reason, previewHash, builtinWrite }
+    }
+
+    function replySettingsRevision(pluginId: string, owner: string): string {
+      return pluginSettings.revision(pluginId, owner, declaredSettings(registry.declaredSettings(pluginId)))
+    }
+
+    function verifyReplySource(
+      sessionId: string,
+      binding: Pick<PluginReplyDelivery, 'pluginId' | 'agentId' | 'ownerKey' | 'pluginRevision' | 'settingsRevision'>,
+    ): void {
+      if (
+        closing
+        || removingSessions.has(sessionId)
+        || hub!.sessionRecord(sessionId)?.archived !== false
+        || sessionOwner(sessionId) !== binding.agentId
+        || !customAgents.find(binding.agentId)
+        || replyOwner(binding.pluginId) !== binding.ownerKey
+        || registry.revisionSnapshot([binding.pluginId]).revisions[binding.pluginId] !== binding.pluginRevision
+        || (binding.settingsRevision && replySettingsRevision(binding.pluginId, binding.ownerKey) !== binding.settingsRevision)
+      )
+        throw new AppError(409, 'plugin-reply-unavailable', '原消息或发送账号已不可用。')
+      customAgents.assertWorksHere(binding.agentId)
+    }
+
+    function sourceReplyEffects(sessionId: string, authorize: () => void, actor: AuditActor, direct: boolean) {
+      const verify = (binding: PluginReplyDelivery) => {
+        authorize()
+        verifyReplySource(sessionId, binding)
+        if (now() >= Date.parse(binding.expiresAt)) throw new AppError(409, 'plugin-reply-expired', '回复已过期。')
+        if (direct) {
+          const deviceId = pluginReplies.directDevice(sessionId, binding.id)
+          if (!deviceId || !hub!.pluginContextOf(sessionId))
+            throw new AppError(403, 'plugin-reply-policy-inactive', '直接回复的授权已失效。')
+          authorizeAutomation(deviceId, { customAgentId: binding.agentId }, 'schedule')
+        }
+      }
+      return {
+        authorize,
+        beforeSend: async (binding: PluginReplyDelivery) => {
+          verify(binding)
+          await audited({
+            action: direct ? 'plugin.reply.direct' : 'plugin.reply.approved',
+            actor,
+            target: binding.id,
+            detail: {
+              sessionId,
+              pluginId: binding.pluginId,
+              operationId: binding.operationId,
+              sourceHash: sha256Hex(canonicalJson(binding.source)),
+              textHash: sha256Hex(binding.text),
+            },
+          })
+          verify(binding)
+        },
+        send: (binding: PluginReplyDelivery) => sendSourceReply(binding, () => verify(binding)),
+      }
+    }
+
+    async function sendSourceReply(binding: PluginReplyDelivery, verify: () => void): Promise<PluginReplyResult> {
+      let lease
+      try {
+        verify()
+        lease = registry.acquireReplyHandler(binding.pluginId, binding.pluginRevision)
+      } catch {
+        return { status: 'unavailable' }
+      }
+      const signal = AbortSignal.timeout(30_000)
+      let timeout!: () => void
+      const aborted = new Promise<{ status: 'unknown' }>(resolve => {
+        timeout = () => resolve({ status: 'unknown' })
+        signal.addEventListener('abort', timeout, { once: true })
+      })
+      // A plugin may outlive its deadline. Keep the lease until it settles; never post again on timeout.
+      const run = Promise.resolve()
+        .then(() =>
+          lease.handler({
+            target: binding.source.target,
+            text: binding.text,
+            operationId: binding.operationId,
+            signal,
+            authorize: () => {
+              signal.throwIfAborted()
+              verify()
+              if (!lease.isCurrent()) throw new AppError(409, 'plugin-reply-unavailable', '来源插件已更新。')
+            },
+          }),
+        )
+        .finally(lease.release)
+      try {
+        return await Promise.race([run, aborted])
+      } finally {
+        signal.removeEventListener('abort', timeout)
+      }
+    }
+
+    async function sourceReplyRoute(
+      req: IncomingMessage,
+      res: ServerResponse,
+      caller: DeviceCaller,
+      method: string,
+      sessionId: string,
+      id?: string,
+      action?: string,
+    ): Promise<void> {
+      const access = agentAccess(caller)
+      if (sessionId.length > 256) throw new AppError(400, 'invalid-session', '会话标识过长。')
+      if (method === 'GET' && !action) {
+        await hub!.harnessOf(sessionId)
+        access.authorize()
+        if (id) json(res, { reply: pluginReplies.get(sessionId, id) })
+        else {
+          const summary = new URL(req.url ?? '/', 'http://latch.invalid').searchParams.get('summary') === '1'
+          json(res, { replies: summary ? pluginReplies.summaries(sessionId) : pluginReplies.list(sessionId) })
+        }
+        return
+      }
+      if (method !== 'POST' || !id || !action) throw new AppError(404, 'not-found', '找不到这项回复。')
+      limits.classC.take(caller.device.id)
+      const body = await jsonBody(req, 32_000)
+      const key = { id, sessionId, deviceId: caller.device.id }
+      if (action === 'draft') {
+        const draft = sourceReplyDraftSchema.parse(body)
+        const authorize = () => {
+          access.authorize()
+          agentAccess(caller, true)
+          assertWritable(sessionId)
+        }
+        const reply = await pluginReplies.saveDraft({ ...key, ...draft }, authorize, async () => {
+          await audited({
+            action: 'plugin.reply.edited',
+            actor: actorOf(caller),
+            target: id,
+            detail: { sessionId, textHash: sha256Hex(draft.text) },
+          })
+        })
+        authorize()
+        json(res, { requestId: draft.requestId, reply })
+        return
+      }
+      if (action === 'policy') {
+        const input = { ...key, ...sourceReplyPolicySchema.parse(body) }
+        const deviceEpoch = devices.replyEpoch(caller.device.id)
+        const authorize = () => {
+          access.authorize()
+          recheck(caller, 'admin')
+          if (input.mode === 'direct') {
+            requireLocal(caller)
+            if (devices.replyEpoch(caller.device.id) !== deviceEpoch)
+              throw new AppError(409, 'device-scope-changed', '授权设备的权限已变化。')
+            recheck(caller, 'approve:elevated')
+            recheck(caller, 'run')
+          }
+        }
+        authorize()
+        const plan = pluginReplies.policyPlan(input)
+        if (!plan.changed) {
+          // A no-op must never become a grant if another device loses authority while a write waits.
+          json(res, { requestId: input.requestId, reply: pluginReplies.get(sessionId, id) })
+          return
+        }
+        const check = () => {
+          authorize()
+          if (input.mode === 'direct') verifyReplySource(sessionId, plan.binding)
+        }
+        check()
+        const stepup =
+          input.mode === 'direct'
+            ? await confirm(
+                req,
+                caller,
+                'policy.change',
+                { ...input, scopeHash: plan.key, deviceEpoch: deviceEpoch ?? null },
+                { form: 'policy.several', slots: { count: '1' } },
+                [
+                  { label: 'Agent', value: redactKnownSecrets(customAgents.record(plan.binding.agentId).name) },
+                  { label: '发送账号', value: redactKnownSecrets(plan.binding.source.account) },
+                  { label: '直接回复至', value: redactKnownSecrets(plan.binding.source.destination) },
+                ],
+                ['后续消息可由此 Agent 直接回到这个会话。回复可能包含它有权读取的资料。'],
+                redactKnownSecrets(plan.binding.source.destination),
+              )
+            : 'none'
+        const reply = await pluginReplies.setPolicy(
+          input,
+          check,
+          async scopeHash => {
+            await audited(
+              {
+                action: 'plugin.reply.policy',
+                actor: actorOf(caller),
+                target: id,
+                stepup,
+                detail: { sessionId, pluginId: plan.binding.pluginId, scopeHash, mode: input.mode },
+              },
+              input.mode === 'review' ? res : undefined,
+            )
+          },
+          deviceEpoch,
+        )
+        access.authorize()
+        json(res, { requestId: input.requestId, reply })
+        return
+      }
+      const decision = sourceReplyDecisionSchema.parse(body)
+      const authorize = () => {
+        access.authorize()
+        if (decision.decision === 'allow') {
+          recheck(caller, 'approve:elevated')
+          assertWritable(sessionId)
+        }
+      }
+      const reply = await pluginReplies.decide(
+        { ...key, ...decision },
+        {
+          ...sourceReplyEffects(sessionId, authorize, actorOf(caller), false),
+          beforeReject: async () => {
+            await audited({ action: 'plugin.reply.rejected', actor: actorOf(caller), target: id, detail: { sessionId } }, res)
+          },
+        },
+      )
+      access.authorize()
+      json(res, { requestId: decision.requestId, reply })
     }
 
     async function decideApproval(req: IncomingMessage, res: ServerResponse, caller: Caller, approvalId: string): Promise<void> {
@@ -16246,6 +16597,7 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
       if (fileRefs.length && !projectFiles(caller)) throw new AppError(403, 'file-scope', '此设备的数据范围已变化。')
       if (attachments.length) await attachmentStore.claim(caller.device.id, input.attachmentIds!, input.requestId, id)
       const authorizeDispatch = () => {
+        writers.authorizeTrigger?.()
         recheck(caller, 'run')
         assertWritable(id)
         if (codeContext !== undefined) authorizeCodeContext(caller, sessionOwner(id), id)
@@ -16279,7 +16631,14 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
                 input.prompt,
                 input.requestId,
                 {
-                  ...(agentTurn ? { agentContext: agentTurn } : {}),
+                  ...(agentTurn
+                    ? {
+                        agentContext: {
+                          ...agentTurn,
+                          ...(writers.sourceReplyPlugin ? { sourceReplyPlugin: writers.sourceReplyPlugin } : {}),
+                        },
+                      }
+                    : {}),
                   ...(writers.agentConsultation ? { authorizeConsultation: writers.authorizeMention } : {}),
                   ...(writers.agentConsultation === 'text-only'
                     ? { consultation: true, recordConsultationGuard: writers.recordConsultationGuard }
@@ -16303,6 +16662,7 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
                   ...(authorizeBuiltinMode ? { authorizeBuiltinMode } : {}),
                 },
                 authorizeDispatch,
+                writers.authorizeTrigger ? 'plugin' : undefined,
               ),
             ),
         )
@@ -19307,6 +19667,11 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
           const topics = pluginTriggers?.topics(snapshot.tasks)
           if (topics?.length) snapshot.pluginTopics = topics
         }
+        if (scope === 'all' && hasBodyWindow()) {
+          if (sourceReplyRevision) snapshot.sourceReplyRevision = sourceReplyRevision
+          const pendingReplies = pluginReplies.attention()
+          if (pendingReplies.length) snapshot.sourceReplyAttention = pendingReplies
+        }
         const proposals = hasBodyWindow() && !attentionOnly ? workProposalRoutes.summaries(scope) : []
         if (proposals.length) snapshot.workProposals = proposals
         const teamSummaries = hasBodyWindow() && !attentionOnly ? teamRoutes.summaries(scope) : []
@@ -19561,6 +19926,12 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
       if (path === '/link/api/tasks' && method === 'POST') {
         requireScope(caller, 'run')
         await createTask(req, res, caller)
+        return
+      }
+      const sourceReply = /^\/link\/api\/tasks\/([^/]+)\/source-replies(?:\/([a-f0-9-]{36})(?:\/(draft|decision|policy))?)?$/u.exec(path)
+      if (sourceReply) {
+        requireScope(caller, 'view')
+        await sourceReplyRoute(req, res, caller, method, safeDecode(sourceReply[1]!), sourceReply[2], sourceReply[3])
         return
       }
       if (await handleQueue(req, res, caller, path, method)) return
@@ -20008,6 +20379,35 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
     registry.watch(id => {
       if (settingsAssets?.has(id) && settingsAssets.get(id).wiring) void settleWiring(id).catch(() => {})
     })
+    await recoverSourceReplyBindings(
+      pluginReplies,
+      async owners => {
+        const listing = await harnessHub.listTasksProven()
+        const fixed = new Set(Object.values(customAgents.chats()).flatMap(chat => (chat.state === 'ready' ? [chat.sessionId] : [])))
+        const topics = listing.tasks.flatMap(task => {
+          const agentId = sessionOwner(task.id)
+          if (
+            !agentId
+            || !owners.has(agentId)
+            || !customAgents.find(agentId)
+            || fixed.has(task.id)
+            || task.forkOf
+            || task.imported
+            || task.origin
+            || task.personal
+            || task.automationId
+            || !harnessHub.outsideStartOf(task.id)
+            || harnessHub.trustOf(task.harnessId)?.kind === 'plugin'
+          )
+            return []
+          return [{ id: task.id, agentId }]
+        })
+        return { complete: wholeListing(listing), topics }
+      },
+      id => harnessHub.detail(id),
+    ).catch(() => log('外部消息的原始会话暂未核实。'))
+    await pluginTriggers.recoverSourceReceipts()
+    recoveringTriggerReceipts = false
     listeners = await startListeners({
       hostId,
       socketPath: runtime.socketPath,
@@ -20052,6 +20452,7 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
       ...(tlsKeyPath ? { tlsKeyPath } : {}),
     })
     starting = false
+    for (const id of pluginReplies.sessionIds()) onReplySettled(id)
     // Once after start: recent idle sessions' local Git for 可交付, in the background (board.ts).
     const boardWarm = setTimeout(() => {
       void harnessHub
@@ -20138,6 +20539,7 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
             { run: () => agentMentions.close(), timeoutMs: 5_000 },
             // A trigger waiting behind a running turn ends here, before the turn is ended for the stop.
             { run: () => pluginTriggers?.close(), timeoutMs: 5_000 },
+            { run: () => pluginReplies.close(), timeoutMs: 5_000 },
             { run: () => agentCodeReturns.close(), timeoutMs: 5_000 },
             { run: () => handoffs.close(), timeoutMs: 5_000 },
             { run: () => reviewNotes.close(), timeoutMs: 5_000 },

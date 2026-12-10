@@ -1950,7 +1950,11 @@ describe('scope changes against a confirmed base', () => {
     expect(epoch).toBeTruthy()
     await context.devices.setScopes(device.id, { dataScope: 'all' }, actor, 'lpc-local')
     expect(seen).toEqual([device.id])
-    expect((await context.reopen()).prFollowEpoch(device.id)).toBe(epoch)
+    const reopened = await context.reopen()
+    expect(reopened.prFollowEpoch(device.id)).toBe(epoch)
+    expect(reopened.replyEpoch(device.id)).toBeTruthy()
+    expect(reopened.replyEpoch(device.id)).toBe(context.devices.replyEpoch(device.id))
+    expect(context.devices.get(device.id)).not.toHaveProperty('replyEpoch')
     expect(context.devices.get(device.id)).not.toHaveProperty('prFollowEpoch')
   })
 

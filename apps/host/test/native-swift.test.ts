@@ -3025,6 +3025,60 @@ describe.skipIf(process.platform !== 'darwin')('Swift native core interoperabili
     for (const invalid of [Buffer.from([100, 97, 116, 97, 58, 0xff, 10, 10]), Buffer.from('event: unsafe.event\n\n')])
       await expect(invoke({ operation: 'events', chunks: [invalid.toString('hex')] })).rejects.toThrow('rejected')
   })
+  it('binds native source replies to the private topic, frozen revision and exact decision request', async () => {
+    const owner = 'agt_11111111-1111-4111-8111-111111111111'
+    const id = '12340000-1111-4555-8555-123400000000'
+    const sourceReply = {
+      id,
+      sessionId: 'topic',
+      turnRequestId: '33330000-1111-4555-8555-333300000000',
+      policy: { mode: 'direct', revision: 1, audience: 'private' },
+      account: 'Bot',
+      destination: '原私聊',
+      message: '你好',
+      status: 'draft',
+      revision: 2,
+      text: '草稿',
+    }
+    const snapshot = {
+      device: { status: 'active', scopes: ['view', 'approve:elevated', 'admin'], dataScope: 'all' },
+      catalog: { features: { customAgents: true, sourceReplies: true } },
+      tasks: [{ id: 'topic', agent: { customAgentId: owner } }],
+      customAgents: [{ id: owner, name: '文档助手' }],
+      sourceReplyAttention: [
+        { ...sourceReply, agentId: owner },
+        { ...sourceReply, id, agentId: 'general' },
+      ],
+    }
+    expect(
+      await invoke({
+        operation: 'phoneAgents',
+        sourceReply,
+        snapshot,
+        oldHost: { ...snapshot, catalog: { features: { customAgents: true } } },
+        viewer: { ...snapshot, device: { ...snapshot.device, scopes: ['view'] } },
+      }),
+    ).toEqual({
+      revokeAllowed: true,
+      viewerRevoke: false,
+      revokeConfirmed: true,
+      stalePolicy: false,
+      attention: [id],
+      withdrawn: true,
+      oldHost: true,
+      elevated: true,
+      viewer: false,
+      draft: '修改后的全文',
+      listPath: '/link/api/tasks/topic/source-replies?summary=1',
+      detailPath: `/link/api/tasks/topic/source-replies/${id}`,
+      queryAllowed: true,
+      indexIsNotBody: true,
+      decisionPath: `/link/api/tasks/topic/source-replies/${id}/decision`,
+      unknownAcknowledged: true,
+      wrongRequest: false,
+      wrongSession: false,
+    })
+  })
   it('addresses only the chosen local personal agent and requires a matching confirmed mention receipt', async () => {
     const owner = 'agt_11111111-1111-1111-1111-111111111111'
     const target = 'agt_22222222-2222-2222-2222-222222222222'

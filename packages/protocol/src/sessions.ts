@@ -610,6 +610,8 @@ export interface Message {
   id: string
   role: 'user' | 'assistant' | 'tool' | 'system'
   text: string
+  /** Codex assistant item provenance. An unconfirmed stream has no matching completed item; older records omit this. */
+  codexPhase?: 'commentary' | 'partial_answer' | 'final_answer' | 'unknown' | 'unconfirmed'
   /** User input request identity, kept across retries and restarts. */
   requestId?: string
   /** Host-recorded source of a personal chat turn. Older rows may have no evidence of the source. */

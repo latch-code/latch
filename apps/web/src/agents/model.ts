@@ -213,6 +213,7 @@ export interface AgentDraft {
   engineOptions?: Record<string, string>
   defaultProjectId?: string
   skills: string[]
+  ownSkills?: CustomAgentDetail['agent']['ownSkills']
   consultation?: ConsultationScope
   useOwnPermissionsForConsultations?: boolean
   canDispatchCode?: boolean
@@ -235,6 +236,7 @@ export function draftOf(agent: CustomAgentDetail['agent']): AgentDraft {
     ...(agent.engineOptions ? { engineOptions: { ...agent.engineOptions } } : {}),
     ...(agent.defaultProjectId ? { defaultProjectId: agent.defaultProjectId } : {}),
     skills: agent.skills,
+    ownSkills: agent.ownSkills ?? [],
     consultation: consultationScope(agent),
     useOwnPermissionsForConsultations: !!agent.useOwnPermissionsForConsultations,
     canDispatchCode: !!agent.canDispatchCode,
@@ -319,6 +321,7 @@ export function patchOf(base: AgentDraft, next: AgentDraft): Omit<CustomAgentPat
   if (!same(base.engineOptions, next.engineOptions)) patch.engineOptions = next.engineOptions ?? null
   if (!same(base.defaultProjectId, next.defaultProjectId)) patch.defaultProjectId = next.defaultProjectId ?? null
   if (!same(base.skills, next.skills)) patch.skills = next.skills
+  if (!same(base.ownSkills ?? [], next.ownSkills ?? [])) patch.ownSkills = next.ownSkills ?? []
   if (!same(base.tools, next.tools)) patch.tools = next.tools ?? null
   return patch
 }
@@ -378,7 +381,11 @@ export type WriteOutcome =
 export function writeOutcome(error: unknown): WriteOutcome {
   if (
     error instanceof ApiError
-    && (error.code === 'agent-changed' || error.code === 'agent-memory-deleted' || error.code === 'automation-changed')
+    && (error.code === 'agent-changed'
+      || error.code === 'agent-memory-deleted'
+      || error.code === 'automation-changed'
+      || error.code === 'plugin-reply-changed'
+      || error.code === 'plugin-reply-expired')
   )
     return { kind: 'conflict', message: error.message }
   if (error instanceof ApiError && error.code === 'agent-write-unknown') return { kind: 'unknown', message: error.message }

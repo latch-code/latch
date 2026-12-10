@@ -183,6 +183,21 @@ const said = (detail: DriverTaskDetail, role: string) =>
 const sent = (log: LogEntry[], method: string) => log.filter(entry => entry.event === 'recv' && entry.method === method)
 
 describe('Codex over its app-server', () => {
+  it('keeps streamed progress, unclassified text and the terminal answer distinct', async () => {
+    const t = await computer()
+    const bridge = await t.open()
+    const sessionId = await start(bridge, t.main, 'reply-phases')
+    const result = await settled(bridge, sessionId)
+    expect(result.messages.filter(row => row.role === 'assistant').map(row => [row.text, row.codexPhase])).toEqual([
+      ['Working', 'commentary'],
+      ['Partial', 'partial_answer'],
+      ['Unclassified', 'unknown'],
+      ['Streamed body', 'unconfirmed'],
+      ['Completion only', 'final_answer'],
+      ['Finished', 'final_answer'],
+    ])
+  })
+
   it.skipIf(process.platform === 'win32')('keeps original CLI configuration out of thread startup, turn changes and recovery', async () => {
     const home = await mkdtemp(join(tmpdir(), 'latch-codex-cli-config-'))
     cleanups.push(() => rm(home, { recursive: true, force: true }))

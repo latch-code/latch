@@ -89,10 +89,12 @@ private struct AgentList: View {
     @EnvironmentObject private var model: PhoneModel
     @Binding var selection: String?
     @State private var creating = false
+    @State private var reply: PhoneSourceReply.Target?
     var body: some View {
         let access = model.agentAccess
         let entries = PhoneAgents.entries(model.snapshot, windowOpen: model.verifiedUntil != nil)
         let delegated = access == .ready ? model.delegatedAttention() : []
+        let replies = access == .ready ? PhoneSourceReply.attention(model.snapshot) : []
         // A list with nothing in it draws its state in the middle of the page, not as a row under the title.
         let bare = access != .ready || (entries.isEmpty && delegated.isEmpty && model.createdHelper == nil)
         List(selection: $selection) {
@@ -114,8 +116,13 @@ private struct AgentList: View {
                         }.plainAgentRow()
                     }
                 }
-                if !delegated.isEmpty {
+                if !delegated.isEmpty || !replies.isEmpty {
                     Section {
+                        ForEach(replies) { item in
+                            Button { reply = item.target } label: {
+                                PhoneNavigationLabel { Text("审阅回复 · " + PhoneConversation.visible(PhoneAgents.record(model.snapshot, id: item.owner)["name"].string ?? "Agent")) }
+                            }.buttonStyle(.plain).plainAgentRow()
+                        }
                         ForEach(delegated) { DelegatedTaskRow(task: $0).plainAgentRow() }
                     } header: {
                         Text("等你处理").font(.headline).foregroundStyle(PhoneTheme.ink).textCase(nil)
@@ -160,9 +167,13 @@ private struct AgentList: View {
             HelperCreateSheet { id in creating = false; selection = id; model.createdHelper = nil }.presentationCornerRadius(28)
         }
         #if LATCH_SCREENS
-        .onAppear { if ScreensStage.scene == "agent-create" { creating = true } }
+        .onAppear {
+            if ScreensStage.scene == "agent-create" { creating = true }
+            if ScreensStage.scene == "agent-source-reply" { reply = replies.first?.target }
+        }
         #endif
-        .onChange(of: model.privateSnapshot.epoch) { _, _ in creating = false }
+        .sheet(item: $reply) { SourceReplySheet(target: $0) }
+        .onChange(of: model.privateSnapshot.epoch) { _, _ in creating = false; reply = nil }
         .refreshable {
             if model.agentAccess == .closed && model.connected { await model.openAgents() }
             else { await model.refreshInbox() }

@@ -6,6 +6,41 @@ func phoneAgentsFixture(_ input: [String: Any]) throws -> [String: Any] {
     let value = try NativeJSON.decode(JSONSerialization.data(withJSONObject: input))
     let snapshot = value["snapshot"], catalog = snapshot["catalog"]
     let general = PhoneAgents.record(snapshot, id: PhoneAgents.generalId)
+    if let row = PhoneSourceReply(value["sourceReply"], session: "topic") {
+        let draft = try row.write(.save("修改后的全文"))
+        let approve = try row.write(.approve)
+        let route = PhoneSourceReply.Write(approve)!
+        var acknowledged = value["sourceReply"].object
+        acknowledged["status"] = .string("unknown")
+        acknowledged["revision"] = .number(Double(row.revision + 1))
+        func receipt(_ id: String, _ reply: [String: NativeJSON]) -> NativeJSON {
+            .object(["requestId": .string(id), "reply": .object(reply)])
+        }
+        var other = acknowledged
+        other["sessionId"] = .string("other")
+        let indexPath = PhoneSourceReply.listPath(row.target.session)!
+        var summary = value["sourceReply"].object
+        for key in ["account", "message", "text"] { summary[key] = nil }
+        let revoke = try row.requireReview()
+        let revokeRoute = PhoneSourceReply.Write(revoke)!
+        var after = acknowledged
+        after["policy"] = .object(["mode": .string("review"), "revision": .number(2), "audience": .string("private")])
+        return ["revokeAllowed": revokeRoute.permitted(revoke, in: snapshot),
+            "viewerRevoke": revokeRoute.permitted(revoke, in: value["viewer"]),
+            "revokeConfirmed": revokeRoute.confirms(receipt(revoke.requestId, after), request: revoke),
+            "stalePolicy": revokeRoute.confirms(receipt(revoke.requestId, acknowledged), request: revoke),
+            "attention": PhoneSourceReply.attention(snapshot).map(\.id),
+            "listPath": indexPath, "detailPath": row.target.path, "queryAllowed": NativeWorkspace.readable(indexPath),
+            "indexIsNotBody": PhoneSourceReply.Summary(.object(summary), session: row.target.session)?.target == row.target && PhoneSourceReply(.object(summary), session: row.target.session) == nil,
+            "withdrawn": PhoneAgents.withoutPrivate(snapshot)["sourceReplyAttention"] == .null,
+            "oldHost": PhoneSourceReply.attention(value["oldHost"]).isEmpty,
+            "elevated": route.permitted(approve, in: snapshot),
+            "viewer": route.permitted(approve, in: value["viewer"]),
+            "draft": (try NativeJSON.decode(draft.body))["text"].string ?? "",
+            "decisionPath": approve.path, "unknownAcknowledged": route.confirms(receipt(approve.requestId, acknowledged), request: approve),
+            "wrongRequest": route.confirms(receipt("wrong", acknowledged), request: approve),
+            "wrongSession": route.confirms(receipt(approve.requestId, other), request: approve)]
+    }
     if value["delegatedProbe"].bool {
         let source = value["sourceId"].string
         let stopping = Set(value["stopping"].array.compactMap(\.string))

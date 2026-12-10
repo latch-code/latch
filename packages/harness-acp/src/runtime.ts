@@ -456,6 +456,7 @@ const MCP_FAILURE_TEXT: Readonly<Record<McpStartFailure, string>> = {
 }
 
 interface Segment {
+  codexPhase?: Message['codexPhase']
   id: string
   text: string
   reasoning: string
@@ -10744,6 +10745,17 @@ export class AgentRuntime implements Bridge {
         if (parsed.data.team && !run) this.scheduleIdle(taskId)
         break
       }
+      case 'latch/codex-message-completed': {
+        const segment = run?.segment
+        if (this.selection.profile?.wire !== 'codex' || !segment?.acpMessageId || segment.acpMessageId !== update.messageId) return
+        const phase = update.phase
+        if (
+          segment.text === update.text
+          && (phase === 'final_answer' || phase === 'partial_answer' || phase === 'commentary' || phase === 'unknown')
+        )
+          segment.codexPhase = phase
+        return
+      }
       case 'latch/codex-team-root-completed':
         if (this.selection.profile?.wire !== 'codex' || !run?.segment) return
         this.settleSegment(run, task, 'completed')
@@ -10945,6 +10957,8 @@ export class AgentRuntime implements Bridge {
       }
     else if (acpMessageId && !segment.acpMessageId) segment.acpMessageId = acpMessageId
     if (kind === 'text') {
+      // Only a matching completed native item can establish the phase of the whole streamed text.
+      if (this.selection.profile?.wire === 'codex') segment.codexPhase = 'unconfirmed'
       // A retry after this text is another one, with its own row.
       run.retry = undefined
       segment.text = append(segment.text, piece)
@@ -10970,6 +10984,7 @@ export class AgentRuntime implements Bridge {
         role: 'assistant',
         text: segment.text,
         state,
+        ...(segment.codexPhase ? { codexPhase: segment.codexPhase } : {}),
         ...(segment.reasoning ? { reasoning: segment.reasoning } : {}),
         createdAt: isoTime(segment.createdAt),
         completedAt: this.now(),
@@ -10995,6 +11010,7 @@ export class AgentRuntime implements Bridge {
       open && last?.id === open.id && (!acpMessageId || !open.acpMessageId || open.acpMessageId === acpMessageId) ? last : undefined
     if (!target) {
       target = { id: this.messageId(task, acpMessageId), role: 'assistant', text: '', state: 'completed', createdAt: this.now() }
+      if (this.selection.profile?.wire === 'codex') target.codexPhase = 'unconfirmed'
       task.messages.push(target)
       this.stray.set(taskId, { id: target.id, ...(acpMessageId ? { acpMessageId } : {}) })
     }

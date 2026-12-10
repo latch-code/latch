@@ -18,6 +18,7 @@ export const PLUGIN_MARKETPLACE_PAGE = {
 
 /** Optional feature discovery; older Hosts omit these fields. */
 export interface HostFeatures {
+  sourceReplies?: true
   /** 设置 › MCP: Latch's own MCP servers (`/mcp/servers`). */
   mcp?: true
   /** 设置 › 扩展: `GET /extensions`, each Harness's reported commands and skills (docs/HARNESSES.md#扩展). */

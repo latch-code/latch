@@ -34,6 +34,7 @@ import type { ShellState } from '../shell/useShellLayout.tsx'
 import { AgentAvatar } from './AgentAvatar.tsx'
 import { ExternalMessages, externalTopics } from './ExternalMessages.tsx'
 import { agentOpening } from './AgentChat.tsx'
+import { SourceReplyDialog, type SourceReplyTarget } from './SourceReplies.tsx'
 import { BatchApprovalAction } from './BatchApprovalAction.tsx'
 import { ProfileSlot } from './AgentProfile.tsx'
 import { RosterMark } from './AgentsSpaceList.tsx'
@@ -74,6 +75,7 @@ const COPY = defineCopy(
     capOff: '未开启能力',
     capConfigure: '调整能力',
     proposalsGroup: '待你确认的提议',
+    replyDraft: '审阅外部消息回复',
     deliveryReady: '交付草稿就绪',
     goDeliver: '去对话交付',
     openCode: '打开代码会话',
@@ -126,6 +128,7 @@ const COPY = defineCopy(
     capOff: 'No extra capabilities enabled',
     capConfigure: 'Configure',
     proposalsGroup: 'Proposals waiting for you',
+    replyDraft: 'Review outgoing reply',
     deliveryReady: 'Delivery draft ready',
     goDeliver: 'Review & deliver',
     openCode: 'Open code session',
@@ -333,6 +336,7 @@ export function AgentWorkbench({ shell, owner, onBack }: { shell: ShellState; ow
     }, [reloadProposals, refreshShell]),
   )
   const [opened, setOpened] = useState<string>()
+  const [replyTarget, setReplyTarget] = useState<SourceReplyTarget & { owner: string }>()
   const [showAllReturned, setShowAllReturned] = useState(false)
   const [acceptingMemories, setAcceptingMemories] = useState(false)
 
@@ -465,6 +469,7 @@ export function AgentWorkbench({ shell, owner, onBack }: { shell: ShellState; ow
                 {(data.attentionSessions.length > 0
                   || data.attentionDelegated.length > 0
                   || data.readyDeliveries.length > 0
+                  || data.replyDrafts.length > 0
                   || pendingProposals.length > 0) && (
                   <section
                     className="work-overview work-overview-group agents-home-waiting"
@@ -478,6 +483,7 @@ export function AgentWorkbench({ shell, owner, onBack }: { shell: ShellState; ow
                           data.attentionSessions.length
                           + data.attentionDelegated.length
                           + data.readyDeliveries.length
+                          + data.replyDrafts.length
                           + pendingProposals.length
                         }
                       />
@@ -495,6 +501,29 @@ export function AgentWorkbench({ shell, owner, onBack }: { shell: ShellState; ow
                               expanded={task.id === activeDecision}
                               onExpand={() => setOpened(task.id)}
                             />
+                          </li>
+                        ))}
+                      </ul>
+                    )}
+                    {data.replyDrafts.length > 0 && (
+                      <ul className="work-overview-list">
+                        {data.replyDrafts.map(item => (
+                          <li key={item.id}>
+                            <button
+                              type="button"
+                              className="agent-wb-row agent-wb-row-main"
+                              onClick={() => setReplyTarget({ ...item, owner })}>
+                              <span className="agent-wb-row-icon">
+                                <Icon icon={MessageGlyph} size={16} />
+                              </span>
+                              <span className="agent-wb-row-text">
+                                <span className="agent-wb-row-title">{COPY.replyDraft}</span>
+                                <span className="agent-wb-row-meta">
+                                  <VisibleText text={snapshot.tasks.find(task => task.id === item.sessionId)?.title ?? COPY.untitled} />
+                                </span>
+                              </span>
+                              <ChevronRightGlyph size={14} aria-hidden="true" />
+                            </button>
                           </li>
                         ))}
                       </ul>
@@ -793,6 +822,14 @@ export function AgentWorkbench({ shell, owner, onBack }: { shell: ShellState; ow
           </div>
         </div>
       </div>
+      {!locked && !missing && replyTarget?.owner === owner && (
+        <SourceReplyDialog
+          key={`${snapshot.device.id}:${replyTarget.id}`}
+          shell={shell}
+          target={replyTarget}
+          onClose={() => setReplyTarget(undefined)}
+        />
+      )}
       {!phone && shell.profileShown && (
         <aside className="agent-chat-profile">
           <ProfileSlot owner={owner} />

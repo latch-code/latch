@@ -112,6 +112,10 @@ export interface AppSnapshot {
   automations?: AutomationSummary[]
   /** Memory proposals by owner (an Agent's ID or `general`), under the same condition: counts only, never their text. */
   agentProposals?: Record<string, AgentProposalState>
+  /** Invalidates open private reply views after a decision, delivery or permission change. */
+  sourceReplyRevision?: string
+  /** Private pending replies, without external addresses or message content. */
+  sourceReplyAttention?: Array<{ agentId: string; sessionId: string; turnRequestId: string; id: string; revision: number }>
   /** Schedule result cards by owner, under the same condition: counts and a time only. */
   agentResults?: Record<string, AgentResultState>
   /** What the Host recorded about this computer, under the same condition: no IDs. */

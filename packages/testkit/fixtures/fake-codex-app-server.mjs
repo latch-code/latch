@@ -306,12 +306,13 @@ function finishMember(member, text, status, error) {
   notify('turn/completed', { threadId: member.id, turn: terminal })
 }
 
-async function reply(text) {
+async function reply(text, phase, startPhase = phase) {
   const id = `msg-${randomUUID()}`
   // Codex times its items itself: when the message began and ended.
   const startedAtMs = Date.now()
-  const end = item({ type: 'agentMessage', id, text: '', startedAtMs }, () => ({
+  const end = item({ type: 'agentMessage', id, text: '', phase: startPhase, startedAtMs }, () => ({
     type: 'agentMessage',
+    phase,
     id,
     text,
     startedAtMs,
@@ -345,6 +346,17 @@ async function play(text) {
     await reply('Previous usage arrived.')
     while (!turn.cancelled && !existsSync(join(thread.cwd, 'release-token-usage'))) await sleep(10)
     return turn.cancelled ? 'interrupted' : undefined
+  }
+  if (word === 'reply-phases') {
+    await reply('Working', 'commentary')
+    await reply('Partial', undefined, 'partial_answer')
+    await reply('Unclassified')
+    const id = 'streamed-' + randomUUID()
+    const completed = { type: 'agentMessage', id, text: 'Different body', phase: 'final_answer' }
+    notify('item/agentMessage/delta', { threadId: thread.id, turnId: turn.id, itemId: id, delta: 'Streamed body' })
+    notify('item/completed', { threadId: thread.id, turnId: turn.id, item: completed })
+    notify('item/completed', { threadId: thread.id, turnId: turn.id, item: { ...completed, id: randomUUID(), text: 'Completion only' } })
+    return reply('Finished', 'final_answer')
   }
   if (word === 'echo') return reply(`echo: ${text}`)
   // `image <result|saved|failed|big|bad|two> [WxH]`: Codex's image tool as 0.170 reports it (`imageGeneration`). Each

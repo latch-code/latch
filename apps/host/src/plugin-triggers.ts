@@ -9,6 +9,7 @@ import {
   type PluginAgentTriggerResult,
 } from '@latch-code/sdk'
 import { canonicalJson, redactKnownSecrets, sha256Hex, type AtomicWriteFs } from '@latch-code/core/node-kit'
+import { pluginReplySourceSchema, replySourceIdentity, type PluginReplies, type ReplyGrantTicket } from './plugin-replies.ts'
 import { AgentJournal } from './agent-journal.ts'
 import type { AuditLog } from './audit.ts'
 
@@ -43,6 +44,7 @@ export const pluginTriggerInputSchema = z.strictObject({
     .max(80)
     .refine(value => !/[\p{Cc}\p{Cf}]/u.test(value))
     .optional(),
+  reply: pluginReplySourceSchema.optional(),
   prompt: z.string().trim().min(1).max(16_000).refine(plainLine),
   projectId: z
     .string()
@@ -72,6 +74,14 @@ const stateSchema = z.strictObject({
   sessions: z.array(z.string().min(1).max(256)).max(MAX_OWNED_SESSIONS).default([]),
 })
 type State = z.infer<typeof stateSchema>
+interface AcceptedTrigger {
+  receiptKey: string
+  threadKeyHash?: string
+  payload: string
+  agentId: string
+  sessionId: string
+  created: boolean
+}
 
 const digest = (value: unknown) => sha256Hex(canonicalJson(value))
 const uuidFromHex = (hex: string) =>
@@ -90,6 +100,13 @@ export interface PluginTriggersOptions {
   /** Install identity of `pluginId` (or `'startup'` for `--plugin`); undefined when `pluginId` is not active. */
   ownerKey(pluginId: string): string | undefined
   /** Lists `通用` and every saved Personal Agent with its current availability and unattended eligibility. */
+  replies?: {
+    store: PluginReplies
+    revision(pluginId: string): string
+    settingsRevision?(pluginId: string, owner: string): string
+    expiresAt(agentId: string): string
+    attached(sessionId: string): void
+  }
   targets(): PluginAgentTarget[]
   /**
    * Verifies `agentId` (and optional `projectId`) may be triggered unattended now under `policy.json`'s `unattended`
@@ -110,9 +127,17 @@ export interface PluginTriggersOptions {
     prompt: string
     projectId?: string
     authorize: () => void
+    sourceReplyPlugin?: { id: string; revision: string }
   }): Promise<{ sessionId: string }>
   /** Sends a follow-up turn to an existing topic session as unattended outside content without device grants. */
-  continueSession(input: { deviceId: string; sessionId: string; requestId: string; prompt: string }): Promise<void>
+  continueSession(input: {
+    deviceId: string
+    sessionId: string
+    requestId: string
+    prompt: string
+    authorize: () => void
+    sourceReplyPlugin?: { id: string; revision: string }
+  }): Promise<void | 'new-topic'>
   changed(): void
 }
 
@@ -220,15 +245,37 @@ export class PluginTriggers {
 
   private async trigger(pluginId: string, raw: PluginAgentTriggerInput): Promise<PluginAgentTriggerResult> {
     const owner = this.requireActive(pluginId)
-    const parsed = pluginTriggerInputSchema.parse(raw)
+    const result = pluginTriggerInputSchema.safeParse(raw)
+    if (!result.success && raw?.reply !== undefined) throw new AppError(400, 'plugin-reply-source', '原消息的回复信息无效。')
+    if (!result.success) throw result.error
+    const parsed = result.data
+    const replyRevision = parsed.reply ? this.options.replies?.revision(pluginId) : undefined
+    if (parsed.reply && !replyRevision) throw new AppError(409, 'plugin-reply-unavailable', '此插件未登记原消息回复。')
     await this.journal.recover()
     const receiptKey = digest(['plugin-trigger', pluginId, owner, parsed.requestId])
-    const payload = digest(parsed)
+    const payload = digest(parsed.reply ? { ...parsed, reply: replySourceIdentity(parsed.reply) } : parsed)
     const prior = this.journal.read().receipts[receiptKey]
     if (prior) {
       if (prior.hash !== payload) throw new AppError(409, 'request-conflict', '同一个请求标识不能用于不同触发内容。')
       return { sessionId: prior.sessionId, created: prior.created, replayed: true }
     }
+
+    const threadKeyHash = parsed.threadKey ? digest(['plugin-thread', pluginId, owner, parsed.agentId, parsed.threadKey]) : undefined
+    const settingsRevision = parsed.reply?.conversation ? this.options.replies?.settingsRevision?.(pluginId, owner) : undefined
+    const ticket =
+      parsed.reply && replyRevision && settingsRevision && threadKeyHash
+        ? this.options.replies?.store.ticket(
+            {
+              pluginId,
+              ownerKey: owner,
+              pluginRevision: replyRevision,
+              settingsRevision,
+              agentId: parsed.agentId,
+              source: parsed.reply,
+            },
+            this.journal.read(state => state.threads[threadKeyHash]?.sessionId),
+          )
+        : undefined
 
     const lockKey = parsed.threadKey
       ? `${pluginId}:${owner}:${parsed.agentId}:${parsed.threadKey}`
@@ -237,7 +284,12 @@ export class PluginTriggers {
     if (parsed.threadKey && ahead >= MAX_THREAD_WAITING)
       throw new AppError(429, 'plugin-trigger-queue-full', `这个话题已有 ${MAX_THREAD_WAITING} 个事件在等当前一轮结束，请稍后再试。`)
     this.inLine.set(lockKey, ahead + 1)
-    return this.serial(lockKey, () => this.deliver(pluginId, owner, parsed, receiptKey, payload)).finally(() => {
+    // A concurrent duplicate can name another thread. Serialize its receipt as well as the topic queue.
+    return this.serial(lockKey, () =>
+      this.serial('receipt/' + receiptKey, () =>
+        this.deliver(pluginId, owner, parsed, receiptKey, payload, { replyRevision, settingsRevision, threadKeyHash, ticket }),
+      ),
+    ).finally(() => {
       const left = (this.inLine.get(lockKey) ?? 1) - 1
       if (left > 0) this.inLine.set(lockKey, left)
       else this.inLine.delete(lockKey)
@@ -250,7 +302,9 @@ export class PluginTriggers {
     parsed: z.infer<typeof pluginTriggerInputSchema>,
     receiptKey: string,
     payload: string,
+    binding: { replyRevision?: string; settingsRevision?: string; threadKeyHash?: string; ticket?: ReplyGrantTicket },
   ): Promise<PluginAgentTriggerResult> {
+    const { replyRevision, settingsRevision, threadKeyHash, ticket } = binding
     const again = this.journal.read().receipts[receiptKey]
     if (again) {
       if (again.hash !== payload) throw new AppError(409, 'request-conflict', '同一个请求标识不能用于不同触发内容。')
@@ -258,6 +312,11 @@ export class PluginTriggers {
     }
     const checkAuthority = () => {
       if (this.options.ownerKey(pluginId) !== owner) throw new AppError(409, 'plugin-disabled', '插件已停用或已更新。')
+      if (
+        (replyRevision && this.options.replies?.revision(pluginId) !== replyRevision)
+        || (settingsRevision && this.options.replies?.settingsRevision?.(pluginId, owner) !== settingsRevision)
+      )
+        throw new AppError(409, 'plugin-revision-changed', '来源插件已更新，请重新接收消息。')
       return this.options.authorize(parsed.agentId, parsed.projectId)
     }
     // A refused trigger takes no slot of the plugin's allowance.
@@ -271,9 +330,9 @@ export class PluginTriggers {
       redactKnownSecrets(parsed.title ?? cleanPrompt.split('\n')[0] ?? '外部事件')
         .replace(/\s+/gu, ' ')
         .trim()
-        .slice(0, 60) || '外部事件'
+        .slice(0, 60)
+        .replace(/\p{Surrogate}/gu, '') || '外部事件'
 
-    const threadKeyHash = parsed.threadKey ? digest(['plugin-thread', pluginId, owner, parsed.agentId, parsed.threadKey]) : undefined
     const boundThread = threadKeyHash ? this.journal.read().threads[threadKeyHash] : undefined
     // A busy thread keeps its session: the event waits behind the turn under way rather than opening another.
     let thread =
@@ -287,7 +346,7 @@ export class PluginTriggers {
       })
       thread = await this.options.threadState(boundThread!.sessionId, parsed.agentId)
     }
-    const continueId = thread === 'idle' ? boundThread!.sessionId : undefined
+    let continueId = thread === 'idle' ? boundThread!.sessionId : undefined
 
     const { deviceId, projectId } = checkAuthority()
     await this.options.audit.append({
@@ -304,23 +363,55 @@ export class PluginTriggers {
     })
 
     const internalRequestId = uuidFromHex(digest(['plugin-run', pluginId, owner, parsed.requestId]))
-    let sessionId: string
-    let created: boolean
-    if (continueId) {
-      await this.options.continueSession({
+    const replyTurn = this.options.replies
+    let attachedId: string | undefined
+    if (replyTurn && parsed.reply && replyRevision) {
+      const route = await replyTurn.store.bind(
+        {
+          pluginId,
+          ownerKey: owner,
+          pluginRevision: replyRevision,
+          ...(settingsRevision ? { settingsRevision } : {}),
+          triggerHash: payload,
+          promptHash: sha256Hex(framedPrompt),
+          agentId: parsed.agentId,
+          turnRequestId: internalRequestId,
+          source: parsed.reply,
+          expiresAt: replyTurn.expiresAt(parsed.agentId),
+        },
+        continueId,
+        { key: receiptKey, ...(threadKeyHash ? { thread: threadKeyHash } : {}) },
+        ticket,
+      )
+      continueId = route.continueId
+      attachedId = route.attachedId
+      checkAuthority()
+    }
+    const replyContext = replyRevision ? { sourceReplyPlugin: { id: pluginId, revision: replyRevision } } : {}
+    let sessionId = attachedId
+    let created = continueId === undefined
+    if (!sessionId && continueId) {
+      const result = await this.options.continueSession({
         deviceId,
         sessionId: continueId,
         requestId: internalRequestId,
         prompt: framedPrompt,
+        authorize: () => {
+          checkAuthority()
+        },
+        ...replyContext,
       })
-      sessionId = continueId
-      created = false
-    } else {
+      if (result === 'new-topic') {
+        if (replyRevision && replyTurn) await replyTurn.store.releaseContinuation(internalRequestId, continueId)
+      } else sessionId = continueId
+    }
+    if (!sessionId) {
       const started = await this.options.startSession({
         requestId: internalRequestId,
         agentId: parsed.agentId,
         title: cleanTitle,
         prompt: framedPrompt,
+        ...replyContext,
         ...(projectId ? { projectId } : {}),
         authorize: () => {
           checkAuthority()
@@ -330,22 +421,52 @@ export class PluginTriggers {
       created = true
     }
 
-    const stamp = new Date(this.now()).toISOString()
-    await this.journal.change(receiptKey, payload, state => {
-      state.receipts[receiptKey] = { hash: payload, sessionId, created, at: stamp }
-      trimMap(state.receipts, MAX_RECEIPTS)
-      if (threadKeyHash) {
-        state.threads[threadKeyHash] = { sessionId, agentId: parsed.agentId, updatedAt: stamp }
-        trimMap(state.threads, MAX_THREADS)
-      }
-      if (!state.sessions.includes(sessionId)) {
-        state.sessions.push(sessionId)
-        if (state.sessions.length > MAX_OWNED_SESSIONS) state.sessions.splice(0, state.sessions.length - MAX_OWNED_SESSIONS)
-      }
-      return { value: sessionId }
-    })
+    if (replyRevision && replyTurn) {
+      await replyTurn.store.attach(internalRequestId, sessionId)
+      replyTurn.attached(sessionId)
+    }
+    await this.recordAccepted({ receiptKey, payload, sessionId, created, threadKeyHash, agentId: parsed.agentId }, attachedId !== undefined)
+    if (replyRevision && replyTurn) await replyTurn.store.finishTriggerReceipt(internalRequestId)
     this.options.changed()
     return { sessionId, created, replayed: false }
+  }
+
+  /** Only an already attached source binding proves acceptance. Never start a turn during recovery. */
+  async recoverSourceReceipts(): Promise<void> {
+    const store = this.options.replies?.store
+    if (!store) return
+    for (const receipt of store.pendingTriggerReceipts()) {
+      await this.recordAccepted(receipt, true)
+      await store.finishTriggerReceipt(receipt.turnRequestId)
+    }
+  }
+
+  private async recordAccepted(
+    { receiptKey, payload, sessionId, created, threadKeyHash, agentId }: AcceptedTrigger,
+    recovering: boolean,
+  ): Promise<void> {
+    const stamp = new Date(this.now()).toISOString()
+    await this.journal.change(receiptKey, payload, state => {
+      const prior = state.receipts[receiptKey]
+      if (prior && (prior.hash !== payload || prior.sessionId !== sessionId || prior.created !== created))
+        throw new AppError(409, 'request-conflict', '原消息与已有触发回执不一致。')
+      const writeThread = Boolean(threadKeyHash && (!recovering || !state.threads[threadKeyHash]))
+      if (prior && !writeThread && state.sessions.includes(sessionId)) return { value: sessionId, changed: false }
+      if (!prior) {
+        state.receipts[receiptKey] = { hash: payload, sessionId, created, at: stamp }
+        trimMap(state.receipts, MAX_RECEIPTS)
+      }
+      if (threadKeyHash && writeThread) {
+        // The mapping can be the last ownership evidence in an older journal. Keep its topic visible when it is replaced.
+        const previous = state.threads[threadKeyHash]?.sessionId
+        if (previous && previous !== sessionId && !state.sessions.includes(previous)) state.sessions.push(previous)
+        state.threads[threadKeyHash] = { sessionId, agentId, updatedAt: stamp }
+        trimMap(state.threads, MAX_THREADS)
+      }
+      if (!state.sessions.includes(sessionId)) state.sessions.push(sessionId)
+      if (state.sessions.length > MAX_OWNED_SESSIONS) state.sessions.splice(0, state.sessions.length - MAX_OWNED_SESSIONS)
+      return { value: sessionId }
+    })
   }
 
   private now(): number {

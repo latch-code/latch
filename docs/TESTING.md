@@ -168,6 +168,8 @@ exit "$check_rc"
 - 计划对桌面端只列 `e2e/desktop.e2e.ts` 与同名的 `desktop-*.e2e.ts`（带 `LATCH_ELECTRON_E2E=1`）；其他 Electron 用例见 [Electron e2e](#electron-e2e)。
 - 真实 CLI、iOS 模拟器与性能测量默认跳过，见下面三节。
 
+原消息回复的 Host 回归在 `apps/host/test/plugin-triggers.test.ts`、`plugin-replies.test.ts`，覆盖 Standard 与假 ACP、来源和权限、重启补回原话题与触发回执、发送结果未知。会话授权用例覆盖跨账号和话题隔离、启用权限、撤回竞态及重启后只审阅旧回合。浏览器流程用 `e2e/source-replies.e2e.ts`；平台发送只用本地替身。
+
 定向安全用例（没有写目录的文件在 `apps/host/test/`）：
 
 | 改动 | 用例 |

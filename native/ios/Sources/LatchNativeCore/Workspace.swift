@@ -698,7 +698,8 @@ public actor NativeWorkspace {
         guard let mark = path.firstIndex(of: "?") else { return !path.contains("#") }
         let query = String(path[path.index(after: mark)...])
         guard !query.isEmpty, !query.contains("#"), !query.contains("?"), path.utf8.count <= 4096 else { return false }
-        return LinkBytes.matches(base, "/link/api/tasks/[A-Za-z0-9_-]{1,160}/changes(/file)?") || base == "/link/api/handoffs"
+        return (query == "summary=1" && LinkBytes.matches(base, "/link/api/tasks/[A-Za-z0-9_-]{1,160}/source-replies"))
+            || LinkBytes.matches(base, "/link/api/tasks/[A-Za-z0-9_-]{1,160}/changes(/file)?") || base == "/link/api/handoffs"
             || base == "/link/api/history/sources"
             || (LinkBytes.matches(base, "/link/api/custom-agents/(general|agt_[a-f0-9-]{36})/(activity|library)") && query.hasPrefix("before=") && !query.contains("&"))
     }
@@ -1456,6 +1457,8 @@ public actor NativeWorkspace {
               method != .get && method != .head else { throw NativeFailure.expired }
         try lease.requireValid()
         let decoded = try NativeJSON.decode(pending.body)
+        let sourceReply = PhoneSourceReply.Write(pending)
+        func sameReplyAccess() -> Bool { sourceReply.map { accessEpoch == access && $0.permitted(pending, in: metadata) } ?? true }
         let sideQuestion = PhoneSideQuestions.recognizes(pending)
         func sameSideAccess() -> Bool { !sideQuestion || (accessEpoch == access && PhoneSideQuestions.available(metadata)) }
         let autoTeam = method == .post && decoded["autoTeam"].bool
@@ -1478,7 +1481,7 @@ public actor NativeWorkspace {
                 && (!work.isProposalWrite || PhoneWorkItems.supportsProposals(metadata))
         }
         func mayReadWorkAnswer() -> Bool {
-            work == nil || (epoch == current && lease.valid && sameWorkAccess() && !Task.isCancelled)
+            (work == nil && sourceReply == nil) || (epoch == current && lease.valid && sameWorkAccess() && sameReplyAccess() && !Task.isCancelled)
         }
         func settledWorkAnswer(_ value: NativeJSON) async throws -> NativeJSON {
             do { try await removePending(pending.requestId) } catch { throw NativeFailure.resultUnknown }
@@ -1490,7 +1493,7 @@ public actor NativeWorkspace {
         let retry = index.contains(pending.requestId)
         // A retry selected just before someone settled it cannot turn back into a first submission.
         guard !mustBePending || retry else { throw NativeFailure.changedElsewhere }
-        guard sameSideAccess(), sameAutoTeamAccess(retry: retry) else { throw retry ? NativeFailure.resultUnknown : NativeFailure.forbidden }
+        guard sameReplyAccess(), sameSideAccess(), sameAutoTeamAccess(retry: retry) else { throw retry ? NativeFailure.resultUnknown : NativeFailure.forbidden }
         if work != nil {
             guard epoch == current, lease.valid, sameWorkAccess(), PhoneWorkItems.supported(metadata), metadata["device"]["scopes"].array.contains(.string("run")),
                   metadata["device"]["scopes"].array.contains(.string("view")) else { throw retry ? NativeFailure.resultUnknown : NativeFailure.forbidden }
@@ -1527,7 +1530,7 @@ public actor NativeWorkspace {
         guard index.contains(pending.requestId) || index.count < 64 else { throw NativeFailure.storageUnavailable }
         if !index.contains(pending.requestId) { index.append(pending.requestId) }
         try await vault.storeMetadata(JSONEncoder().encode(index), name: "pending-index")
-        guard epoch == current, lease.valid, sameWorkAccess(), sameSideAccess(), sameAutoTeamAccess(retry: retry) else { throw NativeFailure.resultUnknown }
+        guard epoch == current, lease.valid, sameReplyAccess(), sameWorkAccess(), sameSideAccess(), sameAutoTeamAccess(retry: retry) else { throw NativeFailure.resultUnknown }
         let requestBody: Data? = work?.sendsEmptyBody == true ? nil : pending.body
         let response: NativeHTTPResponse
         do { response = try await connection.request(method, path: requestPath, body: requestBody, timeoutSeconds: timeoutSeconds) }
@@ -1540,6 +1543,12 @@ public actor NativeWorkspace {
                 guard lease.valid, sameSideAccess(), PhoneSideQuestions.matches(value["question"], write: pending) else { throw NativeFailure.resultUnknown }
                 try await removePending(pending.requestId)
                 guard lease.valid, sameSideAccess() else { throw CancellationError() }
+                return value
+            }
+            if let sourceReply {
+                guard lease.valid, sameReplyAccess(), sourceReply.confirms(value, request: pending) else { throw NativeFailure.resultUnknown }
+                try await removePending(pending.requestId)
+                guard lease.valid, sameReplyAccess() else { throw CancellationError() }
                 return value
             }
             if PhoneAgentMentions.owner(of: pending) != nil, !PhoneAgentMentions.confirms(value, write: pending) {
@@ -1569,7 +1578,7 @@ public actor NativeWorkspace {
         if NativeHostRefusal.leavesUnknown(status: response.status, body: response.body) { throw NativeFailure.resultUnknown }
         let refusal = NativeHostRefusal.parse(status: response.status, body: response.body)
         if refusal?.code == "steer-unknown" { throw NativeFailure.resultUnknown }
-        if work != nil || sideQuestion || pending.teamRound != nil || PhoneTeamControl(pending) != nil, [401, 403, 404].contains(response.status) {
+        if work != nil || sourceReply != nil || sideQuestion || pending.teamRound != nil || PhoneTeamControl(pending) != nil, [401, 403, 404].contains(response.status) {
             // Work routes recheck access when presenting the result, after the change or delivery may have happened.
             _ = await responseFailure(response, lease: lease)
             if explain, mayReadWorkAnswer(), let refusal { throw NativeUnsettledRefusal(refusal: refusal) }
@@ -1634,6 +1643,7 @@ public actor NativeWorkspace {
             let pending = try JSONDecoder().decode(NativePendingWrite.self, from: body)
             guard pending.requestId == id, pending.body.count <= 1_048_576 else { throw NativeFailure.storageUnavailable }
             // An earlier build's write for an assistant, group or routine: the Host refuses it now, and a retry's refusal stays unknown for good.
+            if let reply = PhoneSourceReply.Write(pending), !reply.permitted(pending, in: metadata) { continue }
             if PhoneSideQuestions.recognizes(pending) {
                 guard let sideSession, pending.path == PhoneSideQuestions.path(sideSession), PhoneSideQuestions.available(metadata) else { continue }
             } else if sideSession != nil { continue }

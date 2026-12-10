@@ -15,6 +15,7 @@ import {
   GENERAL_AGENT_ID,
   CUSTOM_AGENT_ID,
   GENERAL_FACT_LIMITS,
+  PERSONAL_SKILL_LIMITS,
   MODEL_EFFORT,
   type AgentAvatar,
   type AgentBrief,
@@ -106,6 +107,19 @@ const model = z.strictObject({
 const engineOptions = z.record(z.string().min(1).max(128), z.string().max(1024)).refine(value => Object.keys(value).length <= 8)
 const instructions = z.string().max(32_000)
 const skills = z.array(skillId).max(64).refine(unique)
+const ownSkill = z
+  .strictObject({
+    id: z.string().uuid(),
+    name: name.max(PERSONAL_SKILL_LIMITS.name),
+    description: z.string().trim().min(1).max(PERSONAL_SKILL_LIMITS.description).refine(printable),
+    content: z.string().trim().min(1).max(PERSONAL_SKILL_LIMITS.content),
+  })
+  .refine(skill => ![skill.name, skill.description, skill.content].some(looksSecret), '技能中含有凭据。')
+const ownSkills = z
+  .array(ownSkill)
+  .max(PERSONAL_SKILL_LIMITS.count)
+  .refine(items => unique(items.map(item => item.id)) && unique(items.map(item => item.name)))
+  .refine(items => items.reduce((total, item) => total + item.content.length, 0) <= PERSONAL_SKILL_LIMITS.total)
 const tools = z.array(pluginId).max(64).refine(unique)
 const workComputer = z.strictObject({ hostId: z.string().regex(/^[a-z2-7]{52}$/u), agentId })
 /** As stored: each one a repository in its stored form, no repeats, at least one (none is stored as absent). */
@@ -145,6 +159,7 @@ const config = z.strictObject({
   engineOptions: engineOptions.optional(),
   instructions: instructions.default(''),
   skills: skills.default([]),
+  ownSkills: ownSkills.optional(),
   tools: tools.optional(),
   defaultProjectId: projectId.optional(),
 })
@@ -189,6 +204,7 @@ const patchSchema = z.strictObject({
   engineOptions: engineOptions.nullable().optional(),
   instructions: instructions.optional(),
   skills: skills.optional(),
+  ownSkills: ownSkills.optional(),
   tools: tools.nullable().optional(),
   defaultProjectId: projectId.nullable().optional(),
   avatar: faceAvatar.optional(),
@@ -618,6 +634,7 @@ function definitionHashOf(state: Readonly<OwnerRecords>, agent: State['agents'][
     id,
     instructions: text,
     skills: chosen,
+    ...(agent.ownSkills?.length ? { ownSkills: agent.ownSkills } : {}),
     tools: allowed ?? null,
     harness,
     mode,

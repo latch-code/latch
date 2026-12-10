@@ -472,6 +472,7 @@ Agent 发来的请求只处理 `session/request_permission` 与提问，其他�
 
 `wires/codex.ts` 运行 `codex app-server`（定义的参数之后加 `app-server`），一个进程一个会话（Codex 的 thread）。它把运行时说的 ACP 换成 Codex 的请求，把 Codex 的通知换成 ACP 的会话更新，所以启动指纹、模式读回、审批、取消与项目配置的检查照旧适用。协议形状按 Codex 0.167 的 `codex app-server generate-ts` 核对。
 
+- **原消息回复。** Codex 报告的 `commentary` 和 `partial_answer` 保留在 Latch。只有已完成的 `final_answer` 与本轮实际收到的整段正文一致、正文符合插件的回复格式且用户已授权该会话时，Host 才可以直接回发。未报告阶段的已完成回答进入草稿，缺少对应完成事件的流式文字留在对话中。
 - **保留参数。** 会让 `codex` 变成别的东西的参数（`app-server`、`exec`、`login`、`resume`、`--help` 等，线里的 `RESERVED`）保存时就拒绝，400 `agent-args-reserved`。
 - **握手与登录。** `initialize` 之后发 `initialized`；版本取自回答的 `userAgent`。开会话前先 `account/read`：没有账号且需要 OpenAI 登录时按未登录处理（409 `agent-auth-required`），不开 thread。
 - **会话。** 新会话 `thread/start`，恢复 `thread/resume`（`excludeTurns`）。只有 Codex 自己说没有这个 thread 时才是「该 Harness 已找不到这个会话」；其他拒绝脱敏后照原样显示，接入已有会话据此认出「正在别处使用」。
@@ -1453,3 +1454,7 @@ Host 经 `HarnessInfo.extensionSupport` 给出当前适配器能报告的类别�
 - 默认测试不启动真实 Agent；预设的权限配置经 `presetId` 套用到假 Agent 上测试。
 - 假 Agent 的网关模式（`FAKE_ACP_GATEWAY`）与回放是照各程序的源码与文档写的，不是真实程序的录制：它们不证明真实 CLI 的行为。
 - 「不修改原 CLI 配置」的回归用临时 HOME、项目与假 Agent 核对原配置与 hooks 哨兵文件不变；真实 CLI 的行为要单列证据。
+
+### Agent 专属技能
+
+会话私有的 `latch-skills` 只将 `list_skills`、`read_skill` 标为只读、无外部访问。是否逐次确认由 Harness 的监督配置决定。

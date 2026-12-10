@@ -213,7 +213,7 @@ public enum PhoneAgents {
     /** The snapshot with what only a content window may show taken out, for when a window closes. */
     public static func withoutPrivate(_ snapshot: NativeJSON) -> NativeJSON {
         guard case var .object(value) = snapshot else { return snapshot }
-        for key in ["customAgents", "generalAgent", "agentChats", "automations", "agentProposals", "agentResults", "pluginTopics", "computer"] { value.removeValue(forKey: key) }
+        for key in ["customAgents", "generalAgent", "agentChats", "automations", "agentProposals", "agentResults", "pluginTopics", "sourceReplyAttention", "sourceReplyRevision", "computer"] { value.removeValue(forKey: key) }
         return PhoneWorkItems.withoutBody(PhoneSessions.withoutTeams(.object(value)))
     }
     public static func validId(_ id: String) -> Bool { id == generalId || LinkBytes.matches(id, "agt_[a-f0-9-]{36}") }
@@ -468,6 +468,7 @@ public enum PhonePending {
         return .other
     }
     public static func words(_ write: NativePendingWrite) -> String {
+        if let reply = PhoneSourceReply.Write(write) { return reply.step == "draft" ? "原消息草稿保存结果待确认" : "原消息回复决定待确认" }
         if write.teamRound != nil { return "派给团队成员的结果待确认" }
         if let teamControl = PhoneTeamControl(write) { return teamControl.pendingWords }
         if PhoneAgentMentions.owner(of: write) != nil { return "协作发送结果未知" }
