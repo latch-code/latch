@@ -1,6 +1,8 @@
 import { randomUUID } from 'node:crypto'
+import { readFile, writeFile } from 'node:fs/promises'
+import { join } from 'node:path'
 import { afterEach, expect, test } from 'vitest'
-import type { CustomAgent, TaskDetail } from '@latch-code/protocol'
+import type { AppSnapshot, CustomAgent, TaskDetail } from '@latch-code/protocol'
 import type { ModelProvider, PluginAgentBridge } from '@latch-code/sdk'
 import { startTestHost, type TestHost } from './helpers/host.ts'
 
@@ -9,7 +11,7 @@ afterEach(async () => {
   for (const cleanup of cleanups.splice(0).reverse()) await cleanup()
 })
 
-async function setup() {
+async function setup(prior?: Pick<TestHost, 'dataDir' | 'workspaceRoot'>) {
   let bridge: PluginAgentBridge | undefined
   const clock = { offset: 0 }
   const gate: { release?: () => void; held?: Promise<void> } = {}
@@ -36,6 +38,7 @@ async function setup() {
     },
   }
   const host = await startTestHost({
+    ...(prior ? { dataDir: prior.dataDir, workspaceRoot: prior.workspaceRoot } : {}),
     now: () => Date.now() + clock.offset,
     providerId: provider.id,
     plugins: [
@@ -78,6 +81,41 @@ test('a refused trigger does not use up the plugin’s allowance', async () => {
   const { agent } = await agentOf(host)
   const started = await bridge().trigger({ requestId: 'evt_allowed_0', agentId: agent.id, prompt: 'Allowed' })
   expect(started.created).toBe(true)
+}, 30_000)
+
+test('lists receive-only topics privately by latest accepted inbound, including older journals', async () => {
+  const { host, bridge, clock } = await setup()
+  const { owner, agent } = await agentOf(host)
+  const trigger = (requestId: string) => bridge().trigger({ requestId, agentId: agent.id, threadKey: 'topic-a', prompt: 'Private inbound' })
+  const { sessionId } = await trigger('inbound_first')
+  await expect.poll(() => statusOf(owner, sessionId)).toBe('idle')
+  const topics = async () => (await owner.json<AppSnapshot>('snapshot')).pluginTopics
+  const first = await topics()
+  expect(first).toEqual([{ sessionId, receivedAt: expect.any(String) }])
+  clock.offset += 60_000
+  expect((await trigger('inbound_second')).sessionId).toBe(sessionId)
+  const updated = await topics()
+  expect(updated).toHaveLength(1)
+  expect(updated![0]!.receivedAt > first![0]!.receivedAt).toBe(true)
+  await trigger('inbound_first')
+  expect(await topics()).toEqual(updated)
+  const limited = await host.enroll({ listener: 'loopback-tcp', scopes: ['view'], dataScope: 'work' })
+  expect((await limited.json<AppSnapshot>('snapshot')).pluginTopics).toBeUndefined()
+  expect((await owner.json<AppSnapshot>('snapshot?part=attention')).pluginTopics).toBeUndefined()
+
+  await expect.poll(() => statusOf(owner, sessionId)).toBe('idle')
+  await host.host.close()
+  const path = join(host.dataDir, 'agents', 'plugin-triggers.json')
+  const journal = JSON.parse(await readFile(path, 'utf8'))
+  // Older journals can keep only the thread mapping after the individual receipts expire.
+  journal.receipts = {}
+  delete journal.sessions
+  await writeFile(path, JSON.stringify(journal), { mode: 0o600 })
+  const restarted = await setup(host)
+  const reader = await restarted.host.enroll({ listener: 'unix', dataScope: 'all' })
+  expect((await reader.json<AppSnapshot>('snapshot')).pluginTopics).toEqual([{ sessionId, receivedAt: updated![0]!.receivedAt }])
+  await reader.json(`tasks/${sessionId}`, { method: 'PATCH', body: { archived: true } })
+  expect((await reader.json<AppSnapshot>('snapshot')).pluginTopics).toBeUndefined()
 }, 30_000)
 
 test('an approval a triggered session raises expires as a schedule’s does', async () => {

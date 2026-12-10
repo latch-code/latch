@@ -10969,6 +10969,7 @@ S4 -->|是\n继续| End["保留\\n"]`
         { id: 'r', title: '定时的运行', status: 'idle', updatedAt: at(10), agent: { customAgentId: review }, automationId: schedule },
       ],
       agentProposals: { general: { pending: 2, at: at(3) } },
+      pluginTopics: [{ sessionId: 'g', receivedAt: at(7) }],
       generalAgent: { ...generalSummary, description: '', avatar: { kind: 'face', bracket: 'round', eyes: 'dot', hue: 'ink' } },
     }
     const waiting = { ...snapshot, tasks: [{ id: 'w', status: 'waiting-approval', updatedAt: at(2) }] }
