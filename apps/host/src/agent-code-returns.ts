@@ -288,6 +288,8 @@ export interface AgentCodeReturnsOptions {
   ): Promise<'sent' | 'dropped' | 'later'>
   /** Whether the chat holds the user message sent with this request ID. */
   holds(sessionId: string, requestId: string): Promise<boolean>
+  /** True while a dispatched Lead session still has an open or starting team whose results have not yet returned to it. */
+  holdingReturn?(item: { id: string; requestId: string; targetSessionId: string }): boolean
   tickMs?: number
 }
 
@@ -382,7 +384,8 @@ export class AgentCodeReturns {
   private async pass(): Promise<void> {
     for (const item of this.options.handoffs.awaitingReturn()) {
       if (this.closed) return
-      await this.returnIfSettled(item.id, item.targetSessionId, item.returnScope, item.locale).catch(error =>
+      if (this.options.holdingReturn?.(item)) continue
+      await this.returnIfSettled(item.id, item.targetSessionId, item.returnScope, item.locale, item.startRequestId).catch(error =>
         this.options.log(`交接 ${item.id} 的结果没有交回，稍后再试：${error instanceof Error ? error.message : String(error)}`),
       )
     }
@@ -426,6 +429,7 @@ export class AgentCodeReturns {
     targetSessionId: string,
     scope: 'summary' | 'summary-and-evidence' | 'none',
     locale: HandoffLocale,
+    startRequestId?: string,
   ): Promise<void> {
     let detail: TaskDetail
     try {
@@ -436,10 +440,15 @@ export class AgentCodeReturns {
     }
     const { summary } = detail
     if (summary.status === 'running' || summary.status === 'waiting-approval') return
+    const startIndex = startRequestId
+      ? detail.messages.findIndex(message => message.role === 'user' && message.requestId === startRequestId)
+      : 0
+    if (startIndex < 0) return
+    const afterStart = detail.messages.slice(startIndex + 1)
     const outcome = summary.runOutcome ?? STATUS_OUTCOME[summary.status]
-    // Idle with no outcome and no reply: its first turn has not run, or not been recorded, yet.
-    if (!outcome || (!summary.runOutcome && !detail.messages.some(message => message.role === 'assistant'))) return
-    if (detail.messages.some(message => message.outputsPending)) {
+    // Idle with no outcome and no reply: its turn has not run, or not been recorded, yet.
+    if (!outcome || (!summary.runOutcome && !afterStart.some(message => message.role === 'assistant'))) return
+    if (afterStart.some(message => message.outputsPending)) {
       const waited = this.outputWaits.get(id) ?? 0
       if (waited < OUTPUT_WAITS) {
         this.outputWaits.set(id, waited + 1)
@@ -448,7 +457,7 @@ export class AgentCodeReturns {
     }
     this.outputWaits.delete(id)
     const words = WORDS[locale]
-    const reply = detail.messages.findLast(message => message.role === 'assistant' && message.text.trim())
+    const reply = afterStart.findLast(message => message.role === 'assistant' && message.text.trim())
     const lines = [words.outcome[outcome]]
     if (scope === 'summary-and-evidence') {
       const totals = await this.options.totals(targetSessionId).catch(() => undefined)

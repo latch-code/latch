@@ -655,12 +655,14 @@
 .composer-control :is(.ui-value-picker, .chip) {
   max-width: 100%;
 }
-.composer-control .ui-value-picker-value {
+.composer-control .ui-value-picker-value,
+.entry-picker .ui-value-picker-value {
   grid-template-columns: minmax(0, auto);
   min-width: 0;
   overflow: hidden;
 }
 .composer-control .ui-value-picker-text,
+.entry-picker .ui-value-picker-text,
 .composer-control .chip-text {
   max-width: 100%;
   overflow: hidden;

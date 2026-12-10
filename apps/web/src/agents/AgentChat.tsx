@@ -37,6 +37,8 @@ const COPY = defineCopy(
     capGitHub: 'GitHub',
     capWeb: '联网搜索',
     configureCaps: '开启代码派发或 GitHub',
+    usePreset: (presetName: string) => `按「${presetName}」派队`,
+    usePresetDraft: (presetName: string) => `请按团队编制「${presetName}」推进以下任务：`,
   },
   {
     opening: (name: string) => `Start with ${name}`,
@@ -48,6 +50,8 @@ const COPY = defineCopy(
     capGitHub: 'GitHub',
     capWeb: 'Web search',
     configureCaps: 'Enable code sessions or GitHub',
+    usePreset: (presetName: string) => `Dispatch “${presetName}”`,
+    usePresetDraft: (presetName: string) => `Dispatch team preset “${presetName}” for this goal: `,
   },
 )
 
@@ -91,6 +95,14 @@ function Opening({
 }) {
   const agent = findAgent(shell.snapshot, owner)
   const actions = agentOpening(shell, owner)
+  const presetActions =
+    agent?.canDispatchCode && shell.snapshot.teamPresets?.length
+      ? shell.snapshot.teamPresets.slice(0, 2).map(preset => ({
+          id: `preset:${preset.id}`,
+          label: COPY.usePreset(preset.name),
+          text: COPY.usePresetDraft(preset.name),
+        }))
+      : []
   const caps = [
     ...(agent?.canDispatchCode ? [COPY.capCode] : []),
     ...(agent?.canUseGitHub ? [COPY.capGitHub] : []),
@@ -115,7 +127,7 @@ function Opening({
         </Button>
       ) : null}
       <div className="agent-opening-actions" role="group" aria-label={COPY.suggestions}>
-        {actions.map(action => (
+        {[...actions, ...presetActions].map(action => (
           <Button
             key={action.id}
             size="sm"

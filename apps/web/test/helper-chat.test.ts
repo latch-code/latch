@@ -263,6 +263,22 @@ describe('creating a helper: 「用哪个 Harness 运行」', () => {
     })
     const assembled = { ...draft, skills: ['notes:summary'], tools: [] }
     expect(helperRequest(builtin, assembled)).toMatchObject({ skills: ['notes:summary'], tools: [] })
+    expect(
+      helperRequest(builtin, {
+        ...draft,
+        harnessId: 'standard',
+        canDispatchCode: true,
+        canConsultLocal: true,
+        canSearchWeb: true,
+        canUseGitHub: true,
+      }),
+    ).toMatchObject({
+      canDispatchCode: true,
+      canConsultAgents: true,
+      canConsultLocalAgents: true,
+      canSearchWeb: true,
+      canUseGitHub: true,
+    })
     expect(helperRequest(codex, assembled)).not.toHaveProperty('tools')
     expect(helperRequest({ ...codex, skills: undefined } as never, assembled).skills).toEqual([])
     expect(helperMode({ modes: ['chat'] })).toBe('chat')
@@ -306,8 +322,11 @@ describe('creating a helper: 「用哪个 Harness 运行」', () => {
     expect(html.match(/不先问你/gu)).toHaveLength(1)
     expect(html).toContain('还有 2 位没准备好')
     expect(html.indexOf('Latch 内置')).toBeLessThan(html.indexOf('Codex'))
-    // Nothing of step two yet.
-    expect(html).not.toContain('创建')
+    // Single-step creation pre-selects the primary ready Harness, enables core capabilities, and exposes 创建 immediately.
+    expect(html).toContain('建好后不可更换')
+    expect(html).toContain('默认已开启')
+    expect(html).toContain('代码派发与组队')
+    expect(html).toContain('创建')
   })
 })
 

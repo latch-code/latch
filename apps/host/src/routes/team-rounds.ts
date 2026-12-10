@@ -206,7 +206,10 @@ export function createTeamRounds(env: RoundEnv) {
   /** Is the member able to take a round now: started, readable, there, and ended with nothing running or waiting. */
   function verificationMember(team: TeamRecord, member: TeamMemberRecord): boolean {
     return (
-      team.automaticMembers?.includes(member.itemId) === true && member.startRequest?.automatic === true && member.harnessId === 'standard'
+      team.automaticMembers?.includes(member.itemId) === true
+      && member.startRequest?.automatic === true
+      && hub.trustOf(member.harnessId)?.kind !== 'plugin'
+      && deps.harnessRefusal(member.harnessId) === undefined
     )
   }
 
@@ -220,7 +223,9 @@ export function createTeamRounds(env: RoundEnv) {
     if (!summary || summary.archived) throw refuse('archived')
     if (
       automaticProject !== undefined
-      && (summary.harnessId !== 'standard'
+      && (summary.harnessId !== send.member.harnessId
+        || hub.trustOf(summary.harnessId)?.kind === 'plugin'
+        || deps.harnessRefusal(summary.harnessId) !== undefined
         || summary.mode !== 'agent'
         || (summary.workspaceId ?? 'default') !== automaticProject
         || (automaticProject === 'default' ? !summary.sessionFolder : !summary.worktree || summary.worktree.removed))
@@ -378,7 +383,12 @@ export function createTeamRounds(env: RoundEnv) {
           try {
             if (verification) {
               verification.authorize()
-              if (store.get(teamId)?.state !== 'running' || sent.harnessId !== 'standard') throw refuse('open')
+              if (
+                store.get(teamId)?.state !== 'running'
+                || hub.trustOf(sent.harnessId)?.kind === 'plugin'
+                || deps.harnessRefusal(sent.harnessId) !== undefined
+              )
+                throw refuse('open')
             }
             await deps.sendToMember(
               caller,

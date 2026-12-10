@@ -12,13 +12,14 @@ export interface TeamSpecialistRef {
 export interface TeamSpecialistAssignment {
   ref: TeamSpecialistRef
   name: string
+  harnessId?: string
 }
 
 interface TeamSpecialistOption extends TeamSpecialistAssignment {
   alias: string
 }
 
-type Profile = Pick<CustomAgent, 'id' | 'name' | 'instructions' | 'workComputer'>
+type Profile = Pick<CustomAgent, 'id' | 'name' | 'instructions' | 'workComputer'> & { harnessId?: string }
 type ReadProfile = (id: string) => Profile | undefined
 
 function profile(id: string, get: ReadProfile): Profile {
@@ -37,7 +38,12 @@ export function prepareTeamSpecialists(ids: readonly string[], originId: string 
     throw new AppError(400, 'team-specialist-selection', '请选择不同的其他助手，每项任务最多选择四位。')
   return ids.map((id, index) => {
     const agent = profile(id, get)
-    return { alias: `s${index + 1}`, ref: { id, revision: revisionOf(agent) }, name: agent.name }
+    return {
+      alias: `s${index + 1}`,
+      ref: { id, revision: revisionOf(agent) },
+      name: agent.name,
+      ...(agent.harnessId ? { harnessId: agent.harnessId } : {}),
+    }
   })
 }
 

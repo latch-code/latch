@@ -1,6 +1,7 @@
 import {
   TEAM_LIMITS,
   TEAM_RETURN_HEADING,
+  canPropose,
   type CustomAgentSummary,
   type DeviceScope,
   type FileMention,
@@ -42,11 +43,17 @@ export function canStartTeam(
 }
 
 export function supportsAutoTeam(catalog: HostCatalog | undefined, harness: HarnessInfo | undefined): boolean {
-  return catalog?.features?.autoTeam === true && harness?.id === 'standard' && harness.status === 'ready'
+  return Boolean(
+    catalog?.features?.autoTeam === true && harness && harness.status === 'ready' && harness.modes.includes('agent') && canPropose(harness),
+  )
 }
 
-export function supportsAutoTeamEdits(catalog: Pick<HostCatalog, 'features'>, scopes: ReadonlySet<DeviceScope>): boolean {
-  return catalog.features?.autoTeamEdits === true && scopes.has('approve:standard')
+export function supportsAutoTeamEdits(
+  catalog: Pick<HostCatalog, 'features'>,
+  scopes: ReadonlySet<DeviceScope>,
+  harness?: Pick<HarnessInfo, 'id'> | undefined,
+): boolean {
+  return catalog.features?.autoTeamEdits === true && scopes.has('approve:standard') && (!harness || harness.id === 'standard')
 }
 
 /** The server verifies the actual project and worktree again when it starts members. */

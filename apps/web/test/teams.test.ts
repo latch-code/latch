@@ -30,6 +30,7 @@ import {
   nextHarness,
   proposalStart,
   returnOf,
+  supportsAutoTeam,
   supportsAutoTeamEdits,
   taskOf,
   tasksOf,
@@ -65,11 +66,22 @@ const session = (id: string, minutes: number, extra: Partial<TaskSummary> = {}):
 })
 const row = (text: string, harnessId = 'alpha'): TeamRow => ({ id: text, text, harnessId })
 
-it('offers team edits only when the Host supports them and the device can approve standard work', () => {
-  const catalog = { features: { autoTeamEdits: true } } as const
-  expect(supportsAutoTeamEdits(catalog, new Set(['run', 'approve:standard']))).toBe(true)
-  expect(supportsAutoTeamEdits(catalog, new Set(['run']))).toBe(false)
-  expect(supportsAutoTeamEdits({ features: { autoTeam: true } }, new Set(['approve:standard']))).toBe(false)
+it('offers auto-team on any ready agent-mode Harness that can propose, while restricting automatic file edits to standard', () => {
+  const catalog = { features: { autoTeam: true, autoTeamEdits: true } } as unknown as HostCatalog
+  const standard = testHarness('standard', { kind: 'builtin', status: 'ready', modes: ['agent', 'chat'], agentContext: 'private' })
+  const acp = testHarness('codex', { status: 'ready', modes: ['agent'], skills: 'server' })
+  const noProposals = testHarness('pi', { status: 'ready', modes: ['agent'] })
+  const unready = testHarness('claude-code', { status: 'unavailable', modes: ['agent'], skills: 'server' })
+
+  expect(supportsAutoTeam(catalog, standard)).toBe(true)
+  expect(supportsAutoTeam(catalog, acp)).toBe(true)
+  expect(supportsAutoTeam(catalog, noProposals)).toBe(false)
+  expect(supportsAutoTeam(catalog, unready)).toBe(false)
+
+  expect(supportsAutoTeamEdits(catalog, new Set(['run', 'approve:standard']), standard)).toBe(true)
+  expect(supportsAutoTeamEdits(catalog, new Set(['run', 'approve:standard']), acp)).toBe(false)
+  expect(supportsAutoTeamEdits(catalog, new Set(['run']), standard)).toBe(false)
+  expect(supportsAutoTeamEdits({ features: { autoTeam: true } }, new Set(['approve:standard']), standard)).toBe(false)
 })
 
 describe('the list a person writes', () => {

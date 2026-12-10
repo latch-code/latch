@@ -122,7 +122,7 @@ function TeamPanel({
   const autoOffered = supportsAutoTeam(catalog, leadHarness) && summary.mode !== 'chat'
   const splitWay: TeamSplitWay = splitSupported && (pickedWay !== 'auto' || autoOffered) ? pickedWay : 'manual'
   const autoTeam = splitWay === 'auto'
-  const editsOffered = supportsAutoTeamEdits(catalog, access.scopes)
+  const editsOffered = supportsAutoTeamEdits(catalog, access.scopes, leadHarness)
 
   const { status, start, forget } = useTeamStart(key, summary.id, refresh)
   const remembered = useMemo(() => readChoice(deviceId), [deviceId])

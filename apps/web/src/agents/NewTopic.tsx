@@ -1,25 +1,49 @@
 import { useEffect, useRef, useState, type Dispatch, type ReactNode, type SetStateAction } from 'react'
 
-import { GENERAL_AGENT_ID, type CustomAgentSummary, type HarnessInfo, type HostCatalog, type WorktreeStart } from '@latch-code/protocol'
+import {
+  GENERAL_AGENT_ID,
+  type CustomAgent,
+  type CustomAgentSummary,
+  type HarnessInfo,
+  type HostCatalog,
+  type ModelRef,
+  type WorktreeStart,
+} from '@latch-code/protocol'
 import { Badge, Button, ICON_STROKE, IconButton, FolderGlyph, HistoryGlyph, PlusGlyph, CloseGlyph } from '@latch-code/ui'
 import { Composer } from '../composer/Composer.tsx'
+import { ComposerControl } from '../composer/ComposerControl.tsx'
+import { ComposerPermission, type ComposerPermissionState } from '../composer/ComposerPermission.tsx'
+import { DraftModelControl } from '../composer/ModelPanel.tsx'
+import { readOnSelect, readsOnPermission, useReading } from '../composer/harnessCatalogue.tsx'
+import { draftPermission, draftRead } from '../composer/permission.ts'
 import { harnessCommandSource } from '../composer/SlashCommands.tsx'
 import type { PromptInput } from '../composer/PromptEditor.tsx'
 import { FolderControl } from '../composer/FolderControl.tsx'
 import { Menu, type MenuSection } from '../components/overlays.tsx'
 import { VisibleText } from '../components/VisibleText.tsx'
-import { worktreeProject, type ComposerChoice } from '../composerChoice.ts'
+import { cliStartMode, draftConfig, withCliStartMode, withLadderMode, worktreeProject, type ComposerChoice } from '../composerChoice.ts'
+import { api, errorMessage, newRequestId } from '../core/api.ts'
 import { useMounted } from '../hooks/useMounted.ts'
 import { useAttachments } from '../hooks/useAttachments.ts'
 import { projectFolders, projectName } from '../projects.tsx'
-import { CODE_ROOT_COPY } from '../core/securityCopy.ts'
+import { CODE_ROOT_COPY, computerName } from '../core/securityCopy.ts'
 import { CONNECTION_COPY } from '../core/hostState.ts'
 import { defineCopy, formatNumber, plural } from '../core/i18n.ts'
 import type { ShellState } from '../shell/useShellLayout.tsx'
 import { AutoTeamEntry, type AutoTeamSelection } from '../teams/AutoTeamEntry.tsx'
 import { canHostAutoTeam, supportsAutoTeam, supportsAutoTeamEdits, teamSpecialists } from '../teams/model.ts'
 import { newTopicShowing, personalChat } from './chat.ts'
-import { agentHarnesses, agentSessions, delegationChoice, delegationSubmission } from './model.ts'
+import {
+  agentDefaultChoice,
+  agentHarnesses,
+  agentSessions,
+  delegationChoice,
+  delegationMode,
+  delegationSubmission,
+  usesHostModels,
+  withAgentDefaultChoice,
+  type AgentDraft,
+} from './model.ts'
 import { CarryResults } from './CarryResults.tsx'
 import { carriedText } from './scheduleModel.ts'
 import { AGENT_SPACE_COPY } from './spaceCopy.ts'
@@ -195,6 +219,13 @@ export function NewTopic({
   const ownDraft = useState('')
   const [draft, setDraft] = draftState ?? ownDraft
   const [choice, setChoice] = useState<ComposerChoice>(() => (agent ? delegationChoice(agent) : NO_CHOICE))
+  const [pickedDefaults, setPickedDefaults] = useState<{ model?: ModelRef; engineOptions?: Record<string, string> }>(() => ({
+    ...(agent?.model ? { model: agent.model } : {}),
+    ...(agent?.engineOptions ? { engineOptions: agent.engineOptions } : {}),
+  }))
+  const [defaultsError, setDefaultsError] = useState('')
+  const revisionRef = useRef(agent?.revision ?? 0)
+  const writeQueue = useRef<Promise<boolean>>(Promise.resolve(true))
   // The start point picked in 新工作树 (HEAD or another one), sent as picked.
   const [worktree, setWorktree] = useState<WorktreeStart | undefined>(undefined)
   const [carrying, setCarrying] = useState(false)
@@ -208,9 +239,17 @@ export function NewTopic({
   // A new definition from the Host starts the picks again from its defaults.
   useEffect(() => {
     setChoice(agent ? delegationChoice(agent) : NO_CHOICE)
+    setPickedDefaults({
+      ...(agent?.model ? { model: agent.model } : {}),
+      ...(agent?.engineOptions ? { engineOptions: agent.engineOptions } : {}),
+    })
+    setDefaultsError('')
+    if (agent && agent.revision > revisionRef.current) revisionRef.current = agent.revision
+    else if (agent) revisionRef.current = agent.revision
   }, [agent?.id, agent?.revision])
   // The helper's own Harness, never one picked here.
   const harness = agent && agentHarnesses(catalog ?? undefined).find(item => item.id === agent.harnessId)
+  const draftReading = useReading(harness)
   const pending = delegation.pendingFor(owner)
   const sending = delegation.sendingFor(owner)
   const reason = delegation.reasonFor(owner)
@@ -292,6 +331,8 @@ export function NewTopic({
       return false
     const prompt = draft.trim()
     if (!agent) return false
+    const settled = await writeQueue.current
+    if (!settled || !mounted.current) return false
     const submission = delegationSubmission({ agent, harness, choice, prompt, worktree, inProject: project !== undefined })
     const ids = await attachments.wait()
     if (!ids || !mounted.current) return false
@@ -307,6 +348,85 @@ export function NewTopic({
     return sessionId !== undefined
   }
   const draftLocked = locked || attachments.preparing
+  const canEditDefaults = Boolean(
+    agent && !agent.workComputer && harness && chat?.state === 'empty' && access.scopes.has('run') && !offline,
+  )
+  const baseDraft: AgentDraft | undefined =
+    agent && harness
+      ? {
+          name: agent.name,
+          description: agent.description,
+          instructions: '',
+          harnessId: agent.harnessId,
+          mode: delegationMode(harness, agent.mode),
+          ...(pickedDefaults.model ? { model: pickedDefaults.model } : {}),
+          ...(pickedDefaults.engineOptions ? { engineOptions: pickedDefaults.engineOptions } : {}),
+          ...(choice.workspaceId && choice.workspaceId !== 'default' ? { defaultProjectId: choice.workspaceId } : {}),
+          skills: [],
+        }
+      : undefined
+  const modelChoice = baseDraft ? agentDefaultChoice(catalog, baseDraft) : undefined
+  const applyDefaultChoice = (patch: Partial<ComposerChoice>) => {
+    if (!agent || !harness || !baseDraft || !canEditDefaults || draftLocked) return
+    const next = withAgentDefaultChoice(catalog, baseDraft, patch)
+    setPickedDefaults({
+      ...(next.model ? { model: next.model } : {}),
+      ...(next.engineOptions ? { engineOptions: next.engineOptions } : {}),
+    })
+    if (usesHostModels(harness)) setChoice(previous => ({ ...previous, model: next.model }))
+    setDefaultsError('')
+    const ownerId = agent.id
+    writeQueue.current = writeQueue.current.then(async () => {
+      try {
+        const saved = await api<CustomAgent>(`custom-agents/${encodeURIComponent(ownerId)}`, {
+          method: 'PATCH',
+          body: {
+            requestId: newRequestId(),
+            baseRevision: revisionRef.current,
+            model: next.model ?? null,
+            engineOptions: next.engineOptions ?? null,
+          },
+        })
+        revisionRef.current = saved.revision
+        void shell.refresh()
+        return true
+      } catch (cause) {
+        if (mounted.current) setDefaultsError(errorMessage(cause))
+        void shell.refresh()
+        return false
+      }
+    })
+  }
+  const draftCliMode = modelChoice ? cliStartMode(harness, modelChoice.config) : undefined
+  const draftPermView =
+    harness && modelChoice && !agent?.workComputer
+      ? draftPermission(
+          harness,
+          modelChoice.mode,
+          withCliStartMode(draftCliMode, withLadderMode(harness, draftConfig(harness, modelChoice.config)?.config, modelChoice.config)),
+          draftRead(harness, access, draftReading),
+          access.scopes,
+          draftCliMode,
+        )
+      : undefined
+  const draftPermState: ComposerPermissionState | undefined =
+    draftPermView && canEditDefaults && !draftLocked
+      ? {
+          view: draftPermView,
+          onChoose: value => {
+            if (draftPermView.option) {
+              applyDefaultChoice({ config: { ...modelChoice?.config, [draftPermView.option.id]: value } })
+            }
+          },
+          onOpen: () => {
+            if (readsOnPermission(harness, access)) readOnSelect(harness, shell.refresh)
+          },
+        }
+      : draftPermView
+        ? { view: draftPermView, onChoose: () => {} }
+        : undefined
+  const showDraftControls = Boolean(agent && !agent.workComputer && harness && chat?.state === 'empty' && modelChoice)
+  const computer = access.local ? undefined : computerName(snapshot.hostName)
   const chooseProject = (workspaceId: string) => {
     setChoice(previous => ({ ...previous, workspaceId }))
     setWorktree(undefined)
@@ -350,7 +470,7 @@ export function NewTopic({
           onDraft={setDraft}
           pending={pending}
           sending={sending}
-          error={refused ? COPY.refused(refused.message) : ''}
+          error={refused ? COPY.refused(refused.message) : defaultsError}
           {...(reason ? { pendingReason: reason } : {})}
           onRetry={() => {
             void delegation.retry(owner, accepted).then(opened)
@@ -378,7 +498,36 @@ export function NewTopic({
           coarse={coarse}
           attachments={attachable ? attachments : undefined}
           attachmentMenu={menu}
-          controls={attachable ? undefined : <TopicPlus sections={menu} disabled={draftLocked || offline} />}
+          controls={
+            !attachable || showDraftControls ? (
+              <>
+                {!attachable && <TopicPlus sections={menu} disabled={draftLocked || offline} />}
+                {showDraftControls && modelChoice && (
+                  <>
+                    <ComposerControl name="permission">
+                      <ComposerPermission permission={draftPermState} named />
+                    </ComposerControl>
+                    <ComposerControl name="model">
+                      <DraftModelControl
+                        withLevel
+                        catalog={catalog}
+                        choice={modelChoice}
+                        onChoice={applyDefaultChoice}
+                        access={access}
+                        disabled={!canEditDefaults || draftLocked}
+                        onManageModels={shell.owner ? shell.manageProviders : undefined}
+                        onProvidersChanged={() => {
+                          void shell.refresh()
+                        }}
+                        onRead={shell.refresh}
+                        computer={computer}
+                      />
+                    </ComposerControl>
+                  </>
+                )}
+              </>
+            ) : undefined
+          }
           vitalsLead={
             canAutoTeam
             && chat?.state === 'empty' && (
@@ -386,7 +535,7 @@ export function NewTopic({
                 draft={draft}
                 open={canStart && !draftLocked}
                 projectReady={autoTeamProject}
-                editsOffered={supportsAutoTeamEdits(catalog, access.scopes)}
+                editsOffered={supportsAutoTeamEdits(catalog, access.scopes, harness)}
                 hasOutsideContent={attachments.items.length > 0}
                 completion={{ deviceId: snapshot.device.id, workspaceId: choice.workspaceId, dataScope: snapshot.device.dataScope }}
                 specialists={teamSpecialists(snapshot.customAgents, owner)}

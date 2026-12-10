@@ -301,9 +301,11 @@ test('the result turn cannot dispatch code: start_code_session is refused in it'
   })
   const handoff = await returnedHandoff(user, chat.sessionId)
   await expect.poll(() => deliveryState(host, handoff.id), { timeout: 20_000 }).toBe('sent')
-  expect((await user.json<AppSnapshot>('snapshot')).handoffs?.find(item => item.id === handoff.id)?.agentDelivery).toMatchObject({
-    state: 'sent',
-  })
+  await expect
+    .poll(async () => (await user.json<AppSnapshot>('snapshot')).handoffs?.find(item => item.id === handoff.id)?.agentDelivery, {
+      timeout: 5_000,
+    })
+    .toMatchObject({ state: 'sent' })
   await expect
     .poll(async () => (await user.json<TaskDetail>(`tasks/${chat.sessionId}`)).messages.at(-1)?.text ?? '', { timeout: 20_000 })
     .toContain(`${START_CODE_SESSION}: error: 当前聊天、设备或 Agent 设置不允许派出代码会话。`)

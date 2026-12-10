@@ -665,10 +665,22 @@ export function SessionComposer({
   const otherOptions = composerOptions(sessionConfig, harnessInfo?.capabilities.models.owner === 'latch')
   // A new-context send that did not start has cleared it on the Host already: there is nothing left to keep.
   const hostCleared = current?.contextCleared === true && current.summary.id === selectedId
-  // A topic of 我的 Agent talks to the helper: the input, ＋ and send only. Its model, thinking and permission are the
-  // helper's settings, and what the permission means for safety stays in its frame (TopicFrame), not here.
+  // A personal Agent's persistent chat exposes model, thinking and permission directly on its composer bar while
+  // keeping its Harness fixed; old read-only helper topics keep no live controls.
   const speaker = selectedId !== null ? speakerOf(shell.snapshot, summary) : undefined
-  const showControls = speaker === undefined && (selectedId === null || (!!summary && !summary.personal && gate.kind !== 'stopped'))
+  const personalAgentChat = speaker !== undefined && !!summary && isPersonalChat(shell.snapshot, summary) && gate.kind !== 'stopped'
+  const showControls =
+    (speaker === undefined && (selectedId === null || (!!summary && !summary.personal && gate.kind !== 'stopped'))) || personalAgentChat
+  const activeRunning = runningInfo ?? harnessInfo
+  const rawAccounts = sessionAccounts(catalog, harnessInfo, activeRunning)
+  const filteredAccounts =
+    personalAgentChat && activeRunning
+      ? rawAccounts.filter(
+          account =>
+            account.id === activeRunning.id || (account.sessionStore !== undefined && account.sessionStore === activeRunning.sessionStore),
+        )
+      : rawAccounts
+  const composerAccounts = filteredAccounts.length > 1 ? filteredAccounts : []
   // After the start receipt the first summary can still be in flight. Only the submitted controls may be drawn then.
   const awaitingSummary = !!startingChoice && !summary && gate.kind === 'open'
   const permissionChange = selectedId !== null ? configFeedback.get(selectedId) : undefined
@@ -1419,7 +1431,7 @@ export function SessionComposer({
               draft={draftText}
               open={teamSend && teamPrepare}
               projectReady={canHostAutoTeam(catalog, current.summary.workspaceId)}
-              editsOffered={supportsAutoTeamEdits(catalog, access.scopes)}
+              editsOffered={supportsAutoTeamEdits(catalog, access.scopes, harnessInfo)}
               hasOutsideContent={(attachmentDraft?.items.length ?? 0) > 0 || mentionChoice.refs.length > 0}
               completion={{
                 deviceId: shell.snapshot.device.id,
@@ -1565,7 +1577,7 @@ export function SessionComposer({
                     computer={computer}
                   />
                 </ComposerControl>
-              ) : runningInfo ? (
+              ) : !personalAgentChat && runningInfo ? (
                 <ComposerControl name="harness">
                   <SessionHarnessControl harness={runningInfo} admin={access.admin} onNewSession={startNew} fork={fork} />
                 </ComposerControl>
@@ -1615,7 +1627,7 @@ export function SessionComposer({
                     locked={gate.kind === 'read-only' ? gate.text : undefined}
                     route={summary.modelRoute}
                     computer={computer}
-                    accounts={sessionAccounts(catalog, harnessInfo, runningInfo)}
+                    accounts={composerAccounts}
                     onAccount={(account, configId, value) => setConfig(configId, value, { account })}
                     accountBlocked={isActive(summary.status) ? COMPOSER_COPY.accountIdle : undefined}
                   />

@@ -1,15 +1,24 @@
 import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 
-import { GENERAL_AGENT_ID, type AutomationSummary, type CustomAgentList } from '@latch-code/protocol'
+import {
+  GENERAL_AGENT_ID,
+  LADDER_MODE,
+  type AutomationSummary,
+  type CustomAgent,
+  type CustomAgentList,
+  type CustomAgentPatch,
+  type TaskDetail,
+} from '@latch-code/protocol'
 import {
   Button,
+  Collapse,
   EmptyState,
+  FoldHeader,
   IconButton,
   InlineNotice,
   Loading,
   Sheet,
-  StatusWord,
   Switch,
   Tabs,
   ChevronLeftGlyph,
@@ -17,21 +26,20 @@ import {
   EditGlyph,
   PlusGlyph,
 } from '@latch-code/ui'
-import { VisibleText } from '../components/VisibleText.tsx'
-import { defineCopy, listText } from '../core/i18n.ts'
-import { waitsOnYou } from '../sessions.ts'
+import { api, newRequestId } from '../core/api.ts'
+import { defineCopy, formatNumber } from '../core/i18n.ts'
+import { isActive } from '../format.ts'
 import type { ShellState } from '../shell/useShellLayout.tsx'
 import { AgentAvatar } from './AgentAvatar.tsx'
 import { AgentHome } from './AgentHome.tsx'
 import { AgentExport } from './AgentTransfer.tsx'
 import { AgentForm, WriteNotice } from './AgentForm.tsx'
-import { CurrentAgentOptions } from './AgentDefaults.tsx'
 import { AvatarPicker } from './AvatarPicker.tsx'
 import { personalChat, topicOwner, type ProfileSection } from './chat.ts'
 import { ActivityTab, LibraryTab } from './Activity.tsx'
 import { activityVersion, type SchedulePrefill } from './activity.ts'
 import { MemoryTab } from './Memory.tsx'
-import { agentActivity, agentDelegatedHandoffs, agentDeliveryWords, dutyLine, findAgent, scheduleWords, worksIn } from './model.ts'
+import { agentActivity, dutyLine, findAgent, scheduleWords } from './model.ts'
 import { Availability, LockedAgents } from './parts.tsx'
 import { SchedulesTab } from './Schedules.tsx'
 import { scheduleBlock, whenWords } from './scheduleModel.ts'
@@ -46,20 +54,15 @@ import { useAgentWrites, writeFor, type AgentWrites } from './useAgentWrites.ts'
 import { unreachableWords } from './connection.ts'
 
 const NO_PLUGINS: CustomAgentList['plugins'] = []
-/** A returned result the Agent does not have yet, in words; undefined once it has it, so the usual state shows. */
-function agentDeliveryShown(handoff: Parameters<typeof agentDeliveryWords>[0]) {
-  const words = agentDeliveryWords(handoff)
-  return words && words.tone !== 'done' ? { word: words.word, tone: words.tone } : undefined
-}
 
 const COPY = defineCopy(
   {
-    noSchedules: '没有定时任务',
+    schedulesCount: (count: number) => `定时 (${formatNumber(count)})`,
+    newSchedule: '新建定时',
+    upcoming: '即将进行',
     schedules: '定时任务',
     next: (time: string) => `下次 ${time}`,
     enabled: (name: string) => `${name} 开启`,
-    edit: '编辑',
-    newSchedule: '新建定时',
     profile: '资料',
     sourceSettings: '这里修改原电脑上的配置。要调整新委托使用的技能和工具，请打开工作电脑上的 Agent。',
     missing: '找不到这个 Agent',
@@ -68,42 +71,21 @@ const COPY = defineCopy(
     retry: '重试',
     confirmingDetail: '结果确认前不能读取或修改 Agent，Mac 会自己重试。',
     profileTabs: '资料页签',
-    activity: '动态',
-    library: '资料库',
     memory: '记忆',
-    runtime: '运行设置',
+    library: '资料库',
+    recentLog: '最近记录',
     loading: '正在读取',
-    upcoming: '即将进行',
-    place: '工作位置',
-    skills: '技能',
-    allSkills: '全部已启用',
-    noSkills: '未选择',
-    tools: '工具',
-    allTools: '全部已启用的工具插件',
-    noTools: '未选择工具插件',
     settings: '设置',
     openHome: '打开主页',
-    delegatedCode: '派出的代码会话',
-    startingCodeTask: '正在启动代码会话',
-    untitledSession: '未命名会话',
-    delegatedState: {
-      starting: '启动中',
-      waiting: '等你处理',
-      delivery: '待交付',
-      running: '运行中',
-      returned: '已交回',
-      failed: '失败',
-      unknown: '结果未知',
-      open: '已交给',
-    },
+    runtimeFold: '电脑、通知与导出',
   },
   {
-    noSchedules: 'No scheduled tasks',
+    schedulesCount: (count: number) => `Schedules (${formatNumber(count)})`,
+    newSchedule: 'New schedule',
+    upcoming: 'Upcoming',
     schedules: 'Scheduled tasks',
     next: (time: string) => `Next ${time}`,
     enabled: (name: string) => `Enable ${name}`,
-    edit: 'Edit',
-    newSchedule: 'New schedule',
     profile: 'Profile',
     sourceSettings:
       'These settings belong to the original computer. Open the Agent on its work computer to change the skills and tools for new requests.',
@@ -113,105 +95,69 @@ const COPY = defineCopy(
     retry: 'Retry',
     confirmingDetail: 'You can read or edit the Agent once your Mac confirms the result. Your Mac will retry automatically.',
     profileTabs: 'Profile tabs',
-    activity: 'Activity',
-    library: 'Library',
     memory: 'Memory',
-    runtime: 'Runtime settings',
+    library: 'Library',
+    recentLog: 'Recent history',
     loading: 'Loading',
-    upcoming: 'Upcoming',
-    place: 'Work location',
-    skills: 'Skills',
-    allSkills: 'All enabled',
-    noSkills: 'None selected',
-    tools: 'Tools',
-    allTools: 'All enabled tool plugins',
-    noTools: 'No tool plugins selected',
     settings: 'Settings',
     openHome: 'Open Home',
-    delegatedCode: 'Delegated code sessions',
-    startingCodeTask: 'Starting code session',
-    untitledSession: 'Untitled session',
-    delegatedState: {
-      starting: 'Starting',
-      waiting: 'Needs you',
-      delivery: 'Ready to deliver',
-      running: 'Running',
-      returned: 'Returned',
-      failed: 'Failed',
-      unknown: 'Outcome unknown',
-      open: 'Handed off',
-    },
+    runtimeFold: 'Computer, notifications & export',
   },
 )
 
 type View = 'main' | 'settings' | 'schedules'
-type ProfileTab = 'activity' | 'library' | 'memory' | 'runtime'
+type ProfileTab = 'memory' | 'library'
 
-/** 即将进行: each schedule with its plan and a switch; 编辑 opens the schedules' own editing. */
 function Upcoming({
   automations,
   writes,
   block,
   canRun,
-  onEdit,
 }: {
-  automations: AutomationSummary[] | undefined
+  automations: AutomationSummary[]
   writes: AgentWrites
   block: string | undefined
   canRun: boolean
-  onEdit: () => void
 }) {
-  if (!automations) return <Loading label={AGENT_SPACE_COPY.confirming} />
   const locked = writes.saving || writes.held
   return (
-    <>
-      {automations.length === 0 ? (
-        <p className="agent-profile-quiet">{COPY.noSchedules}</p>
-      ) : (
-        <ul className="agent-upcoming" aria-label={COPY.schedules}>
-          {automations.map(automation => {
-            const state = writeFor(writes.state, `automation:${automation.id}`)
-            return (
-              <li key={automation.id}>
-                <div className="agent-upcoming-row">
-                  <span className="agent-recent-text">
-                    <span className="agent-recent-title">{automation.name}</span>
-                    <span className="agent-schedule-meta">
-                      {scheduleWords(automation.schedule)}
-                      {automation.nextRunAt && automation.enabled ? ` · ${COPY.next(whenWords(automation.nextRunAt))}` : ''}
-                    </span>
-                  </span>
-                  <Switch
-                    label={COPY.enabled(automation.name)}
-                    checked={automation.enabled}
-                    disabled={!canRun || locked || (!automation.enabled && block !== undefined)}
-                    {...(!automation.enabled && block ? { title: block } : {})}
-                    onCheckedChange={enabled => {
-                      void writes.run(`automation:${automation.id}`, `automations/${encodeURIComponent(automation.id)}/enabled`, 'POST', {
-                        enabled,
-                        baseRevision: automation.revision,
-                      })
-                    }}
-                  />
-                </div>
-                <WriteNotice state={state} onRetry={() => void writes.retry()} />
-              </li>
-            )
-          })}
-        </ul>
-      )}
-      {canRun && (
-        <Button variant="ghost" size="sm" icon={automations.length ? EditGlyph : PlusGlyph} className="agent-profile-more" onClick={onEdit}>
-          {automations.length ? COPY.edit : COPY.newSchedule}
-        </Button>
-      )}
-    </>
+    <ul className="agent-upcoming" aria-label={COPY.schedules}>
+      {automations.map(automation => {
+        const state = writeFor(writes.state, `automation:${automation.id}`)
+        return (
+          <li key={automation.id}>
+            <div className="agent-upcoming-row">
+              <span className="agent-recent-text">
+                <span className="agent-recent-title">{automation.name}</span>
+                <span className="agent-schedule-meta">
+                  {scheduleWords(automation.schedule)}
+                  {automation.nextRunAt && automation.enabled ? ` · ${COPY.next(whenWords(automation.nextRunAt))}` : ''}
+                </span>
+              </span>
+              <Switch
+                label={COPY.enabled(automation.name)}
+                checked={automation.enabled}
+                disabled={!canRun || locked || (!automation.enabled && block !== undefined)}
+                {...(!automation.enabled && block ? { title: block } : {})}
+                onCheckedChange={enabled => {
+                  void writes.run(`automation:${automation.id}`, `automations/${encodeURIComponent(automation.id)}/enabled`, 'POST', {
+                    enabled,
+                    baseRevision: automation.revision,
+                  })
+                }}
+              />
+            </div>
+            <WriteNotice state={state} onRetry={() => void writes.retry()} />
+          </li>
+        )
+      })}
+    </ul>
   )
 }
 
 /**
- * The profile shows the Agent's identity and edit form, with separate tabs for activity and upcoming runs, files,
- * memory, and runtime settings. Writes keep their requestId and report unknown results.
+ * The profile drawer presents two focused knowledge tabs (记忆 and 资料库) and one unified 设置 view that consolidates
+ * Agent configuration, MCP servers, computer/keep-awake state, notifications, and export.
  */
 export function AgentProfile({
   shell,
@@ -235,8 +181,6 @@ export function AgentProfile({
   const { snapshot, catalog, connection, access } = shell
   const unreachable = unreachableWords(connection, snapshot.hostName)
   const offline = unreachable !== undefined
-  // A kept 通用 is an ordinary Agent, except where the Host still sets it apart: no project, no export, MCP scopes name
-  // only `agt_` IDs, and its memories are what 「认识你」 shares with the others.
   const general = owner === GENERAL_AGENT_ID
   const chat = personalChat(snapshot, owner)
   const currentChat =
@@ -278,13 +222,14 @@ export function AgentProfile({
   const viewOf = (wanted: ProfileSection | undefined): View =>
     wanted === 'settings' ? 'settings' : wanted === 'schedules' ? 'schedules' : 'main'
   const [view, setView] = useState<View>(() => viewOf(section))
-  const [tab, setTab] = useState<ProfileTab>(section === 'memory' ? 'memory' : 'activity')
+  const [tab, setTab] = useState<ProfileTab>('memory')
+  const [logOpen, setLogOpen] = useState(false)
+  const [runtimeOpen, setRuntimeOpen] = useState(false)
   const tabsId = useId()
   const body = useRef<HTMLDivElement>(null)
-  // A link to a section shows it, also when the profile is already open.
   useEffect(() => {
     setView(viewOf(section))
-    if (section !== 'settings') setTab(section === 'memory' ? 'memory' : 'activity')
+    if (section === 'memory') setTab('memory')
     body.current?.scrollTo({ top: 0 })
   }, [section, nonce])
   useEffect(() => {
@@ -299,12 +244,58 @@ export function AgentProfile({
   const held = offline || writes.held
   const schedulesOn = catalog?.features?.automations === true
   const automations = snapshot.automations?.filter(item => item.customAgentId === owner)
-  const delegatedHandoffs = agentDelegatedHandoffs(snapshot, owner)
   const canRun = access.scopes.has('run')
   const harness = catalog?.harnesses.find(item => item.id === summary?.harnessId)
   const plugins = 'value' in listRead && listRead.value ? listRead.value.plugins : NO_PLUGINS
-  const skills = value?.detail.agent.skills
-  const tools = value?.detail.agent.tools
+  const hasMissedRuns = 'value' in computerRead && (computerRead.value?.missed?.length ?? 0) > 0
+  const showRuntimeExpanded =
+    runtimeOpen || Boolean(summary?.workComputer || summary?.keepAwakeForSchedules || summary?.notifications || hasMissedRuns)
+
+  const syncSavedToIdleChat = useCallback(
+    async (saved: CustomAgent, patch?: Partial<CustomAgentPatch>) => {
+      settle()
+      if (!patch || !canRun || offline || chat?.state !== 'ready') return
+      const chatTask = snapshot.tasks.find(item => item.id === chat.sessionId)
+      if (!chatTask || chatTask.archived || isActive(chatTask.status)) return
+      if (patch.model !== undefined && shell.current?.summary.id === chat.sessionId) {
+        shell.submission.setOverride(chat.sessionId, saved.model)
+      }
+      if (patch.engineOptions !== undefined && saved.engineOptions) {
+        if (shell.current?.summary.id === chat.sessionId) {
+          const liveConfig = shell.current.config ?? []
+          for (const [configId, nextVal] of Object.entries(saved.engineOptions)) {
+            const option =
+              configId === LADDER_MODE ? liveConfig.find(item => item.category === 'mode') : liveConfig.find(item => item.id === configId)
+            if (option && option.currentValue !== nextVal) {
+              await Promise.resolve(shell.setConfig(option.id, nextVal))
+            }
+          }
+        } else {
+          try {
+            const targetDetail = await api<TaskDetail>(`tasks/${encodeURIComponent(chat.sessionId)}`)
+            const targetConfig = targetDetail.config ?? []
+            for (const [configId, nextVal] of Object.entries(saved.engineOptions)) {
+              const option =
+                configId === LADDER_MODE
+                  ? targetConfig.find(item => item.category === 'mode')
+                  : targetConfig.find(item => item.id === configId)
+              if (option && option.currentValue !== nextVal) {
+                await api(`tasks/${encodeURIComponent(chat.sessionId)}/config`, {
+                  method: 'POST',
+                  body: { requestId: newRequestId(), configId: option.id, value: nextVal },
+                })
+              }
+            }
+            void refreshShell()
+          } catch {
+            // Best-effort background sync; live session controls also expose direct retry/verification.
+          }
+        }
+      }
+    },
+    [settle, canRun, offline, chat, snapshot.tasks, shell, refreshShell],
+  )
+
   const back = (
     <Button
       variant="ghost"
@@ -388,134 +379,39 @@ export function AgentProfile({
                 }}>
                 {COPY.openHome}
               </Button>
+              {schedulesOn && canRun && !summary?.workComputer && (
+                <Button
+                  variant="ghost"
+                  icon={automations?.length ? EditGlyph : PlusGlyph}
+                  onClick={() => {
+                    setView('schedules')
+                  }}>
+                  {automations?.length ? COPY.schedulesCount(automations.length) : COPY.newSchedule}
+                </Button>
+              )}
             </div>
+            {schedulesOn && automations && automations.length > 0 && !summary?.workComputer && (
+              <div className="agent-profile-section" role="group" aria-labelledby={`${tabsId}-upcoming`}>
+                <h3 id={`${tabsId}-upcoming`}>{COPY.upcoming}</h3>
+                <Upcoming
+                  automations={automations}
+                  writes={scheduleWrites}
+                  block={scheduleBlock({ offline, unreachable, canRun, agent: summary, trigger: 'schedule' })}
+                  canRun={canRun}
+                />
+              </div>
+            )}
             <div className="agent-profile-section">
               <Tabs<ProfileTab>
                 className="agent-profile-tabs"
                 label={COPY.profileTabs}
                 value={tab}
                 options={[
-                  { value: 'activity', label: COPY.activity, controls: `${tabsId}-activity` },
-                  { value: 'library', label: COPY.library, controls: `${tabsId}-library` },
                   { value: 'memory', label: COPY.memory, controls: `${tabsId}-memory` },
-                  { value: 'runtime', label: COPY.runtime, controls: `${tabsId}-runtime` },
+                  { value: 'library', label: COPY.library, controls: `${tabsId}-library` },
                 ]}
                 onValueChange={setTab}
               />
-              <div
-                id={`${tabsId}-activity`}
-                className="agent-profile-pane"
-                role="tabpanel"
-                aria-label={COPY.activity}
-                tabIndex={0}
-                hidden={tab !== 'activity'}>
-                {tab === 'activity' && (
-                  <>
-                    {delegatedHandoffs.length > 0 && (
-                      <div className="agent-profile-section" aria-label={COPY.delegatedCode} role="group">
-                        <h3>{COPY.delegatedCode}</h3>
-                        <ul className="agent-recent" aria-label={COPY.delegatedCode}>
-                          {delegatedHandoffs.slice(0, 8).map(({ handoff, target }) => {
-                            const status =
-                              handoff.status === 'starting'
-                                ? { word: COPY.delegatedState.starting, tone: 'running' as const }
-                                : handoff.status === 'start-failed'
-                                  ? { word: COPY.delegatedState.failed, tone: 'failed' as const }
-                                  : handoff.status === 'start-unknown'
-                                    ? { word: COPY.delegatedState.unknown, tone: 'warn' as const }
-                                    : handoff.status === 'returned'
-                                      ? (agentDeliveryShown(handoff)
-                                        ?? (handoff.hasDeliveryDraft
-                                          ? { word: COPY.delegatedState.delivery, tone: 'warn' as const }
-                                          : { word: COPY.delegatedState.returned, tone: 'done' as const }))
-                                      : target && waitsOnYou(target)
-                                        ? { word: COPY.delegatedState.waiting, tone: 'warn' as const }
-                                        : target?.status === 'running'
-                                          ? { word: COPY.delegatedState.running, tone: 'running' as const }
-                                          : target?.status === 'failed'
-                                            ? { word: COPY.delegatedState.failed, tone: 'failed' as const }
-                                            : { word: COPY.delegatedState.open, tone: 'neutral' as const }
-                            const rowBody = (
-                              <>
-                                <span className="agent-recent-text">
-                                  <span className="agent-recent-title">
-                                    <VisibleText
-                                      text={target?.title || (handoff.status === 'starting' ? COPY.startingCodeTask : COPY.untitledSession)}
-                                    />
-                                  </span>
-                                  <span className="agent-schedule-meta">
-                                    {target?.worktree?.branch ? `${target.worktree.branch} · ` : ''}
-                                    <time dateTime={handoff.updatedAt}>{whenWords(handoff.updatedAt, shell.now)}</time>
-                                  </span>
-                                </span>
-                                <StatusWord tone={status.tone}>{status.word}</StatusWord>
-                              </>
-                            )
-                            return (
-                              <li key={handoff.id}>
-                                {handoff.targetSessionId ? (
-                                  <button
-                                    type="button"
-                                    className="agent-recent-row"
-                                    onClick={() => {
-                                      if (phone) shell.closeProfile()
-                                      shell.choose(handoff.targetSessionId!)
-                                    }}>
-                                    {rowBody}
-                                  </button>
-                                ) : (
-                                  <div className="agent-recent-row agent-recent-static">{rowBody}</div>
-                                )}
-                              </li>
-                            )
-                          })}
-                        </ul>
-                      </div>
-                    )}
-                    <ActivityTab
-                      owner={owner}
-                      version={activityVersion(snapshot, owner)}
-                      onOpenSession={shell.choose}
-                      onMemory={() => setTab('memory')}
-                    />
-                    {schedulesOn && (!summary?.workComputer || Boolean(automations?.length)) && (
-                      <div className="agent-profile-section" aria-label={COPY.upcoming} role="group">
-                        <h3>{COPY.upcoming}</h3>
-                        <Upcoming
-                          automations={automations}
-                          writes={scheduleWrites}
-                          block={scheduleBlock({ offline, unreachable, canRun, agent: summary })}
-                          canRun={canRun && !summary?.workComputer}
-                          onEdit={() => {
-                            setView('schedules')
-                          }}
-                        />
-                      </div>
-                    )}
-                  </>
-                )}
-              </div>
-              <div
-                id={`${tabsId}-library`}
-                className="agent-profile-pane"
-                role="tabpanel"
-                aria-label={COPY.library}
-                tabIndex={0}
-                hidden={tab !== 'library'}>
-                {tab === 'library' && (
-                  <LibraryTab
-                    owner={owner}
-                    version={activityVersion(snapshot, owner)}
-                    canOpen={catalog?.features?.filePreview === true && snapshot.device.dataScope === 'all'}
-                    onOpenFile={target => {
-                      // The file preview stands where the profile stands.
-                      shell.closeProfile()
-                      shell.openFile(target)
-                    }}
-                    onOpenSession={shell.choose}
-                  />
-                )}
-              </div>
               <div
                 id={`${tabsId}-memory`}
                 className="agent-profile-pane"
@@ -541,7 +437,6 @@ export function AgentProfile({
                       onReload={settle}
                       topicTitle={id => snapshot.tasks.find(task => task.id === id)?.title}
                       onOpenTopic={shell.choose}
-                      // 「认识你」 shares what the person confirmed in a kept 通用: with none, there is nothing to share.
                       knowsYou={summary && !general && snapshot.generalAgent ? { agent: summary, canRun } : undefined}
                     />
                   ) : (
@@ -549,98 +444,46 @@ export function AgentProfile({
                   ))}
               </div>
               <div
-                id={`${tabsId}-runtime`}
+                id={`${tabsId}-library`}
                 className="agent-profile-pane"
                 role="tabpanel"
-                aria-label={COPY.runtime}
+                aria-label={COPY.library}
                 tabIndex={0}
-                hidden={tab !== 'runtime'}>
-                {/* Keep pending work-computer and MCP operations mounted while viewing another tab. */}
-                {summary && catalog?.features?.agentWorkComputer && access.local && canRun && (
+                hidden={tab !== 'library'}>
+                {tab === 'library' && (
                   <>
-                    <AgentWorkComputerField
-                      target={summary.workComputer}
-                      disabled={held || offline || writes.saving || writes.held}
-                      onManage={() => shell.openSettings('computers')}
-                      onChange={async next => {
-                        await writes.run('work-computer', `custom-agents/${encodeURIComponent(owner)}`, 'PATCH', {
-                          baseRevision: summary.revision,
-                          workComputer: next ?? null,
-                        })
+                    <AgentHome key={owner} home={home.value} local={access.local} admin={access.admin} />
+                    <LibraryTab
+                      owner={owner}
+                      version={activityVersion(snapshot, owner)}
+                      canOpen={catalog?.features?.filePreview === true && snapshot.device.dataScope === 'all'}
+                      onOpenFile={target => {
+                        shell.closeProfile()
+                        shell.openFile(target)
                       }}
+                      onOpenSession={shell.choose}
                     />
-                    <WriteNotice state={writeFor(writes.state, 'work-computer')} onRetry={() => void writes.retry()} />
+                    <div className="helper-fold">
+                      <FoldHeader open={logOpen} onOpenChange={setLogOpen}>
+                        {COPY.recentLog}
+                      </FoldHeader>
+                      <Collapse open={logOpen}>
+                        <ActivityTab
+                          owner={owner}
+                          version={activityVersion(snapshot, owner)}
+                          onOpenSession={shell.choose}
+                          onMemory={() => setTab('memory')}
+                        />
+                      </Collapse>
+                    </div>
                   </>
                 )}
-                {phone && summary?.workComputer && <AgentWorkDestination owner={owner} target={summary.workComputer} />}
-                <ComputerSection
-                  hostName={snapshot.hostName}
-                  read={computerRead}
-                  reachable={connection === 'connected'}
-                  sleeping={shell.harness.hostNotice?.state === 'sleeping'}
-                  agent={summary}
-                  schedulesOn={schedulesOn}
-                  canRun={canRun}
-                  disabled={held}
-                  runBlock={scheduleBlock({ offline, unreachable, canRun, agent: summary, trigger: 'manual' })}
-                  writes={writes}
-                  scheduleWrites={scheduleWrites}
-                />
-                {summary && <NotificationSection agent={summary} canRun={canRun} disabled={held} writes={writes} />}
-                {summary && catalog?.features?.mcp === true && (
-                  <McpSection
-                    agentId={owner}
-                    assignable={!general}
-                    harness={harness}
-                    builtin={harness !== undefined && harness.id === builtinHarness(catalog ?? undefined)?.id}
-                    access={access}
-                    disabled={held}
-                  />
-                )}
-                <dl className="agent-facts agent-profile-section">
-                  <dt>{COPY.place}</dt>
-                  <dd>
-                    <span>{worksIn(catalog ?? undefined, summary?.defaultProjectId)}</span>
-                  </dd>
-                  {value && (
-                    <>
-                      <dt>{COPY.skills}</dt>
-                      <dd>
-                        <span>
-                          {skills === undefined
-                            ? COPY.allSkills
-                            : listText(
-                                skills.map(id => catalog?.skills?.find(skill => skill.id === id)?.name ?? id),
-                                'unit',
-                              ) || COPY.noSkills}
-                        </span>
-                      </dd>
-                      {harness?.agentContext === 'private' && (
-                        <>
-                          <dt>{COPY.tools}</dt>
-                          <dd>
-                            <span>
-                              {tools === undefined
-                                ? COPY.allTools
-                                : listText(
-                                    tools.map(id => plugins.find(plugin => plugin.id === id)?.name ?? id),
-                                    'unit',
-                                  ) || COPY.noTools}
-                            </span>
-                          </dd>
-                        </>
-                      )}
-                    </>
-                  )}
-                </dl>
               </div>
             </div>
           </>
         )}
         {!locked && view === 'settings' && !value && detail.read.state === 'loading' && <Loading label={COPY.loading} />}
         {!locked && view === 'settings' && summary?.workComputer && <InlineNotice>{COPY.sourceSettings}</InlineNotice>}
-        {!locked && view === 'settings' && value && <AgentHome key={owner} home={home.value} local={access.local} admin={access.admin} />}
-        {!locked && view === 'settings' && <CurrentAgentOptions shell={shell} owner={owner} />}
         {!locked && view === 'settings' && value && catalog && (
           <AgentForm
             catalog={catalog}
@@ -651,7 +494,7 @@ export function AgentProfile({
             plugins={plugins}
             writes={writes}
             disabled={held}
-            onSaved={settle}
+            onSaved={(saved, patch) => syncSavedToIdleChat(saved, patch)}
             onOptionsRead={settle}
             onDeleted={notice => {
               onClose()
@@ -665,8 +508,60 @@ export function AgentProfile({
             {...(shell.owner ? { onManageProviders: shell.manageProviders } : {})}
           />
         )}
-        {!locked && view === 'settings' && value && !general && (
-          <AgentExport agent={value.detail.agent} offline={offline} unreachable={unreachable} />
+        {!locked && view === 'settings' && value && (
+          <div className="agent-settings-runtime">
+            {summary && catalog?.features?.mcp === true && (
+              <McpSection
+                agentId={owner}
+                assignable={!general}
+                harness={harness}
+                builtin={harness !== undefined && harness.id === builtinHarness(catalog ?? undefined)?.id}
+                access={access}
+                disabled={held}
+              />
+            )}
+            <div className="helper-fold">
+              <FoldHeader open={showRuntimeExpanded} onOpenChange={setRuntimeOpen}>
+                {COPY.runtimeFold}
+              </FoldHeader>
+              <Collapse open={showRuntimeExpanded}>
+                <div className="helper-more-stack">
+                  {summary && catalog?.features?.agentWorkComputer && access.local && canRun && (
+                    <>
+                      <AgentWorkComputerField
+                        target={summary.workComputer}
+                        disabled={held || offline || writes.saving || writes.held}
+                        onManage={() => shell.openSettings('computers')}
+                        onChange={async next => {
+                          await writes.run('work-computer', `custom-agents/${encodeURIComponent(owner)}`, 'PATCH', {
+                            baseRevision: summary.revision,
+                            workComputer: next ?? null,
+                          })
+                        }}
+                      />
+                      <WriteNotice state={writeFor(writes.state, 'work-computer')} onRetry={() => void writes.retry()} />
+                    </>
+                  )}
+                  {phone && summary?.workComputer && <AgentWorkDestination owner={owner} target={summary.workComputer} />}
+                  <ComputerSection
+                    hostName={snapshot.hostName}
+                    read={computerRead}
+                    reachable={connection === 'connected'}
+                    sleeping={shell.harness.hostNotice?.state === 'sleeping'}
+                    agent={summary}
+                    schedulesOn={schedulesOn}
+                    canRun={canRun}
+                    disabled={held}
+                    runBlock={scheduleBlock({ offline, unreachable, canRun, agent: summary, trigger: 'manual' })}
+                    writes={writes}
+                    scheduleWrites={scheduleWrites}
+                  />
+                  {summary && <NotificationSection agent={summary} canRun={canRun} disabled={held} writes={writes} />}
+                  {!general && <AgentExport agent={value.detail.agent} offline={offline} unreachable={unreachable} />}
+                </div>
+              </Collapse>
+            </div>
+          </div>
         )}
         {!locked && view === 'schedules' && schedulesOn && (
           <SchedulesTab

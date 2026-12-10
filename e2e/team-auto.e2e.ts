@@ -4,7 +4,7 @@ import { mkdir, readFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { TEAM_RETURN_HEADING, type AppSnapshot, type CustomAgent, type TaskDetail, type TeamSummary } from '@latch-code/protocol'
 import type { HarnessPlugin } from '@latch-code/sdk'
-import type { TestDevice } from '@latch-code/testkit'
+import { FAKE_ACP_AGENT, type TestDevice } from '@latch-code/testkit'
 import { afterAll, beforeAll, expect, it } from 'vitest'
 import { browserLaunchOptions, connected, enrollBrowser } from './helpers/browser.ts'
 import { startTestHost, type TestHost } from './helpers/host.ts'
@@ -376,4 +376,61 @@ it('borrows instructions and allows a real project edit in a private Code sessio
   expect(edited).toMatchObject({ name: '文字编辑', state: 'done' })
   const worker = await owner.json<TaskDetail>(`tasks/${edited.sessionId}`)
   expect(await readFile(join(worker.summary.cwd!, 'review.md'), 'utf8')).toBe('检查完成。\n')
+})
+
+it('offers 自行组队 on capable ACP Harnesses in both Code and 我的 Agent while keeping 允许常规项目编辑 scoped to Latch 内置', async () => {
+  await owner.confirmedJson('agents', {
+    body: {
+      id: 'acp-auto-ui',
+      name: 'Fake ACP Lead',
+      command: process.execPath,
+      args: [FAKE_ACP_AGENT],
+      env: { FAKE_ACP_MCP: 'dsh' },
+    },
+  })
+  const acpAgent = await owner.json<CustomAgent>('custom-agents', {
+    method: 'POST',
+    body: { requestId: randomUUID(), name: '外部统筹', description: '使用 ACP 带队', harnessId: 'acp-auto-ui', mode: 'agent', skills: [] },
+  })
+  await owner.json(`custom-agents/${acpAgent.id}`, {
+    method: 'PATCH',
+    body: { requestId: randomUUID(), baseRevision: acpAgent.revision, canDispatchCode: true },
+  })
+
+  await page.reload()
+  await connected(page)
+
+  // 1. Code › 团队 composer with ACP Harness selected
+  await page.getByRole('radio', { name: 'Code', exact: true }).filter({ visible: true }).click()
+  await page.getByRole('button', { name: '新建会话', exact: true }).filter({ visible: true }).first().click()
+  await page
+    .getByRole('button', { name: /^模式：/u })
+    .filter({ visible: true })
+    .click()
+  await page.getByRole('menuitemradio', { name: /^团队/u }).click()
+  const form = page.locator('form.team-start-box')
+  await form
+    .locator('.team-start-lead-row')
+    .getByRole('button', { name: /选择 Harness|Harness/u })
+    .first()
+    .click()
+  await page
+    .getByRole('menuitemradio', { name: /Fake ACP Lead/u })
+    .first()
+    .click()
+  await form.getByRole('radio', { name: '自行组队', exact: true }).click()
+  expect(await form.getByRole('radio', { name: '自行组队', exact: true }).getAttribute('aria-checked')).toBe('true')
+  await consent(form).waitFor()
+  expect(await allowEdits(form).count()).toBe(0)
+
+  // 2. 我的 Agent with ACP Personal Agent (`canDispatchCode: true`)
+  await page.getByRole('radio', { name: '我的 Agent', exact: true }).filter({ visible: true }).click()
+  const agents = page.getByRole('navigation', { name: '我的 Agent', exact: true }).filter({ visible: true })
+  await agents.getByRole('button', { name: /^外部统筹/u }).click()
+  await page.getByRole('textbox', { name: '给外部统筹发消息', exact: true }).fill('用外部 Harness 自行组队')
+  await autoAction().click()
+  await consent(panel()).waitFor()
+  expect(await allowEdits(panel()).count()).toBe(0)
+  await page.keyboard.press('Escape')
+  await panel().waitFor({ state: 'hidden' })
 })

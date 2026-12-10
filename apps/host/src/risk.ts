@@ -1,4 +1,4 @@
-import { CONSULT_AGENT, LIST_AGENTS, LIST_CODE_PROJECTS, START_CODE_SESSION } from './agent-consultations.ts'
+import { CONSULT_AGENT, LIST_AGENTS, isCodeDispatchTool } from './agent-consultations.ts'
 import { CHAT_HISTORY_TOOL } from './agent-chat-history.ts'
 import { PROJECT_SESSIONS_TOOL_NAME } from '@latch-code/protocol'
 import { WEB_FETCH_TOOL, WEB_SEARCH_TOOL } from './web-search.ts'
@@ -147,13 +147,7 @@ export function classifyStandardCall(input: StandardCallInput): { risk: RiskLeve
     return { risk: 'R0' }
   if (input.hostConsultation && input.pluginId === undefined) {
     // Consultation and code dispatch are pre-authorized by this Agent's own switches on a human turn.
-    if (
-      input.toolName === LIST_AGENTS
-      || input.toolName === CONSULT_AGENT
-      || input.toolName === LIST_CODE_PROJECTS
-      || input.toolName === START_CODE_SESSION
-    )
-      return { risk: 'R0' }
+    if (input.toolName === LIST_AGENTS || input.toolName === CONSULT_AGENT || isCodeDispatchTool(input.toolName)) return { risk: 'R0' }
   }
   if (input.hostWebSearch && input.pluginId === undefined) {
     if (input.toolName === WEB_SEARCH_TOOL) return { risk: 'R0' }

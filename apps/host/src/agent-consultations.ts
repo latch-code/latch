@@ -5,6 +5,7 @@ import {
   CUSTOM_AGENT_ID,
   GENERAL_AGENT_ID,
   HANDOFF_LIMITS,
+  TEAM_LIMITS,
   type AgentMention,
   type GitHubItemRef,
   type TaskSummary,
@@ -17,7 +18,20 @@ export const LIST_AGENTS = 'list_personal_agents'
 export const CONSULT_AGENT = 'consult_personal_agent'
 export const LIST_CODE_PROJECTS = 'list_code_projects'
 export const START_CODE_SESSION = 'start_code_session'
+export const LIST_TEAM_PRESETS = 'list_team_presets'
+export const START_TEAM_PRESET = 'start_team_preset'
+export const CONTINUE_CODE_SESSION = 'continue_code_session'
 export const MAX_CODE_DISPATCHES_PER_TURN = 3
+
+export function isCodeDispatchTool(name: string): boolean {
+  return (
+    name === LIST_CODE_PROJECTS
+    || name === START_CODE_SESSION
+    || name === LIST_TEAM_PRESETS
+    || name === START_TEAM_PRESET
+    || name === CONTINUE_CODE_SESSION
+  )
+}
 export const CONSULT_TOOLS = [
   {
     name: LIST_AGENTS,
@@ -67,6 +81,63 @@ export const CODE_DISPATCH_TOOLS = [
     },
     title: '派出代码会话',
   },
+  {
+    name: LIST_TEAM_PRESETS,
+    description:
+      'List reusable Team Presets (团队编制) configured on this computer, including each role slot (@name, duty, Harness, thinking/speed, owned paths, dependencies). Call this before start_team_preset when the person asks to dispatch a team or use a saved preset.',
+    parameters: { type: 'object', properties: {}, additionalProperties: false },
+    title: '查看团队编制',
+  },
+  {
+    name: START_TEAM_PRESET,
+    description:
+      'Start a Lead Code session and dispatch a saved Team Preset (团队编制) in isolated Git worktrees for each active role. Pass goal for the overall team mission, and optionally tasks to give specific roles (@name or role id) tailored instructions or mark a role skipped. When all members finish and the Lead synthesizes their verified work, the final summary returns to this chat automatically.',
+    parameters: {
+      type: 'object',
+      properties: {
+        presetId: { type: 'string', maxLength: 80, description: 'Saved preset id (tpr_...) or exact preset name from list_team_presets.' },
+        projectId: { type: 'string', maxLength: 64 },
+        goal: { type: 'string', maxLength: TEAM_LIMITS.promptChars },
+        acceptance: { type: 'string', maxLength: TEAM_LIMITS.acceptanceChars },
+        leadHarnessId: { type: 'string', maxLength: 64 },
+        tasks: {
+          type: 'array',
+          maxItems: TEAM_LIMITS.members,
+          items: {
+            type: 'object',
+            properties: {
+              role: { type: 'string', maxLength: 64, description: 'Role id (rol_...) or role name (without @).' },
+              prompt: { type: 'string', maxLength: TEAM_LIMITS.promptChars },
+              skipped: { type: 'boolean' },
+            },
+            required: ['role'],
+            additionalProperties: false,
+          },
+        },
+        returnScope: { type: 'string', enum: ['none', 'summary', 'summary-and-evidence'] },
+      },
+      required: ['presetId', 'projectId', 'goal'],
+      additionalProperties: false,
+    },
+    title: '按编制派出团队',
+  },
+  {
+    name: CONTINUE_CODE_SESSION,
+    description:
+      'Send follow-up instructions to a settled Code session that this Agent previously dispatched, continuing in its existing worktree and returning the new turn result back to this chat automatically.',
+    parameters: {
+      type: 'object',
+      properties: {
+        sessionId: { type: 'string', maxLength: 128 },
+        requirements: { type: 'string', maxLength: 8000 },
+        decisions: { type: 'array', items: { type: 'string', maxLength: 1000 }, maxItems: 8 },
+        returnScope: { type: 'string', enum: ['none', 'summary', 'summary-and-evidence'] },
+      },
+      required: ['sessionId', 'requirements'],
+      additionalProperties: false,
+    },
+    title: '追问代码会话',
+  },
 ] as const
 
 export const consultInput = z.strictObject({
@@ -91,6 +162,41 @@ export const startCodeSessionInput = z.strictObject({
     .regex(/^[a-zA-Z0-9_-]{1,64}$/u)
     .optional(),
   worktree: z.boolean().optional(),
+  returnScope: z.enum(['none', 'summary', 'summary-and-evidence']).optional(),
+})
+
+export const startTeamPresetInput = z.strictObject({
+  presetId: z.string().trim().min(1).max(80).refine(plainLine),
+  projectId: z.string().regex(/^[a-z0-9][a-z0-9_-]{0,63}$/u),
+  goal: z.string().trim().min(1).max(TEAM_LIMITS.promptChars).refine(plainLine),
+  acceptance: z.string().trim().min(1).max(TEAM_LIMITS.acceptanceChars).refine(plainLine).optional(),
+  leadHarnessId: z
+    .string()
+    .regex(/^[a-zA-Z0-9_-]{1,64}$/u)
+    .optional(),
+  tasks: z
+    .array(
+      z.strictObject({
+        role: z.string().trim().min(1).max(64).refine(plainLine),
+        prompt: z.string().trim().min(1).max(TEAM_LIMITS.promptChars).refine(plainLine).optional(),
+        skipped: z.boolean().optional(),
+      }),
+    )
+    .max(TEAM_LIMITS.members)
+    .optional(),
+  returnScope: z.enum(['none', 'summary', 'summary-and-evidence']).optional(),
+})
+
+export const continueCodeSessionInput = z.strictObject({
+  sessionId: z.string().regex(/^[a-zA-Z0-9_-]{1,128}$/u),
+  requirements: z
+    .string()
+    .trim()
+    .min(1)
+    .max(8000)
+    .refine(value => Buffer.byteLength(value, 'utf8') <= HANDOFF_LIMITS.requirementsBytes)
+    .refine(plainLine),
+  decisions: z.array(z.string().trim().min(1).max(HANDOFF_LIMITS.decisionChars).refine(plainLine)).max(8).optional(),
   returnScope: z.enum(['none', 'summary', 'summary-and-evidence']).optional(),
 })
 

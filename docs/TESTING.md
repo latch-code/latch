@@ -357,7 +357,7 @@ pnpm exec vitest run --config e2e/vitest.config.ts e2e/harness-acceptance.e2e.ts
 
 `e2e/agent-project-sessions.e2e.ts` 在临时 Host 上核对个人助手的项目问答、原审批、返回焦点、已有草稿和撤权，检查阅读标记重载后仍在、只用于原项目且不会被不完整列表推进，再以 1,000 条合成摘要测量切项目到新行绘制的时间。输出位于 `test-results/agent-project-sessions`，包括 16 个样本的中位数和 p95、展开行数和正文读取次数。日常输入与空间切换的对照可使用下方的 `LATCH_SPACE_BENCH`。Host 的 `project-session-lookup.test.ts` 覆盖个人聊天入口、筛选、来源、部分可见和权限变化。
 
-内置 Agent 自行组队用 `e2e/team-auto.e2e.ts` 在临时 Host 和本地模型上运行，覆盖 Code、个人固定聊天、借用助手指令、重复使用同一聊天以及人工审核名单。权限收窄、团队停止与结果回传由 `apps/host/test/teams.test.ts` 覆盖。
+Agent 自行组队用 `e2e/team-auto.e2e.ts` 在临时 Host、本地模型与假 ACP 进程上运行，覆盖 Code、个人固定聊天、外部 ACP 引擎入口与常规编辑勾选项边界、借用助手指令、重复使用同一聊天以及人工审核名单；ACP 带队自行组队与首轮自动核验、个人 Agent 按团队编制派队及已派出代码会话续发闭环由 `apps/host/test/agent-dispatch-loop.test.ts` 覆盖。权限收窄、团队停止与结果回传由 `apps/host/test/teams.test.ts` 覆盖。
 
 `e2e/background-activity.e2e.ts` 打开一个会话，让同一临时 Host 上的另外三个会话各切换两次模型和工具。浏览器侧核对每次状态变化、侧栏顺序与选中项，并计数六次切换期间的快照 GET：普通列表提示为六次，启用阶段更新为零次。会话结算并改名后，页面应重读快照显示新标题。
 

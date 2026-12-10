@@ -1055,6 +1055,30 @@ export function createTeamRoutes(context: RouteContext, deps: TeamRouteDeps, par
     answer(res, caller, teamId, 201)
   }
 
+  /** Starts a preset-backed team on an already-created Code lead session from an authorized Personal Agent dispatch. */
+  async function startForLead(caller: DeviceCaller, leadId: string, raw: unknown): Promise<{ teamId: string; members: number }> {
+    context.requireScope(caller, 'run')
+    const body = startSchema.parse(raw)
+    const { requestId: request, ...fields } = body
+    const hash = sha256Hex(canonicalJson({ leadId, ...fields }))
+    const prior = store.list().find(team => team.actor.deviceId === caller.device.id && team.request.requestId === request)
+    if (prior) {
+      if (prior.request.hash !== hash || prior.leadSessionId !== leadId) throw conflict()
+      return { teamId: prior.id, members: prior.members.length }
+    }
+    const lead = await leadOf(caller, leadId)
+    if (starting.has(leadId) || store.openOf(leadId).length >= TEAM_LIMITS.openPerLead) throw teamOpenError()
+    starting.add(leadId)
+    let teamId: string
+    try {
+      teamId = await startMembers(undefined, undefined, caller, lead, body, hash)
+    } finally {
+      starting.delete(leadId)
+    }
+    sweep()
+    return { teamId, members: store.get(teamId)?.members.length ?? 0 }
+  }
+
   /** One auto-start, after the Host has checked who explicitly requested this split and which turn proposed it. */
   async function startAutomatic(
     caller: DeviceCaller,
@@ -1080,6 +1104,12 @@ export function createTeamRoutes(context: RouteContext, deps: TeamRouteDeps, par
     authorize()
     starting.add(leadId)
     try {
+      const row = items.proposal(proposal.id)
+      const usableWorkerHarness = (id: string | undefined): id is string => {
+        if (!id || !hub.has(id) || hub.trustOf(id)?.kind === 'plugin' || deps.harnessRefusal(id) !== undefined) return false
+        const info = hub.info(id)
+        return Boolean(info && info.status === 'ready' && info.modes.includes('agent'))
+      }
       const body = {
         requestId: teamRequestId,
         goal: proposal.goal,
@@ -1088,7 +1118,10 @@ export function createTeamRoutes(context: RouteContext, deps: TeamRouteDeps, par
           baseRevision: proposal.revision,
           entries: Array.from({ length: proposal.count }, (_, index) => {
             const specialist = proposal.specialists?.[index]
-            return { index, harnessId: 'standard', ...(specialist ? { name: nameOf(specialist.name) } : {}) }
+            const proposedHarness = row?.entries?.[index]?.harnessId
+            const harnessId =
+              [proposedHarness, specialist?.harnessId, lead.harnessId, 'standard'].find(usableWorkerHarness) ?? lead.harnessId
+            return { index, harnessId, ...(specialist ? { name: nameOf(specialist.name) } : {}) }
           }),
         },
         ...(proposal.acceptance ? { acceptance: proposal.acceptance } : {}),
@@ -1623,6 +1656,7 @@ export function createTeamRoutes(context: RouteContext, deps: TeamRouteDeps, par
     module,
     summaries,
     startAutomatic,
+    startForLead,
     isPrivate,
     sweep,
     roster: rounds.roster,

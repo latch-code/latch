@@ -17,10 +17,13 @@ import {
   ScheduleGlyph,
   Skeleton,
   StatusWord,
+  Tooltip,
   WaitingGlyph,
 } from '@latch-code/ui'
+import { HarnessTile } from '../components/BrandTile.tsx'
 import { VisibleText } from '../components/VisibleText.tsx'
 import { useLastConfirmed } from '../components/SessionStatus.tsx'
+import { harnessName } from '../composerChoice.ts'
 import { defineCopy, formatNumber, plural } from '../core/i18n.ts'
 import { ConnectionBanners } from '../shell/ConnectionBanners.tsx'
 import { WorkbenchDecision } from '../shell/WorkbenchDecision.tsx'
@@ -60,6 +63,7 @@ const HOME_COPY = defineCopy(
     codeTask: '代码会话',
     goChat: '去对话',
     needsBadge: (count: number) => `${formatNumber(count)} 项等你`,
+    runningBadge: '运行中',
     capCode: '代码派发',
     capGitHub: 'GitHub',
     capWeb: '联网',
@@ -82,6 +86,7 @@ const HOME_COPY = defineCopy(
     codeTask: 'Code task',
     goChat: 'Open chat',
     needsBadge: (count: number) => plural(count, { one: '{n} needs you', other: '{n} need you' }),
+    runningBadge: 'Running',
     capCode: 'Code tasks',
     capGitHub: 'GitHub',
     capWeb: 'Web',
@@ -199,34 +204,25 @@ export function NoAgents({ shell }: { shell: Pick<ShellState, 'access' | 'connec
           </div>
           <div className="agents-onboard-templates" role="group" aria-label={HOME_COPY.onboardTemplates}>
             <h3>{HOME_COPY.onboardTemplates}</h3>
-            <ul className="helper-template-grid">
+            <ul className="agents-onboard-pills">
               {templates.map(template => {
                 const badges = templateBadges(template)
+                const tip = badges.length ? `${template.tagline}（${badges.join(' · ')}）` : template.tagline
                 return (
                   <li key={template.id}>
-                    <button
-                      type="button"
-                      className="helper-template-card"
-                      data-onboard-template={template.id}
-                      disabled={offline}
-                      onClick={() => {
-                        shell.openMyAgent({ id: 'new', template: template.id })
-                      }}>
-                      <span className="helper-template-head">
-                        <AgentAvatar avatar={{ kind: 'face', ...template.face }} size={28} />
-                        <span className="helper-template-name">{template.name}</span>
-                      </span>
-                      <span className="helper-template-line">{template.tagline}</span>
-                      {badges.length > 0 && (
-                        <span className="helper-template-tags">
-                          {badges.map(badge => (
-                            <span key={badge} className="helper-template-tag">
-                              {badge}
-                            </span>
-                          ))}
-                        </span>
-                      )}
-                    </button>
+                    <Tooltip content={tip} describe={false}>
+                      <button
+                        type="button"
+                        className="agents-onboard-pill"
+                        data-onboard-template={template.id}
+                        disabled={offline}
+                        onClick={() => {
+                          shell.openMyAgent({ id: 'new', template: template.id })
+                        }}>
+                        <AgentAvatar avatar={{ kind: 'face', ...template.face }} size={20} />
+                        <span>{template.name}</span>
+                      </button>
+                    </Tooltip>
                   </li>
                 )
               })}
@@ -523,10 +519,21 @@ export function AgentsHome({ shell, compact = false }: { shell: ShellState; comp
               <Icon icon={OverviewGlyph} size={16} />
               <h3>{HOME_COPY.yourAgents}</h3>
               <Count value={liveAgents.length} />
+              {online && (
+                <Button
+                  size="xs"
+                  variant="ghost"
+                  icon={PlusGlyph}
+                  className="agents-roster-add"
+                  onClick={() => shell.openMyAgent({ id: 'new' })}>
+                  {COPY.newAgent}
+                </Button>
+              )}
             </header>
             <ul className="agents-roster-cards">
               {liveAgents.map(row => {
                 const summary = findAgent(snapshot, row.id)
+                const cardHarness = summary ? shell.catalog?.harnesses.find(item => item.id === summary.harnessId) : undefined
                 const wb = workbenches.get(row.id)
                 const needs = wb?.needsYouCount ?? 0
                 const caps = [
@@ -548,10 +555,20 @@ export function AgentsHome({ shell, compact = false }: { shell: ShellState; comp
                           </span>
                         )}
                       </div>
-                      {needs > 0 && <StatusWord tone="warn">{HOME_COPY.needsBadge(needs)}</StatusWord>}
+                      {needs > 0 ? (
+                        <StatusWord tone="warn">{HOME_COPY.needsBadge(needs)}</StatusWord>
+                      ) : row.state === 'running' ? (
+                        <StatusWord tone="running">{HOME_COPY.runningBadge}</StatusWord>
+                      ) : null}
                     </div>
-                    {caps.length > 0 && (
+                    {(cardHarness || caps.length > 0) && (
                       <div className="agent-overview-card-caps">
+                        {cardHarness && (
+                          <span className="agent-wb-cap agent-overview-harness">
+                            <HarnessTile harness={cardHarness} size={14} />
+                            <span>{harnessName(cardHarness)}</span>
+                          </span>
+                        )}
                         {caps.map(cap => (
                           <span key={cap} className="agent-wb-cap">
                             {cap}

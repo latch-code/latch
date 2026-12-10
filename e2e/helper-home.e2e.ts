@@ -8,7 +8,7 @@ import type { HarnessPlugin } from '@latch-code/sdk'
 import { FAKE_ACP_AGENT, seedLegacyAgents } from '@latch-code/testkit'
 import { browserLaunchOptions, connected, enrollBrowser } from './helpers/browser.ts'
 import { startTestHost } from './helpers/host.ts'
-import { noHorizontalOverflow, reachable } from './helpers/layout.ts'
+import { noHorizontalOverflow, permissionControl, reachable } from './helpers/layout.ts'
 import { stillMotion } from './helpers/visual.ts'
 
 const OUT = 'test-results/helper-home'
@@ -125,12 +125,15 @@ it('keeps the original approval on a real home write through responsive views be
 
 async function shot(page: Page, name: string) {
   await page.evaluate(() =>
-    Promise.all(
-      document
-        .getAnimations()
-        .filter(animation => animation.effect?.getComputedTiming().iterations !== Infinity)
-        .map(animation => animation.finished.catch(() => undefined)),
-    ),
+    Promise.race([
+      Promise.all(
+        document
+          .getAnimations()
+          .filter(animation => animation.playState === 'running' && animation.effect?.getComputedTiming().iterations !== Infinity)
+          .map(animation => animation.finished.catch(() => undefined)),
+      ),
+      new Promise(done => setTimeout(done, 300)),
+    ]),
   )
   await page.evaluate(() => document.fonts.ready)
   await noHorizontalOverflow(page)
@@ -419,7 +422,6 @@ it.each([false, true])('saves native defaults and retains the same home; permiss
     expect(initial.summary.cwd).toBe(join(host.workspaceRoot, 'helpers', agent.id))
     let panel = await openSettings()
     const defaults = panel.getByRole('form', { name: '守家 的设置', exact: true })
-    const currentChat = panel.getByRole('region', { name: '当前聊天', exact: true })
     await defaults.locator('button.model-picker').click()
     await pick(page, 'Large').click()
     await panel.getByRole('button', { name: '保存', exact: true }).click()
@@ -428,69 +430,90 @@ it.each([false, true])('saves native defaults and retains the same home; permiss
         async () => (await owner.json<CustomAgentList>('custom-agents')).agents.find(item => item.id === agent.id)?.engineOptions?.model,
       )
       .toBe('large')
-    expect((await owner.json<TaskDetail>(`tasks/${first}`)).config?.find(item => item.category === 'model')?.currentValue).toBe('small')
-    await currentChat.locator('button.model-picker').click()
-    await pick(page, 'Large').click()
+    // Saving settings automatically syncs changed model/options to the Agent's idle persistent chat.
     await expect
       .poll(async () => (await owner.json<TaskDetail>(`tasks/${first}`)).config?.find(item => item.category === 'model')?.currentValue)
       .toBe('large')
     await page.getByRole('button', { name: '关闭资料', exact: true }).filter({ visible: true }).click()
     expect(await send(2)).toBe(first)
-    panel = await openSettings()
-    await chooseInEntry(page, defaults, 'High')
-    await defaults.locator('button.chip-permission').click()
-    await pick(page, 'plan').click()
-    await panel.getByRole('button', { name: '保存', exact: true }).click()
-    await expect
-      .poll(async () => (await owner.json<CustomAgentList>('custom-agents')).agents.find(item => item.id === agent.id)?.engineOptions)
-      .toEqual({ model: 'large', effort: 'high', mode: 'plan' })
-    if (!sticky)
+
+    // Live model/thinking and permission controls live directly on the Agent's chat composer bar, and saving defaults
+    // in 设置 syncs to an idle chat automatically.
+    const composer = page.locator('.composer').filter({ visible: true }).first()
+    if (!sticky) {
+      panel = await openSettings()
+      await chooseInEntry(page, defaults, 'High')
+      await defaults.locator('button.chip-permission').click()
+      await pick(page, 'plan').click()
+      await panel.getByRole('button', { name: '保存', exact: true }).click()
+      await expect
+        .poll(async () => (await owner.json<CustomAgentList>('custom-agents')).agents.find(item => item.id === agent.id)?.engineOptions)
+        .toEqual({ model: 'large', effort: 'high', mode: 'plan' })
       for (const width of [320, 390, 768, 1440])
         for (const colorScheme of ['light', 'dark'] as const) {
           await page.setViewportSize({ width, height: width === 1440 ? 900 : 1024 })
           await page.emulateMedia({ colorScheme })
           await page.locator('.agent-profile-sheet').waitFor({ state: width < 768 ? 'visible' : 'hidden' })
-          // Enter Settings through this viewport's profile presentation; breakpoint-state retention is checked separately.
           if (!(await panel.getByRole('form', { name: '守家 的设置', exact: true }).isVisible()))
             await panel.getByRole('button', { name: '设置', exact: true }).click()
           await panel.locator('.agent-profile-body').evaluate(element => {
             element.scrollTop = 0
           })
+          await page.mouse.move(0, 0)
           await shot(page, `settings-${width}-${colorScheme}`)
           await defaults.locator('button.chip-permission').click()
           await pick(page, 'plan').waitFor()
           await shot(page, `permission-${width}-${colorScheme}`)
           await page.keyboard.press('Escape')
+          await pick(page, 'plan').waitFor({ state: 'hidden' })
+          await page.evaluate(() => (document.activeElement instanceof HTMLElement ? document.activeElement.blur() : undefined))
         }
-    await chooseInEntry(page, currentChat, 'High')
-    await expect
-      .poll(async () => (await owner.json<TaskDetail>(`tasks/${first}`)).config?.find(item => item.id === 'effort')?.currentValue)
-      .toBe('high')
-    await currentChat.locator('button.chip-permission').click()
-    // The mode's own reply: the 思考 change above may still be answering when this starts waiting.
-    const modeReply = page.waitForResponse(
-      response =>
-        response.request().method() === 'POST'
-        && new URL(response.url()).pathname.endsWith(`/tasks/${first}/config`)
-        && (JSON.parse(response.request().postData() ?? '{}') as { configId?: string }).configId === 'mode',
-    )
-    await pick(page, 'plan').click()
-    if (sticky) {
-      const refused = await modeReply
-      expect(refused.status()).toBe(503)
-      expect(await refused.json()).toMatchObject({ error: 'config-outcome-unknown' })
-      await currentChat
-        .getByText('没有收到 Agent 的确认。核对会向它读取当前设置，不会再发送一次。', { exact: true })
-        .filter({ visible: true })
-        .waitFor()
-      await currentChat.getByRole('button', { name: '核对', exact: true }).filter({ visible: true }).waitFor()
-    } else {
-      expect((await modeReply).ok()).toBe(true)
+      await page.getByRole('button', { name: '关闭资料', exact: true }).filter({ visible: true }).click()
+      // Verify switching effort and mode directly from the conversation's composer bar as well.
+      await chooseInEntry(page, composer, 'Low')
+      await expect
+        .poll(async () => (await owner.json<TaskDetail>(`tasks/${first}`)).config?.find(item => item.id === 'effort')?.currentValue)
+        .toBe('low')
+      await chooseInEntry(page, composer, 'High')
+      await expect
+        .poll(async () => (await owner.json<TaskDetail>(`tasks/${first}`)).config?.find(item => item.id === 'effort')?.currentValue)
+        .toBe('high')
+      await permissionControl(composer).click()
+      await pick(page, 'build').click()
+      await expect
+        .poll(async () => (await owner.json<TaskDetail>(`tasks/${first}`)).config?.find(item => item.id === 'mode')?.currentValue)
+        .toBe('build')
+      await expect.poll(() => permissionControl(composer).getAttribute('aria-label')).toContain('build')
+      await pick(page, 'plan').click()
       await expect
         .poll(async () => (await owner.json<TaskDetail>(`tasks/${first}`)).config?.find(item => item.id === 'mode')?.currentValue)
         .toBe('plan')
+      await expect.poll(() => permissionControl(composer).getAttribute('aria-label')).toContain('plan')
+      await page.keyboard.press('Escape')
+    } else {
+      await chooseInEntry(page, composer, 'High')
+      await expect
+        .poll(async () => (await owner.json<TaskDetail>(`tasks/${first}`)).config?.find(item => item.id === 'effort')?.currentValue)
+        .toBe('high')
+      await permissionControl(composer).click()
+      const modeReply = page.waitForResponse(
+        response =>
+          response.request().method() === 'POST'
+          && new URL(response.url()).pathname.endsWith(`/tasks/${first}/config`)
+          && (JSON.parse(response.request().postData() ?? '{}') as { configId?: string }).configId === 'mode',
+      )
+      await pick(page, 'plan').click()
+      const refused = await modeReply
+      expect(refused.status()).toBe(503)
+      expect(await refused.json()).toMatchObject({ error: 'config-outcome-unknown' })
+      await page
+        .getByText('没有收到 Agent 的确认。核对会向它读取当前设置，不会再发送一次。', { exact: true })
+        .filter({ visible: true })
+        .first()
+        .waitFor()
+      await page.getByRole('button', { name: '核对', exact: true }).filter({ visible: true }).first().waitFor()
+      await page.keyboard.press('Escape')
     }
-    await page.getByRole('button', { name: '关闭资料', exact: true }).filter({ visible: true }).click()
     if (!sticky) expect(await send(3)).toBe(first)
     const detail = await owner.json<TaskDetail>(`tasks/${first}`)
     expect(detail.summary.cwd).toBe(initial.summary.cwd)

@@ -95,6 +95,11 @@ const groupItemProperties = {
     items: { type: 'string', maxLength: TEAM.nameChars },
     description: 'The names of other items in this call that must be done before this one starts; leave it out when it can run at the same time.',
   },
+  specialist: {
+    type: 'string',
+    maxLength: 32,
+    description: 'An optional specialist alias (such as s1) when the user offered specialist options for this turn.',
+  },
 }
 const MAX_LINE = 1024 * 1024
 const sessionRead = { readOnlyHint: true, destructiveHint: false, openWorldHint: false }
@@ -313,7 +318,7 @@ const PROMPT_REFUSED = /[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f\p{Cf}]/u
 // Only these fields are written; priority or anything else the agent sends is refused, never carried.
 function todo(args, grouped = false) {
   if (!args || typeof args !== 'object' || Array.isArray(args)) return 'Each to-do must be an object.'
-  const fields = ['title', 'name', 'prompt', 'project', 'harness', 'tags', ...(grouped ? ['owns', 'after'] : [])]
+  const fields = ['title', 'name', 'prompt', 'project', 'harness', 'tags', ...(grouped ? ['owns', 'after', 'specialist'] : [])]
   const extra = Object.keys(args).filter(key => !fields.includes(key))
   if (extra.length) return 'Only ' + fields.join(', ') + ' can be proposed; priority is the user\'s alone.'
   const title = typeof args.title === 'string' ? args.title.trim() : ''
@@ -346,6 +351,11 @@ function todo(args, grouped = false) {
       return 'after must be at most ' + (TEAM.members - 1) + ' names of other items, each one line of 1 to ' + TEAM.nameChars + ' characters.'
     if (args.after.length) value.after = args.after.map(name => name.trim())
   }
+  if (grouped && args.specialist !== undefined) {
+    if (typeof args.specialist !== 'string' || !/^s[1-9][0-9]*$/.test(args.specialist.trim()))
+      return 'specialist must be a given specialist code such as s1.'
+    value.specialist = args.specialist.trim()
+  }
   return value
 }
 function proposeTodo(args) {
@@ -364,7 +374,7 @@ function proposeTodos(args) {
   // A label of this call only: the Host gathers the lines into one proposal by it, within this session.
   const label = require('node:crypto').randomBytes(9).toString('base64url')
   return append(
-    values.map(value => JSON.stringify({ kind: 'todo', ...value, group: { label, goal } })),
+    values.map(value => JSON.stringify({ kind: 'todo', ...value, group: { label, goal, size: values.length } })),
     'Proposed as one group. It waits on the board for the user, who accepts all, some or none; nothing is created or started yet.',
     true,
   )
@@ -837,6 +847,10 @@ const todoLine = z.strictObject({
     )
     .max(TEAM_LIMITS.members - 1)
     .optional(),
+  specialist: z
+    .string()
+    .regex(/^s[1-9][0-9]*$/u)
+    .optional(),
   group: z
     .strictObject({
       label: z.string().regex(/^[A-Za-z0-9_-]{8,32}$/u),
@@ -846,6 +860,7 @@ const todoLine = z.strictObject({
         .min(1)
         .max(WORK_PROPOSAL_LIMITS.goalChars * 2)
         .refine(printable),
+      size: z.number().int().min(2).max(WORK_PROPOSAL_LIMITS.entries).optional(),
     })
     .optional(),
 })

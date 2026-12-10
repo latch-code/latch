@@ -1,5 +1,6 @@
 import { useCallback, useMemo, useState } from 'react'
 import {
+  BranchGlyph,
   Button,
   ChevronLeftGlyph,
   ChevronRightGlyph,
@@ -109,6 +110,11 @@ const COPY = defineCopy(
     acceptAllMemories: (count: number) => `全部记住（${formatNumber(count)}）`,
     acceptedAllMemories: (count: number) => `已记住 ${formatNumber(count)} 条记忆提议`,
     acceptedPartialMemories: (ok: number, failed: number) => `已记住 ${formatNumber(ok)} 条，另有 ${formatNumber(failed)} 条未能保存`,
+    teamPresets: '团队编制',
+    managePresets: '管理编制',
+    noTeamPresets: '保存常用角色编制后，可一键让这位 Agent 按编制派发独立工作树团队。',
+    presetRoles: (count: number) => `${formatNumber(count)} 个角色`,
+    presetDispatchDraft: (presetName: string) => `请按团队编制「${presetName}」推进以下任务：`,
   },
   {
     missing: 'Agent not found',
@@ -162,6 +168,11 @@ const COPY = defineCopy(
     acceptAllMemories: (count: number) => `Remember all (${formatNumber(count)})`,
     acceptedAllMemories: (count: number) => plural(count, { one: 'Remembered {n} proposal', other: 'Remembered {n} proposals' }),
     acceptedPartialMemories: (ok: number, failed: number) => `Remembered ${formatNumber(ok)}; ${formatNumber(failed)} couldn’t be saved`,
+    teamPresets: 'Team presets',
+    managePresets: 'Manage presets',
+    noTeamPresets: 'Save reusable role presets to dispatch isolated worktree teams in one click.',
+    presetRoles: (count: number) => plural(count, { one: '{n} role', other: '{n} roles' }),
+    presetDispatchDraft: (presetName: string) => `Dispatch team preset “${presetName}” for this goal: `,
   },
 )
 
@@ -381,6 +392,8 @@ export function AgentWorkbench({ shell, owner, onBack }: { shell: ShellState; ow
   const harness = catalog?.harnesses.find(item => item.id === agent?.harnessId)
   const effect = effectWords(harness)
   const schedulesOn = catalog?.features?.automations === true
+  const presetsOn = Boolean(agent?.canDispatchCode && !agent.workComputer && catalog?.features?.teamPresets === true)
+  const savedPresets = snapshot.teamPresets ?? []
   const asking = useMemo(() => new Set(snapshot.approvals.map(item => item.sessionId)), [snapshot.approvals])
   const chat = personalChat(snapshot, owner)
   const starters = canRun && !agent?.workComputer && chat?.state !== 'starting' ? agentOpening(shell, owner) : []
@@ -639,8 +652,75 @@ export function AgentWorkbench({ shell, owner, onBack }: { shell: ShellState; ow
                   </section>
                 )}
 
-                {(schedulesOn || otherTopics.length > 0) && (
+                {!hasAnyWork && (
+                  <section className="agent-wb-empty" aria-label={COPY.firstStepTitle}>
+                    <AgentAvatar avatar={agent?.avatar ?? 'unknown'} size={40} />
+                    <h3>{COPY.firstStepTitle}</h3>
+                    <p className="agent-profile-quiet">{COPY.firstStepHint}</p>
+                    {starters.length > 0 && (
+                      <div className="agents-first-starters" role="group" aria-label={AGENT_SPACE_COPY.starters}>
+                        {starters.map(action => (
+                          <Button
+                            key={action.id}
+                            size="sm"
+                            className="agent-opening-action"
+                            onClick={() => {
+                              shell.fillAgentDraft(owner, action.text)
+                            }}>
+                            {action.label}
+                          </Button>
+                        ))}
+                      </div>
+                    )}
+                  </section>
+                )}
+
+                {(schedulesOn || presetsOn || otherTopics.length > 0) && (
                   <section className="agent-wb-split" aria-label={COPY.schedulesAndThreads}>
+                    {presetsOn && (
+                      <div className="agent-wb-card" aria-label={COPY.teamPresets}>
+                        <header className="agent-wb-card-head">
+                          <span className="agent-wb-card-title">
+                            <Icon icon={BranchGlyph} size={14} />
+                            <h3>{COPY.teamPresets}</h3>
+                            {savedPresets.length > 0 && <Count value={savedPresets.length} />}
+                          </span>
+                          <Button size="xs" variant="ghost" onClick={() => shell.openSettings('teams')}>
+                            {COPY.managePresets}
+                          </Button>
+                        </header>
+                        {savedPresets.length === 0 ? (
+                          <p className="agent-profile-quiet">{COPY.noTeamPresets}</p>
+                        ) : (
+                          <ul className="agent-upcoming" aria-label={COPY.teamPresets}>
+                            {savedPresets.slice(0, 5).map(preset => (
+                              <li key={preset.id}>
+                                <button
+                                  type="button"
+                                  className="agent-wb-row agent-wb-row-main agent-wb-preset-row"
+                                  data-wb-preset={preset.id}
+                                  disabled={!canRun}
+                                  onClick={() => shell.fillAgentDraft(owner, COPY.presetDispatchDraft(preset.name))}>
+                                  <span className="agent-wb-row-text">
+                                    <span className="agent-wb-row-title">
+                                      <VisibleText text={preset.name} />
+                                    </span>
+                                    <span className="agent-wb-row-meta">
+                                      <span>{COPY.presetRoles(preset.roles.length)}</span>
+                                      {preset.description && <VisibleText text={preset.description} />}
+                                    </span>
+                                  </span>
+                                  <span className="agents-home-link">
+                                    {COPY.openChat}
+                                    <Icon icon={ChevronRightGlyph} size={14} />
+                                  </span>
+                                </button>
+                              </li>
+                            ))}
+                          </ul>
+                        )}
+                      </div>
+                    )}
                     {schedulesOn && (!agent?.workComputer || data.schedules.length > 0) && (
                       <div className="agent-wb-card" aria-label={COPY.schedules}>
                         <header className="agent-wb-card-head">
@@ -791,29 +871,6 @@ export function AgentWorkbench({ shell, owner, onBack }: { shell: ShellState; ow
                         onClick={() => setShowAllReturned(value => !value)}>
                         {showAllReturned ? COPY.collapse : COPY.showMore(data.returnedDelegated.length - RETURNED_LIMIT)}
                       </Button>
-                    )}
-                  </section>
-                )}
-
-                {!hasAnyWork && (
-                  <section className="agent-wb-empty" aria-label={COPY.firstStepTitle}>
-                    <AgentAvatar avatar={agent?.avatar ?? 'unknown'} size={40} />
-                    <h3>{COPY.firstStepTitle}</h3>
-                    <p className="agent-profile-quiet">{COPY.firstStepHint}</p>
-                    {starters.length > 0 && (
-                      <div className="agents-first-starters" role="group" aria-label={AGENT_SPACE_COPY.starters}>
-                        {starters.map(action => (
-                          <Button
-                            key={action.id}
-                            size="sm"
-                            className="agent-opening-action"
-                            onClick={() => {
-                              shell.fillAgentDraft(owner, action.text)
-                            }}>
-                            {action.label}
-                          </Button>
-                        ))}
-                      </div>
                     )}
                   </section>
                 )}

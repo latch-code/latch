@@ -153,7 +153,7 @@ export function TeamStartComposer({
   const autoOffered = supportsAutoTeam(catalog, leadHarness)
   const splitWay: TeamSplitWay = splitSupported && (pickedWay !== 'auto' || autoOffered) ? pickedWay : 'manual'
   const autoTeam = splitWay === 'auto'
-  const editsOffered = supportsAutoTeamEdits(catalog, access.scopes)
+  const editsOffered = supportsAutoTeamEdits(catalog, access.scopes, leadHarness)
   const [edits, setEdits] = useState(false)
 
   const [rows, setRows] = useTeamDraft(key, () => {

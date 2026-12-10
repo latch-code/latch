@@ -11,17 +11,21 @@ import type {
 } from '@latch-code/protocol'
 import {
   Button,
+  CheckGlyph,
+  ChevronDownGlyph,
   ConfirmDialog,
   Collapse,
   FoldHeader,
   Hint,
   InlineNotice,
   ICON_STROKE,
+  Popover,
   StatusWord,
   SwitchRow,
   TextAreaField,
   TextField,
   Tooltip,
+  useLayerClose,
   FileGlyph,
   HistoryGlyph,
   MessageGlyph,
@@ -29,7 +33,6 @@ import {
   PluginsGlyph,
   TerminalGlyph,
   WarningGlyph,
-  ChevronRightGlyph,
   type IconComponent,
 } from '@latch-code/ui'
 import { HarnessTile } from '../components/BrandTile.tsx'
@@ -70,23 +73,21 @@ const COPY = defineCopy(
       `${computer} 可能已经创建了这个 Agent。这里只放下此设备保存的待确认请求，不会撤销创建；再次创建会是另一个请求。`,
     abandon: '放弃等待',
     choose: '用哪个 Harness 运行',
+    fixedHint: '建好后不可更换',
     candidates: '候选',
     empty: '还没有能运行 Agent 的 Harness',
     nameRequired: '先给它起个名字',
-    chosen: '选了',
-    change: '换',
     boundary: (label: string, detail?: string) => (detail ? `${label}。${detail}` : label),
     name: '名字',
     namePrompt: '给它起个名字',
     duty: '职责',
     dutyPrompt: '一句话，例如：查资料，写成一页摘要',
-    instructionsMore: '多说几句',
     instructions: '指令',
+    instructionsPrompt: '可选：补充它的工作习惯、输出格式或边界要求',
     cloudEntry: '添加工作电脑上的 Agent',
     entryBrief: '用工作电脑上的配置',
     entryIdentity: '名字和职责显示在这台电脑的名单里。新委托使用工作电脑上所选 Agent 的配置。',
     localStandby: '选回这台电脑后，新委托会使用 Latch 内置和这里的模型设置。',
-    capabilities: '技能与工具',
     more: '更多',
     model: '用的模型',
     useDefault: '用默认',
@@ -96,12 +97,26 @@ const COPY = defineCopy(
     ownFolderDetail: '不是隔离：它仍能读写这台电脑上别处的文件。选了项目，首次聊天就在项目里做。',
     create: '创建',
     templatesTitle: '从场景模板开始',
+    templatesHint: '填好职责、指令与能力，套用后可随时修改',
+    templatesBrowse: '选择模板',
+    templatesSwitch: '换模板',
+    templatesApplied: (name: string) => `已套用：${name}`,
+    templatesApply: '套用此模板',
+    templatesPreviewInstructions: '指令预览',
     templatesClear: '改用空白',
     powerSection: '核心能力',
+    defaultPowersLead: '默认已开启',
+    capCode: '代码派发与组队',
+    capConsult: '联系其他 Agent',
+    capWeb: '联网与网页',
+    capGitHub: 'GitHub 只读',
     dispatchCode: '允许派出代码会话',
     dispatchCodeBrief: '每轮最多 3 个',
     dispatchCodeDetail:
-      '你直接发消息时，它可以在已保存的项目中开启独立工作树代码会话，结果交回到对话与主页。Agent 不能自己接着处理时，结果随你的下一条消息交给它，主页会写明。',
+      '你直接发消息时，它可以在已保存的项目中开启独立工作树代码会话、按团队编制派发多角色协作或追问已派出会话，结果自动交回到对话与主页。',
+    consultLocal: '允许主动联系其他 Agent',
+    consultLocalBrief: '你发消息时，每轮一位',
+    consultLocalDetail: '你直接发消息时，它每轮可联系同一台电脑上的一位 Agent。对方使用自己的模型和接单设置。',
     webSearch: '允许联网搜索与读取网页',
     webSearchBrief: '结果标为外部资料',
     webSearchDetail: '可使用「设置 › 模型服务」中配置的搜索服务并读取公开网页正文。',
@@ -123,23 +138,21 @@ const COPY = defineCopy(
       `${computer} may already have created the Agent. This clears the pending request on this device. It does not undo creation. Creating again sends a new request.`,
     abandon: 'Stop waiting',
     choose: 'Which Harness should run your Agent?',
+    fixedHint: 'Fixed after creation',
     candidates: 'Available Harnesses',
     empty: 'No Harness can run an Agent yet',
     nameRequired: 'Give your Agent a name first',
-    chosen: 'Selected',
-    change: 'Change',
     boundary: (label: string, detail?: string) => (detail ? `${label}. ${detail}` : label),
     name: 'Name',
     namePrompt: 'Give your Agent a name',
     duty: 'Role',
     dutyPrompt: 'One sentence, such as “Research a topic and write a one-page summary”',
-    instructionsMore: 'Add more detail',
     instructions: 'Instructions',
+    instructionsPrompt: 'Optional: how it works, output format, or boundaries',
     cloudEntry: 'Add an Agent from the work computer',
     entryBrief: 'Uses the work computer’s setup',
     entryIdentity: 'The name and role appear in this computer’s list. New requests use the target Agent’s settings.',
     localStandby: 'Switching back uses the built-in Harness and this computer’s model settings.',
-    capabilities: 'Skills and tools',
     more: 'More',
     model: 'Model',
     useDefault: 'Use default',
@@ -149,12 +162,27 @@ const COPY = defineCopy(
     ownFolderDetail: 'The Agent can still read and write files elsewhere on this computer. Choose a project to start its first chat there.',
     create: 'Create',
     templatesTitle: 'Start from a template',
+    templatesHint: 'Fills in role, instructions, and capabilities — editable after applying',
+    templatesBrowse: 'Choose template',
+    templatesSwitch: 'Switch',
+    templatesApplied: (name: string) => `Template: ${name}`,
+    templatesApply: 'Apply template',
+    templatesPreviewInstructions: 'Instructions preview',
     templatesClear: 'Start blank',
     powerSection: 'Core capabilities',
+    defaultPowersLead: 'Enabled by default',
+    capCode: 'Code & team dispatch',
+    capConsult: 'Contact local Agents',
+    capWeb: 'Web search & read',
+    capGitHub: 'GitHub read-only',
     dispatchCode: 'Allow dispatching code sessions',
     dispatchCodeBrief: 'Up to 3 per turn',
     dispatchCodeDetail:
-      'When you message this Agent directly, it can start isolated worktree code sessions and return results to chat and Home. When the Agent cannot pick a result up itself, it goes with your next message, and Home says so.',
+      'When you message this Agent directly, it can start isolated worktree code sessions, dispatch saved Team Presets, or send follow-ups to sessions it started, returning results to chat and Home.',
+    consultLocal: 'Allow contacting other Agents',
+    consultLocalBrief: 'One per turn, on your messages',
+    consultLocalDetail:
+      'When you message this Agent directly, it can contact one Agent on this computer per turn. The recipient uses its own model and consultation settings.',
     webSearch: 'Allow web search and page reading',
     webSearchBrief: 'Marked as external material',
     webSearchDetail: 'Uses the search service configured in Settings › Model services and reads public web pages.',
@@ -190,17 +218,17 @@ function Abilities({ candidate }: { candidate: HelperCandidate }) {
 }
 
 /**
- * One candidate: the face it would start with, its name and real mark (with an amber 不先问你 beside the name where it acts
- * without asking first), its one line and what it does.
+ * One candidate: its engine tile and name (with an amber 不先问你 beside the name where it acts without asking first),
+ * its one line and what it does. Selectable in place on the single-page creation form.
  */
 function CandidateCard({
   candidate,
-  face,
+  selected,
   disabled,
   onChoose,
 }: {
   candidate: HelperCandidate
-  face: AvatarValue
+  selected: boolean
   disabled: boolean
   onChoose: () => void
 }) {
@@ -208,12 +236,20 @@ function CandidateCard({
   const line = helperCardLine(candidate)
   return (
     <li>
-      <Button variant="ghost" className="helper-card" disabled={disabled} aria-label={name} onClick={onChoose}>
-        <AgentAvatar avatar={face} size={40} />
+      <Button
+        variant="ghost"
+        className="helper-card"
+        data-selected={selected ? '' : undefined}
+        aria-pressed={selected}
+        disabled={disabled}
+        aria-label={name}
+        onClick={onChoose}>
+        <span className="helper-card-brand" aria-hidden="true">
+          <HarnessTile harness={candidate.harness} size={20} />
+        </span>
         <span className="helper-card-text">
           <span className="helper-card-name">
             <span>{name}</span>
-            <HarnessTile harness={candidate.harness} size={14} />
             {candidate.unasked && (
               <StatusWord tone="warn" className="helper-unasked">
                 {COPY.unasked}
@@ -223,7 +259,11 @@ function CandidateCard({
           {line && <span className="helper-card-line">{line}</span>}
           <Abilities candidate={candidate} />
         </span>
-        <ChevronRightGlyph className="helper-card-go" size={16} nonScalingStroke strokeWidth={ICON_STROKE[16]} aria-hidden="true" />
+        {selected && (
+          <span className="helper-card-check" aria-hidden="true">
+            <CheckGlyph size={14} nonScalingStroke strokeWidth={ICON_STROKE[14]} />
+          </span>
+        )}
       </Button>
     </li>
   )
@@ -280,10 +320,19 @@ interface HelperDraft {
   engineOptions?: Record<string, string>
   defaultProjectId?: string
   canDispatchCode?: boolean
+  canConsultLocal?: boolean
   canSearchWeb?: boolean
   canUseGitHub?: boolean
   githubRepos?: string[]
 }
+
+/** Out-of-the-box human-turn capabilities for a newly created Agent; incoming tool delegation stays off by default. */
+const DEFAULT_OPEN_POWERS = {
+  canDispatchCode: true,
+  canConsultLocal: true,
+  canSearchWeb: true,
+  canUseGitHub: true,
+} as const
 
 /** The request 创建 sends: the Harness, fixed from now on, and what the person wrote; nothing the Harness cannot use. */
 export function helperRequest(
@@ -309,10 +358,127 @@ export function helperRequest(
     ...(draft.engineOptions && Object.keys(draft.engineOptions).length ? { engineOptions: draft.engineOptions } : {}),
     ...(draft.defaultProjectId ? { defaultProjectId: draft.defaultProjectId } : {}),
     ...(canDelegateTools && draft.canDispatchCode ? { canDispatchCode: true } : {}),
+    ...(canDelegateTools && draft.canConsultLocal ? { canConsultAgents: true, canConsultLocalAgents: true } : {}),
     ...(canDelegateTools && draft.canSearchWeb ? { canSearchWeb: true } : {}),
     ...(!workComputer && draft.canUseGitHub ? { canUseGitHub: true } : {}),
     ...(repos.length ? { githubRepos: repos } : {}),
   }
+}
+
+function TemplateGalleryPanel({
+  templates,
+  selected,
+  disabled,
+  onPick,
+  onClear,
+}: {
+  templates: readonly AgentTemplate[]
+  selected: string | undefined
+  disabled: boolean
+  onPick: (template: AgentTemplate) => void
+  onClear: () => void
+}) {
+  const closeLayer = useLayerClose()
+  const [previewId, setPreviewId] = useState<string>(() => selected ?? templates[0]?.id ?? '')
+  const preview = templates.find(item => item.id === previewId) ?? templates[0]
+  return (
+    <div className="helper-tpl-gallery">
+      <ul className="helper-tpl-nav" aria-label={COPY.templatesTitle}>
+        {templates.map(template => {
+          const active = template.id === selected
+          const focused = template.id === preview?.id
+          const badges = templateBadges(template)
+          return (
+            <li key={template.id}>
+              <button
+                type="button"
+                className="helper-tpl-item"
+                data-template-id={template.id}
+                data-preview={focused ? '' : undefined}
+                aria-pressed={active}
+                disabled={disabled}
+                onMouseEnter={() => setPreviewId(template.id)}
+                onFocus={() => setPreviewId(template.id)}
+                onClick={() => {
+                  onPick(template)
+                  closeLayer?.()
+                }}>
+                <AgentAvatar avatar={{ kind: 'face', ...template.face }} size={24} />
+                <span className="helper-tpl-item-text">
+                  <span className="helper-tpl-item-name">{template.name}</span>
+                  <span className="helper-tpl-item-sub">{template.tagline}</span>
+                  {badges.length > 0 && (
+                    <span className="helper-tpl-mobile-tags">
+                      {badges.map(badge => (
+                        <span key={badge} className="helper-template-tag">
+                          {badge}
+                        </span>
+                      ))}
+                    </span>
+                  )}
+                </span>
+                {active && (
+                  <span className="helper-tpl-item-check" aria-hidden="true">
+                    <CheckGlyph size={12} nonScalingStroke strokeWidth={ICON_STROKE[12]} />
+                  </span>
+                )}
+              </button>
+            </li>
+          )
+        })}
+      </ul>
+      {preview && (
+        <div className="helper-tpl-detail">
+          <div className="helper-tpl-detail-head">
+            <AgentAvatar avatar={{ kind: 'face', ...preview.face }} size={32} />
+            <div className="helper-tpl-detail-title">
+              <h4>{preview.name}</h4>
+              <p>{preview.description}</p>
+            </div>
+          </div>
+          {templateBadges(preview).length > 0 && (
+            <div className="helper-template-tags">
+              {templateBadges(preview).map(badge => (
+                <span key={badge} className="helper-template-tag">
+                  {badge}
+                </span>
+              ))}
+            </div>
+          )}
+          <div className="helper-tpl-preview-block">
+            <span className="helper-tpl-preview-label">{COPY.templatesPreviewInstructions}</span>
+            <pre className="helper-tpl-instructions">{preview.instructions}</pre>
+          </div>
+          {preview.suggestedSchedule && <p className="agent-profile-quiet">{COPY.scheduleHint(preview.suggestedSchedule.name)}</p>}
+          <div className="helper-tpl-detail-foot">
+            {preview.id === selected ? (
+              <Button
+                size="xs"
+                variant="outline"
+                disabled={disabled}
+                onClick={() => {
+                  onClear()
+                  closeLayer?.()
+                }}>
+                {COPY.templatesClear}
+              </Button>
+            ) : (
+              <Button
+                size="xs"
+                variant="primary"
+                disabled={disabled}
+                onClick={() => {
+                  onPick(preview)
+                  closeLayer?.()
+                }}>
+                {COPY.templatesApply}
+              </Button>
+            )}
+          </div>
+        </div>
+      )}
+    </div>
+  )
 }
 
 function TemplatePicker({
@@ -327,55 +493,106 @@ function TemplatePicker({
   onClear: () => void
 }) {
   const templates = agentTemplates()
+  const current = templates.find(item => item.id === selected)
+  const currentBadges = current ? templateBadges(current) : []
   return (
-    <section className="helper-templates" aria-label={COPY.templatesTitle}>
-      <header className="helper-templates-head">
-        <h2 className="agent-profile-heading">{COPY.templatesTitle}</h2>
-        {selected && (
-          <Button size="xs" variant="ghost" disabled={disabled} onClick={onClear}>
-            {COPY.templatesClear}
-          </Button>
-        )}
-      </header>
-      <ul className="helper-template-grid" aria-label={COPY.templatesTitle}>
-        {templates.map(template => {
-          const active = template.id === selected
-          const badges = templateBadges(template)
-          return (
-            <li key={template.id}>
-              <button
-                type="button"
-                className="helper-template-card"
-                data-template-id={template.id}
-                aria-pressed={active}
-                disabled={disabled}
-                onClick={() => (active ? onClear() : onPick(template))}>
-                <span className="helper-template-head">
-                  <AgentAvatar avatar={{ kind: 'face', ...template.face }} size={28} />
-                  <span className="helper-template-name">{template.name}</span>
-                </span>
-                <span className="helper-template-line">{template.tagline}</span>
-                {badges.length > 0 && (
-                  <span className="helper-template-tags">
-                    {badges.map(badge => (
-                      <span key={badge} className="helper-template-tag">
-                        {badge}
-                      </span>
-                    ))}
+    <section className="helper-template-bar" data-applied={current ? '' : undefined} aria-label={COPY.templatesTitle}>
+      {current ? (
+        <>
+          <div className="helper-template-bar-main">
+            <AgentAvatar avatar={{ kind: 'face', ...current.face }} size={22} />
+            <span className="helper-template-bar-title">{COPY.templatesApplied(current.name)}</span>
+            {currentBadges.length > 0 && (
+              <span className="helper-template-tags">
+                {currentBadges.map(badge => (
+                  <span key={badge} className="helper-template-tag">
+                    {badge}
                   </span>
-                )}
-              </button>
-            </li>
-          )
-        })}
-      </ul>
+                ))}
+              </span>
+            )}
+          </div>
+          <div className="helper-template-bar-actions">
+            <Popover
+              label={COPY.templatesTitle}
+              size="lg"
+              frosted
+              side="bottom"
+              align="end"
+              trigger={props => (
+                <Button {...props} size="xs" variant="ghost" disabled={disabled} className="helper-template-trigger">
+                  <span>{COPY.templatesSwitch}</span>
+                  <ChevronDownGlyph size={12} nonScalingStroke strokeWidth={ICON_STROKE[12]} aria-hidden="true" />
+                </Button>
+              )}>
+              <TemplateGalleryPanel templates={templates} selected={selected} disabled={disabled} onPick={onPick} onClear={onClear} />
+            </Popover>
+            <Button size="xs" variant="ghost" disabled={disabled} onClick={onClear}>
+              {COPY.templatesClear}
+            </Button>
+          </div>
+        </>
+      ) : (
+        <>
+          <div className="helper-template-bar-main">
+            <span className="helper-template-faces" aria-hidden="true">
+              {templates.slice(0, 3).map(template => (
+                <span key={template.id} className="helper-template-face">
+                  <AgentAvatar avatar={{ kind: 'face', ...template.face }} size={18} />
+                </span>
+              ))}
+            </span>
+            <span className="helper-template-bar-copy">
+              <span className="helper-template-bar-title">{COPY.templatesTitle}</span>
+              <span className="helper-template-bar-hint">{COPY.templatesHint}</span>
+            </span>
+          </div>
+          <div className="helper-template-bar-actions">
+            <Popover
+              label={COPY.templatesTitle}
+              size="lg"
+              frosted
+              side="bottom"
+              align="end"
+              trigger={props => (
+                <Button {...props} size="xs" variant="outline" disabled={disabled} className="helper-template-trigger">
+                  <span>{COPY.templatesBrowse}</span>
+                  <ChevronDownGlyph size={12} nonScalingStroke strokeWidth={ICON_STROKE[12]} aria-hidden="true" />
+                </Button>
+              )}>
+              <TemplateGalleryPanel templates={templates} selected={selected} disabled={disabled} onPick={onPick} onClear={onClear} />
+            </Popover>
+          </div>
+        </>
+      )}
     </section>
   )
 }
 
+function makeInitialDraft(
+  candidate: HelperCandidate | undefined,
+  agents: readonly CustomAgentSummary[],
+  starting: AgentTemplate | undefined,
+): Omit<HelperDraft, 'name' | 'description'> | null {
+  if (!candidate) return null
+  return {
+    harnessId: candidate.harness.id,
+    avatar: starting ? { kind: 'face', ...starting.face } : firstFace(candidate.card, agents),
+    instructions: starting?.instructions ?? '',
+    ...DEFAULT_OPEN_POWERS,
+    ...(starting
+      ? {
+          canDispatchCode: starting.capabilities.canDispatchCode ?? true,
+          canSearchWeb: starting.capabilities.canSearchWeb ?? true,
+          canUseGitHub: starting.capabilities.canUseGitHub ?? true,
+        }
+      : {}),
+  }
+}
+
 /**
- * The person can describe the helper before choosing its engine. The same identity draft belongs to both
- * views. Creating requires an explicit engine choice and is retried with the original request ID.
+ * Single-step Personal Agent creation: pre-selects the primary ready Harness out of the box, enables safe human-turn
+ * capabilities by default, and folds low-frequency overrides under 「更多」.
  */
 export function HelperCreate({
   catalog,
@@ -418,105 +635,94 @@ export function HelperCreate({
   const [templateId, setTemplateId] = useState<string | undefined>(() => starting?.id)
   const [name, setName] = useState(() => starting?.name ?? '')
   const [description, setDescription] = useState(() => starting?.description ?? '')
-  const [templateExtras, setTemplateExtras] = useState<{
-    instructions: string
-    avatar?: AvatarValue
-    canDispatchCode?: boolean
-    canSearchWeb?: boolean
-    canUseGitHub?: boolean
-  }>(() =>
-    starting
-      ? {
-          instructions: starting.instructions,
-          avatar: { kind: 'face', ...starting.face },
-          ...starting.capabilities,
-        }
-      : { instructions: '' },
-  )
-  const [draft, setDraft] = useState<Omit<HelperDraft, 'name' | 'description'> | null>(null)
-  const [choosing, setChoosing] = useState(true)
+  const [draft, setDraft] = useState<Omit<HelperDraft, 'name' | 'description'> | null>(() => makeInitialDraft(ready[0], agents, starting))
   const [more, setMore] = useState(false)
-  const [capabilities, setCapabilities] = useState(false)
-  const [words, setWords] = useState(() => Boolean(starting?.instructions))
   const [abandon, setAbandon] = useState<AgentCreationToken>()
   const state = writeFor(writes.state, 'agent:new')
   const hadCreation = useRef(false)
   if (state) hadCreation.current = true
+
+  useEffect(() => {
+    if (!draft && ready[0]) {
+      setDraft(makeInitialDraft(ready[0], agents, findAgentTemplate(templateId)))
+    }
+  }, [draft, ready, agents, templateId])
+
   useEffect(() => {
     if (hadCreation.current && !writes.held && !writes.saving && state === null) {
-      setDraft(null)
       setTemplateId(undefined)
-      setTemplateExtras({ instructions: '' })
       setName('')
       setDescription('')
-      setWords(false)
-      setChoosing(true)
+      setDraft(makeInitialDraft(ready[0], agents, undefined))
+      setMore(false)
       hadCreation.current = false
     }
-  }, [writes.held, writes.saving, state])
+  }, [writes.held, writes.saving, state, ready, agents])
+
   const applyTemplate = (template: AgentTemplate) => {
     setTemplateId(template.id)
     setName(template.name)
     setDescription(template.description)
     const avatar: AvatarValue = { kind: 'face', ...template.face }
-    setTemplateExtras({ instructions: template.instructions, avatar, ...template.capabilities })
-    setWords(true)
     setDraft(previous =>
       previous
         ? {
             ...previous,
             avatar,
             instructions: template.instructions,
-            canDispatchCode: Boolean(template.capabilities.canDispatchCode),
-            canSearchWeb: Boolean(template.capabilities.canSearchWeb),
-            canUseGitHub: Boolean(template.capabilities.canUseGitHub),
+            canConsultLocal: true,
+            canDispatchCode: template.capabilities.canDispatchCode ?? true,
+            canSearchWeb: template.capabilities.canSearchWeb ?? true,
+            canUseGitHub: template.capabilities.canUseGitHub ?? true,
           }
-        : previous,
+        : makeInitialDraft(ready[0], agents, template),
     )
   }
+
   const clearTemplate = () => {
     setTemplateId(undefined)
     setName('')
     setDescription('')
-    setTemplateExtras({ instructions: '' })
-    setWords(false)
     setDraft(previous =>
       previous
         ? {
             ...previous,
             instructions: '',
-            canDispatchCode: false,
-            canSearchWeb: false,
-            canUseGitHub: false,
+            ...DEFAULT_OPEN_POWERS,
             githubRepos: [],
           }
-        : previous,
+        : makeInitialDraft(ready[0], agents, undefined),
     )
   }
+
   const locked = disabled || writes.saving || writes.held
-  const chosen = draft ? ready.find(item => item.harness.id === draft.harnessId) : undefined
+  const chosen = (draft ? ready.find(item => item.harness.id === draft.harnessId) : undefined) ?? ready[0]
   const activeTemplate = findAgentTemplate(templateId)
   const update = (patch: Partial<Omit<HelperDraft, 'name' | 'description'>>) => {
-    setDraft(previous => (previous ? { ...previous, ...patch } : previous))
+    setDraft(previous => {
+      const base = previous ?? makeInitialDraft(chosen, agents, activeTemplate)
+      return base ? { ...base, ...patch } : previous
+    })
   }
   const choose = (candidate: HelperCandidate) => {
     setDraft(previous => ({
       ...(previous?.skills ? { skills: previous.skills } : {}),
       ...(previous?.ownSkills ? { ownSkills: previous.ownSkills } : {}),
       ...(previous?.tools ? { tools: previous.tools } : {}),
-      instructions: previous?.instructions ?? templateExtras.instructions,
+      instructions: previous?.instructions ?? '',
       harnessId: candidate.harness.id,
-      avatar: previous?.avatar ?? templateExtras.avatar ?? firstFace(candidate.card, agents),
+      avatar: previous?.avatar ?? firstFace(candidate.card, agents),
       ...(previous?.defaultProjectId ? { defaultProjectId: previous.defaultProjectId } : {}),
       ...(previous?.harnessId === candidate.harness.id && previous.model ? { model: previous.model } : {}),
       ...(previous?.harnessId === candidate.harness.id && previous.engineOptions ? { engineOptions: previous.engineOptions } : {}),
-      canDispatchCode: previous?.canDispatchCode ?? Boolean(templateExtras.canDispatchCode),
-      canSearchWeb: previous?.canSearchWeb ?? Boolean(templateExtras.canSearchWeb),
-      canUseGitHub: previous?.canUseGitHub ?? Boolean(templateExtras.canUseGitHub),
+      canDispatchCode: previous?.canDispatchCode ?? true,
+      canConsultLocal: previous?.canConsultLocal ?? true,
+      canSearchWeb: previous?.canSearchWeb ?? true,
+      canUseGitHub: previous?.canUseGitHub ?? true,
       ...(previous?.githubRepos ? { githubRepos: previous.githubRepos } : {}),
     }))
-    setChoosing(false)
   }
+
   if (writes.creationAvailable === false) return <InlineNotice>{COPY.deviceBlocked}</InlineNotice>
   if ((writes.held || writes.saving) && state) {
     return (
@@ -539,10 +745,9 @@ export function HelperCreate({
             onClose={() => setAbandon(undefined)}
             onConfirm={async () => {
               if (await writes.abandon?.(abandon)) {
-                setDraft(null)
                 setName('')
                 setDescription('')
-                setChoosing(true)
+                setDraft(makeInitialDraft(ready[0], agents, undefined))
               }
             }}
           />
@@ -550,18 +755,18 @@ export function HelperCreate({
       </div>
     )
   }
+
+  const activeAvatar = draft?.avatar ?? (activeTemplate ? { kind: 'face', ...activeTemplate.face } : firstFace(chosen?.card, agents))
   const identity = (
-    <>
-      <div className={draft && !choosing ? 'helper-who' : undefined}>
-        {draft && !choosing && (
-          <DraftAvatarPicker
-            avatar={draft.avatar}
-            name={name.trim()}
-            onPick={avatar => {
-              update({ avatar })
-            }}
-          />
-        )}
+    <div className="helper-who">
+      <DraftAvatarPicker
+        avatar={activeAvatar}
+        name={name.trim()}
+        onPick={avatar => {
+          update({ avatar })
+        }}
+      />
+      <div className="helper-who-fields">
         <TextField
           label={COPY.name}
           value={name}
@@ -573,19 +778,20 @@ export function HelperCreate({
             setName(event.target.value)
           }}
         />
+        <TextField
+          label={COPY.duty}
+          value={description}
+          maxLength={200}
+          placeholder={COPY.dutyPrompt}
+          disabled={locked}
+          onChange={event => {
+            setDescription(event.target.value.replaceAll('\n', ' '))
+          }}
+        />
       </div>
-      <TextField
-        label={COPY.duty}
-        value={description}
-        maxLength={200}
-        placeholder={COPY.dutyPrompt}
-        disabled={locked}
-        onChange={event => {
-          setDescription(event.target.value.replaceAll('\n', ' '))
-        }}
-      />
-    </>
+    </div>
   )
+
   if (workComputer) {
     const createEntry = async () => {
       if (locked || !name.trim()) return
@@ -636,19 +842,78 @@ export function HelperCreate({
       </form>
     )
   }
-  if (choosing || !draft || !chosen) {
-    return (
-      <div className="helper-create agent-form" aria-label={AGENT_SPACE_COPY.newAgent} role="form">
-        <TemplatePicker selected={templateId} disabled={locked} onPick={applyTemplate} onClear={clearTemplate} />
-        {identity}
-        <h2 className="agent-profile-heading">{COPY.choose}</h2>
+
+  const effectiveDraft: Omit<HelperDraft, 'name' | 'description'> = draft ?? {
+    harnessId: chosen?.harness.id ?? 'standard',
+    avatar: activeAvatar,
+    instructions: '',
+    ...DEFAULT_OPEN_POWERS,
+  }
+  const harness = chosen?.harness
+  const problem = !harness
+    ? COPY.empty
+    : !name.trim()
+      ? COPY.nameRequired
+      : harness.skills
+        ? personalSkillProblem(effectiveDraft.ownSkills ?? [])
+        : undefined
+  const isolation = harness ? isolationBrief(harness) : undefined
+  const defaults: AgentDraft | undefined = harness
+    ? {
+        name,
+        description,
+        instructions: effectiveDraft.instructions,
+        harnessId: harness.id,
+        mode: helperMode(harness),
+        skills: [],
+        ...(effectiveDraft.model ? { model: effectiveDraft.model } : {}),
+        ...(effectiveDraft.engineOptions ? { engineOptions: effectiveDraft.engineOptions } : {}),
+        ...(effectiveDraft.defaultProjectId ? { defaultProjectId: effectiveDraft.defaultProjectId } : {}),
+      }
+    : undefined
+
+  const canDelegateTools = Boolean(harness && helperMode(harness) === 'agent' && (harness.id === 'standard' || harness.skills === 'server'))
+  const enabledCaps = [
+    ...(canDelegateTools && effectiveDraft.canDispatchCode ? [COPY.capCode] : []),
+    ...(canDelegateTools && effectiveDraft.canConsultLocal ? [COPY.capConsult] : []),
+    ...(canDelegateTools && effectiveDraft.canSearchWeb ? [COPY.capWeb] : []),
+    ...(harness && helperMode(harness) === 'agent' && effectiveDraft.canUseGitHub ? [COPY.capGitHub] : []),
+  ]
+
+  const create = async () => {
+    if (!harness || problem || locked) return
+    const saved = await writes.run<CustomAgent>(
+      'agent:new',
+      'custom-agents',
+      'POST',
+      helperRequest(harness, { ...effectiveDraft, harnessId: harness.id, name, description }, workComputer),
+    )
+    if (saved) onCreated(saved)
+  }
+
+  return (
+    <form
+      className="helper-create agent-form"
+      aria-label={AGENT_SPACE_COPY.newAgent}
+      onSubmit={event => {
+        event.preventDefault()
+        void create()
+      }}>
+      <TemplatePicker selected={templateId} disabled={locked} onPick={applyTemplate} onClear={clearTemplate} />
+      {identity}
+
+      <section className="agent-form-section helper-engine-section" aria-label={COPY.choose}>
+        <header>
+          <h2 className="agent-profile-heading">{COPY.choose}</h2>
+          <span className="agent-profile-quiet">{COPY.fixedHint}</span>
+        </header>
         {ready.length ? (
-          <ul className="helper-cards" aria-label={COPY.candidates}>
+          <ul className="helper-cards is-selectable" aria-label={COPY.candidates}>
             {ready.map(candidate => (
               <CandidateCard
                 key={candidate.harness.id}
                 candidate={candidate}
-                face={firstFace(candidate.card, agents)}
+                selected={candidate.harness.id === harness?.id}
                 disabled={locked}
                 onChoose={() => {
                   choose(candidate)
@@ -659,72 +924,7 @@ export function HelperCreate({
         ) : (
           <p className="agent-form-empty">{COPY.empty}</p>
         )}
-        <Waiting waiting={waiting} {...(onSettings ? { onSettings } : {})} />
-        <div className="agent-form-actions">
-          <span className="agent-form-spacer" />
-          <Button onClick={onCancel}>{COPY.cancel}</Button>
-        </div>
-      </div>
-    )
-  }
-  const harness = chosen.harness
-  const problem = !name.trim()
-    ? COPY.nameRequired
-    : !workComputer && harness.skills
-      ? personalSkillProblem(draft.ownSkills ?? [])
-      : undefined
-  // Said where the person decides: Latch does not isolate an external Harness, and one that never asks says that too.
-  const isolation = isolationBrief(harness)
-  // The same defaults an existing Agent's settings edit, so a pick here is stored as it is there.
-  const defaults: AgentDraft = {
-    name,
-    description,
-    instructions: draft.instructions,
-    harnessId: harness.id,
-    mode: helperMode(harness),
-    skills: [],
-    ...(draft.model ? { model: draft.model } : {}),
-    ...(draft.engineOptions ? { engineOptions: draft.engineOptions } : {}),
-    ...(draft.defaultProjectId ? { defaultProjectId: draft.defaultProjectId } : {}),
-  }
-  const create = async () => {
-    if (problem || locked) return
-    const saved = await writes.run<CustomAgent>(
-      'agent:new',
-      'custom-agents',
-      'POST',
-      helperRequest(harness, { ...draft, name, description }, workComputer),
-    )
-    if (saved) onCreated(saved)
-  }
-  return (
-    <form
-      className="helper-create agent-form"
-      aria-label={AGENT_SPACE_COPY.newAgent}
-      onSubmit={event => {
-        event.preventDefault()
-        void create()
-      }}>
-      <div className="helper-chosen">
-        {/* That Latch does not isolate it is the choice's tooltip, where the person decides; 不先问你 is said in words, amber. */}
-        <Tooltip content={isolation && !chosen.unasked ? COPY.boundary(isolation.label, isolation.detail) : undefined}>
-          <span className="helper-chosen-name" tabIndex={isolation && !chosen.unasked ? 0 : undefined}>
-            <HarnessTile harness={harness} size={16} />
-            <span>
-              {COPY.chosen} <strong>{harnessName(harness)}</strong>
-            </span>
-          </span>
-        </Tooltip>
-        <Button
-          size="xs"
-          variant="ghost"
-          disabled={locked}
-          onClick={() => {
-            setChoosing(true)
-          }}>
-          {COPY.change}
-        </Button>
-        {isolation && chosen.unasked && (
+        {isolation && chosen?.unasked && (
           <Hint
             className="helper-isolation agent-permission-note is-warn"
             label={COPY.unasked}
@@ -732,182 +932,209 @@ export function HelperCreate({
             {COPY.boundary(isolation.label, isolation.detail)}
           </Hint>
         )}
-      </div>
-      {identity}
-      {helperMode(harness) === 'agent' && (
-        <section className="agent-form-section helper-power-section" aria-label={COPY.powerSection}>
-          <header>
-            <h3>{COPY.powerSection}</h3>
-          </header>
-          {(harness.id === 'standard' || harness.skills === 'server') && (
-            <>
-              <SwitchRow
-                title={COPY.dispatchCode}
-                description={<Hint label={COPY.dispatchCodeBrief}>{COPY.dispatchCodeDetail}</Hint>}
-                checked={Boolean(draft.canDispatchCode)}
-                disabled={locked}
-                onCheckedChange={value => update({ canDispatchCode: value })}
-              />
-              <SwitchRow
-                title={COPY.webSearch}
-                description={<Hint label={COPY.webSearchBrief}>{COPY.webSearchDetail}</Hint>}
-                checked={Boolean(draft.canSearchWeb)}
-                disabled={locked}
-                onCheckedChange={value => update({ canSearchWeb: value })}
-              />
-            </>
-          )}
-          <GitHubSetting
-            on={Boolean(draft.canUseGitHub)}
-            repos={draft.githubRepos ?? []}
-            disabled={locked}
-            onChange={value => update({ canUseGitHub: value })}
-            onReposChange={githubRepos => update({ githubRepos })}
-          />
+        {isolation && !chosen?.unasked && (
+          <Tooltip content={COPY.boundary(isolation.label, isolation.detail)}>
+            <span className="helper-chosen-name agent-profile-quiet" tabIndex={0}>
+              {isolation.label}
+            </span>
+          </Tooltip>
+        )}
+        <Waiting waiting={waiting} {...(onSettings ? { onSettings } : {})} />
+      </section>
+
+      <TextAreaField
+        label={COPY.instructions}
+        value={effectiveDraft.instructions}
+        placeholder={COPY.instructionsPrompt}
+        rows={4}
+        maxLength={32_000}
+        disabled={locked}
+        onChange={event => {
+          update({ instructions: event.target.value })
+        }}
+      />
+
+      {enabledCaps.length > 0 && (
+        <div className="helper-defaults-bar">
+          <span className="helper-defaults-lead">{COPY.defaultPowersLead}</span>
+          <div className="helper-defaults-pills">
+            {enabledCaps.map(cap => (
+              <span key={cap} className="agent-wb-cap">
+                {cap}
+              </span>
+            ))}
+          </div>
           {activeTemplate?.suggestedSchedule && (
-            <p className="agent-profile-quiet">{COPY.scheduleHint(activeTemplate.suggestedSchedule.name)}</p>
+            <span className="agent-profile-quiet">{COPY.scheduleHint(activeTemplate.suggestedSchedule.name)}</span>
           )}
-        </section>
+        </div>
       )}
-      <div className="helper-fold">
-        <FoldHeader open={words} onOpenChange={setWords}>
-          {COPY.instructionsMore}
-        </FoldHeader>
-        <Collapse open={words}>
-          <TextAreaField
-            label={COPY.instructions}
-            value={draft.instructions}
-            rows={6}
-            maxLength={32_000}
-            disabled={locked}
-            onChange={event => {
-              update({ instructions: event.target.value })
-            }}
-          />
-        </Collapse>
-      </div>
-      {(harness.skills || harness.agentContext === 'private') && (
+
+      {harness && defaults && (
         <div className="helper-fold">
-          <FoldHeader open={capabilities} onOpenChange={setCapabilities}>
-            {COPY.capabilities}
+          <FoldHeader open={more} onOpenChange={setMore}>
+            {COPY.more}
           </FoldHeader>
-          <Collapse open={capabilities}>
-            <AgentCapabilities
-              catalog={catalog}
-              acceptsSkills={Boolean(harness.skills)}
-              builtIn={harness.agentContext === 'private'}
-              plugins={plugins}
-              skills={draft.skills ?? []}
-              tools={draft.tools}
-              disabled={locked}
-              onSkills={skills => update({ skills })}
-              personalSkills={
-                !workComputer && (
-                  <PersonalSkills skills={draft.ownSkills ?? []} disabled={locked} onChange={ownSkills => update({ ownSkills })} />
-                )
-              }
-              onTools={tools => {
-                const { tools: _previous, ...rest } = draft
-                setDraft(tools === undefined ? rest : { ...rest, tools })
-              }}
-            />
+          <Collapse open={more}>
+            <div className="helper-more-stack">
+              <dl className="agent-facts is-controls">
+                <dt>{COPY.model}</dt>
+                <dd>
+                  {usesHostModels(harness) ? (
+                    <>
+                      <ModelPicker
+                        catalog={catalog}
+                        value={effectiveDraft.model}
+                        access={access}
+                        disabled={locked}
+                        {...(onManageProviders ? { onManage: onManageProviders } : {})}
+                        onChange={model => {
+                          update({ model: { providerId: model.providerId, model: model.model } })
+                        }}
+                      />
+                      {effectiveDraft.model && (
+                        <Button
+                          size="xs"
+                          variant="ghost"
+                          disabled={locked}
+                          onClick={() => {
+                            setDraft(previous => {
+                              if (!previous) return previous
+                              const { model: _model, ...rest } = previous
+                              return rest
+                            })
+                          }}>
+                          {COPY.useDefault}
+                        </Button>
+                      )}
+                    </>
+                  ) : (
+                    <DraftModelControl
+                      withLevel
+                      catalog={catalog}
+                      choice={agentDefaultChoice(catalog, defaults)}
+                      onChoice={patch => {
+                        const next = withAgentDefaultChoice(catalog, defaults, patch)
+                        setDraft(previous => {
+                          const base = previous ?? effectiveDraft
+                          const { model: _model, engineOptions: _options, ...rest } = base
+                          return {
+                            ...rest,
+                            ...(next.model ? { model: next.model } : {}),
+                            ...(next.engineOptions ? { engineOptions: next.engineOptions } : {}),
+                          }
+                        })
+                      }}
+                      access={access}
+                      disabled={locked}
+                      {...(onOptionsRead ? { onRead: onOptionsRead } : {})}
+                      {...(onManageProviders ? { onManageModels: onManageProviders } : {})}
+                    />
+                  )}
+                </dd>
+                <dt>{COPY.beforeActing}</dt>
+                <dd>
+                  <BeforeActing
+                    harness={harness}
+                    mode={helperMode(harness)}
+                    choice={effectiveDraft.engineOptions}
+                    scopes={access.scopes}
+                    disabled={locked}
+                    onChoose={(option, value) => {
+                      update({ engineOptions: { ...effectiveDraft.engineOptions, [option.id]: value } })
+                    }}
+                  />
+                </dd>
+                <dt>{COPY.workspace}</dt>
+                <dd>
+                  {!effectiveDraft.defaultProjectId && <Hint label={COPY.ownFolder}>{COPY.ownFolderDetail}</Hint>}
+                  <ProjectPicker
+                    catalog={catalog}
+                    harness={harness}
+                    access={access}
+                    value={effectiveDraft.defaultProjectId ?? 'default'}
+                    disabled={locked}
+                    onChange={id => {
+                      setDraft(previous => {
+                        const base = previous ?? effectiveDraft
+                        const { defaultProjectId: _project, ...rest } = base
+                        return id === 'default' ? rest : { ...rest, defaultProjectId: id }
+                      })
+                    }}
+                  />
+                </dd>
+              </dl>
+
+              {helperMode(harness) === 'agent' && (
+                <section className="agent-form-section helper-power-section" aria-label={COPY.powerSection}>
+                  <header>
+                    <h3>{COPY.powerSection}</h3>
+                  </header>
+                  <div className="agent-switch-card">
+                    {canDelegateTools && (
+                      <>
+                        <SwitchRow
+                          title={COPY.dispatchCode}
+                          description={<Hint label={COPY.dispatchCodeBrief}>{COPY.dispatchCodeDetail}</Hint>}
+                          checked={Boolean(effectiveDraft.canDispatchCode)}
+                          disabled={locked}
+                          onCheckedChange={value => update({ canDispatchCode: value })}
+                        />
+                        <SwitchRow
+                          title={COPY.consultLocal}
+                          description={<Hint label={COPY.consultLocalBrief}>{COPY.consultLocalDetail}</Hint>}
+                          checked={Boolean(effectiveDraft.canConsultLocal)}
+                          disabled={locked}
+                          onCheckedChange={value => update({ canConsultLocal: value })}
+                        />
+                        <SwitchRow
+                          title={COPY.webSearch}
+                          description={<Hint label={COPY.webSearchBrief}>{COPY.webSearchDetail}</Hint>}
+                          checked={Boolean(effectiveDraft.canSearchWeb)}
+                          disabled={locked}
+                          onCheckedChange={value => update({ canSearchWeb: value })}
+                        />
+                      </>
+                    )}
+                    <GitHubSetting
+                      on={Boolean(effectiveDraft.canUseGitHub)}
+                      repos={effectiveDraft.githubRepos ?? []}
+                      disabled={locked}
+                      onChange={value => update({ canUseGitHub: value })}
+                      onReposChange={githubRepos => update({ githubRepos })}
+                    />
+                  </div>
+                </section>
+              )}
+
+              {(harness.skills || harness.agentContext === 'private') && (
+                <AgentCapabilities
+                  catalog={catalog}
+                  acceptsSkills={Boolean(harness.skills)}
+                  builtIn={harness.agentContext === 'private'}
+                  plugins={plugins}
+                  skills={effectiveDraft.skills ?? []}
+                  tools={effectiveDraft.tools}
+                  disabled={locked}
+                  onSkills={skills => update({ skills })}
+                  personalSkills={
+                    <PersonalSkills
+                      skills={effectiveDraft.ownSkills ?? []}
+                      disabled={locked}
+                      onChange={ownSkills => update({ ownSkills })}
+                    />
+                  }
+                  onTools={tools => {
+                    const { tools: _previous, ...rest } = effectiveDraft
+                    setDraft(tools === undefined ? rest : { ...rest, tools })
+                  }}
+                />
+              )}
+            </div>
           </Collapse>
         </div>
       )}
-      <div className="helper-fold">
-        <FoldHeader open={more} onOpenChange={setMore}>
-          {COPY.more}
-        </FoldHeader>
-        <Collapse open={more}>
-          <dl className="agent-facts is-controls">
-            <dt>{COPY.model}</dt>
-            <dd>
-              {usesHostModels(harness) ? (
-                <>
-                  <ModelPicker
-                    catalog={catalog}
-                    value={draft.model}
-                    access={access}
-                    disabled={locked}
-                    {...(onManageProviders ? { onManage: onManageProviders } : {})}
-                    onChange={model => {
-                      update({ model: { providerId: model.providerId, model: model.model } })
-                    }}
-                  />
-                  {draft.model && (
-                    <Button
-                      size="xs"
-                      variant="ghost"
-                      disabled={locked}
-                      onClick={() => {
-                        setDraft(previous => {
-                          if (!previous) return previous
-                          const { model: _model, ...rest } = previous
-                          return rest
-                        })
-                      }}>
-                      {COPY.useDefault}
-                    </Button>
-                  )}
-                </>
-              ) : (
-                <DraftModelControl
-                  withLevel
-                  catalog={catalog}
-                  choice={agentDefaultChoice(catalog, defaults)}
-                  onChoice={patch => {
-                    const next = withAgentDefaultChoice(catalog, defaults, patch)
-                    setDraft(previous => {
-                      if (!previous) return previous
-                      const { model: _model, engineOptions: _options, ...rest } = previous
-                      return {
-                        ...rest,
-                        ...(next.model ? { model: next.model } : {}),
-                        ...(next.engineOptions ? { engineOptions: next.engineOptions } : {}),
-                      }
-                    })
-                  }}
-                  access={access}
-                  disabled={locked}
-                  {...(onOptionsRead ? { onRead: onOptionsRead } : {})}
-                  {...(onManageProviders ? { onManageModels: onManageProviders } : {})}
-                />
-              )}
-            </dd>
-            <dt>{COPY.beforeActing}</dt>
-            <dd>
-              <BeforeActing
-                harness={harness}
-                mode={helperMode(harness)}
-                choice={draft.engineOptions}
-                scopes={access.scopes}
-                disabled={locked}
-                onChoose={(option, value) => {
-                  update({ engineOptions: { ...draft.engineOptions, [option.id]: value } })
-                }}
-              />
-            </dd>
-            <dt>{COPY.workspace}</dt>
-            <dd>
-              {!draft.defaultProjectId && <Hint label={COPY.ownFolder}>{COPY.ownFolderDetail}</Hint>}
-              <ProjectPicker
-                catalog={catalog}
-                harness={harness}
-                access={access}
-                value={draft.defaultProjectId ?? 'default'}
-                disabled={locked}
-                onChange={id => {
-                  setDraft(previous => {
-                    if (!previous) return previous
-                    const { defaultProjectId: _project, ...rest } = previous
-                    return id === 'default' ? rest : { ...rest, defaultProjectId: id }
-                  })
-                }}
-              />
-            </dd>
-          </dl>
-        </Collapse>
-      </div>
+
       <WriteNotice state={state} onRetry={() => void writes.retry<CustomAgent>().then(saved => saved && onCreated(saved))} />
       <div className="agent-form-actions">
         <span className="agent-form-spacer" />

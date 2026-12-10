@@ -930,15 +930,45 @@ export class Handoffs {
     return { value: this.visibleView(caller, this.find(this.journal.read(), id), await this.live()), audited }
   }
 
+  /** Whether this Agent previously dispatched `targetSessionId` and the handoff record is still intact. */
+  wasDispatchedByAgent(agentId: string, targetSessionId: string): boolean {
+    if (this.journal.hasPending()) return false
+    return this.journal
+      .read()
+      .handoffs.some(
+        item =>
+          item.agentId === agentId
+          && item.targetSessionId === targetSessionId
+          && !item.contentRemoved
+          && (item.status === 'started' || item.status === 'returned'),
+      )
+  }
+
   /** Agent handoffs whose target started and has no result yet: the Host returns each once its target settles. */
-  awaitingReturn(): Array<{ id: string; targetSessionId: string; returnScope: HandoffRecord['returnScope']; locale: HandoffLocale }> {
+  awaitingReturn(): Array<{
+    id: string
+    requestId: string
+    startRequestId: string
+    targetSessionId: string
+    returnScope: HandoffRecord['returnScope']
+    locale: HandoffLocale
+  }> {
     if (this.journal.hasPending()) return []
     return this.journal
       .read()
       .handoffs.filter(item => returnsItself(item) && item.status === 'started' && !item.result && !item.contentRemoved)
       .flatMap(item =>
         item.targetSessionId
-          ? [{ id: item.id, targetSessionId: item.targetSessionId, returnScope: item.returnScope, locale: item.locale }]
+          ? [
+              {
+                id: item.id,
+                requestId: item.requestId,
+                startRequestId: item.startRequestId,
+                targetSessionId: item.targetSessionId,
+                returnScope: item.returnScope,
+                locale: item.locale,
+              },
+            ]
           : [],
       )
   }

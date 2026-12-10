@@ -107,7 +107,7 @@ it('opens an Agent profile from the header with mouse, keyboard, and touch, incl
         return { x, y }
       })
     }
-    const hint = page.getByRole('tooltip', { name: '查看设置、动态和记忆', exact: true })
+    const hint = page.getByRole('tooltip', { name: '查看记忆、资料库和设置', exact: true })
     await reachable(trigger(page, name))
     const firstArrow = await arrowPoint(page, name)
     await page.mouse.move(firstArrow.x, firstArrow.y)
@@ -175,7 +175,7 @@ it('opens an Agent profile from the header with mouse, keyboard, and touch, incl
         await arrowPoint(narrow, name)
         await noHorizontalOverflow(narrow)
         await narrow.mouse.move(0, 0)
-        await narrow.getByRole('tooltip', { name: '查看设置、动态和记忆', exact: true }).waitFor({ state: 'hidden' })
+        await narrow.getByRole('tooltip', { name: '查看记忆、资料库和设置', exact: true }).waitFor({ state: 'hidden' })
         await narrow.screenshot({ path: `${OUT}/profile-trigger-long-name-${width}-${colorScheme}.png`, animations: 'disabled' })
       }
     }
@@ -257,7 +257,6 @@ it('creates an Agent, continues its one chat, keeps its profile, talks with 通�
     const form = page.getByRole('form', { name: '新建 Agent' })
     await form.getByLabel('名字').fill('资料助手')
     await form.getByLabel('职责').fill('查资料，写成一页摘要')
-    await form.getByRole('button', { name: '多说几句' }).click()
     await form.getByLabel('指令').fill('只用中文回答。')
     await form.getByRole('button', { name: '更多' }).click()
     await form.getByRole('button', { name: /^项目：/u }).click()
@@ -1128,8 +1127,13 @@ it('gives a Host with no Agents one way on, 新建 Agent, on a phone, a tablet a
     await page.locator('.app-shell[data-viewport="tablet"]').waitFor()
     await settleShell(page)
     const empty = await shots(page, 768)
+    await page.emulateMedia({ colorScheme: 'light' })
     await empty.getByRole('button', { name: '新建 Agent', exact: true }).click()
-    await page.getByRole('form', { name: '新建 Agent' }).waitFor()
+    const tabletForm = page.getByRole('form', { name: '新建 Agent' })
+    await tabletForm.waitFor()
+    await tabletForm.getByRole('button', { name: '选择模板', exact: true }).click()
+    await page.getByRole('dialog', { name: '从场景模板开始', exact: true }).waitFor()
+    await page.screenshot({ path: `${OUT}/template-gallery-popover-768-light.png`, animations: 'disabled' })
     await context.close()
 
     const phone = await browser.newContext({ viewport: { width: 390, height: 844 }, reducedMotion: 'reduce' })
@@ -1138,8 +1142,16 @@ it('gives a Host with no Agents one way on, 新建 Agent, on a phone, a tablet a
     narrow.setDefaultTimeout(15_000)
     await fullScopeBrowser(narrow, host, owner, '我的 Agent 空 390')
     await narrow.getByRole('navigation', { name: '主导航' }).getByRole('button', { name: '我的 Agent', exact: true }).click()
-    await (await shots(narrow, 390)).getByRole('button', { name: '新建 Agent', exact: true }).click()
-    await narrow.getByRole('form', { name: '新建 Agent' }).waitFor()
+    const narrowEmpty = await shots(narrow, 390)
+    await narrow.emulateMedia({ colorScheme: 'light' })
+    await narrowEmpty.getByRole('button', { name: '新建 Agent', exact: true }).click()
+    const phoneForm = narrow.getByRole('form', { name: '新建 Agent' })
+    await phoneForm.waitFor()
+    await phoneForm.getByRole('button', { name: '选择模板', exact: true }).click()
+    await narrow.getByRole('dialog', { name: '从场景模板开始', exact: true }).waitFor()
+    await narrow.screenshot({ path: `${OUT}/template-gallery-sheet-390-light.png`, animations: 'disabled' })
+    await narrow.emulateMedia({ colorScheme: 'dark' })
+    await narrow.screenshot({ path: `${OUT}/template-gallery-sheet-390-dark.png`, animations: 'disabled' })
     await phone.close()
     expect((await owner.json<CustomAgentList>('custom-agents')).agents).toEqual([])
   } finally {
@@ -1154,6 +1166,20 @@ it('creates an Agent from a template with core capabilities and navigates its Pe
   const browser = await chromium.launch(browserLaunchOptions())
   try {
     const owner = await host.enroll({ listener: 'unix' })
+    await owner.json('team-presets', {
+      method: 'POST',
+      body: {
+        requestId: randomUUID(),
+        name: '双角色攻坚',
+        description: '架构先行与实现验证',
+        splitWay: 'manual',
+        notesShared: true,
+        roles: [
+          { id: 'rol_arch00000001', name: '架构', duty: '梳理模块接口', harnessId: 'standard', owns: ['src/core'] },
+          { id: 'rol_impl00000002', name: '实现', duty: '编写代码与测试', harnessId: 'standard', owns: ['src/app'] },
+        ],
+      },
+    })
     const context = await browser.newContext({ viewport: { width: 1440, height: 900 }, reducedMotion: 'reduce' })
     await stillMotion(context)
     const page = await context.newPage()
@@ -1161,23 +1187,43 @@ it('creates an Agent from a template with core capabilities and navigates its Pe
     await fullScopeBrowser(page, host, owner, '模板与主页')
     await place(page, '我的 Agent').click()
 
-    // Start from the empty state by clicking the 「研发统筹」 template card directly.
+    // Start from the empty state by clicking the 「研发统筹」 scenario pill directly into the single-screen creation form.
     const templateCard = page.locator('[data-onboard-template="chief"]').filter({ visible: true })
     await templateCard.waitFor()
     await templateCard.click()
-    await page.getByRole('list', { name: '候选' }).getByRole('button', { name: 'Latch 内置', exact: true }).click()
-
     const form = page.getByRole('form', { name: '新建 Agent' })
+    const builtinCard = page.getByRole('list', { name: '候选' }).getByRole('button', { name: 'Latch 内置', exact: true })
+    await builtinCard.waitFor()
+    expect(await builtinCard.getAttribute('aria-pressed')).toBe('true')
     await expect.poll(() => form.getByLabel('名字').inputValue()).toBe('研发统筹')
+    await form.getByText('已套用：研发统筹', { exact: true }).waitFor()
+    await form.getByText('默认已开启', { exact: true }).waitFor()
+    await page.screenshot({ path: `${OUT}/template-create-1440-light.png`, animations: 'disabled' })
+    await page.emulateMedia({ colorScheme: 'dark' })
+    await page.screenshot({ path: `${OUT}/template-create-1440-dark.png`, animations: 'disabled' })
+    await page.emulateMedia({ colorScheme: 'light' })
+    // Open the progressive template gallery popover to inspect master-detail preview without pushing the form down.
+    await form.getByRole('button', { name: '换模板', exact: true }).click()
+    const gallery = page.getByRole('dialog', { name: '从场景模板开始', exact: true })
+    await gallery.waitFor()
+    await gallery.locator('[data-template-id="pr-review"]').hover()
+    await gallery.getByText('指令预览', { exact: true }).waitFor()
+    await page.screenshot({ path: `${OUT}/template-gallery-popover-1440-light.png`, animations: 'disabled' })
+    await page.emulateMedia({ colorScheme: 'dark' })
+    await page.screenshot({ path: `${OUT}/template-gallery-popover-1440-dark.png`, animations: 'disabled' })
+    await page.emulateMedia({ colorScheme: 'light' })
+    await page.keyboard.press('Escape')
+    await gallery.waitFor({ state: 'hidden' })
+    await form.getByRole('button', { name: '更多', exact: true }).click()
     await form.getByRole('switch', { name: '允许派出代码会话' }).waitFor()
     expect(await form.getByRole('switch', { name: '允许派出代码会话' }).getAttribute('aria-checked')).toBe('true')
-    await page.screenshot({ path: `${OUT}/template-create-1440-light.png`, animations: 'disabled' })
     await form.getByRole('button', { name: '创建', exact: true }).click()
 
-    // Opens directly into empty chat with active capability pills and tailored starters.
+    // Opens directly into empty chat with active capability pills, saved TeamPreset quick-dispatch pill, and tailored starters.
     await page.getByRole('textbox', { name: '给研发统筹发消息', exact: true }).waitFor()
     const created = (await owner.json<CustomAgentList>('custom-agents')).agents[0]!
     expect(created).toMatchObject({ name: '研发统筹', canDispatchCode: true, canSearchWeb: true, canUseGitHub: true })
+    await page.locator('[data-opening^="preset:"]').first().waitFor()
     await page.screenshot({ path: `${OUT}/template-chat-1440-light.png`, animations: 'disabled' })
 
     // Switch to Per-Agent Home via the header segmented control.

@@ -11,7 +11,7 @@ import { stillMotion } from './helpers/visual.ts'
 
 const OUT = 'test-results/agent-computer'
 const pad = (value: number) => String(value).padStart(2, '0')
-const profileTabs = ['动态', '资料库', '记忆', '运行设置'] as const
+const profileTabs = ['记忆', '资料库'] as const
 const profileTab = (profile: Locator, name: (typeof profileTabs)[number]) => profile.getByRole('tab', { name, exact: true })
 
 /** A browser with the full data scope, which an Agent's 「电脑」 needs. */
@@ -53,11 +53,18 @@ async function openProfile(page: Page, width: number) {
   await page.locator('.agent-frame').first().waitFor()
   await page.getByRole('button', { name: '晨报助手 的资料', exact: true }).first().click()
   const profile = page.getByRole('region', { name: '晨报助手 的资料', exact: true }).last()
-  await profileTab(profile, '动态').waitFor()
+  await profileTab(profile, '记忆').waitFor()
   return profile
 }
 
-it('「运行设置」 contains the computer and per-Agent switches, reads back changes, and preserves the missed-run action and permissions', async () => {
+async function openRuntimeSettings(profile: Locator) {
+  await profile.getByRole('button', { name: '设置', exact: true }).click()
+  const fold = profile.getByRole('button', { name: '电脑、通知与导出', exact: true })
+  await fold.waitFor()
+  if ((await fold.getAttribute('aria-expanded')) === 'false') await fold.click()
+}
+
+it('unified 设置 contains the computer and per-Agent switches, reads back changes, and preserves the missed-run action and permissions', async () => {
   await mkdir(OUT, { recursive: true })
   // The Host's clock, moved forward while the Mac "sleeps" past a scheduled time.
   let shift = 0
@@ -95,18 +102,16 @@ it('「运行设置」 contains the computer and per-Agent switches, reads back 
     const computer = profile.getByRole('group', { name: '电脑' })
     const notifications = profile.getByRole('group', { name: '通知' })
     const mcp = profile.getByRole('group', { name: 'MCP', exact: true })
-    expect(await profileTab(profile, '动态').getAttribute('aria-selected')).toBe('true')
+    expect(await profileTab(profile, '记忆').getAttribute('aria-selected')).toBe('true')
     expect(await computer.or(notifications).count()).toBe(0)
-    await profileTab(profile, '动态').press('End')
-    await expect.poll(() => profileTab(profile, '运行设置').getAttribute('aria-selected')).toBe('true')
-    await mcp.getByText('没有 MCP 服务器', { exact: true }).waitFor()
-    for (const name of ['动态', '资料库', '记忆'] as const) {
+    for (const name of ['记忆', '资料库'] as const) {
       const tab = profileTab(profile, name)
       await tab.click()
       await expect.poll(() => tab.getAttribute('aria-selected')).toBe('true')
       await expect.poll(() => computer.or(notifications).or(mcp).count()).toBe(0)
     }
-    await profileTab(profile, '运行设置').click()
+    await openRuntimeSettings(profile)
+    await mcp.getByText('没有 MCP 服务器', { exact: true }).waitFor()
     await computer.getByText('在线', { exact: true }).waitFor()
     await expect.poll(() => computer.textContent()).not.toMatch(/永远在线|always on/iu)
 
@@ -139,7 +144,7 @@ it('「运行设置」 contains the computer and per-Agent switches, reads back 
     await page.reload()
     await connected(page)
     await openProfile(page, 1440)
-    await profileTab(profile, '运行设置').click()
+    await openRuntimeSettings(profile)
     const section = profile.getByRole('group', { name: '电脑' })
     await section.getByText('错过 1 次').waitFor()
     await section.getByText(/上次唤醒 /u).waitFor()
@@ -184,7 +189,7 @@ it('「运行设置」 contains the computer and per-Agent switches, reads back 
         await panel.getByRole('group', { name: '即将进行' }).getByText('晨报', { exact: true }).waitFor()
         await view.mouse.move(0, 0)
         await view.screenshot({ path: `${OUT}/activity-${width}-${scheme}.png`, animations: 'disabled', caret: 'hide' })
-        await profileTab(panel, '运行设置').click()
+        await openRuntimeSettings(panel)
         const group = panel.getByRole('group', { name: '电脑' })
         await group.getByText('错过 1 次').waitFor()
         await still(view)
@@ -203,7 +208,7 @@ it('「运行设置」 contains the computer and per-Agent switches, reads back 
     viewer.setDefaultTimeout(20_000)
     await fullScopeBrowser(viewer, host, owner, '只读电脑设置', ['view'])
     const viewingProfile = await openProfile(viewer, 1440)
-    await profileTab(viewingProfile, '运行设置').click()
+    await openRuntimeSettings(viewingProfile)
     await viewingProfile.getByText('错过 1 次').waitFor()
     expect(await viewingProfile.getByRole('switch', { name: '到点前后保持唤醒', exact: true }).isDisabled()).toBe(true)
     const viewingNotifications = viewingProfile.getByRole('group', { name: '通知' })
@@ -219,14 +224,12 @@ it('「运行设置」 contains the computer and per-Agent switches, reads back 
     await section.getByText('错过 1 次').waitFor({ state: 'detached' })
     expect((await owner.json<AgentComputer>(`custom-agents/${agent.id}/computer`)).missed).toEqual([])
 
-    // The new Agent's role and instructions are written here; nothing is created until 创建.
+    // The new Agent's role and instructions are written on the single-step form; nothing is created until 创建.
     await page.locator('button:not([inert] *):visible', { hasText: '新建 Agent' }).first().click()
-    await page.getByRole('list', { name: '候选' }).getByRole('button').first().click()
     const form = page.getByRole('form', { name: '新建 Agent' })
     expect(await form.getByRole('group', { name: '从模板开始', exact: true }).count()).toBe(0)
     await form.getByRole('textbox', { name: '名字', exact: true }).fill('会议纪要')
     await form.getByRole('textbox', { name: '职责', exact: true }).fill('把会后的决定整理成一页记录')
-    await form.getByRole('button', { name: '多说几句' }).click()
     await form.getByRole('textbox', { name: '指令', exact: true }).fill('列出每项决定的负责人。')
     await still(page)
     await page.screenshot({ path: `${OUT}/creation-fields-1440.png` })
