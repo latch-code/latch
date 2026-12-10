@@ -939,6 +939,49 @@ function Pickers() {
             />
           </div>
         </Cell>
+        <Cell caption="动作菜单 · 展开的子菜单" force="hover" at="[data-choice]">
+          <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'start', gap: 4 }}>
+            <div className="ui-popover" data-size="xs">
+              <MenuPanel
+                label="整理与排序"
+                sections={[
+                  {
+                    id: 'organize',
+                    items: [
+                      {
+                        id: 'layout',
+                        label: '整理侧边栏',
+                        choices: [{ id: 'project', label: '分项目显示', checked: true, onSelect: () => {} }],
+                      },
+                      {
+                        id: 'sort',
+                        label: '会话排序方式',
+                        choices: [{ id: 'updated', label: '最近更新', checked: true, onSelect: () => {} }],
+                      },
+                    ],
+                  },
+                ]}
+              />
+            </div>
+            <div className="ui-popover" data-size="xs">
+              <MenuPanel
+                label="整理侧边栏"
+                selection
+                sections={[
+                  {
+                    id: 'layout',
+                    items: ['分项目显示', '按电脑显示', '合并显示'].map(label => ({
+                      id: label,
+                      label,
+                      checked: label === '分项目显示',
+                      onSelect: () => {},
+                    })),
+                  },
+                ]}
+              />
+            </div>
+          </div>
+        </Cell>
         <Cell caption="带磁贴的选值菜单 · 脚部动作">
           <div className="ui-popover" style={{ width: 280 }}>
             <MenuPanel

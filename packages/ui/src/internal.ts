@@ -120,8 +120,12 @@ export function useTypeahead(): (key: string, labels: readonly string[], from: n
 export interface AnchorOptions {
   /** Which edge of the trigger the layer lines up with: the start (left) or the end (right). */
   align: 'start' | 'end' | 'center'
-  /** Preferred side; the layer flips when the other side has more room. `auto` opens toward the side with more room. */
-  side: 'bottom' | 'top' | 'auto'
+  /**
+   * Preferred side; the layer flips when the other side has more room. `auto` opens toward the side with more room.
+   * `right` is a submenu: beside the anchor with its first row level with the anchor's top, on the left when only that
+   * side has room, and slid up to stay inside the window.
+   */
+  side: 'bottom' | 'top' | 'auto' | 'right'
   gap: number
   /** Scrolls within past this height. */
   maxHeight?: number
@@ -183,7 +187,8 @@ export function pinLayer(
   // Once placed, the layer prefers the side it is on, so content that changes height does not make it jump across.
   const box = anchor.getBoundingClientRect()
   const start = visibleWindow()
-  let chosen: 'bottom' | 'top' = side !== 'auto' ? side : box.top - start.top > start.top + start.height - box.bottom ? 'top' : 'bottom'
+  let chosen: 'bottom' | 'top' =
+    side === 'auto' ? (box.top - start.top > start.top + start.height - box.bottom ? 'top' : 'bottom') : side === 'top' ? 'top' : 'bottom'
   const place = (initialTarget?: DOMRect, initialView?: ReturnType<typeof visibleWindow>) => {
     const target = initialTarget ?? anchor.getBoundingClientRect()
     const view = initialView ?? visibleWindow()
@@ -197,6 +202,25 @@ export function pinLayer(
     const height = layer.scrollHeight
     if (clamp) layer.style.maxHeight = clamp
     const width = layer.offsetWidth
+    if (side === 'right') {
+      const room = Math.min(maxHeight, Math.max(0, view.height - 2 * WINDOW_MARGIN))
+      const inset = Number.parseFloat(getComputedStyle(layer).paddingTop) || 0
+      const top = Math.max(
+        view.top + WINDOW_MARGIN,
+        Math.min(target.top - inset, view.top + view.height - WINDOW_MARGIN - Math.min(height, room)),
+      )
+      const edge = view.left + view.width - WINDOW_MARGIN
+      const toLeft = target.right + gap + width > edge && target.left - gap - width >= view.left + WINDOW_MARGIN
+      const left = toLeft ? target.left - gap - width : Math.max(view.left + WINDOW_MARGIN, Math.min(target.right + gap, edge - width))
+      layer.style.bottom = ''
+      layer.style.top = `${Math.round(top)}px`
+      layer.style.left = `${Math.round(left)}px`
+      const held = height > room ? `${Math.floor(room)}px` : ''
+      if (layer.style.maxHeight !== held) layer.style.maxHeight = held
+      layer.dataset.side = toLeft ? 'left' : 'right'
+      layer.dataset.align = align
+      return
+    }
     const below = view.top + view.height - target.bottom - gap - WINDOW_MARGIN
     const above = target.top - view.top - gap - WINDOW_MARGIN
     chosen = layerSide(height, above, below, chosen)

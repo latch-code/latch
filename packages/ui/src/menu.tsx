@@ -9,6 +9,7 @@ import {
   useRef,
   useState,
   type KeyboardEvent,
+  type PointerEvent as ReactPointerEvent,
   type ReactElement,
   type ReactNode,
   type Ref,
@@ -304,7 +305,10 @@ export interface MenuItem {
   onSelect: () => void
 }
 
-/** Opens a single-choice list in the same layer. Options are actions and cannot open another list. */
+/**
+ * Opens a single-choice list: a submenu beside the row in a floating menu, the menu's own place in a sheet. Options are
+ * actions and cannot open another list.
+ */
 export interface MenuChoiceItem extends Omit<MenuItem, 'onSelect'> {
   choices: MenuItem[]
   onSelect?: never
@@ -351,6 +355,11 @@ interface PanelProps {
   onDismiss?: (reason: 'escape' | 'tab') => void
   /** Each opening starts at the main menu, even if the previous exit kept the choices mounted. */
   open?: boolean
+  /**
+   * In a floating layer: an item's choices open as a submenu beside its row (pointer rest, click, Enter or →) and the
+   * menu stays as it is. Without it (a sheet, a menu drawn in place) the choices take the menu's place under 「返回」.
+   */
+  submenu?: { frosted: boolean } | undefined
   panelRef?: Ref<HTMLDivElement>
   /** A static rendering in place (a design sheet); the live menus render it inside their layer. */
   className?: string
@@ -379,13 +388,18 @@ export function MenuPanel({
   onChoose,
   onDismiss,
   open = true,
+  submenu,
   panelRef,
   className,
 }: PanelProps) {
   const id = useId()
   const panel = useRef<HTMLDivElement>(null)
+  const flyout = useRef<HTMLDivElement>(null)
+  const flyoutPanel = useRef<HTMLDivElement>(null)
   const typeahead = useTypeahead()
-  const [view, setView] = useState<{ open: boolean; choiceId?: string; returnTo?: string }>({ open })
+  const beside = submenu !== undefined
+  // `focus` counts the openings that take focus into the submenu (a click or a key); the pointer alone leaves it.
+  const [view, setView] = useState<{ open: boolean; choiceId?: string; returnTo?: string; focus?: number }>({ open })
   const choice = view.choiceId
     ? sections
         .flatMap(section => section.items)
@@ -398,35 +412,89 @@ export function MenuPanel({
     const element = panel.current
     if (!open || !element) return
     if (choiceId) {
-      focusInto(element, true)
+      if (!beside) focusInto(element, true)
     } else if (view.returnTo) {
       const entry = itemsOf(element).find(item => item.dataset.choice === view.returnTo)
       if (entry) entry.focus()
       else focusInto(element)
     }
-  }, [open, choiceId, view.returnTo])
+  }, [open, choiceId, view.returnTo, beside])
+  // The submenu: shown before it is placed, against its row's height and the menu's own edges.
+  useLayoutEffect(() => {
+    const element = flyout.current
+    const menu = panel.current
+    if (!beside || !element) return undefined
+    setPopover(element, open)
+    const row = menu && itemsOf(menu).find(item => item.dataset.choice === choiceId)
+    if (!open || !menu || !row) return undefined
+    const surface = menu.closest('.ui-popover') ?? menu
+    const anchor = {
+      getBoundingClientRect: () => {
+        const edges = surface.getBoundingClientRect()
+        const line = row.getBoundingClientRect()
+        return new DOMRect(edges.left, line.top, edges.width, line.height)
+      },
+    }
+    return pinLayer(anchor, element, { align: 'start', side: 'right', gap: 4 })
+  }, [beside, open, choiceId])
+  useLayoutEffect(() => {
+    if (beside && open && choiceId && view.focus) focusInto(flyoutPanel.current)
+  }, [beside, open, choiceId, view.focus])
+  const rest = useRef<ReturnType<typeof setTimeout>>(undefined)
+  useEffect(
+    () => () => {
+      clearTimeout(rest.current)
+    },
+    [],
+  )
+  /** The pointer resting on a row opens its submenu, and on another row closes the open one; crossing rows on the way
+   * into the submenu does neither. */
+  const pointerOver = (event: ReactPointerEvent<HTMLDivElement>) => {
+    if (!beside || event.pointerType !== 'mouse') return
+    const row = event.target instanceof Element ? event.target.closest<HTMLElement>('[role^="menuitem"]') : null
+    if (!row) return
+    clearTimeout(rest.current)
+    const next = row.getAttribute('aria-disabled') === 'true' ? undefined : row.dataset.choice
+    if (next === choiceId) return
+    rest.current = setTimeout(
+      () => {
+        // Focus inside a submenu that goes away follows the pointer's choice instead of falling to the page.
+        const held = flyout.current?.contains(document.activeElement) === true
+        setView(current =>
+          !current.open
+            ? current
+            : next !== undefined
+              ? { open: true, choiceId: next, ...(held ? { focus: (current.focus ?? 0) + 1 } : {}) }
+              : { open: true, ...(held && current.choiceId ? { returnTo: current.choiceId } : {}) },
+        )
+      },
+      next !== undefined ? 120 : 240,
+    )
+  }
 
-  const shown: MenuSection[] = choice ? [{ id: choice.id, items: choice.choices }] : sections
+  const drilled = beside ? undefined : choice
+  const shown: MenuSection[] = drilled ? [{ id: drilled.id, items: drilled.choices }] : sections
   const visible = shown.filter(section => section.items.length > 0)
   const ordered = [
     ...visible.map(section => ({ ...section, items: section.items.filter(item => !item.danger) })),
     { id: `${id}-danger`, items: visible.flatMap(section => section.items.filter(item => item.danger)) },
   ].filter(section => section.items.length > 0)
-  const asRadios = selection || choice !== undefined
+  const asRadios = selection || drilled !== undefined
   const leads = asRadios || visible.some(section => section.items.some(item => item.icon !== undefined))
   const back = () => {
     if (choice) setView({ open, returnTo: choice.id })
   }
   const choose = (item: MenuEntry) => {
     if (item.disabledReason !== undefined) return
-    if ('choices' in item) setView({ open, choiceId: item.id })
+    if ('choices' in item) setView({ open, choiceId: item.id, focus: (view.focus ?? 0) + 1 })
     else onChoose?.(item)
   }
 
   const keydown = (event: KeyboardEvent<HTMLDivElement>) => {
     const items = itemsOf(event.currentTarget)
     const current = items.findIndex(item => item === document.activeElement)
-    if (choice && (event.key === 'Escape' || event.key === 'ArrowLeft')) {
+    // Beside the menu, Escape here closes the whole menu: focus is in the menu, not in the submenu.
+    if ((drilled && event.key === 'Escape') || (choice && event.key === 'ArrowLeft')) {
       event.preventDefault()
       event.stopPropagation()
       back()
@@ -476,19 +544,21 @@ export function MenuPanel({
     if (next === undefined) return
     event.preventDefault()
     items[next]?.focus()
+    if (beside && choice && items[next]?.dataset.choice !== choice.id) setView({ open })
   }
 
-  return (
+  const menu = (
     <div
       ref={mergeRefs(panelRef, panel)}
       className={cx('ui-menu', className)}
       data-no-lead={leads ? undefined : ''}
       role="menu"
-      aria-label={choice?.label ?? headedName(label, header)}
-      aria-describedby={!choice && header?.meta ? `${id}-meta` : undefined}
-      onKeyDown={keydown}>
-      {choice && <MenuChoiceBack title={choice.label} onBack={back} />}
-      {header && !choice && (
+      aria-label={drilled?.label ?? headedName(label, header)}
+      aria-describedby={!drilled && header?.meta ? `${id}-meta` : undefined}
+      onKeyDown={keydown}
+      onPointerOver={pointerOver}>
+      {drilled && <MenuChoiceBack title={drilled.label} onBack={back} />}
+      {header && !drilled && (
         <div className="ui-menu-header" aria-hidden="true">
           <span>{header.title}</span>
           {header.meta && (
@@ -513,16 +583,59 @@ export function MenuPanel({
             </div>
           )}
           {section.items.map(item => (
-            <MenuRow key={item.id} item={item} selection={asRadios} onChoose={choose} />
+            <MenuRow
+              key={item.id}
+              item={item}
+              selection={asRadios}
+              expanded={beside && 'choices' in item ? choice?.id === item.id : undefined}
+              onChoose={choose}
+            />
           ))}
         </div>
       ))}
-      {footer && !choice && (
+      {footer && !drilled && (
         <div className="ui-menu-footer">
           <InMenu.Provider value>{footer}</InMenu.Provider>
         </div>
       )}
     </div>
+  )
+  if (!submenu) return menu
+  // Inside the menu's layer, so a press in the submenu is a press inside the menu; beside its list, so each list keeps
+  // its own keys.
+  return (
+    <>
+      {menu}
+      {choice && (
+        <div
+          ref={flyout}
+          popover="manual"
+          className="ui-popover"
+          data-size="xs"
+          data-frosted={submenu.frosted ? '' : undefined}
+          onPointerEnter={() => {
+            clearTimeout(rest.current)
+          }}
+          onKeyDown={event => {
+            if (event.key !== 'ArrowLeft') return
+            event.preventDefault()
+            event.stopPropagation()
+            back()
+          }}>
+          <MenuPanel
+            label={choice.label}
+            selection
+            sections={[{ id: choice.id, items: choice.choices }]}
+            panelRef={flyoutPanel}
+            onChoose={item => onChoose?.(item)}
+            onDismiss={reason => {
+              if (reason === 'escape') back()
+              else onDismiss?.(reason)
+            }}
+          />
+        </div>
+      )}
+    </>
   )
 }
 
@@ -537,7 +650,18 @@ function MenuChoiceBack({ title, onBack }: { title: string; onBack: () => void }
   )
 }
 
-function MenuRow({ item, selection, onChoose }: { item: MenuEntry; selection: boolean; onChoose: (item: MenuEntry) => void }) {
+function MenuRow({
+  item,
+  selection,
+  expanded,
+  onChoose,
+}: {
+  item: MenuEntry
+  selection: boolean
+  /** Whether the row's submenu is open; undefined where its choices take the menu's place. */
+  expanded?: boolean | undefined
+  onChoose: (item: MenuEntry) => void
+}) {
   const id = useId()
   const disabled = item.disabledReason !== undefined
   const hasChoices = 'choices' in item
@@ -568,6 +692,7 @@ function MenuRow({ item, selection, onChoose }: { item: MenuEntry; selection: bo
       aria-disabled={disabled || undefined}
       aria-keyshortcuts={item.accelerator?.toUpperCase()}
       aria-haspopup={hasChoices ? 'menu' : undefined}
+      aria-expanded={expanded}
       aria-label={item.labelContent ? item.label : undefined}
       aria-labelledby={item.labelContent ? undefined : `${id}-label`}
       aria-describedby={described || undefined}
@@ -734,7 +859,7 @@ export function Menu({
   deferPointerPreview,
   className,
   ...placement
-}: Omit<PanelProps, 'sections' | 'onChoose' | 'onDismiss' | 'open' | 'panelRef'>
+}: Omit<PanelProps, 'sections' | 'onChoose' | 'onDismiss' | 'open' | 'panelRef' | 'submenu'>
   & LayerPlacement & {
     /** A function supplies a nonempty menu on demand. Its items unmount after the closing transition. */
     sections: MenuSection[] | (() => MenuSection[])
@@ -844,6 +969,7 @@ export function Menu({
         footer={footer}
         selection={selection}
         open={open}
+        submenu={phone ? undefined : { frosted }}
         className={className}
         panelRef={panel}
         onChoose={choose}

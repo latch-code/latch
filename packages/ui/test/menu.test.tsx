@@ -884,7 +884,7 @@ describe('action menu', () => {
     expect(focused()).toBe(trigger.element())
   })
 
-  it('shows the current choice, moves within the same layer, and returns keyboard focus on back or close', async () => {
+  it('opens the choices as a submenu beside their row, and returns keyboard focus on back or close', async () => {
     const select = vi.fn()
     const screen = await render(
       <ActionMenu
@@ -899,17 +899,30 @@ describe('action menu', () => {
     const current = screen.getByRole('menuitemradio', { name: '中' })
     const high = screen.getByRole('menuitemradio', { name: '高' })
     await trigger.click()
-    const layer = document.querySelector('.ui-popover[data-frosted]:popover-open')
+    const layer = document.querySelector<HTMLElement>('.ui-popover[data-frosted]:popover-open')!
     expect(layer).not.toBeNull()
     await expect.element(priority).toHaveAccessibleDescription('中')
+    await expect.element(priority).toHaveAttribute('aria-expanded', 'false')
     await userEvent.keyboard('{End}')
     await expect.element(screen.getByRole('menuitem', { name: '删除' })).toHaveFocus()
     await userEvent.keyboard('{ArrowUp}{ArrowRight}')
     await expect.element(current).toHaveFocus()
-    expect(document.querySelector('.ui-popover:popover-open')).toBe(layer)
     await expect.element(current).toHaveAttribute('aria-checked', 'true')
-    await expect.element(screen.getByRole('menuitem', { name: '删除' })).not.toBeInTheDocument()
+    await expect.element(priority).toHaveAttribute('aria-expanded', 'true')
+    // The menu stays as it was; the submenu is a second layer inside it, to its right, level with the row.
+    await expect.element(screen.getByRole('menuitem', { name: '删除' })).toBeVisible()
+    const submenu = screen.getByRole('menu', { name: '优先级' }).element().closest<HTMLElement>('.ui-popover')!
+    expect(layer.contains(submenu)).toBe(true)
+    expect(submenu.matches('[data-frosted]:popover-open')).toBe(true)
+    expect(submenu.dataset.side).toBe('right')
+    expect(submenu.getBoundingClientRect().left).toBeGreaterThanOrEqual(layer.getBoundingClientRect().right)
+    expect(Math.abs(high.element().getBoundingClientRect().top - priority.element().getBoundingClientRect().top)).toBeLessThanOrEqual(1)
+    // Escape in the submenu closes only the submenu.
     await userEvent.keyboard('{Escape}')
+    await expect.element(priority).toHaveFocus()
+    await expect.element(current).not.toBeInTheDocument()
+    expect(layer.matches(':popover-open')).toBe(true)
+    await userEvent.keyboard('{Enter}{ArrowLeft}')
     await expect.element(priority).toHaveFocus()
     await userEvent.keyboard('{Enter}{ArrowUp}')
     await expect.element(high).toHaveFocus()
@@ -919,6 +932,55 @@ describe('action menu', () => {
     await expect.element(trigger).toHaveFocus()
     await userEvent.keyboard('{ArrowDown}')
     await expect.element(screen.getByRole('menu', { name: '会话操作' })).toBeVisible()
+    await expect.element(current).not.toBeInTheDocument()
+  })
+
+  it('opens a submenu where the pointer rests without taking focus, and keeps it open under a second click', async () => {
+    const select = vi.fn()
+    const screen = await render(
+      <ActionMenu
+        label="会话操作"
+        sections={priorityMenu(select)}
+        trigger={props => <IconButton {...props} label="更多" icon={MoreGlyph} />}
+      />,
+    )
+    await screen.getByRole('button', { name: '更多' }).click()
+    const rename = screen.getByRole('menuitem', { name: '重命名' })
+    const priority = screen.getByRole('menuitem', { name: '优先级' })
+    const high = screen.getByRole('menuitemradio', { name: '高' })
+    await expect.element(rename).toHaveFocus()
+    await priority.hover()
+    await expect.element(high).toBeVisible()
+    await expect.element(rename).toHaveFocus()
+    await priority.click()
+    await expect.element(screen.getByRole('menuitemradio', { name: '中' })).toHaveFocus()
+    // Resting on another row closes it; focus goes back to its row instead of falling to the page.
+    await rename.hover()
+    await expect.element(high).not.toBeInTheDocument()
+    await expect.element(priority).toHaveFocus()
+    await priority.hover()
+    await high.click()
+    expect(select).toHaveBeenCalledOnce()
+    await expect.poll(() => document.querySelector('.ui-popover:popover-open')).toBeNull()
+  })
+
+  it('opens the submenu on the left when the window has no room on the right', async () => {
+    const screen = await render(
+      <div style={{ display: 'flex', justifyContent: 'flex-end' }}>
+        <ActionMenu
+          label="会话操作"
+          placement="bottom-end"
+          sections={priorityMenu(() => {})}
+          trigger={props => <IconButton {...props} label="更多" icon={MoreGlyph} />}
+        />
+      </div>,
+    )
+    await screen.getByRole('button', { name: '更多' }).click()
+    await screen.getByRole('menuitem', { name: '优先级' }).click()
+    const submenu = screen.getByRole('menu', { name: '优先级' }).element().closest<HTMLElement>('.ui-popover')!
+    const layer = submenu.parentElement!
+    expect(submenu.dataset.side).toBe('left')
+    expect(submenu.getBoundingClientRect().right).toBeLessThanOrEqual(layer.getBoundingClientRect().left)
   })
 
   it('returns to the unavailable parent when an open group of choices is disabled', async () => {

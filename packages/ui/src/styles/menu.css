@@ -91,6 +91,13 @@
 .ui-popover[data-side='top'][data-align='center'] {
   transform-origin: bottom center;
 }
+/* A submenu grows out of the row that opened it. */
+.ui-popover[data-side='right'] {
+  transform-origin: top left;
+}
+.ui-popover[data-side='left'] {
+  transform-origin: top right;
+}
 .ui-popover:popover-open {
   opacity: 1;
   transform: none;
@@ -209,8 +216,10 @@
   place-items: center;
   height: var(--item-line);
 }
+/* The row whose submenu is open stays lit while the pointer is in the submenu. */
 .ui-menu-item:hover,
-.ui-menu-item:focus-visible {
+.ui-menu-item:focus-visible,
+.ui-menu-item[aria-expanded='true'] {
   background: var(--hover);
 }
 .ui-menu-item:focus-visible {
