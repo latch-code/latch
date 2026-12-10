@@ -7,7 +7,7 @@ import type { AppSnapshot, TaskDetail } from '@latch-code/protocol'
 import { latchEnv } from '@latch-code/host/env'
 import { browserLaunchOptions, connected, enrollBrowser } from './helpers/browser.ts'
 import { startTestHost, type TestHost } from './helpers/host.ts'
-import { tooltipText } from './helpers/layout.ts'
+import { showShelvesWhole, tooltipText } from './helpers/layout.ts'
 
 const OUT = 'test-results/sidebar-rows'
 const LONG_MODEL = 'a-very-long-model-identifier-from-a-model-service-2026-11-11-preview'
@@ -116,6 +116,9 @@ describe('sidebar rows', () => {
     // The first visit sets this device's reading baseline; after a reload the session updated since is unread.
     await page.reload()
     await connected(page)
+    // A dozen sessions on one shelf: these cases read rows past its first five, so the shelf is shown whole.
+    await page.locator('.session-list button.session-more').waitFor()
+    await showShelvesWhole(page)
     await page.locator('[data-task-id="read"]').waitFor()
     return page
   }

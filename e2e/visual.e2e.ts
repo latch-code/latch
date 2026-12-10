@@ -20,6 +20,7 @@ import {
   openSession as openListedSession,
   reachable,
   closeSettings,
+  showShelvesWhole,
 } from './helpers/layout.ts'
 import { expectUnmovedByInjectedStyles } from './helpers/security.ts'
 import {
@@ -1062,7 +1063,15 @@ describe('visual capture of the real product', () => {
     await local.json(`tasks/${advisory}`, { method: 'PATCH', body: { title: '列出项目根目录' } })
 
     sessions = { plan, thinking, done, failed, cancelled, unread, running, hidden, r2, r1, advisory, execution, rejected }
-    for (const { page: target } of pages.values()) await target.locator(`[data-task-id="${running}"]`).waitFor({ state: 'attached' })
+    // Thirteen sessions on one shelf: the surfaces below open and read rows past its first five, so wherever the shelf is
+    // cut (not on a phone) it is shown whole, and each capture of the list ends in 收起.
+    for (const [name, { page: target }] of pages) {
+      if (name !== 'phone') {
+        await target.locator('.session-list button.session-more').first().waitFor({ state: 'attached' })
+        await showShelvesWhole(target)
+      }
+      await target.locator(`[data-task-id="${running}"]`).waitFor({ state: 'attached' })
+    }
   })
 
   // ---- Phase 3: every surface at every viewport ------------------------------------------------------------

@@ -9,6 +9,7 @@ import { expect, it } from 'vitest'
 import { seedLegacyAgents } from '@latch-code/testkit'
 import { browserLaunchOptions, connected, enrollBrowser } from './helpers/browser.ts'
 import { startTestHost } from './helpers/host.ts'
+import { showShelvesWhole } from './helpers/layout.ts'
 
 /** Measures frames after a real click, excluding Playwright's wait for a clickable button. */
 async function switchConversation(page: Page, control: Locator, text: string) {
@@ -147,6 +148,9 @@ it.skipIf(process.env.LATCH_SPACE_BENCH !== '1')(
       expect((await owner.confirmed('devices/' + device.id, { method: 'PATCH', body: { dataScope: 'all' } })).status).toBe(200)
       await page.reload()
       await connected(page)
+      // Sixty rows on one shelf: shown whole, as the measurement means them all.
+      await page.locator('#session-navigation button.session-more').waitFor()
+      await showShelvesWhole(page)
       await page.locator('#session-navigation [data-task-id="' + sessionId + '"]').click()
       const transcript = page.locator('.transcript-shell')
       await transcript.getByText(codePrompt, { exact: true }).first().waitFor()
@@ -248,6 +252,8 @@ it.skipIf(process.env.LATCH_SPACE_BENCH !== '1')(
       await connected(page)
       const row = (id: string) => page.locator('#session-navigation [data-task-id="' + id + '"]')
       const first = sessions[0]!
+      await page.locator('#session-navigation button.session-more').waitFor()
+      await showShelvesWhole(page)
       await row(first.id).click()
       await page.locator('.transcript-shell').getByText(first.marker, { exact: true }).first().waitFor()
       const throttle = Number(process.env.LATCH_SPACE_THROTTLE ?? '1')

@@ -122,6 +122,36 @@ describe('the arrow keys in the session list', () => {
     expect(listStops(nav)).toHaveLength(3)
   })
 
+  it('stops on 展开显示 after a cut shelf’s rows, and passes over the rows it holds back', () => {
+    /** A shelf of one row, a second held behind 展开显示 (shown or not), then another shelf. */
+    const cut = (whole: boolean) => {
+      document.body.replaceChildren()
+      const nav = list([
+        { name: 'latch', open: true, rows: ['a'] },
+        { name: 'other', open: true, rows: ['c'] },
+      ])
+      // The held rows follow the shelf's own, and 展开显示 follows them.
+      const rows = row('a').closest('ul')!
+      rows.insertAdjacentHTML('afterend', '<button class="session-more" data-name="more"></button>')
+      rows.insertAdjacentHTML(
+        'afterend',
+        `<div class="ui-collapse session-rest" data-state="${whole ? 'open' : 'closed'}"><ul><li class="session-entry"><div class="session-item"><button class="session-item-main" data-task-id="held"></button></div></li></ul></div>`,
+      )
+      return nav
+    }
+    const nav = cut(false)
+    const more = shelf('more')
+    expect(listStops(nav).map(stop => stop.dataset.taskId ?? stop.dataset.name)).toEqual(['latch', 'a', 'more', 'other', 'c'])
+    expect(target(arrowMove(row('a'), 'ArrowDown'))).toBe('more')
+    expect(target(arrowMove(more, 'ArrowDown'))).toBe('other')
+    expect(target(arrowMove(more, 'ArrowLeft'))).toBe('latch')
+    expect(arrowMove(more, 'ArrowRight')).toBeNull()
+    // Shown whole, its rows are stops like any other.
+    cut(true)
+    expect(target(arrowMove(row('a'), 'ArrowDown'))).toBe('held')
+    expect(target(arrowMove(row('held'), 'ArrowDown'))).toBe('more')
+  })
+
   it('opens and shuts a shelf with → and ←, steps into an open one and goes from a row up to its shelf', () => {
     list([
       { name: 'latch', open: true, rows: ['a'] },

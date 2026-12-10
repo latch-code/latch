@@ -12,7 +12,7 @@ import {
 import { runClock, runElapsed } from './conversation.ts'
 import { parseTime } from './core/hostClock.ts'
 import { basename } from './format.ts'
-import { storageGet, storageSet } from './preferences.ts'
+import { storageGet, storageSet, type SessionLayout, type SessionSort } from './preferences.ts'
 import { defineCopy, plural } from './core/i18n.ts'
 
 const COPY = defineCopy(
@@ -349,10 +349,18 @@ export function filterSessions(
   })
 }
 
-const byRecency = (a: TaskSummary, b: TaskSummary) => (Date.parse(b.updatedAt) || 0) - (Date.parse(a.updatedAt) || 0)
+const timeOf = (value: string | undefined) => (value === undefined ? 0 : Date.parse(value) || 0)
+const byRecency = (a: TaskSummary, b: TaskSummary) => timeOf(b.updatedAt) - timeOf(a.updatedAt)
+/** A session from before the Host recorded when it started is placed by its latest change. */
+const byCreation = (a: TaskSummary, b: TaskSummary) => timeOf(b.createdAt ?? b.updatedAt) - timeOf(a.createdAt ?? a.updatedAt)
+
+const orderOf = (sort: SessionSort | undefined) => (sort === 'created' ? byCreation : byRecency)
 
 export interface SessionGroup {
-  /** `waiting`, `pinned`, `project:<workspace id>`, `dir:<path>` (a Host that does not list its projects), or `other`. */
+  /**
+   * `waiting`, `pinned`, `project:<workspace id>`, `dir:<path>` (a Host that does not list its projects), `other`,
+   * `here` (this computer's one shelf) or `all` (the one merged list).
+   */
   id: string
   label: string
   tasks: TaskSummary[]
@@ -460,6 +468,10 @@ export function recentProjectSessions(
  * 等你处理 while the Host puts something there (`board`), 置顶 above the projects when `pinnedShelf` is asked for, saved projects by their
  * latest session, then conversations outside a project. Pinned sessions also remain at the head of their own project shelf. Only
  * `waitingFrom` moves a session to 等你处理: a search or the archive keeps it in place.
+ *
+ * `layout` puts everything outside 等你处理 on one shelf instead: this computer's (`computer`, named by `computer`) or the
+ * one list (`merged`). The pinned sessions head that shelf, so 置顶 is not drawn beside it. `sort` orders every shelf but
+ * 等你处理, and with it the projects (by their first session in that order).
  */
 export function groupSessions(
   tasks: TaskSummary[],
@@ -469,8 +481,14 @@ export function groupSessions(
     waitingFrom?: readonly TaskSummary[]
     teams?: readonly TeamSummary[] | undefined
     pinnedShelf?: boolean
+    layout?: SessionLayout | undefined
+    sort?: SessionSort | undefined
+    /** This computer's name, for its shelf in the `computer` layout. */
+    computer?: string | undefined
   } = {},
 ): SessionGroup[] {
+  const order = orderOf(options.sort)
+  const layout = options.layout ?? 'project'
   const waiting: SessionGroup = {
     id: 'waiting',
     label: COPY.attention,
@@ -479,9 +497,24 @@ export function groupSessions(
   const pinned: SessionGroup = {
     id: 'pinned',
     label: COPY.pinned,
-    tasks: options.pinnedShelf ? tasks.filter(task => task.pinned === true).toSorted(byRecency) : [],
+    tasks: options.pinnedShelf && layout === 'project' ? tasks.filter(task => task.pinned === true).toSorted(order) : [],
   }
   const shelved = new Set(waiting.tasks.map(task => task.id))
+  // A stable sort, so pinned rows keep their own order at the head of the shelf.
+  const arranged = (group: SessionGroup): SessionGroup => {
+    const pinnedFirst = group.tasks.toSorted((a, b) => Number(b.pinned === true) - Number(a.pinned === true))
+    // 等你处理 and 置顶 are flat lists: a member there is shown like any other session.
+    if (group === waiting || group === pinned) return { ...group, tasks: pinnedFirst }
+    const nested = nestMembers(pinnedFirst, options.teams)
+    return { ...group, tasks: nested.tasks, ...(nested.members.size ? { members: nested.members } : {}) }
+  }
+  if (layout !== 'project') {
+    const single: SessionGroup = {
+      ...(layout === 'computer' ? { id: 'here', label: options.computer ?? COPY.sessions } : { id: 'all', label: COPY.sessions }),
+      tasks: tasks.filter(task => !shelved.has(task.id)).toSorted(order),
+    }
+    return [waiting, single].filter(group => group.tasks.length > 0).map(arranged)
+  }
   const other: SessionGroup = { id: 'other', label: workspaces === undefined ? COPY.sessions : COPY.noProject, tasks: [] }
   const projects = new Map<string, SessionGroup>()
   const makeProject = (project: WorkspaceInfo): SessionGroup => ({
@@ -491,7 +524,7 @@ export function groupSessions(
     project,
     ...(project.unavailable === undefined ? { workspaceId: project.id } : {}),
   })
-  for (const task of tasks.toSorted(byRecency)) {
+  for (const task of tasks.toSorted(order)) {
     if (shelved.has(task.id)) continue
     if (workspaces === undefined) {
       if (task.cwd === undefined) other.tasks.push(task)
@@ -520,14 +553,50 @@ export function groupSessions(
   const shelves = [waiting, pinned, ...projects.values(), other].filter(
     group => group.tasks.length > 0 || (options.includeEmpty && group.project !== undefined),
   )
-  // A stable sort, so pinned rows keep their own recency order at the head of the shelf.
-  return shelves.map(group => {
-    const pinnedFirst = group.tasks.toSorted((a, b) => Number(b.pinned === true) - Number(a.pinned === true))
-    // 等你处理 and 置顶 are flat lists: a member there is shown like any other session.
-    if (group === waiting || group === pinned) return { ...group, tasks: pinnedFirst }
-    const nested = nestMembers(pinnedFirst, options.teams)
-    return { ...group, tasks: nested.tasks, ...(nested.members.size ? { members: nested.members } : {}) }
-  })
+  return shelves.map(arranged)
+}
+
+/** How many sessions a shelf lists before 展开显示. */
+export const SHELF_LIMIT = 5
+
+/** What a shelf shown whole is remembered under, beside the folded shelves (`shelvesKey`). */
+export const shelfMoreKey = (groupId: string): string => `more:${groupId}`
+
+/** Each project, 无项目 and this computer's shelf list their first sessions; 等你处理, 置顶 and the one merged list are whole. */
+export const cutsShelf = (groupId: string): boolean => groupId !== 'waiting' && groupId !== 'pinned' && groupId !== 'all'
+
+/**
+ * A shelf's rows as its first `limit` sessions and the rest. Members stay with the session they are under and do not
+ * count. `keep` (the open session) is never left in the rest: its row, with the session it is under and that session's
+ * members, comes after the head. With nothing past the limit the head is the same array.
+ */
+export function cutShelf<T extends TaskSummary>(
+  tasks: readonly T[],
+  members: ReadonlySet<string> | undefined,
+  keep?: string | null,
+  limit = SHELF_LIMIT,
+): { head: readonly T[]; rest: readonly T[] } {
+  const member = (task: T | undefined) => task !== undefined && members?.has(task.id) === true
+  // Where the session after the last one listed starts.
+  let at = -1
+  let sessions = 0
+  for (const [index, task] of tasks.entries()) {
+    if (member(task)) continue
+    sessions += 1
+    if (sessions > limit) {
+      at = index
+      break
+    }
+  }
+  if (at < 0) return { head: tasks, rest: [] }
+  const [head, rest] = [tasks.slice(0, at), tasks.slice(at)]
+  const kept = keep ? rest.findIndex(task => task.id === keep) : -1
+  if (kept < 0) return { head, rest }
+  let start = kept
+  while (start > 0 && member(rest[start])) start -= 1
+  let end = kept + 1
+  while (member(rest[end])) end += 1
+  return { head: [...head, ...rest.slice(start, end)], rest: [...rest.slice(0, start), ...rest.slice(end)] }
 }
 
 /**
@@ -546,25 +615,40 @@ export function listedSessions(
     expanded = false,
     projectTree = false,
     teams,
+    layout,
+    sort,
+    selectedId,
   }: {
     teams?: readonly TeamSummary[] | undefined
     filter: SessionFilter
     search: string
+    /** The folded shelves and members, and the shelves shown whole (`shelfMoreKey`). */
     folded: ReadonlySet<string>
     space?: Space
     /** 我的 Agent: 最近委托 shows every delegation (全部). */
     expanded?: boolean
     projectTree?: boolean
+    /** The sidebar's arrangement and order (`projectTree` only). */
+    layout?: SessionLayout | undefined
+    sort?: SessionSort | undefined
+    /** The open session, which a cut shelf keeps in view. */
+    selectedId?: string | null | undefined
   },
 ): TaskSummary[] {
   if (space === 'agents') return delegationRows(tasks, { filter, expanded }).rows
+  const browsing = filter !== 'archived' && !search
   const rows = groupSessions(filterSessions(tasks, filter, search, space, workspaces), workspaces, {
-    ...(filter !== 'archived' && !search && !projectTree ? { waitingFrom: inSpace(tasks, space) } : {}),
-    ...(filter !== 'archived' && !search && projectTree ? { pinnedShelf: true } : {}),
+    ...(browsing && !projectTree ? { waitingFrom: inSpace(tasks, space) } : {}),
+    ...(browsing && projectTree ? { pinnedShelf: true } : {}),
+    ...(projectTree ? { layout, sort } : {}),
     teams,
   })
     .filter(group => !folded.has(group.id))
-    .flatMap(group => foldMembers(group.tasks, group.members, folded).tasks)
+    .flatMap(group => {
+      const shown = foldMembers(group.tasks, group.members, folded).tasks
+      const cut = browsing && projectTree && cutsShelf(group.id) && !folded.has(shelfMoreKey(group.id))
+      return cut ? cutShelf(shown, group.members, selectedId).head : shown
+    })
   const seen = new Set<string>()
   return rows.filter(task => {
     if (seen.has(task.id)) return false

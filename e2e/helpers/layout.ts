@@ -133,6 +133,16 @@ export async function phoneStartScreen(page: Page): Promise<void> {
   await page.locator('.workbench-home').getByRole('textbox', { name: '新会话消息', exact: true }).waitFor()
 }
 
+/**
+ * Shows every cut shelf of the session list whole. A shelf lists its first five sessions and holds the rest behind
+ * 展开显示; the device remembers a shelf shown whole. The press is dispatched, so it also reaches a shut tablet drawer.
+ */
+export async function showShelvesWhole(page: Page): Promise<void> {
+  const more = page.locator('.session-list button.session-more[aria-expanded="false"]')
+  for (let presses = 0; presses < 40 && (await more.count()) > 0; presses++) await more.first().dispatchEvent('click')
+  await settleShell(page)
+}
+
 /** Opens an exact Host session through the visible history, project tree or tablet drawer. */
 export async function openSession(page: Page, sessionId: string): Promise<void> {
   if ((await page.locator('.phone-tabs').count()) > 0) {
@@ -151,6 +161,8 @@ export async function openSession(page: Page, sessionId: string): Promise<void> 
       } else if (await shut.isVisible()) await shut.click()
       await settleShell(page)
     }
+    // Past its shelf's first five sessions the row is behind 展开显示.
+    if ((await row.count()) === 0) await showShelvesWhole(page)
     await row.click()
   }
   await page.locator('main.workspace:not([inert]) .transcript-content').waitFor()
