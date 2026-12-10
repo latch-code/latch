@@ -13,7 +13,7 @@ vi.mock('../src/core/eventStream.ts', async original => ({
   connectEventStream: vi.fn(),
 }))
 
-it('shares the authoritative read when the browser comes online and its new subscription opens before the read completes', async () => {
+it('reuses reads for a connection opening during recovery and probes again if a protocol repair fails', async () => {
   vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
   const container = document.createElement('div')
   document.body.append(container)
@@ -61,6 +61,10 @@ it('shares the authoritative read when the browser comes online and its new subs
   })
   let handlers!: EventStreamHandlers
   let open = false
+  const repair = vi.fn(() => {
+    open = false
+    return true
+  })
   vi.mocked(connectEventStream).mockImplementation((_url, next) => {
     handlers = next
     return {
@@ -69,7 +73,7 @@ it('shares the authoritative read when the browser comes online and its new subs
       },
       close() {},
       reconnect() {},
-      repair: () => false,
+      repair,
       suspend() {},
       deferReconnect() {},
     }
@@ -136,6 +140,22 @@ it('shares the authoritative read when the browser comes online and its new subs
     expect(harness.connection).toBe('reconnecting')
     await act(async () => finishNewRead())
     expect(harness.connection).toBe('connected')
+
+    // A planned protocol repair keeps the current view. A real failure getting its replacement still probes the Host.
+    await act(async () => handlers.onEvent({ event: 'task-delta', data: 'bad-delta' }))
+    expect(repair).toHaveBeenCalledOnce()
+    expect(harness.connection).toBe('connected')
+    vi.mocked(api).mockClear()
+    vi.mocked(api).mockRejectedValueOnce(new TypeError('Failed to fetch'))
+    await act(async () => handlers.onError(503))
+    expect(harness.connection).toBe('reconnecting')
+    expect(vi.mocked(api).mock.calls.map(([path]) => path)).toEqual(['snapshot'])
+    expect(harness.failure).toEqual({ kind: 'unreachable' })
+    revision++
+    open = true
+    await act(async () => handlers.onOpen())
+    expect(harness.connection).toBe('connected')
+    expect(harness.detail).toEqual(detail())
   } finally {
     act(() => root.unmount())
     container.remove()

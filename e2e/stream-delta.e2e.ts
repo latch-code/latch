@@ -1,7 +1,9 @@
 import { randomUUID } from 'node:crypto'
 import { chromium, type Browser, type BrowserContext, type Page } from '@playwright/test'
 import { describe, expect, it } from 'vitest'
+import type { TaskDetail } from '@latch-code/protocol'
 import type { HarnessPlugin } from '@latch-code/sdk'
+import { FAKE_ACP_AGENT } from '@latch-code/testkit'
 import { browserLaunchOptions, connected, enrollBrowser } from './helpers/browser.ts'
 import { openSession } from './helpers/layout.ts'
 import { startTestHost } from './helpers/host.ts'
@@ -17,8 +19,10 @@ function gate() {
 
 interface StreamProbe {
   requests: Array<{ sessionId: string | null; capability: string | null; aborted: boolean }>
-  frames: Array<{ type: string; bytes: number; sequence?: number; subscription?: string }>
+  frames: Array<{ type: string; bytes: number; sequence?: number; subscription?: string; longToolRow?: true }>
   damaged: number
+  damageArmed: boolean
+  releaseRepair?: () => void
 }
 declare global {
   interface Window {
@@ -29,7 +33,7 @@ declare global {
 /** Observe only fixture SSE, never credentials. A damaged suffix is injected after real Host authorization. */
 async function instrument(page: Page, damage: boolean) {
   await page.addInitScript(damage => {
-    const probe: StreamProbe = { requests: [], frames: [], damaged: 0 }
+    const probe: StreamProbe = { requests: [], frames: [], damaged: 0, damageArmed: false }
     window.deltaProbe = probe
     const fetch = window.fetch.bind(window)
     window.fetch = async (input, init) => {
@@ -48,6 +52,11 @@ async function instrument(page: Page, damage: boolean) {
         },
         { once: true },
       )
+      if (probe.damaged === 1 && entry.sessionId !== null && entry.capability === null && probe.releaseRepair === undefined) {
+        await new Promise<void>(resolve => {
+          probe.releaseRepair = resolve
+        })
+      }
       const response = await fetch(input, init)
       if (!response.ok || !response.body) return response
       const encoder = new TextEncoder(),
@@ -77,8 +86,9 @@ async function instrument(page: Page, damage: boolean) {
                     type: event.type,
                     bytes: encoder.encode(block).length,
                     ...(event.stream ? { sequence: event.stream.stateSeq, subscription: event.stream.subscriptionId } : {}),
+                    ...(/"id":"tool:\d+:c{256}"/u.test(data) ? { longToolRow: true } : {}),
                   })
-                  if (damage && event.type === 'task-delta' && probe.damaged === 0) {
+                  if (damage && probe.damageArmed && event.type === 'task-delta' && probe.damaged === 0) {
                     event.text!.offset++
                     // Two bad frames in one browser chunk must not start two repair connections.
                     block = `event: task-delta\ndata: ${JSON.stringify(event)}\n\n`.repeat(2)
@@ -101,6 +111,61 @@ async function instrument(page: Page, damage: boolean) {
 }
 
 describe('negotiated text stream', () => {
+  it('shows an ACP question with a long tool ID on the same subscription', async () => {
+    const host = await startTestHost()
+    let browser: Browser | undefined
+    try {
+      const owner = await host.enroll({ listener: 'unix' })
+      await owner.confirmedJson('agents', {
+        body: { id: 'long-tool', name: 'Fake ACP', command: process.execPath, args: [FAKE_ACP_AGENT] },
+      })
+      const { sessionId } = await owner.confirmedJson<{ sessionId: string }>('tasks', {
+        body: { prompt: 'echo first', requestId: randomUUID(), mode: 'agent', harnessId: 'long-tool', workspaceId: 'default' },
+      })
+      const detail = () => owner.json<TaskDetail>(`tasks/${sessionId}`)
+      await expect.poll(async () => (await detail()).summary.status).toBe('idle')
+
+      browser = await chromium.launch(browserLaunchOptions())
+      const page = await browser.newPage({ viewport: { width: 1440, height: 950 }, reducedMotion: 'reduce' })
+      page.setDefaultTimeout(20_000)
+      await instrument(page, false)
+      await enrollBrowser(page, host)
+      await openSession(page, sessionId)
+      const input = page.getByRole('textbox', { name: '继续对话', exact: true })
+      await input.fill('echo warm baseline')
+      await input.press('Meta+Enter')
+      await page.locator('.turn-reply').getByText('echo: echo warm baseline', { exact: true }).waitFor()
+      await expect.poll(async () => (await detail()).summary.status).toBe('idle')
+      await page.waitForFunction(() => window.deltaProbe.frames.some(frame => frame.subscription !== undefined))
+      const baseline = await page.evaluate(() => window.deltaProbe.frames[0]?.subscription)
+      expect(baseline).toBeTruthy()
+
+      const question = page.getByRole('region', { name: 'Harness 提问', exact: true })
+      let originalRowId: string | undefined
+      try {
+        await input.fill('ask-on long')
+        await input.press('Meta+Enter')
+        await question.getByText('Go on?', { exact: true }).waitFor()
+        const longCall = 'c'.repeat(256)
+        originalRowId = (await detail()).messages.find(message => message.role === 'tool' && message.id.endsWith(`:${longCall}`))?.id
+        expect(originalRowId).toMatch(/^tool:\d+:c{256}$/u)
+        await page.waitForFunction(() => window.deltaProbe.frames.some(frame => frame.longToolRow))
+        const { frames, requests } = await page.evaluate(() => window.deltaProbe)
+        expect(requests.filter(request => request.sessionId === sessionId)).toEqual([{ sessionId, capability: 'delta-v2', aborted: false }])
+        expect(frames.find(frame => frame.longToolRow)).toMatchObject({ type: 'task-state', subscription: baseline })
+        expect(await page.locator('.app-shell').getAttribute('data-connection')).toBe('connected')
+      } finally {
+        await owner.request(`tasks/${sessionId}/cancel`, { method: 'POST', body: { requestId: randomUUID() } })
+      }
+      await expect.poll(async () => (await detail()).summary.status).toBe('cancelled')
+      await question.waitFor({ state: 'hidden' })
+      expect((await detail()).messages.some(message => message.id === originalRowId)).toBe(true)
+    } finally {
+      await browser?.close()
+      await host.close()
+    }
+  })
+
   it.each([
     { damage: false, remote: false, reconnect: false, narrow: false },
     { damage: true, remote: false, reconnect: false, narrow: false },
@@ -186,6 +251,12 @@ describe('negotiated text stream', () => {
         const live = await reply.elementHandle(),
           old = await page.locator('.turn-reply .message-content').first().elementHandle()
         await input.fill('下一轮草稿')
+        const transcript = page.locator('.transcript')
+        const topBeforeRepair = damage ? await transcript.evaluate(node => node.getBoundingClientRect().top) : undefined
+        if (damage)
+          await page.evaluate(() => {
+            window.deltaProbe.damageArmed = true
+          })
         for (let index = 1; index < chunks.length; index++) {
           if (reconnect && index === 2) {
             await context.setOffline(true)
@@ -201,6 +272,14 @@ describe('negotiated text stream', () => {
             await connected(page)
           }
           steps[index]!.release()
+          if (damage && index === 1) {
+            await page.waitForFunction(() => window.deltaProbe.releaseRepair !== undefined)
+            await page.evaluate(() => new Promise<void>(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve()))))
+            expect(await page.locator('.app-shell').getAttribute('data-connection')).toBe('connected')
+            expect(await page.getByText('实时更新已中断，正在重连…', { exact: true }).isVisible()).toBe(false)
+            expect(await transcript.evaluate(node => node.getBoundingClientRect().top)).toBe(topBeforeRepair)
+            await page.evaluate(() => window.deltaProbe.releaseRepair?.())
+          }
           await expect.poll(() => reply.textContent()).toBe(chunks.slice(0, index + 1).join(''))
           if (!narrow) {
             expect(await live!.evaluate(element => element === document.querySelectorAll('.turn-reply .message-content')[10])).toBe(true)

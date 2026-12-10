@@ -1183,6 +1183,10 @@ export function useHarness(startAtHome = false) {
               if (result.history) guard.current.distrustHistory()
               if (stream.repair()) {
                 repairing = true
+                // A planned replacement leaves the view in place, but must establish its own state.
+                openingRead = undefined
+                wakeRead = undefined
+                openGeneration++
               } else {
                 // Already repaired once on this connection: fall back to authoritative HTTP sync instead of stalling.
                 void synchronize('all', true)
@@ -1218,8 +1222,7 @@ export function useHarness(startAtHome = false) {
           // while throttling repeated identical disconnect probes to avoid hammering a down Host.
           const now = Date.now()
           if (
-            !repairing
-            && isOnline()
+            isOnline()
             && noticeRef.current === null
             && (lastErrorStatus === null || status !== lastErrorStatus || now - lastErrorSyncAt >= 10_000)
           ) {

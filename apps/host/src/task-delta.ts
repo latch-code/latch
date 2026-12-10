@@ -6,6 +6,7 @@ import {
   TASK_DELTA_PROTOCOL,
   TASK_MESSAGES_PROTOCOL,
   taskDelta,
+  taskMessages,
   type Message,
   type TaskDeltaEvent,
   type TaskDetail,
@@ -365,7 +366,8 @@ function messagesFrame(
   const set: Record<string, unknown> = {}
   for (const [key, print] of next.fields) if (previous.fields.get(key) !== print) set[key] = detail[key]
   const unset = [...previous.fields.keys()].filter(key => !next.fields.has(key))
-  return {
+  // A valid stored row (e.g. a turn-prefixed ACP tool ID) can exceed the wire limits for a change.
+  return taskMessages({
     type: 'task-messages',
     instanceId: event.instanceId,
     sessionId: event.sessionId,
@@ -376,5 +378,5 @@ function messagesFrame(
     set,
     unset,
     messages: changes,
-  }
+  })
 }

@@ -116,7 +116,7 @@ export interface EventStreamConnection {
   readonly lastActivityAt?: number
   /** Skip the remaining backoff, e.g. when the browser comes back online; also ends a suspension. */
   reconnect: (options?: { force?: boolean }) => void
-  /** Abort the reader once, discard its buffered frames, and immediately reconnect with the full-state protocol. */
+  /** Silently replace the reader once with the full-state protocol, discarding its buffered frames. */
   repair: () => boolean
   /** Drop the connection and stay disconnected until reconnect(), e.g. while the browser is offline. */
   suspend: () => void
@@ -325,6 +325,7 @@ export function connectEventStream(url: string, handlers: EventStreamHandlers, o
       attempt = 0
       floorMs = 0
       restartRequested = request !== null
+      silentRestart = restartRequested
       request?.abort()
       void activeReader?.cancel().catch(() => {})
       wake?.()

@@ -424,6 +424,65 @@ describe('streaming render', () => {
     expect(await rest.evaluate(button => button === document.activeElement)).toBe(true)
   })
 
+  it.each(['leading step', 'middle step', 'leading step with more open'] as const)(
+    'keeps the next displayed work steps visible when a %s fails',
+    async scenario => {
+      const split = scenario === 'middle step'
+      const more = scenario === 'leading step with more open'
+      await open(split ? 390 : more ? 768 : 1440, 900, { colorScheme: split ? 'dark' : 'light' })
+      const command = (id: string, state: Message['state']): Message => ({
+        id,
+        role: 'tool',
+        text: '',
+        state,
+        toolName: 'execute',
+        tool: { kind: 'execute', input: JSON.stringify({ command: `echo ${id}` }) },
+      })
+      const user: Message = { id: 'user', role: 'user', text: '检查这两条命令。' }
+      const unrelated = [command('unrelated-command', 'completed'), command('earlier-failure', 'failed')]
+      const earlier = split ? [command('earlier-command', 'completed')] : []
+      const first = command('active-command', 'running')
+      const upcoming = Array.from({ length: more ? 10 : 1 }, (_, index) => command(`next-command-${index}`, 'queued'))
+      const next = upcoming[more ? 7 : 0]!
+      const before = [user, ...unrelated, ...earlier]
+      await show(detail([...before, first], { running: true }))
+      const folds = page.locator('.steps-row > .process-row')
+      await folds.last().click()
+      await show(detail([...before, first, ...upcoming], { running: true, cursor: 2 }))
+      const rest = page.locator('.steps-rest')
+      if (more) {
+        await rest.click()
+        await page.locator(`.steps-rest-body [data-message-id="${next.id}"]`).waitFor()
+      }
+      const nextRow = page.locator(`[data-message-id="${next.id}"]`)
+      await nextRow.waitFor()
+      const nextControl = nextRow.locator('.tool-card-header')
+      await nextControl.focus()
+      await nextControl.evaluate(button => button.setAttribute('data-owned-node', 'next-command'))
+
+      // While the turn keeps running, the failed command moves to the visible exception row. This must not close the
+      // disclosure the reader just opened for the neighbouring work.
+      await show(detail([...before, { ...first, state: 'failed' }, ...upcoming], { running: true, cursor: 3 }))
+      await page.locator('.work-rows > [data-message-id="active-command"].tool-failed').waitFor()
+      expect(await nextRow.isVisible()).toBe(true)
+      if (more) {
+        expect(await rest.getAttribute('aria-expanded')).toBe('true')
+        expect(await page.locator(`.steps-rest-body [data-message-id="${next.id}"]`).count()).toBe(0)
+      } else {
+        expect(await nextControl.getAttribute('data-owned-node')).toBe('next-command')
+        expect(await nextControl.evaluate(button => button === document.activeElement)).toBe(true)
+      }
+      expect(await folds.first().getAttribute('aria-expanded')).toBe('false')
+      const workRows = page.locator('.work-rows .tool-card').filter({ visible: true })
+      expect(await workRows.evaluateAll(rows => rows.map(row => row.getAttribute('data-message-id')))).toEqual([
+        'earlier-failure',
+        ...earlier.map(message => message.id),
+        'active-command',
+        ...upcoming.map(message => message.id),
+      ])
+    },
+  )
+
   it("stands a thinking mark where the live turn's text will be, and takes it away when text arrives", async () => {
     await open()
     const past = [

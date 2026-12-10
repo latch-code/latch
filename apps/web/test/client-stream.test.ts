@@ -93,6 +93,7 @@ describe('fetch-based event stream connection', () => {
   it('repairs once by aborting the actual reader, dropping already-buffered old frames and reconnecting without delta negotiation', async () => {
     const requests: RequestInit[] = []
     const cancelled = vi.fn()
+    const onError = vi.fn()
     let nextBody: ReadableStreamDefaultController<Uint8Array> | undefined
     const fetchMock = vi.fn(async (_input: RequestInfo | URL, init?: RequestInit) => {
       requests.push(init ?? {})
@@ -122,7 +123,7 @@ describe('fetch-based event stream connection', () => {
       '/link/api/events?sessionId=a',
       {
         onOpen() {},
-        onError() {},
+        onError,
         onUnauthorized: () => 'stop',
         onEvent(event) {
           events.push(event.data)
@@ -141,6 +142,9 @@ describe('fetch-based event stream connection', () => {
       await vi.waitFor(() => expect(repaired).toEqual([true, false]))
       expect(fetchMock).toHaveBeenCalledTimes(2)
       expect(events).not.toContain('obsolete-buffer')
+      expect(onError).not.toHaveBeenCalled()
+      nextBody!.error(new TypeError('connection reset'))
+      await vi.waitFor(() => expect(onError).toHaveBeenCalledTimes(1))
     } finally {
       connection.close()
     }
