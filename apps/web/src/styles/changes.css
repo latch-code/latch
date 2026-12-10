@@ -514,12 +514,12 @@
 .changes-panel[data-phone] .changes-file:not([data-open]) .changes-file-actions {
   display: none;
 }
-.info-page-body:has(> .session-panels > .session-panel-changes:not([hidden])) {
+.info-page-body:has(> .session-panel-host:not([hidden]) > .session-panels > .session-panel-changes:not([hidden])) {
   padding: 0;
   overflow: hidden;
   background: var(--canvas);
 }
-.info-page-body > .session-panels:has(> .session-panel-changes:not([hidden])) {
+.info-page-body > .session-panel-host:not([hidden]) > .session-panels:has(> .session-panel-changes:not([hidden])) {
   max-width: none;
   margin: 0;
 }

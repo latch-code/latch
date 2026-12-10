@@ -24,7 +24,7 @@ export interface HistoryLoad {
 export function holdsMessage(detail: Pick<TaskDetail, 'messages'>, id: string): boolean {
   for (const message of detail.messages) {
     if (message.id === id) return true
-    if (message.subagent?.steps.some(step => step.id === id)) return true
+    if (message.subagent && holdsMessage({ messages: message.subagent.steps }, id)) return true
   }
   return false
 }

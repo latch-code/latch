@@ -305,6 +305,14 @@ describe('task-messages frames over a tail', () => {
 })
 
 describe('rows wanted before they are read', () => {
+  it('recognizes an already loaded nested member when opened from its approval', () => {
+    const leaf: Message = { id: 'leaf', role: 'tool', text: '', subagent: { title: 'Helper', steps: [] } }
+    const child = { ...leaf, id: 'child', subagent: { title: 'Helper', steps: [leaf] } }
+    const root = { ...leaf, id: 'root', subagent: { title: 'Helper', steps: [child] } }
+    expect(holdsMessage({ messages: [root] }, 'leaf')).toBe(true)
+    expect(holdsMessage({ messages: [root] }, 'absent')).toBe(false)
+  })
+
   it('reads older pages until a row to reveal is held, and every page for find or print', async () => {
     const all = rows(12)
     let held = tail(all, 8, 1)

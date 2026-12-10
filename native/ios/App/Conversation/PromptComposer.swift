@@ -25,6 +25,7 @@ struct PromptComposer: View {
     var agent: AgentFrame? = nil
     var newTopic: ((String) -> Void)? = nil
     var openChanges: (() -> Bool)? = nil
+    var focusRequest = 0
     private var rawDraft: Binding<String> {
         let opening = drafts.opening, window = model.privateSnapshot.epoch, id = draftId
         func visible() -> Bool {
@@ -193,11 +194,18 @@ struct PromptComposer: View {
         return form.id
     }
 
+    private var canReturnToDraft: Bool {
+        model.sessionId == draftId && model.hasContentWindow && model.canRun && gate == nil && !drawerOpen && consultationID == nil
+    }
+
     var body: some View {
         Group {
             if consultationID != nil {
                 CodeSideQuestionInline { $0["kind"].string == "session" }.padding(.horizontal, 12)
             } else { primaryComposer }
+        }
+        .onChange(of: focusRequest) { _, _ in
+            if canReturnToDraft { focused = true }
         }
         .onChange(of: consultationID) { previous, current in
             guard previous != nil, current == nil, let caret = consultationCaret else { return }
@@ -282,7 +290,7 @@ struct PromptComposer: View {
                     .padding(.horizontal, 12)
             }
             if let draftId {
-                CodexTeamView(sessionId: draftId)
+                CodexTeamView(sessionId: draftId, focusComposer: canReturnToDraft ? { focused = true } : nil)
             }
             if editsOffline && model.offline {
                 Label("\(model.currentComputerName) 不在线，连上后可发送", systemImage: "wifi.slash")

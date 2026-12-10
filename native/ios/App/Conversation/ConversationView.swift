@@ -15,6 +15,9 @@ struct ConversationView: View {
     var work: PhoneWorkDecisionContext? = nil
     var openChanges: (() -> Bool)? = nil
     @State private var finding: ConversationFindMode?
+    @State private var subagent: SubagentDestination?
+    @State private var focusAfterChild: String?
+    @State private var composerFocusRequest = 0
     @StateObject private var dictation = LocalDictation()
     @State private var preview: PreviewItem?
     @State private var previewTask: Task<Void, Never>?
@@ -54,6 +57,12 @@ struct ConversationView: View {
         guard inputReason == nil, PhoneHistory.rebuiltFrom(model.snapshot["tasks"].array, taskId: id) == nil else { return nil }
         return model.engineInfo(summary["harnessId"].string)
     }
+    private var canFollowUp: Bool {
+        work == nil && hasContent && model.hasContentWindow && model.canRun && inputReason == nil
+            && !model.lostSessions.contains(id) && PhoneHistory.rebuiltFrom(model.snapshot["tasks"].array, taskId: id) == nil
+            && model.detail["questions"].array.isEmpty && model.detail["approvals"].array.isEmpty
+    }
+
     var body: some View {
         Group {
             if hasContent {
@@ -94,6 +103,21 @@ struct ConversationView: View {
         // Beside the list on an iPad the tabs stay; a pushed conversation on a phone needs the room.
         // Inside 我的 Agent (frame != nil), AgentChat owns tab bar visibility.
         .modifier(ConversationTabBar(owned: frame == nil, hidden: width == .compact))
+        .environment(\.subagentPageSelection, $subagent)
+        .sheet(item: $subagent, onDismiss: {
+            if focusAfterChild == id && canFollowUp { composerFocusRequest += 1 }
+            focusAfterChild = nil
+        }) { target in
+            if hasContent && model.hasContentWindow {
+                let ask: (() -> Void)? = canFollowUp ? { focusAfterChild = id; subagent = nil } : nil
+                NavigationStack {
+                    SubagentConversationPage(target: target, followUp: ask)
+                        .toolbar { ToolbarItem(placement: .cancellationAction) { Button("关闭") { subagent = nil } } }
+                        .navigationDestination(for: SubagentDestination.self) { SubagentConversationPage(target: $0, followUp: ask) }
+                }
+                .presentationDetents([.large])
+            }
+        }
         .sheet(item: $preview, onDismiss: { PreviewFiles.clear() }) { NativePreviewView(item: $0) }
         .sheet(item: $filePanel, onDismiss: {
             if filePanel == nil, readingPanel != nil { cancelFile() }
@@ -117,10 +141,10 @@ struct ConversationView: View {
         .sheet(item: $model.fullText) { FullTextSheet(request: $0) }
         .onChange(of: model.verifiedUntil) { _, value in
             // The field goes with the content; its keyboard must not outlive it and hold the dock halfway up the screen.
-            if value == nil { preview = nil; panelPreview = nil; filePanel = nil; model.fullText = nil; PhoneKeyboard.dismiss() }
+            if value == nil { subagent = nil; preview = nil; panelPreview = nil; filePanel = nil; model.fullText = nil; PhoneKeyboard.dismiss() }
         }
-        .onChange(of: model.contentGeneration) { _, _ in preview = nil; finding = nil; model.fullText = nil; cancelFile() }
-        .onChange(of: model.privateSnapshot.epoch) { _, _ in preview = nil; finding = nil; model.fullText = nil }
+        .onChange(of: model.contentGeneration) { _, _ in subagent = nil; preview = nil; finding = nil; model.fullText = nil; cancelFile() }
+        .onChange(of: model.privateSnapshot.epoch) { _, _ in subagent = nil; preview = nil; finding = nil; model.fullText = nil }
         .onChange(of: canFind) { _, available in if !available { finding = nil } }
         .onChange(of: model.filesContext(id)) { _, current in
             if let filePanel, filePanel.context != current { self.filePanel = nil; panelPreview = nil; cancelFile() }
@@ -128,6 +152,7 @@ struct ConversationView: View {
         .onDisappear { cancelFile(); preview = nil; PreviewFiles.clear() }
         #if LATCH_SCREENS
         .onAppear {
+            if model.staged, ScreensStage.scene == "subagent-conversation" { subagent = SubagentDestination(session: id, path: ["m2"]) }
             if model.staged, ScreensStage.conversationFindQuery != nil, canFind { finding = .search }
             if model.staged, ScreensStage.scene == "conversation-clipped-full" { model.fullText = PhoneFullText(session: id, message: model.detail["messages"].array.last ?? .null) }
         }
@@ -546,7 +571,7 @@ struct ConversationView: View {
                         editsOffline: !model.connected && rebuiltInto == nil && frame == nil && model.tab == .code && !model.workItemsShown
                             && PhoneConversation.keepsOfflineEditor(summary: summary, permission: model.detail["permission"], device: model.snapshot["device"], bodyOpen: hasContent && model.hasContentWindow),
                         engine: engine, person: frame != nil, agent: frame,
-                        openChanges: openChanges)
+                        openChanges: openChanges, focusRequest: composerFocusRequest)
                 }
             }
         }

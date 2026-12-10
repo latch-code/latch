@@ -23,7 +23,7 @@ public enum PhoneWorkRuns {
             let joins: Bool
             switch item {
             case let .thinking(message): joins = !liveThought(message, liveId: liveId)
-            case let .tool(message): joins = runStep(message)
+            case let .tool(message): joins = canGroupStep(message)
             case .run: joins = false
             }
             if joins { run.append(item) } else { flush(); out.append(item) }
@@ -143,7 +143,7 @@ public enum PhoneWorkRuns {
         liveId != nil && message["id"].string == liveId && (message["text"].string ?? "").isEmpty
     }
 
-    private static func runStep(_ message: NativeJSON) -> Bool {
+    public static func canGroupStep(_ message: NativeJSON) -> Bool {
         guard message["state"].string == "completed", shownState(message) == "completed" else { return false }
         let tool = message["tool"]
         if tool["decision"] != .null || tool["blocked"] != .null || !tool["diffs"].array.isEmpty || isReview(tool) || separate(message) { return false }
@@ -170,7 +170,7 @@ public enum PhoneWorkRuns {
         return tool["judged"]["outcome"].string != "unasked" && !tool["judged"]["own"].bool && tool["blocked"] == .null
     }
 
-    private static func shownState(_ message: NativeJSON) -> String {
+    public static func shownState(_ message: NativeJSON) -> String {
         let state = message["state"].string ?? "completed", tool = message["tool"]
         if isReview(tool) && state == "failed" { return "completed" }
         if state == "failed" && tool["blocked"] != .null { return "blocked" }

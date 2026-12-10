@@ -61,6 +61,7 @@ describe('subagent execution flow presentation', () => {
       ],
     }
     expect(subagentTicker(runningTool)).toBe('运行 pnpm test')
+    expect(subagentTicker({ ...runningTool, steps: [readStep('last', 'latest.ts')] })).toBe('读取 latest.ts')
 
     const settled: Subagent = {
       title: 'Output 123 Worker',
@@ -71,7 +72,7 @@ describe('subagent execution flow presentation', () => {
     expect(subagentTicker(settled)).toBe('123')
   })
 
-  it('joins three or more consecutive finished steps inside subagent steps, commands too, while keeping edits and prose intact', () => {
+  it('folds consecutive tools between visible messages, edits and failed steps', () => {
     const steps: Message[] = [
       readStep('r1', 'a.ts'),
       readStep('r2', 'b.ts'),
@@ -81,6 +82,9 @@ describe('subagent execution flow presentation', () => {
       readStep('r5', 'e.ts'),
       { id: 'c1', role: 'tool', toolName: 'shell', state: 'completed', text: '', tool: { kind: 'execute', input: '{"command":"ls"}' } },
       { id: 'n1', role: 'assistant', text: 'done' },
+      { ...readStep('f1', 'bad.ts'), state: 'failed' },
+      { ...readStep('p1', 'wait.ts'), state: 'awaiting-approval' },
+      { ...readStep('r6', 'ongoing.ts'), state: 'running' },
     ]
     const joined = joinSubagentSteps(steps)
     expect(joined.map(item => (item.kind === 'run' ? `run:${item.messages.length}` : `step:${item.message.id}`))).toEqual([
@@ -88,6 +92,9 @@ describe('subagent execution flow presentation', () => {
       'step:e1',
       'run:3',
       'step:n1',
+      'step:f1',
+      'step:p1',
+      'run:1',
     ])
   })
 
@@ -130,7 +137,26 @@ describe('subagent execution flow presentation', () => {
     expect(status.inHeader).toBeUndefined()
   })
 
-  it('renders SubagentRow three-part rail, SubagentGroup state summary, and SubagentInspector hierarchy', () => {
+  it('switches between members of the same parent turn and locates nested members at their original row', () => {
+    const member = (id: string, steps: Message[] = []) => subagentMessage(id, { title: 'Reviewer', steps })
+    const members = overviewAgents(
+      'session',
+      [],
+      [
+        member('first', [member('nested', [member('leaf')])]),
+        { id: 'steer', role: 'user', text: 'One more check', steered: true },
+        member('second'),
+        { id: 'later', role: 'user', text: 'Review again' },
+        member('third'),
+      ],
+      [],
+    ).children
+    expect(members.find(member => member.id === 'second')?.siblingIds).toEqual(['first', 'second'])
+    expect(members.find(member => member.id === 'third')?.siblingIds).toEqual(['third'])
+    expect(members.find(member => member.id === 'leaf')?.rootId).toBe('first')
+  })
+
+  it('keeps the parent row compact and opens the same recorded instructions, tools and reply as a conversation', () => {
     const worker1 = subagentMessage(
       'sub-1',
       {
@@ -178,14 +204,12 @@ describe('subagent execution flow presentation', () => {
     expect(rowHtml).toContain('Output 123 Worker')
     expect(rowHtml).toContain('research')
     expect(rowHtml).toContain('独立分支')
-    expect(rowHtml).toContain('委托指令')
-    expect(rowHtml).toContain('读取 3 个文件')
-    expect(rowHtml).toContain('追加指令')
-    expect(rowHtml).toContain('结论回报')
-    expect(rowHtml).toContain('在侧栏查看')
-    // Never renders misleading tool empty-output text for envelope subagents.
+    expect(rowHtml).not.toContain('Double check')
+    expect(rowHtml).not.toContain('subagent-tool-history')
+    expect(rowHtml).not.toContain('aria-expanded')
+    // A history preview with no navigation still offers the contents in place.
     const envelopeHtml = renderToStaticMarkup(createElement(SubagentRow, { message: worker2, frozen: false }))
-    expect(envelopeHtml).toContain('正在后台执行，完成后展示结论回报')
+    expect(envelopeHtml).toContain('此 Harness 只报告委托与结果')
     expect(envelopeHtml).not.toContain('没有输出')
 
     const groupHtml = renderToStaticMarkup(
@@ -199,7 +223,22 @@ describe('subagent execution flow presentation', () => {
     expect(groupHtml).toContain('1 运行中')
     expect(groupHtml).toContain('1 已完成')
 
-    const roster = overviewAgents('s1', [], [worker1, worker2], [])
+    const parentRequest: Message = { id: 'user', role: 'user', text: 'Entire team request', teamRequest: true }
+    worker2.subagent!.team = { id: 'team', memberId: 'second', userMessageId: parentRequest.id }
+    const roster = overviewAgents('s1', [], [parentRequest, worker1, worker2], [])
+    const envelope = renderToStaticMarkup(
+      createElement(SubagentInspector, {
+        row: roster.children.find(r => r.id === 'sub-2')!,
+        approvals: [],
+        connected: true,
+        onBack: () => {},
+        onInspect: () => {},
+        onReveal: () => {},
+        onReview: () => {},
+      }),
+    )
+    expect(envelope).not.toContain(parentRequest.text)
+    expect(envelope).toContain('此 Harness 只报告委托与结果')
     expect(roster.children[0]!.siblingIds).toEqual(['sub-1', 'sub-2'])
     const inspectorHtml = renderToStaticMarkup(
       createElement(SubagentInspector, {
@@ -210,9 +249,20 @@ describe('subagent execution flow presentation', () => {
         onInspect: () => {},
         onReveal: () => {},
         onReview: () => {},
+        onFollowUp: () => {},
       }),
     )
-    expect(inspectorHtml).toContain('返回概要')
+    expect(inspectorHtml).toContain('回主对话追问')
+    expect(inspectorHtml).toContain('子 Agent 对话')
+    expect(inspectorHtml).toContain('主 Agent · 委托指令')
+    expect(inspectorHtml).toContain('读取 3 个文件')
+    expect(inspectorHtml).toContain('主 Agent · 追加指令')
+    expect(inspectorHtml).toContain('Double check')
+    expect(inspectorHtml).toContain('Output 123 Worker · 结论回报')
+    expect(inspectorHtml.match(/>123</gu)).toHaveLength(1)
+    expect(inspectorHtml.indexOf('>123<')).toBeLessThan(inspectorHtml.indexOf('主 Agent · 委托指令'))
+    expect(inspectorHtml).not.toContain('contenteditable')
+    expect(inspectorHtml).not.toContain('<textarea')
     expect(inspectorHtml).toContain('1 / 2')
     expect(inspectorHtml).toContain('120 tokens')
     expect(inspectorHtml).toContain('定位到对话位置')

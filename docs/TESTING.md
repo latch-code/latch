@@ -197,6 +197,7 @@ exit "$check_rc"
 | 删除会话时清理临时产物 | `changes-routes.test.ts` 核对大批量清单、Git 忽略状态、哈希和删除范围。`apps/web/test/delete-session-dialog.test.ts` 核对重试与部分完成。`e2e/generated-outputs.e2e.ts` 从确认框分别走保留、清理和清单过期的流程，核对磁盘结果。 |
 | 输入框 `@` 文件搜索 | `apps/host/test/file-search-index.test.ts` 检查冷启动首批读取的目录数和续页复核，`apps/web/test/mention-file-search.test.ts` 检查旧请求、续页重试和游标失效，`e2e/attachments.e2e.ts` 检查滚动、键盘和触屏选取，并核对后缀图标从候选、草稿到发送后的显示 |
 | 输入框（块、原子删除、撤销、输入法、粘贴与拖入） | `apps/web/test/prompt-editor.test.ts`、`prompt-tokens.test.ts`、`e2e/prompt-marks.e2e.ts`（Chromium 与 WebKit）；`e2e/teams.e2e.ts` 核对同排块的上下边缘、Harness 图标中心和块内外数字基线，以及已选成员和文件在块尾输入、整删重选时的候选和网络请求 |
+| 子 Agent 对话与返回 | `apps/web/test/subagent-flow.test.ts`、`e2e/transcript-rows.e2e.ts`（三种宽度、深浅色与阅读位置）、`e2e/codex-team.e2e.ts`（结论、审批与草稿）、`e2e/teams.e2e.ts`（嵌套成员）、`e2e/ios-screens.e2e.ts`（原生页面） |
 | 团队（开始、停止、交回与页面） | `apps/host/test/teams.test.ts`、`apps/host/test/team-queue.test.ts`（先后、排队与唤醒）、`apps/host/test/team-notes.test.ts`（成员说明与互通）、`apps/host/test/team-merge.test.ts`（交回前的合并检查与「可能卡住」；试合并本身在 `worktrees.test.ts`）、`apps/web/test/teams.test.ts`、`e2e/teams.e2e.ts`；概要的独立团队与嵌套子 Agent 由同一用例检查。Codex 委派入口、显式与自主派出的同名成员、重载后结果和审批定位另跑 `e2e/codex-team.e2e.ts` |
 | 插件页面框 | `app-frame.test.ts`、`app-pages.test.ts`（Host 与 `apps/web/test/` 各一份）、`apps/desktop/test/desktop-frames.test.ts`、`e2e/app-pages.e2e.ts` |
 | 页面调用自己插件的方法、选项、服务与登录 | `app-plugin-calls.test.ts`（核对顺序、限额、审计先行、租约、结果与失败、确认单）、`tests/registry.test.ts`、`apps/web/test/app-plugin-bridge.test.ts`（壳层与预览桥）、`e2e/app-pages.e2e.ts` 的设置页用例 |

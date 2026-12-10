@@ -1148,8 +1148,8 @@ interface TranscriptProps {
   onCopyError?: (error: unknown) => void
   /** Stops one subagent that can be stopped alone, by its row's ID; rejects when that failed, after saying so. */
   onStopSubagent?: (subagentId: string) => Promise<void>
-  /** Opens a subagent in the right-panel inspector (`概要 › 子 Agent`). */
-  onInspectSubagent?: (subagentId: string) => void
+  /** Opens the child conversation, remembering its trigger for the return. */
+  onInspectSubagent?: (subagentId: string, opener?: HTMLElement) => void
   /** Brings a row into view, for what the status line points at. */
   onReveal?: (messageId: string) => void
   contextToolMessageId?: string | undefined
@@ -1268,7 +1268,7 @@ export const Transcript = memo(function Transcript({
   }, [active, detailSessionId])
   // Stable, so the subagent rows under it do not draw again with every render of the page.
   const stopSubagent = useStableCallback((subagentId: string) => onStopSubagent!(subagentId))
-  const inspectSubagent = useStableCallback((subagentId: string) => onInspectSubagent!(subagentId))
+  const inspectSubagent = useStableCallback((subagentId: string, opener?: HTMLElement) => onInspectSubagent!(subagentId, opener))
   const lastKey = tail?.key ?? ''
   // The latest turn before the last change the page saw happen ('' for none): a different latest turn arrived live.
   const previousLast = useLivePrevious(lastKey)

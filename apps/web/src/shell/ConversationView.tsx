@@ -4,7 +4,7 @@ import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { useStableCallback } from '../hooks/useStableCallback.ts'
 
 import { firstUserForked, holdsOlder, readsProjectFiles, type HarnessInfo } from '@latch-code/protocol'
-import { api, errorMessage } from '../core/api.ts'
+import { errorMessage } from '../core/api.ts'
 import { sessionReadOnly } from '../core/permissions.ts'
 import { draftConfig, findHarness, harnessName as harnessLabel, projectFor } from '../composerChoice.ts'
 import { ownModelName } from '../composer/modelReasoning.ts'
@@ -544,18 +544,6 @@ export function ConversationView({
     shell.showHome()
   })
   const canFork = catalog?.features?.fork === true && access.scopes.has('run')
-  const handleStopSubagent = useStableCallback(async (subagentId: string) => {
-    if (!current) return
-    try {
-      await api(`tasks/${encodeURIComponent(current.summary.id)}/stop-subagent`, {
-        method: 'POST',
-        body: { subagentId },
-      })
-    } catch (cause) {
-      setToast({ text: errorMessage(cause), tone: 'error' })
-      throw cause
-    }
-  })
   const transcriptLogin = useMemo(
     () =>
       runningInfo?.login && current
@@ -763,7 +751,7 @@ export function ConversationView({
                                     demo={demo}
                                     active={active}
                                     changes={transcriptChanges}
-                                    {...(current.summary.personal ? {} : { onStopSubagent: handleStopSubagent })}
+                                    {...(current.summary.personal ? {} : { onStopSubagent: shell.stopSubagent })}
                                     onReveal={reading.reveal}
                                     onInspectSubagent={shell.inspectSubagent}
                                     contextToolMessageId={shell.contextToolMessageId}

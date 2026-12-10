@@ -170,6 +170,7 @@ const SCENES = [
   'conversation-actions',
   'conversation-held-choices',
   'subagents',
+  'subagent-conversation',
   'steer',
   'prompt-queue',
   'clearing',
@@ -538,6 +539,26 @@ it.skipIf(process.platform !== 'darwin' || process.env.LATCH_IOS_SCREENS !== '1'
                 },
                 { timeout: 20_000, interval: 500 },
               )
+            } else if (scene === 'subagent-conversation') {
+              const visible = ['主 Agent 委派', '主 Agent 追加', '旧请求返回时已经切换会话', '失败', '回主对话追问']
+              await vi.waitFor(
+                async () => {
+                  await simctl('io', udid, 'screenshot', candidate)
+                  const labels = [...visible, 'file-hidden.swift']
+                  // The form sheet is centred on iPad. Give Vision its 620 × 740 pt region at the Simulator's 2× scale.
+                  const region = device.name === 'ipad' ? join(scratch, 'subagent-sheet.png') : candidate
+                  if (region !== candidate) await run('/usr/bin/sips', ['-c', '1480', '1240', candidate, '--out', region])
+                  const positions = JSON.parse((await run(textReader, [region, '--vertical', ...labels])).stdout) as Record<
+                    string,
+                    number[]
+                  >
+                  expect(positions['旧请求返回时已经切换会话']![0]).toBeLessThan(positions['主 Agent 委派']![0]!)
+                  for (const label of visible) expect(positions[label], label).toHaveLength(1)
+                  expect(positions['file-hidden.swift']).toEqual([])
+                },
+                { timeout: 30_000, interval: 500 },
+              )
+              await copyFile(candidate, shot)
             } else if (scene === 'conversation-reference') {
               const labels = ['引用会话', '搜索会话', '粘贴入口', '包含工具输出']
               await vi.waitFor(

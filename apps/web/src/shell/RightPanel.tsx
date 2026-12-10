@@ -1,3 +1,4 @@
+import { MOTION, usePresence } from '@latch-code/ui'
 import { useShortcutBindings } from '../core/shortcutBindings.ts'
 import { fileContextKey } from '../preview/fileContext.ts'
 import { readsProjectFiles } from '@latch-code/protocol'
@@ -20,6 +21,7 @@ import { projectOf } from '../sessions.ts'
 import { switchWorkView } from '../preferences.ts'
 import { SessionFacts, SessionFolders, frozenFolders, liveFolder } from './SessionEnvironment.tsx'
 import type { ShellState } from './useShellLayout.tsx'
+import { SubagentConversationPanel } from './SubagentConversationPanel.tsx'
 import { SessionOverview } from './SessionOverview.tsx'
 import { SessionTerminal } from './TerminalDock.tsx'
 import type { PanelKey } from '../panel/panelTabs.ts'
@@ -82,6 +84,21 @@ export function SessionDraftEntry({ shell, creator = false }: { shell: ShellStat
 
 /** The session's panels: the same surfaces in the column beside the conversation and in the page over it. */
 export function RightPanel({ shell, stagingWrites }: { shell: ShellState; stagingWrites: ReturnType<typeof useStagingWrites> }) {
+  // Keep an exiting workspace for its transition without mounting one just to open or close a child.
+  const workspace = usePresence(shell.workspacePanelOpen, shell.pageMode ? MOTION.pushExit : MOTION.panelExit)
+  return (
+    <>
+      {shell.inspectedSubagentId && <SubagentConversationPanel shell={shell} id={shell.inspectedSubagentId} />}
+      {workspace.present && (
+        <div className="session-panel-host" hidden={!!shell.inspectedSubagentId}>
+          <WorkspacePanel shell={shell} stagingWrites={stagingWrites} />
+        </div>
+      )}
+    </>
+  )
+}
+
+function WorkspacePanel({ shell, stagingWrites }: { shell: ShellState; stagingWrites: ReturnType<typeof useStagingWrites> }) {
   useShortcutBindings()
   const {
     current,
@@ -128,7 +145,6 @@ export function RightPanel({ shell, stagingWrites }: { shell: ShellState; stagin
     emptyTakesFocus,
     panelShown,
     panelSelected,
-    panelVisible,
     changesTarget,
     outputsTarget,
     changesTotals,
@@ -139,6 +155,7 @@ export function RightPanel({ shell, stagingWrites }: { shell: ShellState; stagin
     topHarness,
   } = shell
   // Changes and outputs list the whole session's turns and files: shown, they read older turns not yet read.
+  const panelVisible = shell.workspacePanelOpen && !shell.inspectedSubagentId
   useWholeHistory(current, panelVisible && (panelSelected === 'changes' || panelSelected === 'outputs'))
   if (!(summary || filesVisible)) return null
   if (shell.profileColumn && shell.profileShown) return <ProfileSlot owner={shell.profileShown.owner} />

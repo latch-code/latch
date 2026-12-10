@@ -835,7 +835,7 @@
 
 /*
  * A subagent: a row on the rail, its glyph, 「子 Agent」, its name, what it last said of itself and the chevron, with 停止
- * in a column of its own at the end. Opened, what it said and did stands on a rail of its own under the glyph.
+ * in a column of its own at the end. Its conversation opens from the row.
  */
 .subagent-head {
   display: flex;
@@ -953,83 +953,44 @@
 .subagent-status {
   flex-shrink: 0;
 }
-.subagent-steps {
+.subagent-conversation {
+  display: grid;
+  gap: var(--sp-16);
+  min-width: 0;
+}
+.subagent-conversation > * {
+  min-width: 0;
+}
+.subagent-delegation,
+.subagent-reply {
   display: flex;
   flex-direction: column;
-  gap: var(--sp-2);
-  /* A rail of its own under the glyph's centre; its rows' glyphs line up with the subagent's words. */
-  margin: 0 0 var(--sp-6) var(--sp-8);
-  padding: var(--sp-2) 0 var(--sp-2) var(--sp-16);
-  box-shadow: inset 1px 0 0 var(--line);
+  align-items: stretch;
+  gap: var(--sp-4);
+  overflow-wrap: anywhere;
 }
+.subagent-delegation {
+  align-items: flex-end;
+}
+.subagent-byline,
 .subagent-note {
+  margin: 0;
   color: var(--muted);
   font-size: var(--fs-caption);
   line-height: var(--lh-caption-para);
 }
-.subagent-text {
-  color: var(--ink-2);
-}
-.subagent-section-label {
+.subagent-delegation .user-bubble {
   display: block;
-  color: var(--muted);
-  font-size: var(--fs-meta);
-  line-height: var(--lh-meta);
-  font-weight: 500;
 }
-.subagent-brief {
-  min-width: 0;
-  padding-block: var(--sp-2);
-}
-.subagent-brief-head {
-  display: flex;
-  align-items: center;
-  gap: var(--sp-8);
-  padding-block: var(--sp-2);
-  color: var(--muted);
-  font-size: var(--fs-caption);
-  line-height: var(--lh-caption);
+.subagent-tool-history > summary {
+  list-style: none;
   cursor: pointer;
 }
-.subagent-brief-head > .subagent-section-label {
-  display: inline;
-  font-size: var(--fs-caption);
-  line-height: var(--lh-caption);
+.subagent-tool-history > summary::-webkit-details-marker {
+  display: none;
 }
-.subagent-brief-meta {
-  color: var(--faint);
-  font-family: var(--mono);
-  font-size: var(--fs-meta);
-  line-height: var(--lh-meta);
-}
-.subagent-brief-body {
-  margin: var(--sp-4) 0;
-  color: var(--ink-2);
-  font-size: var(--fs-caption);
-  line-height: var(--lh-caption-para);
-  white-space: pre-wrap;
-  overflow-wrap: anywhere;
-}
-.subagent-followup {
-  display: grid;
-  gap: var(--sp-2);
-  padding-block: var(--sp-4);
-  color: var(--ink-2);
-  font-size: var(--fs-caption);
-  line-height: var(--lh-caption-para);
-}
-.subagent-followup > p {
-  margin: 0;
-  white-space: pre-wrap;
-  overflow-wrap: anywhere;
-}
-.subagent-result {
-  display: grid;
-  gap: var(--sp-4);
-  margin-block-start: var(--sp-4);
-  padding-block-start: var(--sp-6);
-  border-top: 1px solid var(--line);
-  min-width: 0;
+.subagent-tool-history[open] > summary > .process-chevron {
+  transform: rotate(90deg);
 }
 .subagent-error {
   display: grid;
@@ -1047,14 +1008,6 @@
   margin: 0;
   white-space: pre-wrap;
   overflow-wrap: anywhere;
-}
-.subagent-error > .subagent-section-label {
-  color: var(--red);
-}
-.subagent-foot {
-  display: flex;
-  align-items: center;
-  padding-block-start: var(--sp-2);
 }
 .subagent-nested-link {
   display: grid;
@@ -2063,10 +2016,12 @@ button.summary-file:hover {
   white-space: nowrap;
 }
 /* In a block the head already says they are subagents: a row starts with its name. */
-.subagent-group-rows .subagent-toggle > .process-verb {
+.subagent-group-rows .subagent-toggle > .process-verb,
+.subagent-toggle[data-unnamed] > .process-verb {
   display: none;
 }
-.subagent-group-rows .subagent-head > .subagent-toggle {
+.subagent-group-rows .subagent-head > .subagent-toggle,
+.subagent-head > .subagent-toggle[data-unnamed] {
   grid-template-columns: 16px minmax(0, max-content) minmax(0, 1fr) max-content max-content;
 }
 
