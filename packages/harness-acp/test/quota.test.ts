@@ -1187,3 +1187,278 @@ describe('Claude Agent between figures', () => {
     expect(received(await t.log(), 'session/prompt')).toHaveLength(2)
   })
 })
+
+describe('rate-limit reset credits', () => {
+  it('parses Codex rateLimitResetCredits with earliest future available expiry and drops vendor text', () => {
+    const read = {
+      ...codexRead(NOW),
+      rateLimitResetCredits: {
+        availableCount: 2,
+        credits: [
+          {
+            id: 'cred_redeemed',
+            title: 'Used pass',
+            description: 'Vendor text',
+            resetType: 'codexRateLimits',
+            status: 'redeemed',
+            expiresAt: seconds(NOW + 1 * HOUR),
+          },
+          {
+            id: 'cred_other_type',
+            title: 'Other pass',
+            resetType: 'otherType',
+            status: 'available',
+            expiresAt: seconds(NOW + 2 * HOUR),
+          },
+          {
+            id: 'cred_past',
+            title: 'Expired pass',
+            resetType: 'codexRateLimits',
+            status: 'available',
+            expiresAt: seconds(NOW - 60_000),
+          },
+          {
+            id: 'cred_later',
+            title: 'Later pass',
+            resetType: 'codexRateLimits',
+            status: 'available',
+            expiresAt: seconds(NOW + 48 * HOUR),
+          },
+          {
+            id: 'cred_soonest',
+            title: 'Soonest pass',
+            description: 'Should not leak',
+            resetType: 'codexRateLimits',
+            status: 'available',
+            expiresAt: seconds(NOW + 12 * HOUR),
+          },
+        ],
+      },
+    }
+    const parsed = codexQuota(read, codexAccount, NOW)!
+    expect(parsed.resetCredits).toEqual({ availableCount: 2, expiresAt: iso(NOW + 12 * HOUR) })
+    const serialized = JSON.stringify(parsed)
+    for (const text of ['cred_soonest', 'Soonest pass', 'Should not leak', 'Vendor text']) {
+      expect(serialized).not.toContain(text)
+    }
+
+    const zero = codexQuota(
+      {
+        ...codexRead(NOW),
+        rateLimitResetCredits: {
+          availableCount: 0,
+          credits: [{ resetType: 'codexRateLimits', status: 'available', expiresAt: seconds(NOW + 12 * HOUR) }],
+        },
+      },
+      codexAccount,
+      NOW,
+    )!
+    expect(zero.resetCredits).toEqual({ availableCount: 0 })
+  })
+
+  it('expires resetCredits in currentQuota while preserving referential equality when unchanged', () => {
+    const base = {
+      windows: [{ kind: 'five-hour' as const, usedPercent: 50, resetsAt: iso(NOW + 5 * HOUR) }],
+      state: 'ok' as const,
+      observedAt: iso(NOW),
+      resetCredits: { availableCount: 1, expiresAt: iso(NOW + 2 * HOUR) },
+    }
+    expect(currentQuota(base, NOW + HOUR)).toBe(base)
+    expect(currentQuota(base, NOW + 2 * HOUR)).toEqual({
+      ...base,
+      resetCredits: { availableCount: 0 },
+    })
+
+    const multiple = {
+      ...base,
+      resetCredits: { availableCount: 3, expiresAt: iso(NOW + 2 * HOUR) },
+    }
+    expect(currentQuota(multiple, NOW + 2 * HOUR)).toEqual({
+      ...multiple,
+      resetCredits: { availableCount: 3 },
+    })
+  })
+
+  it('preserves resetCredits across sparse updates and restarts, keeps expiresAt when background read matches count, and clears on whole omission', () => {
+    const facts = new QuotaFacts()
+    const detailSource = {}
+    const rollingSource = {}
+    const bgSource = {}
+    const expires = iso(NOW + 10 * HOUR)
+
+    facts.note(
+      detailSource,
+      {
+        windows: [{ kind: 'five-hour', usedPercent: 40, resetsAt: iso(NOW + 2 * HOUR) }],
+        whole: true,
+        resetCredits: { availableCount: 2, expiresAt: expires },
+      },
+      NOW,
+    )
+    // Sparse rolling update on another process preserves resetCredits even though it becomes latest.
+    facts.note(
+      rollingSource,
+      {
+        windows: [{ kind: 'five-hour', usedPercent: 55, resetsAt: iso(NOW + 3 * HOUR) }],
+      },
+      NOW + 1_000,
+    )
+    expect(facts.snapshot(NOW + 1_000)?.resetCredits).toEqual({ availableCount: 2, expiresAt: expires })
+
+    // Background full read without details (same availableCount) preserves unexpired expiresAt.
+    facts.note(
+      bgSource,
+      {
+        windows: [{ kind: 'five-hour', usedPercent: 60, resetsAt: iso(NOW + 3 * HOUR) }],
+        whole: true,
+        resetCredits: { availableCount: 2 },
+      },
+      NOW + 2_000,
+    )
+    expect(facts.snapshot(NOW + 2_000)?.resetCredits).toEqual({ availableCount: 2, expiresAt: expires })
+
+    // Changed availableCount updates and drops stale expiresAt.
+    facts.note(
+      bgSource,
+      {
+        windows: [{ kind: 'five-hour', usedPercent: 65, resetsAt: iso(NOW + 3 * HOUR) }],
+        whole: true,
+        resetCredits: { availableCount: 1 },
+      },
+      NOW + 3_000,
+    )
+    expect(facts.snapshot(NOW + 3_000)?.resetCredits).toEqual({ availableCount: 1 })
+
+    // Restores across restart and keeps resetCredits across sparse updates after restored window expires.
+    const restored = new QuotaFacts()
+    const beforeRestart = {
+      ...facts.snapshot(NOW + 3_000)!,
+      resetCredits: { availableCount: 1, expiresAt: iso(NOW + 4 * HOUR) },
+    }
+    restored.restore(beforeRestart)
+    expect(restored.snapshot(NOW + 3_000)?.resetCredits).toEqual({ availableCount: 1, expiresAt: iso(NOW + 4 * HOUR) })
+    restored.note(rollingSource, { windows: [{ kind: 'weekly', usedPercent: 10, resetsAt: iso(NOW + 20 * HOUR) }] }, NOW + 3_500)
+    expect(restored.snapshot(NOW + 3_500 + 3 * HOUR)?.resetCredits).toEqual({ availableCount: 1, expiresAt: iso(NOW + 4 * HOUR) })
+    expect(restored.snapshot(NOW + 4 * HOUR)?.resetCredits).toEqual({ availableCount: 0 })
+
+    // Full read omitting resetCredits clears it across sources.
+    restored.note(bgSource, { windows: [{ kind: 'weekly', usedPercent: 12, resetsAt: iso(NOW + 20 * HOUR) }], whole: true }, NOW + 5 * HOUR)
+    expect(restored.snapshot(NOW + 5 * HOUR)?.resetCredits).toBeUndefined()
+  })
+
+  it('exposes resetQuota only on Codex bridges and redeems passes idempotently via fake-codex-app-server', async () => {
+    const nonCodex = await computer('fake-agent', 'grok', {})
+    expect(nonCodex.driver.capabilities?.models?.quotaReset).toBeUndefined()
+    expect(nonCodex.bridge.resetQuota).toBeUndefined()
+
+    const now = Date.now()
+    const limitsFileRoot = await realpath(await mkdtemp(join(tmpdir(), 'latch-codex-reset-file-')))
+    cleanups.push(() => rm(limitsFileRoot, { recursive: true, force: true }))
+    const limitsFile = join(limitsFileRoot, 'limits.json')
+    const writeLimits = (overrides: Record<string, unknown> = {}) =>
+      writeFile(
+        limitsFile,
+        JSON.stringify({
+          ...codexRead(now),
+          rateLimits: {
+            ...codexRead(now).rateLimits,
+            primary: { usedPercent: 100, windowDurationMins: 300, resetsAt: seconds(now + 2 * HOUR) },
+            secondary: { usedPercent: 85, windowDurationMins: 10080, resetsAt: seconds(now + 100 * HOUR) },
+            rateLimitReachedType: 'rate_limit_reached',
+          },
+          rateLimitsByLimitId: {
+            codex: {
+              ...codexRead(now).rateLimitsByLimitId.codex,
+              primary: { usedPercent: 100, windowDurationMins: 300, resetsAt: seconds(now + 2 * HOUR) },
+              secondary: { usedPercent: 85, windowDurationMins: 10080, resetsAt: seconds(now + 100 * HOUR) },
+              rateLimitReachedType: 'rate_limit_reached',
+            },
+          },
+          rateLimitResetCredits: {
+            availableCount: 2,
+            credits: [
+              { id: 'c1', resetType: 'codexRateLimits', status: 'available', expiresAt: seconds(now + 24 * HOUR) },
+              { id: 'c2', resetType: 'codexRateLimits', status: 'available', expiresAt: seconds(now + 72 * HOUR) },
+            ],
+          },
+          ...overrides,
+        }),
+      )
+    await writeLimits()
+
+    const t = await computer('codex', 'codex', { FAKE_CODEX_RATE_LIMITS_FILE: limitsFile })
+    expect(t.driver.capabilities?.models?.quotaReset).toBe(true)
+    expect(typeof t.bridge.resetQuota).toBe('function')
+
+    let beforeCount = 0
+    const key1 = '11111111-1111-4111-8111-111111111111'
+    const first = await t.bridge.resetQuota!({
+      idempotencyKey: key1,
+      before: async () => {
+        beforeCount++
+      },
+    })
+    expect(beforeCount).toBe(1)
+    expect(first.outcome).toBe('reset')
+    expect(first.quota).toMatchObject({
+      windows: [
+        { kind: 'five-hour', usedPercent: 0 },
+        { kind: 'weekly', usedPercent: 0 },
+      ],
+      state: 'ok',
+      resetCredits: { availableCount: 1, expiresAt: iso(now + 72 * HOUR) },
+    })
+    expect(t.bridge.quota!()).toEqual(first.quota)
+
+    const log = await t.log()
+    expect(received(log, 'thread/start')).toHaveLength(0)
+    expect(received(log, 'turn/start')).toHaveLength(0)
+    expect(log.filter(entry => entry.event === 'rate-limit-reset-consume')).toHaveLength(1)
+
+    // Duplicate idempotency key returns already-redeemed without consuming second credit.
+    const dup = await t.bridge.resetQuota!({ idempotencyKey: key1 })
+    expect(dup.outcome).toBe('already-redeemed')
+    expect(dup.quota?.resetCredits?.availableCount).toBe(1)
+
+    // Nothing to reset when windows are already 0 and not rate-limited.
+    const key2 = '22222222-2222-4222-8222-222222222222'
+    const nothing = await t.bridge.resetQuota!({ idempotencyKey: key2 })
+    expect(nothing.outcome).toBe('nothing-to-reset')
+    expect(nothing.quota?.resetCredits?.availableCount).toBe(1)
+
+    // No credit when availableCount is 0.
+    await writeLimits({ rateLimitResetCredits: { availableCount: 0, credits: [] } })
+    const key3 = '33333333-3333-4333-8333-333333333333'
+    const noCredit = await t.bridge.resetQuota!({ idempotencyKey: key3 })
+    expect(noCredit.outcome).toBe('no-credit')
+    expect(noCredit.quota?.resetCredits).toEqual({ availableCount: 0 })
+  })
+
+  it('maps signed-out, unsupported, and timeout failures on bridge.resetQuota', async () => {
+    const signedOut = await computer('codex', 'codex', {
+      FAKE_CODEX_LOGGED_OUT: '1',
+      FAKE_CODEX_RATE_LIMITS: JSON.stringify(codexRead(Date.now())),
+    })
+    await expect(signedOut.bridge.resetQuota!({ idempotencyKey: '44444444-4444-4444-8444-444444444444' })).rejects.toMatchObject({
+      status: 409,
+      code: 'agent-auth-required',
+    })
+
+    const unsupported = await computer('codex', 'codex', {})
+    await expect(unsupported.bridge.resetQuota!({ idempotencyKey: '55555555-5555-4555-8555-555555555555' })).rejects.toMatchObject({
+      status: 501,
+      code: 'quota-reset-unsupported',
+    })
+
+    const slow = await computer('codex', 'codex', {
+      FAKE_CODEX_RATE_LIMITS: JSON.stringify({
+        ...codexRead(Date.now()),
+        _consumeDelayMs: 7_000,
+      }),
+    })
+    await expect(slow.bridge.resetQuota!({ idempotencyKey: '66666666-6666-4666-8666-666666666666' })).rejects.toMatchObject({
+      status: 504,
+      code: 'agent-timeout',
+    })
+  }, 15_000)
+})

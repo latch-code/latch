@@ -1,14 +1,25 @@
 import { useShortcutBindings } from '../core/shortcutBindings.ts'
 import { memo, useEffect, useRef } from 'react'
 import type { HarnessInfo, HarnessQuota, QuotaState } from '@latch-code/protocol'
-import { Tooltip } from '@latch-code/ui'
+import { Button, InlineNotice, Tooltip } from '@latch-code/ui'
 import { harnessName } from '../composerChoice.ts'
 import { hostNow, useTicker } from '../core/hostClock.ts'
 import { currentShell } from '../core/shell.ts'
 import { useModelSpend } from '../settings/ModelSpend.tsx'
 import { shortcutKeys } from '../workbenchShortcuts.ts'
-import { budgetLimit, harnessLimits, limitWords, markParts, partReads, usedWords, type LimitView, type MarkPart } from './limits.ts'
-import { openUsage, refreshLimits, type UsageRequest } from './surface.ts'
+import {
+  budgetLimit,
+  exhaustedNoticeWords,
+  harnessLimits,
+  limitWords,
+  markParts,
+  partReads,
+  passWords,
+  usedWords,
+  type LimitView,
+  type MarkPart,
+} from './limits.ts'
+import { bindQuotaResetAuthority, openUsage, refreshLimits, useQuotaResetState, type UsageRequest } from './surface.ts'
 import { defineCopy, useLocale } from '../core/i18n.ts'
 
 /** Matches the Host's freshness window so a visible chip asks again once its reading ages out or a window resets. */
@@ -22,6 +33,7 @@ const lastAutoQuotaRefresh = new Map<string, number>()
 
 /** Clears per-Harness automatic refresh throttle timestamps on authority change or sign-out. */
 export function bindQuotaRefreshAuthority(authority: string | null): void {
+  bindQuotaResetAuthority(authority)
   if (quotaRefreshAuthority === authority) return
   quotaRefreshAuthority = authority
   lastAutoQuotaRefresh.clear()
@@ -31,6 +43,10 @@ export function quotaNeedsRefresh(quota: HarnessQuota | undefined, now: number):
   if (!quota) return true
   const observed = Date.parse(quota.observedAt)
   if (!Number.isFinite(observed) || now - observed >= QUOTA_STALE_MS) return true
+  if (quota.resetCredits?.expiresAt !== undefined) {
+    const expires = Date.parse(quota.resetCredits.expiresAt)
+    if (Number.isFinite(expires) && expires <= now) return true
+  }
   return quota.windows.some(window => {
     if (window.resetsAt === undefined) return false
     const resets = Date.parse(window.resetsAt)
@@ -55,12 +71,18 @@ const COPY = defineCopy(
     monthlyBudget: '本月预算',
     chipLabel: (label: string, words: string) => `${label}：${words}`,
     budget: (value1: string | number) => `${value1} 预算`,
+    useResetPass: '使用重置卡…',
+    unknownBanner: (name: string) => `${name} 额度重置结果尚未确认`,
+    checkReset: '查看并核对',
   },
   {
     quota: (value1: string | number) => `${value1} limits`,
     monthlyBudget: 'Monthly budget',
     chipLabel: (label: string, words: string) => `${label}: ${words}`,
     budget: (value1: string | number) => `${value1} budget`,
+    useResetPass: 'Use reset pass…',
+    unknownBanner: (name: string) => `${name} limit reset outcome unconfirmed`,
+    checkReset: 'View and check',
   },
 )
 
@@ -90,6 +112,7 @@ function LimitChip({
   label,
   parts,
   tip,
+  ariaText,
   state,
   request,
 }: {
@@ -97,6 +120,7 @@ function LimitChip({
   parts: readonly MarkPart[]
   /** One line per window: its full name and the share used, then when it resets. */
   tip: ReadonlyArray<{ words: string; reset?: string | undefined }>
+  ariaText?: string | undefined
   /** The worst of the parts: the hover's tint. */
   state: QuotaState
   request: UsageRequest
@@ -127,7 +151,7 @@ function LimitChip({
           type="button"
           className="chip usage-chip"
           data-state={state}
-          aria-label={COPY.chipLabel(label, parts.map(partReads).join(' · '))}
+          aria-label={COPY.chipLabel(label, ariaText ?? parts.map(partReads).join(' · '))}
           aria-haspopup="dialog"
           onClick={() => {
             openUsage(request)
@@ -202,14 +226,87 @@ export const HarnessLimitChip = memo(function HarnessLimitChip({
   // A balance alone is not a limit: the composer says something only once the account cannot be used.
   if (!limits || (!limits.tightest && !limits.account)) return null
   const parts = markParts(limits)
+  const hasPasses = limits.resetPasses !== undefined && limits.resetPasses.availableCount > 0
+  const baseTip = limits.account ? parts.map(part => ({ words: part.text })) : limits.shown.map(tipLine)
+  const tip = hasPasses ? [...baseTip, { words: passWords(limits.resetPasses!) }] : baseTip
+  const state = limits.account || !limits.tightest ? 'limited' : limits.tightest.state
+  const ariaParts = parts.map(partReads)
+  if (hasPasses && state === 'limited') ariaParts.push(passWords(limits.resetPasses!))
   return (
     <LimitChip
       label={COPY.quota(harnessName(harness))}
       parts={parts}
-      tip={limits.account ? parts.map(part => ({ words: part.text })) : limits.shown.map(tipLine)}
-      state={limits.account || !limits.tightest ? 'limited' : limits.tightest.state}
+      tip={tip}
+      ariaText={ariaParts.join(' · ')}
+      state={state}
       request={{ view: 'limits', harnessId: harness.id }}
     />
+  )
+})
+
+/**
+ * Shown directly above the composer ONLY when a Harness on its own login is blocked at a limit with an available reset
+ * pass this device can redeem, or when an earlier reset attempt awaits verification. Quiet otherwise.
+ */
+export const ComposerQuotaResetNotice = memo(function ComposerQuotaResetNotice({
+  harness,
+  model,
+  supported,
+  asks,
+  offline,
+  active = false,
+}: {
+  harness: HarnessInfo
+  model?: string | undefined
+  supported: boolean
+  asks: boolean
+  offline: boolean
+  active?: boolean | undefined
+}) {
+  useLocale()
+  const now = useTicker(harness.quota ? 'minute' : false)
+  const resetState = useQuotaResetState(harness.id)
+  if (active) return null
+  const name = harnessName(harness)
+  if (resetState.phase === 'unknown') {
+    return (
+      <InlineNotice
+        tone="warn"
+        className="composer-quota-notice"
+        action={
+          <Button
+            size="xs"
+            variant="outline"
+            onClick={() => {
+              openUsage({ view: 'limits', harnessId: harness.id })
+            }}>
+            {COPY.checkReset}
+          </Button>
+        }>
+        {COPY.unknownBanner(name)}
+      </InlineNotice>
+    )
+  }
+  if (!supported || !asks) return null
+  const limits = harnessLimits(harness.quota, now, model)
+  if (!limits || limits.state !== 'limited' || !limits.resetPasses || limits.resetPasses.availableCount <= 0) return null
+  return (
+    <InlineNotice
+      tone="warn"
+      className="composer-quota-notice"
+      action={
+        <Button
+          size="xs"
+          variant="outline"
+          disabled={offline}
+          onClick={() => {
+            openUsage({ view: 'limits', harnessId: harness.id, armReset: true })
+          }}>
+          {COPY.useResetPass}
+        </Button>
+      }>
+      {exhaustedNoticeWords(name, limits)}
+    </InlineNotice>
   )
 })
 

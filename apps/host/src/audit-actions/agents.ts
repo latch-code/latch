@@ -138,6 +138,8 @@ export const AGENT_ACTIONS = {
   'agent.quota.read': z.strictObject({ agentId: opaqueId, presetId: z.literal('dsh') }),
   /** Someone looked at the limits and the harness is about to be asked: its command, a request, or the Host's own read. */
   'agent.quota.requested': z.strictObject({ agentId: opaqueId }),
+  /** Someone asked to redeem one rate-limit reset pass on this Harness. */
+  'agent.quota.reset': z.strictObject({ agentId: opaqueId, requestHash: hex64 }),
   /** The harness is about to be asked to log out. */
   'agent.logout': z.strictObject({ agentId: opaqueId }),
   /** `sharedSessions`: a Codex or Claude account added to keep the default account's session history (true) or its own. */

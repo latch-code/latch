@@ -12,10 +12,12 @@ import type {
   HarnessInfo,
   HarnessCapabilities,
   HarnessCommandCatalogue,
+  HarnessQuota,
   KeepWaitingResult,
   MessageOrigin,
   ModelCapabilities,
   ProviderKind,
+  QuotaResetOutcome,
   RunEnd,
   SessionPermission,
   TaskDetail,
@@ -2277,6 +2279,17 @@ export class HarnessHub implements Bridge {
     if (!bridge?.refreshQuota) return false
     void bridge.refreshQuota(options).catch(() => {})
     return true
+  }
+
+  /** Redeems one subscription rate-limit reset pass on a harness; see `Bridge.resetQuota`. */
+  async resetHarnessQuota(
+    id: string,
+    input: { idempotencyKey: string; before: () => Promise<void> },
+  ): Promise<{ outcome: QuotaResetOutcome; quota?: HarnessQuota }> {
+    const member = this.member(id)
+    if (!member) throw new AppError(409, 'harness-unavailable', `Harness ${id} 当前不可用`)
+    if (!member.bridge.resetQuota) throw new AppError(409, 'quota-reset-unsupported', '这个 Harness 不支持重置额度')
+    return member.bridge.resetQuota(input)
   }
 
   /** Logs a harness out; see `Bridge.logout`. */

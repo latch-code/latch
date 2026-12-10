@@ -145,6 +145,11 @@ export interface HarnessCapabilities {
      * run (`HarnessInfo.quotaRead`). Absent: it never does, and a client says so rather than waiting for them.
      */
     quota?: true
+    /**
+     * Its own program can redeem one of its subscription's rate-limit reset passes (`HarnessQuota.resetCredits`), without
+     * opening a session or running a turn. Absent: it cannot.
+     */
+    quotaReset?: true
   }
   permission: {
     /** Who decides whether a tool call runs. Only the built-in harness can be `latch`. */

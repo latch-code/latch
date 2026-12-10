@@ -69,6 +69,7 @@ export function harnessFacts(declared: HarnessDeclaration | undefined, name: str
       // Only the Host's own ACP drivers run another definition's account: the Host hands them the bindings.
       ...(models?.accountSwitch === true && kind === 'acp' ? { accountSwitch: true as const } : {}),
       ...(models?.quota === true ? { quota: true as const } : {}),
+      ...(models?.quota === true && models?.quotaReset === true ? { quotaReset: true as const } : {}),
     },
     permission: {
       enforcement: enforcement === 'latch' ? (kind === 'builtin' ? 'latch' : 'harness') : enforcement === 'harness' ? 'harness' : 'none',

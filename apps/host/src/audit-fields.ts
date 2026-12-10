@@ -52,6 +52,7 @@ export const AUDIT_FIELDS: AuditFieldTable = {
   'agent.probed': { agentId: 'short', launchHash: 'short', status: 'show' },
   'agent.quota.read': { agentId: 'short', presetId: 'show' },
   'agent.quota.requested': { agentId: 'short' },
+  'agent.quota.reset': { agentId: 'short', requestHash: 'short' },
   'agent.warm.requested': { customAgentId: 'short', sessionId: 'short' },
   'app.data.migrate': {
     pluginId: 'short',

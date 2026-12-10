@@ -75,6 +75,7 @@ import {
 } from './agent-code-returns.ts'
 import { UnattendedRuns } from './unattended-runs.ts'
 import { HistoryImports, HistoryReceipts } from './history-import.ts'
+import { QuotaResetReceipts, quotaResetIdempotencyKey, type QuotaResetRecord } from './quota-resets.ts'
 import { ReviewNotes } from './review-notes.ts'
 import { AgentPlans, canPropose } from './agent-plans.ts'
 import { workProposalInputSchema, workProposalKey } from './routes/work-proposals.ts'
@@ -111,6 +112,7 @@ import {
   type AgentNote,
   type AutomationConfig,
   type ModelChoice,
+  type QuotaResetReceipt,
   githubRepoKey,
   type GitHubItemRef,
 } from '@latch-code/protocol'
@@ -4727,6 +4729,24 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
         ),
     })
     startupCleanup.push(() => historyImports.close())
+    const quotaResetReceipts = await QuotaResetReceipts.open(dataDir)
+    startupCleanup.push(() => quotaResetReceipts.flush())
+    const quotaResetInFlight = new Map<string, { deviceId: string; harnessId: string; promise: Promise<QuotaResetReceipt> }>()
+    const PRE_QUOTA_RESET_CONSUMPTION_ERRORS = new Set([
+      'agent-auth-required',
+      'quota-reset-unsupported',
+      'harness-unavailable',
+      'agent-not-found',
+      'agent-start-failed',
+      'agent-paused',
+      'agent-busy',
+      'host-closing',
+      'harness-unconfirmed',
+      'harness-command-moved',
+      'harness-retired',
+      'runtime-closed',
+      'storage-unavailable',
+    ])
     const {
       native: nativeRoutes,
       terminal: terminalRoutes,
@@ -13112,6 +13132,7 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
         singleAgentChat: true,
         projectSessionLookup: true,
         usage: true,
+        quotaReset: true,
         modelUsage: true,
         providerUpdateTarget: true,
         fileSearch: true,
@@ -19170,6 +19191,140 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
           if (hub!.refreshHarnessQuota(id, { retry: input.retry === true, before })) asked.push(id)
         }
         json(res, { asked })
+        return true
+      }
+      const quotaResetMatch = path.match(/^\/link\/api\/agents\/([^/]+)\/quota\/reset$/u)
+      if (quotaResetMatch && method === 'POST') {
+        requireScope(caller, 'run')
+        const input = z.strictObject({ requestId: z.string().uuid() }).parse(await jsonBody(req))
+        recheck(caller, 'run')
+        const id = safeDecode(quotaResetMatch[1]!)
+        const deviceId = caller.device.id
+        const existing = quotaResetReceipts.get(input.requestId)
+        const inFlight = quotaResetInFlight.get(input.requestId)
+        if (existing && (existing.deviceId !== deviceId || existing.harnessId !== id))
+          throw new AppError(409, 'request-conflict', '请求标识已被其他操作使用')
+        if (inFlight && (inFlight.deviceId !== deviceId || inFlight.harnessId !== id))
+          throw new AppError(409, 'request-conflict', '请求标识已被其他操作使用')
+        const harness = editableHarness(id)
+        if (!harness.capabilities.models.quotaReset) throw new AppError(409, 'quota-reset-unsupported', '该 Harness 不支持重置额度')
+        if (harness.status !== 'ready') throw new AppError(409, 'harness-unavailable', `Harness ${id} 当前不可用`)
+        const agent = config.settings().agents.find(item => item.id === id)
+        if (!agent || agent.confirmedCommand === undefined)
+          throw new AppError(409, 'harness-unconfirmed', '这个 Harness 还没有在这台 Mac 上确认过，请先在这台 Mac 上用它开始一个会话')
+        if (existing?.state === 'done') {
+          const quota = hub!.info(id)?.quota
+          json(res, {
+            requestId: input.requestId,
+            harnessId: id,
+            state: 'done',
+            outcome: existing.outcome!,
+            ...(quota ? { quota } : {}),
+          } satisfies QuotaResetReceipt)
+          return true
+        }
+        if (inFlight) {
+          const receipt = await inFlight.promise
+          recheck(caller, 'run')
+          json(res, receipt)
+          return true
+        }
+        const idempotencyKey = existing?.idempotencyKey ?? quotaResetIdempotencyKey(deviceId, id, input.requestId)
+        const requestHash = sha256Hex(`${deviceId}:${id}:${input.requestId}`)
+        const promise = (async (): Promise<QuotaResetReceipt> => {
+          if (!existing) {
+            await quotaResetReceipts.put({
+              requestId: input.requestId,
+              deviceId,
+              harnessId: id,
+              idempotencyKey,
+              state: 'pending',
+              at: new Date(now()).toISOString(),
+            })
+          }
+          let didAudit = false
+          let auditSeq: number | undefined
+          try {
+            const result = await hub!.resetHarnessQuota(id, {
+              idempotencyKey,
+              before: async () => {
+                if (closing) throw new AppError(503, 'host-closing', 'Latch 服务正在关闭')
+                recheck(caller, 'run')
+                if (!didAudit) {
+                  auditSeq = await audited({
+                    action: 'agent.quota.reset',
+                    actor: actorOf(caller),
+                    target: id,
+                    stepup: 'none',
+                    detail: { agentId: id, requestHash },
+                  })
+                  didAudit = true
+                }
+              },
+            })
+            const doneRecord: QuotaResetRecord = {
+              requestId: input.requestId,
+              deviceId,
+              harnessId: id,
+              idempotencyKey,
+              state: 'done',
+              outcome: result.outcome,
+              at: new Date(now()).toISOString(),
+            }
+            await quotaResetReceipts.put(doneRecord)
+            refresh()
+            return {
+              requestId: input.requestId,
+              harnessId: id,
+              state: 'done',
+              outcome: result.outcome,
+              ...(result.quota ? { quota: result.quota } : {}),
+            }
+          } catch (error) {
+            const code = error instanceof AppError ? error.code : undefined
+            const definitePreConsumption = !didAudit
+              ? !existing
+              : code !== undefined
+                && (existing
+                  ? code === 'agent-auth-required' || code === 'quota-reset-unsupported'
+                  : PRE_QUOTA_RESET_CONSUMPTION_ERRORS.has(code))
+            if (definitePreConsumption) {
+              if (didAudit) auditFailed(auditSeq, caller)
+              await quotaResetReceipts.delete(input.requestId).catch(() => {})
+            }
+            throw error
+          }
+        })()
+        const entry = { deviceId, harnessId: id, promise }
+        quotaResetInFlight.set(input.requestId, entry)
+        try {
+          json(res, await promise)
+        } finally {
+          if (quotaResetInFlight.get(input.requestId) === entry) quotaResetInFlight.delete(input.requestId)
+        }
+        return true
+      }
+      const quotaResetStatusMatch = path.match(/^\/link\/api\/agents\/([^/]+)\/quota\/resets\/([^/]+)$/u)
+      if (quotaResetStatusMatch && method === 'GET') {
+        requireScope(caller, 'view')
+        recheck(caller, 'view')
+        const id = safeDecode(quotaResetStatusMatch[1]!)
+        const requestId = safeDecode(quotaResetStatusMatch[2]!)
+        const receipt = quotaResetReceipts.get(requestId)
+        if (!receipt || receipt.deviceId !== caller.device.id || receipt.harnessId !== id)
+          throw new AppError(404, 'quota-reset-missing', '找不到该额度重置记录')
+        if (receipt.state === 'pending') {
+          json(res, { requestId, harnessId: id, state: 'pending' } satisfies QuotaResetReceipt, 202)
+          return true
+        }
+        const quota = hub!.info(id)?.quota
+        json(res, {
+          requestId,
+          harnessId: id,
+          state: 'done',
+          outcome: receipt.outcome!,
+          ...(quota ? { quota } : {}),
+        } satisfies QuotaResetReceipt)
         return true
       }
       const modelsMatch = path.match(/^\/link\/api\/agents\/([^/]+)\/models$/)

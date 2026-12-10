@@ -37,6 +37,17 @@ export type QuotaPlan = (typeof QUOTA_PLANS)[number]
 
 export type QuotaState = 'ok' | 'near' | 'limited'
 
+/** Outcomes of redeeming one subscription rate-limit reset pass. */
+export const QUOTA_RESET_OUTCOMES = ['reset', 'nothing-to-reset', 'no-credit', 'already-redeemed'] as const
+export type QuotaResetOutcome = (typeof QUOTA_RESET_OUTCOMES)[number]
+
+export interface QuotaResetCredits {
+  /** Available rate-limit reset passes, 0 or more. */
+  availableCount: number
+  /** ISO time the soonest-expiring available pass expires, when reported. */
+  expiresAt?: string
+}
+
 export interface QuotaWindow {
   kind: QuotaWindowKind
   /** The model group the window is for, where the harness has several. Absent: the whole plan. */
@@ -65,10 +76,21 @@ export interface HarnessQuota {
   balanceCents?: number
   /** The balance's currency. Absent: US dollars. */
   currency?: QuotaCurrency
+  /** Subscription rate-limit reset passes available to redeem without opening a session. */
+  resetCredits?: QuotaResetCredits
   /** The worst of the windows, or `limited` when the harness said the account is. */
   state: QuotaState
   /** When the harness last said any of it. */
   observedAt: string
+}
+
+/** Idempotent receipt of one rate-limit reset pass redemption (`POST /agents/:id/quota/reset`). */
+export interface QuotaResetReceipt {
+  requestId: string
+  harnessId: string
+  state: 'pending' | 'done'
+  outcome?: QuotaResetOutcome
+  quota?: HarnessQuota
 }
 
 /**
@@ -123,7 +145,12 @@ export function currentQuota(quota: HarnessQuota, now: number): HarnessQuota | u
   const windows = quota.windows.filter(window => window.resetsAt === undefined || Date.parse(window.resetsAt) > now)
   // A balance reported with windows goes with them; one reported alone stays.
   if (!windows.length && (quota.windows.length > 0 || quota.balanceCents === undefined)) return undefined
-  if (windows.length === quota.windows.length) return quota
+  const creditsExpired = quota.resetCredits?.expiresAt !== undefined && Date.parse(quota.resetCredits.expiresAt) <= now
+  const resetCredits = creditsExpired
+    ? { availableCount: quota.resetCredits!.availableCount <= 1 ? 0 : quota.resetCredits!.availableCount }
+    : quota.resetCredits
+  if (windows.length === quota.windows.length && !creditsExpired) return quota
+  if (windows.length === quota.windows.length) return { ...quota, resetCredits }
   // A limit the harness reported for the account, which no window showed, does not end with one of the windows.
   const account = quota.state === 'limited' && !quota.windows.some(window => quotaWindowState(window) === 'limited')
   const worst = windows.reduce<QuotaState>(
@@ -133,5 +160,5 @@ export function currentQuota(quota: HarnessQuota, now: number): HarnessQuota | u
     },
     account ? 'limited' : 'ok',
   )
-  return { ...quota, windows, state: worst }
+  return { ...quota, windows, state: worst, ...(resetCredits ? { resetCredits } : {}) }
 }

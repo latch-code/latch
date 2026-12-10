@@ -72,7 +72,7 @@ import { isPersonalChat } from '../agents/chat.ts'
 import { draftRound, leadTeamOf, memberChoices, useTeamRound } from '../teams/rounds.ts'
 import { MemberTile } from '../teams/TeamGraph.tsx'
 import { TEAM_COPY, memberWords } from '../teams/copy.ts'
-import { HarnessLimitChip, ServiceBudgetChip } from '../usage/UsageChip.tsx'
+import { ComposerQuotaResetNotice, HarnessLimitChip, ServiceBudgetChip } from '../usage/UsageChip.tsx'
 import { ComposerControl, openControlWhenShown } from '../composer/ComposerControl.tsx'
 import { composerActions } from './composerActions.ts'
 import { MoreMenu } from '../composer/Footer.tsx'
@@ -1004,6 +1004,17 @@ export function SessionComposer({
   ) : ownLogin && ownLogin.capabilities.models.owner === 'harness' ? (
     <HarnessLimitChip harness={ownLogin} model={ownModel} active={shell.active} />
   ) : undefined
+  const quotaResetNotice =
+    !serviceId && ownLogin && ownLogin.capabilities.models.owner === 'harness' ? (
+      <ComposerQuotaResetNotice
+        harness={ownLogin}
+        model={ownModel}
+        supported={Boolean(catalog?.features?.quotaReset && ownLogin.capabilities.models.quotaReset)}
+        asks={access.scopes.has('run')}
+        offline={offline}
+        active={shell.active}
+      />
+    ) : undefined
   // Where in the project the new session starts, one quiet line under the input: the computer, then the project folder
   // or a new worktree, then the branch. The project itself is the headline's.
   const teamAvailable = Boolean(catalog?.features?.teams && access.scopes.has('run'))
@@ -1460,7 +1471,19 @@ export function SessionComposer({
           ) : undefined
         }
         // A phone keeps the place over its input, first in reading order as it is on screen.
-        {...(phone && homePlace ? { over: homePlace } : {})}
+        {...((phone && homePlace) || quotaResetNotice
+          ? {
+              over:
+                phone && homePlace && quotaResetNotice ? (
+                  <>
+                    {quotaResetNotice}
+                    {homePlace}
+                  </>
+                ) : (
+                  (quotaResetNotice ?? homePlace)
+                ),
+            }
+          : {})}
         confirmation={
           <InlineConfirm active={submission.sending || (selectedId !== null && configBusy.has(selectedId))} className="composer-confirm" />
         }

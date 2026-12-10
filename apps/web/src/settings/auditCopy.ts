@@ -145,6 +145,7 @@ const actionLabels: Readonly<Record<string, string>> = {
   'agent.login.opened': 'Opened Harness login',
   'agent.quota.read': 'Read Harness limits',
   'agent.quota.requested': 'Requested Harness limits',
+  'agent.quota.reset': 'Reset Harness limits',
   'agent.logout': 'Signed out of Harness',
   'agent.defined': 'Saved Harness',
   'agent.deleted': 'Deleted Harness',

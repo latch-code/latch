@@ -1276,6 +1276,18 @@ function announceMcp(threadId) {
   }, 10)
 }
 
+let memoryRateLimits = env.FAKE_CODEX_RATE_LIMITS ? JSON.parse(env.FAKE_CODEX_RATE_LIMITS) : undefined
+function readRateLimitsState() {
+  if (env.FAKE_CODEX_RATE_LIMITS_FILE) {
+    return existsSync(env.FAKE_CODEX_RATE_LIMITS_FILE) ? JSON.parse(readFileSync(env.FAKE_CODEX_RATE_LIMITS_FILE, 'utf8')) : undefined
+  }
+  return memoryRateLimits
+}
+function writeRateLimitsState(state) {
+  if (env.FAKE_CODEX_RATE_LIMITS_FILE) writeFileSync(env.FAKE_CODEX_RATE_LIMITS_FILE, JSON.stringify(state))
+  else memoryRateLimits = state
+}
+
 async function handle(method, params) {
   switch (method) {
     case 'mcpServerStatus/list': {
@@ -1394,10 +1406,49 @@ async function handle(method, params) {
     case 'account/logout':
       if (env.FAKE_ACP_LOGIN_FILE && existsSync(env.FAKE_ACP_LOGIN_FILE)) rmSync(env.FAKE_ACP_LOGIN_FILE)
       return {}
-    case 'account/rateLimits/read':
+    case 'account/rateLimits/read': {
       log('rate-limits-read', { params })
-      if (!env.FAKE_CODEX_RATE_LIMITS) throw Object.assign(new Error(`Method not found: ${method}`), { code: -32601 })
-      return JSON.parse(env.FAKE_CODEX_RATE_LIMITS)
+      const state = readRateLimitsState()
+      if (!state) throw Object.assign(new Error(`Method not found: ${method}`), { code: -32601 })
+      return state
+    }
+    case 'account/rateLimitResetCredit/consume': {
+      log('rate-limit-reset-consume', { params })
+      const state = readRateLimitsState()
+      if (!state) throw Object.assign(new Error(`Method not found: ${method}`), { code: -32601 })
+      if (state._consumeDelayMs) await sleep(Number(state._consumeDelayMs))
+      if (state._consumeError) {
+        throw Object.assign(new Error(state._consumeError.message ?? 'consume failed'), {
+          code: state._consumeError.code ?? -32603,
+        })
+      }
+      state._redeemedKeys ??= []
+      if (typeof params?.idempotencyKey === 'string' && state._redeemedKeys.includes(params.idempotencyKey)) {
+        return { outcome: 'alreadyRedeemed' }
+      }
+      const available = Number(state.rateLimitResetCredits?.availableCount ?? 0)
+      if (!(available > 0)) return { outcome: 'noCredit' }
+      const bucket = state.rateLimitsByLimitId?.codex ?? state.rateLimits
+      const needsReset =
+        (bucket?.primary?.usedPercent ?? 0) > 0 || (bucket?.secondary?.usedPercent ?? 0) > 0 || bucket?.rateLimitReachedType != null
+      if (!needsReset) return { outcome: 'nothingToReset' }
+      if (typeof params?.idempotencyKey === 'string') state._redeemedKeys.push(params.idempotencyKey)
+      state.rateLimitResetCredits.availableCount = available - 1
+      if (Array.isArray(state.rateLimitResetCredits.credits)) {
+        const credit = state.rateLimitResetCredits.credits.find(
+          item => (item.status == null || item.status === 'available') && (item.resetType == null || item.resetType === 'codexRateLimits'),
+        )
+        if (credit) credit.status = 'redeemed'
+      }
+      for (const target of [state.rateLimits, state.rateLimitsByLimitId?.codex]) {
+        if (!target) continue
+        if (target.primary) target.primary.usedPercent = 0
+        if (target.secondary) target.secondary.usedPercent = 0
+        target.rateLimitReachedType = null
+      }
+      writeRateLimitsState(state)
+      return { outcome: 'reset' }
+    }
     case 'account/read':
       if (provider) return { account: null, requiresOpenaiAuth: false }
       return env.FAKE_CODEX_LOGGED_OUT === '1' || (env.FAKE_ACP_LOGIN_FILE && !existsSync(env.FAKE_ACP_LOGIN_FILE))

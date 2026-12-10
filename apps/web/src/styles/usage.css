@@ -57,6 +57,14 @@
   border-radius: inherit;
   background: var(--meter);
 }
+.limit-bar[data-live] > .limit-bar-fill {
+  transition:
+    width var(--m-settle) var(--e-settle),
+    background-color var(--m-panel) var(--e-panel);
+}
+:root[data-capture] .limit-bar[data-live] > .limit-bar-fill {
+  transition: none;
+}
 .limit-bar[data-state='near'] > .limit-bar-fill {
   background: var(--amber-icon);
 }
@@ -488,4 +496,213 @@
   /* The words line up with the reason above; the button's own inline padding stays for its hit area. */
   margin-inline-start: calc(-1 * var(--sp-2));
   color: var(--ink-2);
+}
+
+/*
+ * Perforated rate-limit reset pass tray (.quota-pass): a quiet sunken ticket strip under a Harness's windows that steps
+ * up onto a card surface when armed for confirmation, with micro-ticket pips on the left stub, a dashed perforation
+ * divider above its disclosure drawer, and one sheen sweep on completion as the bars above drain back to zero.
+ */
+.quota-pass {
+  position: relative;
+  display: grid;
+  min-width: 0;
+  overflow: hidden;
+  border: 1px solid var(--line);
+  border-radius: var(--r-12);
+  background: var(--work-sunken);
+  transition:
+    background-color var(--m-panel) var(--e-panel),
+    border-color var(--m-panel) var(--e-panel),
+    box-shadow var(--m-panel) var(--e-panel);
+}
+.quota-pass[data-armed] {
+  border-color: var(--line-strong);
+  background: var(--card);
+  box-shadow: var(--work-card-shadow);
+}
+.quota-pass[data-sheen]::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  background: linear-gradient(105deg, transparent 20%, var(--sheen) 50%, transparent 80%);
+  transform: translateX(-110%);
+  animation: quota-pass-sheen var(--m-sheen) var(--e-enter) 1 forwards;
+}
+:root[data-capture] .quota-pass[data-sheen]::after {
+  animation: none;
+}
+@keyframes quota-pass-sheen {
+  from {
+    transform: translateX(-110%);
+  }
+  to {
+    transform: translateX(110%);
+  }
+}
+.quota-pass-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--sp-8) var(--sp-12);
+  min-width: 0;
+  padding: var(--sp-8) var(--sp-12);
+}
+.quota-pass-stub {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-8);
+  min-width: 0;
+}
+.quota-pass-pips-swap {
+  display: inline-flex;
+  flex: none;
+}
+.quota-pass-pips {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--sp-2);
+  flex: none;
+}
+.quota-pass-pip {
+  display: inline-block;
+  width: 7px;
+  height: 12px;
+  border: 1px solid var(--ink-2);
+  border-radius: var(--r-2);
+  background: color-mix(in srgb, var(--ink) 16%, transparent);
+}
+.quota-pass-pip[data-spent] {
+  border-style: dashed;
+  border-color: var(--muted);
+  background: transparent;
+}
+.quota-pass-pip-more {
+  margin-inline-start: var(--sp-2);
+  color: var(--muted);
+  font-size: var(--fs-fact);
+  line-height: var(--lh-fact);
+  letter-spacing: var(--ls-fact);
+  font-variant-numeric: tabular-nums;
+}
+.quota-pass-meta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: var(--sp-4) var(--sp-8);
+  min-width: 0;
+}
+.quota-pass-count {
+  color: var(--ink);
+  font-size: var(--fs-caption);
+  line-height: var(--lh-caption);
+  font-weight: 500;
+  font-variant-numeric: tabular-nums;
+}
+.quota-pass-count[data-empty] {
+  color: var(--muted);
+  font-weight: 400;
+}
+.quota-pass-expiry,
+.quota-pass-unused {
+  color: var(--muted);
+  font-size: var(--fs-caption);
+  line-height: var(--lh-caption);
+  font-variant-numeric: tabular-nums;
+}
+.quota-pass-status {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--sp-4);
+  color: var(--ink-2);
+  font-size: var(--fs-caption);
+  line-height: var(--lh-caption);
+  font-weight: 500;
+}
+.quota-pass-status[data-tone='done'] {
+  color: var(--green);
+}
+.quota-pass-status[data-tone='warn'] {
+  color: var(--amber);
+}
+.quota-pass-side {
+  display: flex;
+  align-items: center;
+  flex: none;
+  padding-inline-start: var(--sp-10);
+  border-inline-start: 1px dashed var(--line-strong);
+}
+.quota-pass-drawer {
+  display: grid;
+  gap: var(--sp-10);
+  padding: var(--sp-10) var(--sp-12) var(--sp-12);
+  border-top: 1px dashed var(--line-strong);
+}
+.quota-pass-confirm,
+.quota-pass-feedback {
+  display: grid;
+  gap: var(--sp-10);
+  min-width: 0;
+}
+.quota-pass-prompt {
+  margin: 0;
+  color: var(--ink);
+  font-size: var(--fs-caption);
+  line-height: var(--lh-caption-para);
+}
+.quota-pass-feedback-body {
+  display: flex;
+  align-items: flex-start;
+  gap: var(--sp-8);
+  min-width: 0;
+  font-size: var(--fs-caption);
+  line-height: var(--lh-caption-para);
+}
+.quota-pass-feedback[data-tone='warn'] .quota-pass-feedback-body {
+  color: var(--amber);
+}
+.quota-pass-feedback[data-tone='error'] .quota-pass-feedback-body {
+  color: var(--red);
+}
+.quota-pass-feedback-body > svg {
+  flex: none;
+  margin-top: var(--sp-2);
+}
+.quota-pass-feedback-text {
+  display: grid;
+  gap: var(--sp-2);
+  min-width: 0;
+}
+.quota-pass-feedback-detail {
+  color: var(--muted);
+}
+.quota-pass-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: flex-end;
+  gap: var(--sp-8);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .limit-bar[data-live] > .limit-bar-fill {
+    transition: none;
+  }
+  .quota-pass {
+    transition: none;
+  }
+  .quota-pass[data-sheen]::after {
+    animation: none;
+  }
+}
+:root[data-motion='reduce'] .limit-bar[data-live] > .limit-bar-fill {
+  transition: none;
+}
+:root[data-motion='reduce'] .quota-pass {
+  transition: none;
+}
+:root[data-motion='reduce'] .quota-pass[data-sheen]::after {
+  animation: none;
 }

@@ -14,6 +14,7 @@ import {
   type HarnessQuota,
   type QuotaCurrency,
   type QuotaPlan,
+  type QuotaResetCredits,
   type QuotaState,
   type QuotaWindow,
   type QuotaWindowKind,
@@ -34,6 +35,10 @@ export interface QuotaReport {
   balanceCents?: number
   /** Of `balanceCents`; absent: US dollars. */
   currency?: QuotaCurrency
+  /** Subscription rate-limit reset passes reported on a full read. */
+  resetCredits?: QuotaResetCredits
+  /** Explicit full-read omission of `resetCredits`, distinguishing from a sparse rolling update. */
+  noResetCredits?: true
   /** The program said the account is, or is not, at a limit. Absent: it said neither. */
   limited?: boolean
 }
@@ -77,11 +82,17 @@ const windowList = z
       .slice(0, MAX_WINDOWS),
   )
 
+const quotaResetCredits = z.object({
+  availableCount: z.number().int().min(0).max(1_000_000),
+  expiresAt: instant.optional().catch(undefined),
+})
+
 const facts = {
   plan: z.enum(QUOTA_PLANS).optional().catch(undefined),
   account: z.string().max(64).regex(MASKED_ACCOUNT).optional().catch(undefined),
   balanceCents: z.number().int().min(0).max(1_000_000_000).optional().catch(undefined),
   currency: z.enum(QUOTA_CURRENCIES).optional().catch(undefined),
+  resetCredits: quotaResetCredits.optional().catch(undefined),
 }
 
 /** What a client may be sent. Anything else a driver put beside these fields is dropped. */
@@ -99,6 +110,7 @@ export const quotaReport = z.object({
   windows: windowList,
   whole: z.literal(true).optional().catch(undefined),
   ...facts,
+  noResetCredits: z.literal(true).optional().catch(undefined),
   limited: z.boolean().optional().catch(undefined),
 })
 
@@ -160,9 +172,19 @@ const codexLimits = z.object({
   planType: z.string().max(64).nullish().catch(undefined),
   rateLimitReachedType: z.string().max(128).nullish().catch(undefined),
 })
+const codexResetCredit = z.object({
+  resetType: z.string().max(64).nullish().catch(undefined),
+  status: z.string().max(64).nullish().catch(undefined),
+  expiresAt: finite.nullish().catch(undefined),
+})
+const codexResetCredits = z.object({
+  availableCount: z.number().int().min(0).max(1_000_000),
+  credits: z.array(z.unknown()).max(128).nullish().catch(undefined),
+})
 const codexAnswer = z.object({
   rateLimits: z.unknown(),
   rateLimitsByLimitId: z.record(z.string(), z.unknown()).nullish().catch(undefined),
+  rateLimitResetCredits: codexResetCredits.nullish().catch(undefined),
 })
 const codexAccount = z.object({
   account: z
@@ -213,6 +235,31 @@ function codexLimitsReport(limits: unknown, whole: boolean, now: number): QuotaR
   }
 }
 
+function codexResetCreditsOf(raw: z.infer<typeof codexResetCredits> | null | undefined, now: number): QuotaResetCredits | undefined {
+  if (!raw) return undefined
+  const availableCount = raw.availableCount
+  if (availableCount === 0) return { availableCount: 0 }
+  let earliestMs: number | undefined
+  let earliestIso: string | undefined
+  for (const item of raw.credits ?? []) {
+    const parsed = codexResetCredit.safeParse(item)
+    if (!parsed.success) continue
+    const { status, resetType, expiresAt } = parsed.data
+    if (status != null && status !== 'available') continue
+    if (resetType != null && resetType !== 'codexRateLimits') continue
+    if (expiresAt == null) continue
+    const iso = resetTime(expiresAt, now, 400)
+    if (!iso) continue
+    const ms = Date.parse(iso)
+    if (!(ms > now)) continue
+    if (earliestMs === undefined || ms < earliestMs) {
+      earliestMs = ms
+      earliestIso = iso
+    }
+  }
+  return { availableCount, ...(earliestIso ? { expiresAt: earliestIso } : {}) }
+}
+
 /** The answer to `account/rateLimits/read`, with the answer to `account/read` for the plan and the masked address. */
 export function codexQuota(answer: unknown, account: unknown, now: number): QuotaReport | undefined {
   const read = codexAnswer.safeParse(answer)
@@ -223,7 +270,8 @@ export function codexQuota(answer: unknown, account: unknown, now: number): Quot
   const signedIn = who.success && who.data.account?.type === 'chatgpt' ? who.data.account : undefined
   const masked = maskAccount(signedIn?.email)
   const plan = report.plan ?? planOf(signedIn?.planType)
-  return { ...report, ...(plan ? { plan } : {}), ...(masked ? { account: masked } : {}) }
+  const resetCredits = codexResetCreditsOf(read.data.rateLimitResetCredits, now)
+  return { ...report, ...(plan ? { plan } : {}), ...(masked ? { account: masked } : {}), ...(resetCredits ? { resetCredits } : {}) }
 }
 
 /** The params of `account/rateLimits/updated`: a sparse update of the plan's own bucket. */
@@ -376,6 +424,7 @@ interface Said {
   account?: string
   balanceCents?: number
   currency?: QuotaCurrency
+  resetCredits?: { value: QuotaResetCredits; at: number }
   limited?: boolean
   /** A whole report of a balance and no windows (the Host's own read): kept after it is gone, having no reset. */
   balanceOnly?: true
@@ -388,6 +437,12 @@ const RANK: Record<QuotaState, number> = { ok: 0, near: 1, limited: 2 }
 const keyOf = (window: QuotaWindow) => `${window.group ?? ''}:${window.kind}:${window.windowMinutes ?? ''}`
 const groupOrder = (window: QuotaWindow) => (window.group ? QUOTA_GROUPS.indexOf(window.group) : -1)
 
+function expireResetCredits(credits: QuotaResetCredits | undefined, now: number): QuotaResetCredits | undefined {
+  if (!credits) return undefined
+  if (credits.expiresAt === undefined || Date.parse(credits.expiresAt) > now) return credits
+  return { availableCount: credits.availableCount <= 1 ? 0 : credits.availableCount }
+}
+
 /**
  * One definition's limits as its processes said them, in memory only. A window holds until it resets, even after the
  * process that reported it is gone, since it is the account's and not the process's; one without a reset time holds
@@ -396,10 +451,28 @@ const groupOrder = (window: QuotaWindow) => (window.group ? QUOTA_GROUPS.indexOf
 export class QuotaFacts {
   private readonly said = new Map<object, Said>()
 
+  private newestResetCredits(): { value: QuotaResetCredits; at: number } | undefined {
+    let newest: { value: QuotaResetCredits; at: number } | undefined
+    for (const entry of this.said.values()) {
+      if (entry.resetCredits && (!newest || entry.resetCredits.at >= newest.at)) newest = entry.resetCredits
+    }
+    return newest
+  }
+
   /** `source`: the process that said it. */
   note(source: object, report: QuotaReport, now: number): void {
+    const existingCredits = this.newestResetCredits()?.value
     const entry: Said = this.said.get(source) ?? { windows: new Map(), at: now }
-    if (report.whole) entry.windows.clear()
+    if (report.whole) {
+      entry.windows.clear()
+      for (const other of this.said.values()) {
+        if (other === entry) continue
+        for (const [key, item] of other.windows) {
+          if (item.at <= now) other.windows.delete(key)
+        }
+        if (other.at <= now) delete other.limited
+      }
+    }
     if (report.whole && !report.windows.length && report.balanceCents !== undefined) entry.balanceOnly = true
     else delete entry.balanceOnly
     for (const window of report.windows.slice(0, MAX_WINDOWS)) {
@@ -418,6 +491,31 @@ export class QuotaFacts {
       entry.balanceCents = report.balanceCents
       if (report.currency) entry.currency = report.currency
       else delete entry.currency
+    }
+    if (report.resetCredits !== undefined) {
+      // A background read passes `excludeResetCreditDetails: true` (no `expiresAt`): keep an unexpired `expiresAt` from
+      // an earlier detailed read while `availableCount` stays the same and positive.
+      const keepExpiry =
+        report.resetCredits.availableCount > 0
+        && report.resetCredits.expiresAt === undefined
+        && existingCredits?.availableCount === report.resetCredits.availableCount
+        && existingCredits.expiresAt !== undefined
+        && Date.parse(existingCredits.expiresAt) > now
+          ? existingCredits.expiresAt
+          : undefined
+      const nextCredits: QuotaResetCredits =
+        report.resetCredits.availableCount === 0
+          ? { availableCount: 0 }
+          : keepExpiry
+            ? { availableCount: report.resetCredits.availableCount, expiresAt: keepExpiry }
+            : report.resetCredits.expiresAt !== undefined
+              ? { availableCount: report.resetCredits.availableCount, expiresAt: report.resetCredits.expiresAt }
+              : { availableCount: report.resetCredits.availableCount }
+      for (const other of this.said.values()) delete other.resetCredits
+      entry.resetCredits = { value: nextCredits, at: now }
+    } else if (report.whole || report.noResetCredits) {
+      delete entry.resetCredits
+      for (const other of this.said.values()) delete other.resetCredits
     }
     if (report.limited !== undefined) entry.limited = report.limited
     entry.at = now
@@ -449,7 +547,7 @@ export class QuotaFacts {
    */
   restore(quota: HarnessQuota): void {
     const source = {}
-    const { windows, plan, account, balanceCents, currency, state } = quota
+    const { windows, plan, account, balanceCents, currency, resetCredits, state } = quota
     this.note(
       source,
       {
@@ -457,6 +555,7 @@ export class QuotaFacts {
         ...(plan ? { plan } : {}),
         ...(account ? { account } : {}),
         ...(balanceCents !== undefined ? { balanceCents, ...(currency ? { currency } : {}) } : {}),
+        ...(resetCredits ? { resetCredits } : {}),
         ...(!windows.length && balanceCents !== undefined ? { whole: true as const } : {}),
         // Only the account's own word stays: a window at its limit says so itself, and stops once it resets.
         limited: state === 'limited' && !windows.some(window => quotaWindowState(window) === 'limited'),
@@ -481,6 +580,7 @@ export class QuotaFacts {
   snapshot(now: number): HarnessQuota | undefined {
     const newest = new Map<string, { window: QuotaWindow; at: number }>()
     let latest: Said | undefined
+    let prunedCredits: { value: QuotaResetCredits; at: number } | undefined
     for (const [source, entry] of this.said) {
       let held = 0
       for (const [key, item] of entry.windows) {
@@ -494,8 +594,14 @@ export class QuotaFacts {
         if (!known || item.at >= known.at) newest.set(key, item)
       }
       // A balance reported alone belongs to the account and has no reset: it stays with its time until a newer word.
-      if (!held && entry.gone && !entry.balanceOnly) this.said.delete(source)
-      else if (!latest || entry.at >= latest.at) latest = entry
+      if (!held && entry.gone && !entry.balanceOnly) {
+        if (entry.resetCredits && (!prunedCredits || entry.resetCredits.at >= prunedCredits.at)) prunedCredits = entry.resetCredits
+        this.said.delete(source)
+      } else if (!latest || entry.at >= latest.at) latest = entry
+    }
+    if (latest && prunedCredits) {
+      const remainingCredits = this.newestResetCredits()
+      if (!remainingCredits || prunedCredits.at > remainingCredits.at) latest.resetCredits = prunedCredits
     }
     // A window with neither a figure nor a status only records that the program said it is fine.
     const windows = [...newest.values()]
@@ -508,6 +614,7 @@ export class QuotaFacts {
           || (a.windowMinutes ?? 0) - (b.windowMinutes ?? 0),
       )
     if (!latest || (!windows.length && latest.balanceCents === undefined)) return undefined
+    const resetCredits = expireResetCredits(this.newestResetCredits()?.value, now)
     const worst = windows.reduce<QuotaState>((state, window) => {
       const own = quotaWindowState(window)
       return RANK[own] > RANK[state] ? own : state
@@ -518,16 +625,18 @@ export class QuotaFacts {
       account: latest.account,
       balanceCents: latest.balanceCents,
       currency: latest.currency,
+      ...(resetCredits ? { resetCredits } : {}),
       state: latest.limited ? 'limited' : worst,
       observedAt: isoTime(Math.max(latest.at, ...[...newest.values()].map(item => item.at))),
     })
     if (!parsed.success) return undefined
-    const { plan, account, balanceCents, currency, ...rest } = parsed.data
+    const { plan, account, balanceCents, currency, resetCredits: parsedCredits, ...rest } = parsed.data
     return {
       ...rest,
       ...(plan ? { plan } : {}),
       ...(account ? { account } : {}),
       ...(balanceCents !== undefined ? { balanceCents, ...(currency ? { currency } : {}) } : {}),
+      ...(parsedCredits ? { resetCredits: parsedCredits } : {}),
     }
   }
 }

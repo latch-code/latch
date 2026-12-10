@@ -1,3 +1,4 @@
+import { useEffect, useState } from 'react'
 import type { QuotaState } from '@latch-code/protocol'
 import { usedWords, type LimitView } from './limits.ts'
 
@@ -7,10 +8,19 @@ import { usedWords, type LimitView } from './limits.ts'
  */
 export function LimitBar({ percent, state, label }: { percent: number; state: QuotaState; label: string }) {
   const value = Math.min(Math.max(percent, 0), 100)
+  // Armed after mount so opening the sheet never sweeps from 0%, while a live reset drains smoothly to 0%.
+  const [live, setLive] = useState(false)
+  useEffect(() => {
+    const frame = requestAnimationFrame(() => {
+      setLive(true)
+    })
+    return () => cancelAnimationFrame(frame)
+  }, [])
   return (
     <span
       className="limit-bar"
       data-state={state}
+      data-live={live ? '' : undefined}
       role="meter"
       aria-label={label}
       aria-valuemin={0}

@@ -318,6 +318,7 @@ function agentFacts(
       // Codex's app-server reports its limits on its own wire; another profile through its own quota source, or the Host
       // reads them for it (`readQuota`).
       ...(profile?.quota || profile?.wire === 'codex' || hostQuota ? { quota: true as const } : {}),
+      ...(profile?.wire === 'codex' ? { quotaReset: true as const } : {}),
     },
     permission: { enforcement: profile?.permission.approvals === 'prompts' ? 'harness' : 'none', rejectionNote: false },
     tools: { shell: true, fileMentions: true },

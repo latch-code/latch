@@ -898,7 +898,7 @@ iOS 遇到首次发言失去回执时保留原请求。用户点核对后，App 
 | `general-home.json` | macOS 通用固定家的目录身份与未完成迁移记录（0600） |
 | `project-context.json` | 上次成功启动时用于离线项目校验的目录与 TLS 私钥路径（0600，不含密钥内容） |
 | `sessions/runtime-store/`、`runtime.lock` | Standard 的会话、请求回执与删除记录：`index.json` 记会话顺序、删除记录、尚未确认删掉文件的会话（`removed`）、每个会话的建会话回执和不属于现存会话的回执，`sessions/` 下每个会话一个文件（含它的其余回执）。会话文件读不出时这个会话暂不载入、文件原样保留，建会话回执仍在索引里，重试同一请求得到原会话而不再运行；Harness 列表因此不算完整（`heldTaskIds`），Host 不凭它移除待办等关联。启动时先把索引、回执与会话文件一起核对完，有不一致（如回执指向索引没列出的会话）就拒绝并不改任何文件；之后才清理：删自己的临时文件和已记为删除的会话文件，其余没登记的会话文件移到 `unlisted/`，不删除。旧版的 `runtime.json` 首次启动时迁移，布局读回与迁移结果逐字节一致后删除原文件，不留备份（备份会留下之后删除的会话）；早先版本留下的 `runtime.json.migrated` 一并删除 |
-| `harnesses/<id>/` | 外部 Harness 的私有数据；ACP 为 `acp-store/`（同样是 `index.json` 加每会话一个文件，核对、清理与迁移同上；旧 `acp.json` 迁移核对后删除）、`acp.lock`、命令目录缓存与每会话的 `skills/` |
+| `harnesses/<id>/`、`harnesses/quota-resets.json` | 外部 Harness 的私有数据与重置卡幂等回执；ACP 为 `acp-store/`（同样是 `index.json` 加每会话一个文件，核对、清理与迁移同上；旧 `acp.json` 迁移核对后删除）、`acp.lock`、命令目录缓存与每会话的 `skills/`；`harnesses/quota-resets.json`（0600，strict）按 `requestId` 持久化 `pending`/`done` 回执（最多 512 条） |
 | `queues.json`、`questions.json`、`prompt-templates.json` | 排队输入、Agent 提问、提示模板（见本文同名各节） |
 | `history-imports.json` | 接入已有会话的回执（[HARNESSES.md](HARNESSES.md#接入已有会话)） |
 | `agents/custom.json`、`agents/computer.json`、`agents/plugin-triggers.json`、`agents/avatars/` | 我的 Agent 与「通用」的定义与记忆、电脑的睡眠与停止时段、插件触发的话题会话与回执、图片头像 |
@@ -1228,6 +1228,7 @@ Host 约每 40ms 合并一次变化，把选中会话的状态推送给订阅它
 | `GET /extensions` | `admin` | 每个外部 Harness 最新一份普通会话报告的命令、技能与可用的插件短名（[HARNESSES.md](./HARNESSES.md#扩展)） |
 | `POST /agents/:id/catalogue`、`POST /agents/:id/mcp`、`PUT /agents/:id/models` | `run` | 不开始会话读取模型与选项、Harness 自己的 MCP；保存自己填写的模型 ID（[HARNESSES.md](./HARNESSES.md#开始前的选项)） |
 | `POST /quota/refresh` | `run` | 有人看「额度」时在后台读已绑定 Harness 缺失或过时的额度，不起模型轮次，立即回答 `asked`（[HARNESSES.md](./HARNESSES.md#额度)） |
+| `POST /agents/:id/quota/reset`、`GET /agents/:id/quota/resets/:requestId` | `run`；回执查询需原设备 `view` | 核销 Harness 订阅重置卡并重读额度，写 `agent.quota.reset` 审计；以 `requestId` 在 `harnesses/quota-resets.json` 持久回执保持幂等（[HARNESSES.md](./HARNESSES.md#额度)） |
 | `GET /workspaces` | `view` | 项目列表，含文件夹与不可用原因 |
 | `POST /folder-grants`、`POST /workspaces`、`POST /workspaces/:id/folders` | 本机 `admin`；后两者另需签名 | 见「谁能添加」 |
 | `POST /workspaces/clone`、`GET /workspaces/clone/:id`、`POST …/clone/:id/cancel` | 本机 `admin`；开始另需签名 | 克隆成新项目（见「Git 与工作树」） |

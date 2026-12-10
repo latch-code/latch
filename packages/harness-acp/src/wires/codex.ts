@@ -13,6 +13,7 @@ import {
   simulatorInputName,
   type HarnessMcpServer,
   type HarnessMcpState,
+  type QuotaResetOutcome,
   type SessionSkill,
 } from '@latch-code/protocol'
 import { isAbsolute } from 'node:path'
@@ -42,6 +43,7 @@ import {
   IMAGE_GENERATION_META,
   MCP_STATUS_METHOD,
   QUOTA_READ_METHOD,
+  QUOTA_RESET_METHOD,
   MCP_STATUS_UPDATE,
   RPC,
   RpcError,
@@ -743,6 +745,8 @@ export class CodexWire implements AgentWire {
         return this.mcpStatus(params, timeoutMs, signal)
       case QUOTA_READ_METHOD:
         return this.readQuota(timeoutMs, signal)
+      case QUOTA_RESET_METHOD:
+        return this.resetQuota(params, timeoutMs, signal)
       default:
         return Promise.reject(new RpcError(RPC.methodNotFound, `Method not found: ${clip(method, 200)}`))
     }
@@ -1467,8 +1471,49 @@ export class CodexWire implements AgentWire {
     const read = account.safeParse(who)
     if (read.success && read.data.account == null && read.data.requiresOpenaiAuth === true)
       throw new RpcError(RPC.authRequired, 'Codex is not logged in')
-    const limits = await this.send('account/rateLimits/read', { excludeResetCreditDetails: true }, timeoutMs, signal)
+    const limits = await this.send('account/rateLimits/read', {}, timeoutMs, signal)
     return codexQuota(limits, who, Date.now()) ?? null
+  }
+
+  /**
+   * Redeems one subscription rate-limit reset pass without starting a thread or turn, passing `idempotencyKey`, then
+   * re-reads limits best-effort so a post-consume read failure never discards a committed `outcome`.
+   */
+  private async resetQuota(params: unknown, timeoutMs?: number, signal?: AbortSignal): Promise<unknown> {
+    if (this.route) throw new RpcError(RPC.invalidRequest, 'Codex is routed through a model service')
+    const parsedParams = z.object({ idempotencyKey: z.string().min(1).max(128) }).safeParse(params)
+    if (!parsedParams.success) throw new RpcError(RPC.invalidParams, 'Invalid quota reset parameters')
+    const started = Date.now()
+    const budget = () => (timeoutMs === undefined ? undefined : Math.max(1, timeoutMs - (Date.now() - started)))
+    const who = await this.send('account/read', {}, budget(), signal)
+    const read = account.safeParse(who)
+    if (read.success && read.data.account == null && read.data.requiresOpenaiAuth === true)
+      throw new RpcError(RPC.authRequired, 'Codex is not logged in')
+    if (timeoutMs !== undefined && Date.now() - started >= timeoutMs) throw new RequestTimeout('account/rateLimitResetCredit/consume')
+    const consumed = await this.send(
+      'account/rateLimitResetCredit/consume',
+      { idempotencyKey: parsedParams.data.idempotencyKey },
+      budget(),
+      signal,
+    )
+    const parsedOutcome = z.object({ outcome: z.enum(['reset', 'nothingToReset', 'noCredit', 'alreadyRedeemed']) }).safeParse(consumed)
+    if (!parsedOutcome.success)
+      throw new RpcError(RPC.internal, 'Codex answered account/rateLimitResetCredit/consume in a shape Latch does not read')
+    const outcomeMap: Record<'reset' | 'nothingToReset' | 'noCredit' | 'alreadyRedeemed', QuotaResetOutcome> = {
+      reset: 'reset',
+      nothingToReset: 'nothing-to-reset',
+      noCredit: 'no-credit',
+      alreadyRedeemed: 'already-redeemed',
+    }
+    const outcome = outcomeMap[parsedOutcome.data.outcome]
+    const remaining = timeoutMs === undefined ? undefined : timeoutMs - (Date.now() - started)
+    const limits =
+      remaining === undefined || remaining > 0
+        ? await this.send('account/rateLimits/read', {}, remaining, signal).catch(() => undefined)
+        : undefined
+    const report = limits ? codexQuota(limits, who, Date.now()) : undefined
+    if (this.threadId && report) this.update({ sessionUpdate: QUOTA_UPDATE, ...report })
+    return { outcome, ...(report ? { report } : {}) }
   }
 
   /** A thread's turns as the updates a session would have had: what the person said, Codex's replies and its calls. */

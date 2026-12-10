@@ -17,6 +17,8 @@ import {
   readSessionSkills,
   boundSessionSkills,
   type FileMention,
+  QUOTA_RESET_OUTCOMES,
+  type QuotaResetOutcome,
   simulatorInputOptions,
 } from '@latch-code/protocol'
 import { checkedAttachments, promptBlocks } from './attachments.ts'
@@ -264,6 +266,7 @@ import {
   IMAGE_GENERATION_META,
   MCP_STATUS_METHOD,
   QUOTA_READ_METHOD,
+  QUOTA_RESET_METHOD,
   MCP_STATUS_UPDATE,
   ownMcpStatus,
   STEER_METHOD,
@@ -1258,6 +1261,8 @@ export class AgentRuntime implements Bridge {
   private readonly lookQuotaSource = {}
   /** A read for someone looking in progress; a second request shares it. */
   private quotaLooking?: Promise<void>
+  /** Serializes resetQuota calls on this runtime instance. */
+  private quotaResetQueue: Promise<unknown> = Promise.resolve()
   /** When the last read for someone looking started. Memory only: a restarted Host may ask at once. */
   private quotaLookedAt?: number
   /** How the last read for someone looking ended with nothing, for the definition it was made under. Memory only. */
@@ -1306,6 +1311,8 @@ export class AgentRuntime implements Bridge {
     }
   >()
 
+  readonly resetQuota?: Bridge['resetQuota']
+
   constructor(
     private readonly agent: AgentRecord,
     private readonly options: HarnessHostOptions,
@@ -1313,6 +1320,9 @@ export class AgentRuntime implements Bridge {
     private readonly limits: ResolvedOptions,
     private readonly onClosed?: () => void,
   ) {
+    if (selectProfile(agent).profile?.wire === 'codex') {
+      this.resetQuota = input => this.enqueueQuotaReset(input)
+    }
     this.store = createAcpStore(options.dataDir, { log: text => limits.log(text) })
     this.commandCache = new CommandCache(options.dataDir)
     this.extensionReports = new CommandCache(options.dataDir, 'extensions')
@@ -2383,6 +2393,100 @@ export class AgentRuntime implements Bridge {
 
   private quotaLookMs(): number {
     return Math.min(QUOTA_LOOK_MS, this.limits.requestTimeoutMs)
+  }
+
+  private enqueueQuotaReset(input: {
+    idempotencyKey: string
+    before?: () => Promise<void>
+  }): Promise<{ outcome: QuotaResetOutcome; quota?: HarnessQuota }> {
+    const run = this.quotaResetQueue.then(() => this.performQuotaReset(input))
+    this.quotaResetQueue = run.then(
+      () => {},
+      () => {},
+    )
+    return run
+  }
+
+  private async performQuotaReset(input: {
+    idempotencyKey: string
+    before?: () => Promise<void>
+  }): Promise<{ outcome: QuotaResetOutcome; quota?: HarnessQuota }> {
+    await this.ready()
+    const definitionHash = this.definitionNow(true)
+    if (!definitionHash || this.closed) throw new AppError(409, 'harness-unavailable', 'Harness 当前不可用')
+    await input.before?.()
+    this.assertOpen()
+    if (this.definitionNow(true) !== definitionHash) throw new AppError(409, 'harness-unavailable', 'Harness 当前不可用')
+    if (this.agent.accountDirectory !== undefined) accountEnvironment(this.agent)
+    const signal = AbortSignal.any([this.lifetime.signal, AbortSignal.timeout(this.quotaLookMs())])
+    const deadline = Date.now() + this.quotaLookMs()
+    const ask = async (live: Live): Promise<unknown> => {
+      const left = deadline - Date.now()
+      if (left <= 0) throw new RequestTimeout(QUOTA_RESET_METHOD)
+      return live.wire.request(QUOTA_RESET_METHOD, { idempotencyKey: input.idempotencyKey }, left, signal)
+    }
+    const isTimeout = (error: unknown): boolean =>
+      error instanceof RequestTimeout
+      || (error instanceof Error && (error.name === 'AbortError' || error.name === 'TimeoutError'))
+      || (error instanceof RpcError && error.code === RPC.cancelled && signal.aborted)
+    let rawAnswer: unknown
+    let askedLive: Live | undefined
+    try {
+      const running = [...this.lives.values()].find(
+        live =>
+          live.initialized
+          && !live.wire.stopping
+          && !live.gateway
+          && live.account === undefined
+          && this.state.tasks[live.key]?.acp.route === undefined,
+      )
+      if (running) {
+        askedLive = running
+        rawAnswer = await ask(running)
+      } else {
+        const key = `quota-reset-${randomUUID()}`
+        const cwd = await this.makeTemporaryDirectory('quota-')
+        try {
+          const launch = this.currentLaunch(await this.projectConfig(cwd))
+          if (launch.definitionHash !== definitionHash) throw new AppError(409, 'harness-unavailable', 'Harness 当前不可用')
+          const live = await this.ensureProcess(key, cwd, confirmedLaunch(launch))
+          askedLive = live
+          this.enter(this.holds, key)
+          try {
+            rawAnswer = await ask(live)
+          } finally {
+            this.leave(this.holds, key)
+          }
+        } finally {
+          await this.discardProcess(key)
+          await this.removeTemporaryDirectory(cwd).catch(() => {})
+        }
+      }
+    } catch (error) {
+      if (this.closed || this.lifetime.signal.aborted) throw new AppError(503, 'runtime-closed', '运行节点已关闭')
+      if (isTimeout(error)) throw new AppError(504, 'agent-timeout', 'Harness 重置额度超时，请稍后重试')
+      if (error instanceof RpcError) {
+        if (error.code === RPC.authRequired) {
+          this.forgetProcessAfterAuth(askedLive)
+          throw new AppError(409, 'agent-auth-required', 'Harness 尚未登录，请先登录后重试')
+        }
+        if (error.code === RPC.methodNotFound) {
+          throw new AppError(501, 'quota-reset-unsupported', '当前版本的 Harness 不支持重置额度')
+        }
+      }
+      throw this.publicError(error, askedLive)
+    }
+    const parsed = z.object({ outcome: z.enum(QUOTA_RESET_OUTCOMES), report: quotaReport.optional() }).safeParse(rawAnswer)
+    if (!parsed.success) throw new AppError(502, 'agent-protocol', `${this.agent.name} 返回了无效的额度重置结果`)
+    const { outcome, report } = parsed.data
+    if (report && !this.closed && this.definitionNow() === definitionHash) {
+      if (outcome === 'reset' || outcome === 'already-redeemed') this.quotaFacts.clear()
+      this.noteQuota(this.lookQuotaSource, report as QuotaReport)
+    } else if (!report && (outcome === 'reset' || outcome === 'already-redeemed')) {
+      void this.refreshQuota({ retry: true }).catch(() => {})
+    }
+    const quota = this.quota()
+    return { outcome, ...(quota ? { quota } : {}) }
   }
 
   /**

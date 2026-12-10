@@ -584,4 +584,192 @@ describe('额度与用量: a Harness’s limits on its composer and in the one s
       await nextHost.close()
     }
   })
+
+  it('redeems a subscription rate-limit reset pass from notice or panel and settles without double-charging', async () => {
+    const resetHost = await startTestHost({ demo: false })
+    try {
+      const resetOwner = await resetHost.enroll({ listener: 'unix' })
+      const now = Date.now()
+      const bin = join(resetHost.root, 'bin-passes')
+      await mkdir(bin)
+      const command = join(bin, 'codex')
+      await writeFile(command, `#!/bin/sh\nexec '${process.execPath}' '${FAKE_CODEX_APP_SERVER}' "$@"\n`)
+      await chmod(command, 0o755)
+      const limitsFile = join(resetHost.root, 'codex-passes-limits.json')
+      const blockedLimits = (fiveHour: number, weekly: number) => ({
+        limitId: 'codex',
+        limitName: null,
+        primary: { usedPercent: fiveHour, windowDurationMins: 300, resetsAt: seconds(now + 2.5 * HOUR) },
+        secondary: { usedPercent: weekly, windowDurationMins: 10080, resetsAt: seconds(now + 143.5 * HOUR) },
+        planType: 'plus',
+        rateLimitReachedType: 'rate_limit_reached',
+      })
+      await writeFile(
+        limitsFile,
+        JSON.stringify({
+          ordinaryUsageAllowed: false,
+          rateLimits: blockedLimits(100, 68),
+          rateLimitsByLimitId: { codex: blockedLimits(100, 68) },
+          rateLimitResetCredits: {
+            availableCount: 2,
+            credits: [{ id: 'c1', resetType: 'codexRateLimits', status: 'available', expiresAt: seconds(now + 72 * HOUR) }],
+          },
+          accountId: 'acct_passes_01',
+          rateLimitUpsell: null,
+        }),
+      )
+      await resetOwner.confirmedJson('agents', {
+        body: {
+          id: 'codex-passes',
+          name: 'Codex',
+          presetId: 'codex',
+          command,
+          args: [],
+          env: { FAKE_CODEX_RATE_LIMITS_FILE: limitsFile },
+        },
+      })
+      const { sessionId: passSession } = await resetOwner.confirmedJson<{ sessionId: string }>('tasks', {
+        body: { prompt: 'echo hi', requestId: randomUUID(), harnessId: 'codex-passes' },
+      })
+      for (let tries = 0; (await resetOwner.json<TaskDetail>(`tasks/${passSession}`)).summary.status !== 'idle'; tries++) {
+        if (tries > 300) throw new Error('the codex-passes session did not settle')
+        await new Promise(done => setTimeout(done, 50))
+      }
+      await expect
+        .poll(
+          async () => (await resetOwner.json<AppSnapshot>('snapshot')).catalog?.harnesses.find(item => item.id === 'codex-passes')?.quota,
+        )
+        .toMatchObject({ state: 'limited', resetCredits: { availableCount: 2 } })
+
+      const settlePaint = (page: Page) =>
+        page.evaluate(async () => {
+          await Promise.allSettled(document.getAnimations().map(animation => animation.finished))
+          await new Promise(done => requestAnimationFrame(() => requestAnimationFrame(done)))
+        })
+
+      // A view-only browser sees the available pass count read-only, never the redeem triggers.
+      const viewContext = await browser.newContext({
+        viewport: { width: 1440, height: 900 },
+        colorScheme: 'light',
+        reducedMotion: 'reduce',
+        locale: 'zh-CN',
+      })
+      const viewPage = await viewContext.newPage()
+      viewPage.setDefaultTimeout(15_000)
+      try {
+        await enrollBrowser(viewPage, resetHost, { url: (await resetHost.invite(['view'], 'loopback-tcp')).url })
+        await openSession(viewPage, passSession)
+        await chip(viewPage).getByText('5 小时 100% · 周 68%', { exact: true }).waitFor()
+        expect(await viewPage.locator('.composer-quota-notice').count()).toBe(0)
+        expect(await viewPage.getByRole('button', { name: '使用重置卡…', exact: true }).count()).toBe(0)
+        await chip(viewPage).click()
+        await surface(viewPage).waitFor()
+        const pass = surface(viewPage).locator('.quota-pass')
+        await pass.getByText('可用重置卡 2 张', { exact: true }).waitFor()
+        expect(await pass.getByRole('button', { name: '使用重置卡', exact: true }).count()).toBe(0)
+      } finally {
+        await viewContext.close()
+      }
+
+      // A browser with `run` sees the notice and can inspect the armed pass at all widths & themes before redeeming.
+      for (const width of [1440, 768, 390]) {
+        const phone = width === 390
+        const context = await browser.newContext({
+          viewport: { width, height: 900 },
+          colorScheme: 'light',
+          hasTouch: phone,
+          reducedMotion: 'reduce',
+          locale: 'zh-CN',
+        })
+        const page = await context.newPage()
+        page.setDefaultTimeout(15_000)
+        try {
+          await enrollBrowser(page, resetHost, { scopes: ['view', 'run', 'admin'] })
+          await openSession(page, passSession)
+          const notice = page.locator('main.workspace:not([inert]) .composer-quota-notice')
+          await notice.waitFor()
+          expect(await notice.textContent()).toMatch(/^Codex 5 小时额度已用尽 · 2 小时 (?:2\d|30) 分钟后重置 · 可用重置卡 2 张/u)
+          const noticeBtn = notice.getByRole('button', { name: '使用重置卡…', exact: true })
+          await noticeBtn.waitFor()
+
+          for (const theme of ['light', 'dark'] as const) {
+            await page.emulateMedia({ colorScheme: theme })
+            await settlePaint(page)
+            await noHorizontalOverflow(page)
+            await page.screenshot({ path: `${OUTPUT}/reset-notice--${width}-${theme}.png`, animations: 'disabled' })
+          }
+
+          await page.emulateMedia({ colorScheme: 'light' })
+          await noticeBtn.click()
+          await surface(page).waitFor()
+          const pass = surface(page).locator('.quota-pass[data-armed]')
+          await pass.waitFor()
+          await pass.getByText('使用 1 张重置卡重置 Codex 当前周期额度？确认后剩余 1 张。', { exact: true }).waitFor()
+          const confirmBtn = pass.getByRole('button', { name: '确认重置', exact: true })
+          await expect.poll(() => confirmBtn.evaluate(element => element === document.activeElement)).toBe(true)
+
+          for (const theme of ['light', 'dark'] as const) {
+            await page.emulateMedia({ colorScheme: theme })
+            await settlePaint(page)
+            await noHorizontalOverflow(page)
+            await page.screenshot({ path: `${OUTPUT}/reset-armed--${width}-${theme}.png`, animations: 'disabled' })
+          }
+        } finally {
+          await context.close()
+        }
+      }
+
+      // Escape cancels only the confirmation drawer, returns focus, and redeeming resets limits cleanly.
+      const context = await browser.newContext({
+        viewport: { width: 1440, height: 900 },
+        colorScheme: 'light',
+        reducedMotion: 'reduce',
+        locale: 'zh-CN',
+      })
+      const page = await context.newPage()
+      page.setDefaultTimeout(15_000)
+      try {
+        await enrollBrowser(page, resetHost, { scopes: ['view', 'run', 'admin'] })
+        await openSession(page, passSession)
+        await page
+          .locator('main.workspace:not([inert]) .composer-quota-notice')
+          .getByRole('button', { name: '使用重置卡…', exact: true })
+          .click()
+        await surface(page).locator('.quota-pass[data-armed]').waitFor()
+        const pass = surface(page).locator('.quota-pass')
+        await expect
+          .poll(() => pass.getByRole('button', { name: '确认重置', exact: true }).evaluate(element => element === document.activeElement))
+          .toBe(true)
+
+        await page.keyboard.press('Escape')
+        await expect.poll(() => surface(page).locator('.quota-pass[data-armed]').count()).toBe(0)
+        expect(await surface(page).isVisible()).toBe(true)
+        const triggerBtn = pass.getByRole('button', { name: '使用重置卡', exact: true })
+        await expect.poll(() => triggerBtn.evaluate(element => element === document.activeElement)).toBe(true)
+
+        await triggerBtn.click()
+        await surface(page).locator('.quota-pass[data-armed]').waitFor()
+        await pass.getByRole('button', { name: '确认重置', exact: true }).click()
+
+        await pass.getByText('额度已重置 · 剩余 1 张', { exact: true }).waitFor()
+        await pass.getByText('无需重置', { exact: true }).waitFor()
+        await expect.poll(() => surface(page).locator('.limit-window').getByText('已用 0%', { exact: true }).count()).toBe(2)
+        expect(await page.locator('.composer-quota-notice').count()).toBe(0)
+        await settlePaint(page)
+        await noHorizontalOverflow(page)
+        await page.screenshot({ path: `${OUTPUT}/reset-done--1440-light.png`, animations: 'disabled' })
+
+        await page.setViewportSize({ width: 390, height: 900 })
+        await page.emulateMedia({ colorScheme: 'dark' })
+        await pass.getByText('额度已重置 · 剩余 1 张', { exact: true }).waitFor()
+        await settlePaint(page)
+        await noHorizontalOverflow(page)
+        await page.screenshot({ path: `${OUTPUT}/reset-done--390-dark.png`, animations: 'disabled' })
+      } finally {
+        await context.close()
+      }
+    } finally {
+      await resetHost.close()
+    }
+  })
 })

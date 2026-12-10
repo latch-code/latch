@@ -67,6 +67,8 @@ export interface HostFeatures {
   /** Saved Harness instances can bind a distinct local login. */
   harnessAccounts?: true
   usage?: true
+  /** `POST /agents/:id/quota/reset` & `GET /agents/:id/quota/resets/:requestId`: redeem a subscription reset pass. */
+  quotaReset?: true
   /** `/model-usage`, `/model-spend`: the usage ledger's sums, prices and monthly budgets. */
   modelUsage?: true
   /** Updating an existing address, protocol or key compares the service target inside the Host write lock. */

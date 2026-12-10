@@ -341,6 +341,7 @@ const SAMPLES: Record<AuditAction, Record<string, unknown>> = {
   'agent.logout': { agentId: 'codex' },
   'agent.quota.read': { agentId: 'dsh', presetId: 'dsh' },
   'agent.quota.requested': { agentId: 'codex' },
+  'agent.quota.reset': { agentId: 'codex', requestHash: hex },
   'agent.defined': { agentId: 'codex', definitionHash: hex, created: true, sharedSessions: true },
   'agent.deleted': { agentId: 'codex', directoryRemoval: true },
   'session.account.changed': { sessionId, from: 'codex', to: 'codex-work', sameStore: true },

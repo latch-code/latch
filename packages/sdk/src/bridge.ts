@@ -17,6 +17,7 @@ import type {
   HarnessOwnMcp,
   HarnessQuota,
   HarnessQuotaRead,
+  QuotaResetOutcome,
   CatalogueRead,
   ModelCapabilities,
   PermissionTier,
@@ -696,6 +697,15 @@ export interface Bridge {
    * anything is started or asked, and its failure stops the read.
    */
   refreshQuota?(options?: { retry?: boolean; before?: () => Promise<void> }): Promise<void>
+  /**
+   * Optional, with `HarnessCapabilities.models.quotaReset`. Redeems one of the subscription's rate-limit reset passes on
+   * a way that opens no session and runs no model turn, passing `idempotencyKey` (a UUID) so a retry does not redeem a
+   * second pass, then re-reads the limits. `before` runs once just before anything is started or asked.
+   */
+  resetQuota?(input: {
+    idempotencyKey: string
+    before?: () => Promise<void>
+  }): Promise<{ outcome: QuotaResetOutcome; quota?: HarnessQuota }>
   /**
    * Optional, with `ownMcp`. 读取: asks the harness, in a process with no session, for every MCP server it has
    * configured, which it starts to answer; one read at a time. `before` runs once, just before the process starts.
