@@ -37,7 +37,7 @@ export async function syncDirectory(directory: string): Promise<void> {
  * it (created exclusively under a unique name), fsyncs it, renames it over `path` and fsyncs the directory. The rename
  * replaces a symlink at `path` instead of following it. The temporary file is removed when a step up to the rename fails.
  */
-export async function writeFileAtomic(path: string, data: string, options: AtomicWriteOptions = {}): Promise<void> {
+export async function writeFileAtomic(path: string, data: string | Uint8Array, options: AtomicWriteOptions = {}): Promise<void> {
   const { prefix = `.${basename(path)}-`, fs = nodeFs, syncParent = true } = options
   const directory = dirname(path)
   const temporary = join(directory, `${prefix}${randomUUID()}.tmp`)

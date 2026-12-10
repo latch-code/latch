@@ -1,3 +1,4 @@
+import { webcrypto } from 'node:crypto'
 import { mkdtemp, open, readFile, readdir, rename, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join, relative } from 'node:path'
@@ -124,6 +125,69 @@ describe('the Standard store, one file per session', () => {
     expect(Object.keys(back.tasks)).toEqual(['task-one'])
     expect(back.receipts['prompt-one']).toEqual({ taskId: 'task-one', payloadHash: 'p' })
     expect(back.tombstones).toHaveProperty('task-two')
+  })
+
+  it('hashes and writes the same large UTF-8 bytes, with deduplication after reopening and an atomic retry', async () => {
+    const dataDir = await directory()
+    const id = 'task-large'
+    const target = sessionPath(id)
+    let fail = false
+    const { fs, renamed } = recording(dataDir, path => fail && path === target)
+    const written: Uint8Array[] = []
+    const openFile = fs.open
+    fs.open = async (path, flags, mode) => {
+      const handle = await openFile(path, flags, mode)
+      const write = handle.writeFile.bind(handle)
+      vi.spyOn(handle, 'writeFile').mockImplementation((data, options) => {
+        if (data instanceof Uint8Array) written.push(data)
+        return write(data, options)
+      })
+      return handle
+    }
+    const digest = vi.spyOn(webcrypto.subtle, 'digest')
+    const store = createSnapshotStore(dataDir, { fs })
+    const file = join(dataDir, 'runtime-store', target)
+    const body = 'x'.repeat(8 * 1024 * 1024)
+    let committed: RuntimeState
+    try {
+      await store.load()
+      const original = task(id)
+      original.messages[0]!.text = body + '旧😀'
+      const small = task('task-small', 'original')
+      const state = { ...emptyRuntimeState(), tasks: { [id]: original, 'task-small': small } }
+      await store.commit(state)
+      expect(digest).toHaveBeenCalledTimes(1)
+      expect(written[0]).toBe(digest.mock.calls[0]![1])
+      const before = await readFile(file)
+      expect(before.equals(Buffer.from(`${JSON.stringify({ id, state: { task: original } })}\n`))).toBe(true)
+
+      const replacement = { ...original, revision: 2, messages: [{ ...original.messages[0]!, text: body + '新🍵' }] }
+      const changed = { ...state, tasks: { ...state.tasks, [id]: replacement } }
+      fail = true
+      await expect(
+        store.commit({ ...changed, tasks: { ...changed.tasks, 'task-small': task('task-small', 'partially committed') } }),
+      ).rejects.toThrow(`Crashed before ${target}`)
+      expect((await readFile(file)).equals(before)).toBe(true)
+      fail = false
+      await store.commit(changed)
+      committed = changed
+      expect(written[2]).toBe(digest.mock.calls[2]![1])
+    } finally {
+      digest.mockRestore()
+      await store.close()
+    }
+    renamed.length = 0
+    const reopened = createSnapshotStore(dataDir, { fs })
+    try {
+      const state = await reopened.load()
+      expect(state.tasks[id]?.messages[0]?.text.slice(-3)).toBe('新🍵')
+      expect(state.tasks['task-small']?.messages[0]?.text).toBe('original')
+      // A schema can reorder keys on load; deduplication compares the exact bytes committed before closing.
+      await reopened.commit(committed)
+      expect(renamed).not.toContain(target)
+    } finally {
+      await reopened.close()
+    }
   })
 
   it('migrates runtime.json, deleting it once the layout reads back as it, and finishes a migration a crash stopped', async () => {

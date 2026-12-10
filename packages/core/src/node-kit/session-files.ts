@@ -1,3 +1,4 @@
+import { webcrypto } from 'node:crypto'
 import { mkdir, readFile, readdir, rename, unlink } from 'node:fs/promises'
 import { basename, dirname, join } from 'node:path'
 import { syncDirectory, writeFileAtomic, type AtomicWriteFs } from './atomic.ts'
@@ -45,6 +46,8 @@ export const UNLISTED_SESSIONS = 'unlisted'
 const SESSION_FILE = /^(?:[a-z0-9][a-z0-9_-]{7,127}|=[0-9a-f]{64})\.json$/u
 /** Sessions read or written at once. */
 const PARALLEL = 8
+/** UTF-16 code units. Reading the length avoids encoding or counting the small files twice. */
+const LARGE_SESSION_LENGTH = 8 * 1024 * 1024
 
 export interface SessionFilesOptions {
   /** The layout's own directory, created 0700. */
@@ -223,11 +226,44 @@ export function sessionFiles(options: SessionFilesOptions): SessionFiles {
     sessionsDirReady = true
   }
 
-  async function writeSessions(entries: ReadonlyArray<readonly [string, string]>): Promise<void> {
-    if (!entries.length) return
-    await ensureSessionsDir()
-    await inBatches(entries, ([id, text]) => writeFileAtomic(pathOf(id), text, { prefix, syncParent: false, ...(fs ? { fs } : {}) }))
-    await syncDirectory(sessionsDir)
+  function replaceSession(id: string, data: string | Uint8Array): Promise<void> {
+    // A later file or the directory sync can fail after this rename. A retry must recheck the attempted file.
+    digests.delete(id)
+    return writeFileAtomic(pathOf(id), data, { prefix, syncParent: false, ...(fs ? { fs } : {}) })
+  }
+
+  async function writeSessions(entries: ReadonlyArray<readonly [string, string]>, changedOnly: boolean): Promise<Map<string, string>> {
+    const small: Array<readonly [string, string]> = []
+    const large: Array<readonly [string, string]> = []
+    const written = new Map<string, string>()
+    for (const entry of entries) {
+      const [id, text] = entry
+      if (!changedOnly) {
+        small.push(entry)
+      } else if (text.length >= LARGE_SESSION_LENGTH) {
+        large.push(entry)
+      } else {
+        const digest = sha256Hex(text)
+        if (digests.get(id) === digest) continue
+        small.push(entry)
+        written.set(id, digest)
+      }
+    }
+    if (small.length) {
+      await ensureSessionsDir()
+      await inBatches(small, ([id, text]) => replaceSession(id, text))
+    }
+    // Encode each large session once. Hash and write it before allocating bytes for the next one.
+    for (const [id, text] of large) {
+      const bytes = Buffer.from(text, 'utf8')
+      const digest = Buffer.from(await webcrypto.subtle.digest('SHA-256', bytes)).toString('hex')
+      if (digests.get(id) === digest) continue
+      await ensureSessionsDir()
+      await replaceSession(id, bytes)
+      written.set(id, digest)
+    }
+    if (small.length || written.size) await syncDirectory(sessionsDir)
+    return written
   }
 
   async function sessionNames(): Promise<string[] | undefined> {
@@ -330,7 +366,7 @@ export function sessionFiles(options: SessionFilesOptions): SessionFiles {
     if (index === undefined) {
       // First open after the single file, or again after a crash before the migration's index: no session file is on
       // record without an index, so whatever an earlier attempt left is written again from the legacy file.
-      await writeSessions(sessions)
+      await writeSessions(sessions, false)
       await writeFileAtomic(indexFile, expected, { prefix, ...(fs ? { fs } : {}) })
       index = expected
     }
@@ -418,17 +454,11 @@ export function sessionFiles(options: SessionFilesOptions): SessionFiles {
       const order = [...commit.order.filter(id => !held.has(id)), ...listed.filter(id => held.has(id))]
       const members = new Set(order)
       if (members.size !== order.length) throw new Error('Duplicate session in the order')
-      const writes: Array<readonly [string, string]> = []
-      const written = new Map<string, string>()
-      for (const [id, state] of commit.sessions) {
+      const sessions = commit.sessions.map(([id, state]) => {
         if (held.has(id)) throw new Error('A held session is never written')
         if (!members.has(id)) throw new Error('A written session must be listed')
-        const text = sessionText(id, state)
-        const digest = sha256Hex(text)
-        if (digests.get(id) === digest) continue
-        writes.push([id, text])
-        written.set(id, digest)
-      }
+        return [id, sessionText(id, state)] as const
+      })
       const reordered = order.length !== listed.length || order.some((id, i) => listed[i] !== id)
       const removed = reordered ? listed.filter(id => !members.has(id)) : []
       if (commit.header !== undefined && commit.header !== headerState) {
@@ -446,13 +476,13 @@ export function sessionFiles(options: SessionFilesOptions): SessionFiles {
           nextIndex = indexText(order, headerState, nextRemoved)
         }
       }
-      if (indexDigest === undefined && writes.length) {
+      if (indexDigest === undefined && sessions.length) {
         // The first session of a new store: an index comes first, so that no session file is ever without one.
         const empty = indexText([], emptyHeader, [])
         await writeFileAtomic(indexFile, empty, { prefix, ...(fs ? { fs } : {}) })
         indexDigest = sha256Hex(empty)
       }
-      await writeSessions(writes)
+      const written = await writeSessions(sessions, true)
       for (const [id, digest] of written) digests.set(id, digest)
       if (nextIndex !== undefined && sha256Hex(nextIndex) !== indexDigest) {
         await writeFileAtomic(indexFile, nextIndex, { prefix, ...(fs ? { fs } : {}) })
