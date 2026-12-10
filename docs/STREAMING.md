@@ -74,7 +74,7 @@ Provider.stream             Standard Runtime             Host                   
 
 ## Host 的状态流
 
-源码：[server.ts](../apps/host/src/server.ts)、[hub.ts](../apps/host/src/hub.ts)、[bridge.ts](../packages/sdk/src/bridge.ts)、[types.ts](../packages/protocol/src/types.ts)。各 Harness 的变化通知先经 HarnessHub 汇合。
+源码：[server.ts](../apps/host/src/server.ts)、[hub.ts](../apps/host/src/hub.ts)、[bridge.ts](../packages/sdk/src/bridge.ts)、[types.ts](../packages/protocol/src/types.ts)。各 Harness 的变化通知先经 HarnessHub 汇合。Host 读取变化会话后，由 [SessionObservations](../apps/host/src/session-observations.ts) 对比上次的摘要、审批和待处理事项，分别决定是否更新列表、是否核对通知。普通运行只在模型、命令和工具间切换时，Host 跳过这次通知核对与手机推送调度。
 
 **订阅。** `GET /link/api/events?sessionId=<当前会话>`，凭据与其他 API 相同，需要 `view`。不传 `sessionId` 时只收整体与列表变化。只推选中会话的正文是带宽策略，不是会话级权限；私有会话另按设备的数据范围过滤。流打开后 Host 先发一个 `refresh`。
 
@@ -85,10 +85,12 @@ Provider.stream             Standard Runtime             Host                   
 | `task-state` | 某会话变化，且此连接选中它 | 经版本门禁后替换当前 detail，并合并该会话的摘要与审批 |
 | `task-delta` | 已协商且已发过完整基线，只有正文或思考变长（见[协商后的正文追加](#协商后的正文追加)） | 校验基线后重建 detail，再过同一道版本门禁 |
 | `task-messages` | 协商了 `delta-v2` 且已发过完整基线，其他内容变了（见[协商后的消息变化](#协商后的消息变化)） | 校验基线后只替换变了的消息与字段，再过同一道版本门禁 |
-| `tasks-invalidated` | 未选中的会话的摘要或审批变了 | 只同步 snapshot，不为每个 token 拉取 detail |
+| `tasks-invalidated` | 未选中的会话的摘要或审批变了 | 后台运行只切换模型、工具或命令时，网页可原地更新已有行；其他变化重读 snapshot |
 | `refresh` | 设备、配置等整体变化（含 Harness 版本检测结果），流刚打开，或本轮有会话读取失败 | 同步 snapshot 与选中的 detail |
 | `host-state` | Host 即将不再应答（`stopping`、`sleeping`）或电脑醒来（`awake`） | 见 [Host 宣布的停止与睡眠](#host-宣布的停止与睡眠) |
 | `app.data`、`app.updated` | 插件页面的文档或已应用页面变了 | 见 [APP-PAGES.md](./APP-PAGES.md#存储) 与[桥](./APP-PAGES.md#桥) |
+
+网页以 `activity=1` 订阅。普通 Code 会话的阶段变化可以带 `activityUpdate`；涉及私有数据、待办或团队等汇总视图时沿用完整列表同步。网页收到阶段更新时，只在连接已同步、完整快照的版本至少为 `baseRevision`、列表里仍是同一次运行时应用。行只接收列表可见的运行状态、更新时间和用量。正在重读快照、缺少对应行或基线过旧时，按普通列表提示同步。更新一行沿用原快照的版本，同批其他会话的提示仍会处理。原生重放保留普通列表提示。
 
 摘要里的看板组（`board`）随会话元数据、记号与 Host 的交付事实变化，也经 `tasks-invalidated` 与 `task-state` 送达，事件种类不变。
 
@@ -238,7 +240,7 @@ Host 从启动起在内存里计数自己发出的字节（[traffic.ts](../apps/
 
 状态读取失败后点「重试」，页面重读快照及选中的会话。若当前事件流在最近 20 秒内收到过响应头、数据或心跳，就沿用它；流已断开或过久没有动静时，同时重开事件流。旧连接上的读取完成后，仍须由新连接完成自己的同步。
 
-**`refresh` 与 `tasks-invalidated`** 只在 `instanceId` 与当前 Host 相同且 revision 新于当前 snapshot 时触发同步；`instanceId` 不同则立即重新同步并重新绑定。收到更新的全局 `refresh` 时，浏览器中断还在等待的旧详情，先检查新快照，再读取仍可见的会话。
+**`refresh` 与 `tasks-invalidated`** 在 `instanceId` 与当前 Host 相同且 revision 新于当前 snapshot 时处理；`instanceId` 不同则立即重新同步并重新绑定。收到更新的全局 `refresh` 时，浏览器中断还在等待的旧详情，先检查新快照，再读取仍可见的会话。
 
 **重新建立与跟随。** `useHarness` 的 `resyncs` 只在重新建立状态的同步发布快照时加一：首次加载与连接页的重试、事件流首次打开或断开后重连、重新联网或页面重新可见、续期之后、任一请求发现凭据失效之后、断线时的同步，以及人按下的同步或重试。跟随变化的同步（`refresh`、`tasks-invalidated`、`task-state`、用户操作之后的刷新、选择会话）不加；排在一起的请求有一个是重新建立就算重新建立。界面用它作一次性过渡的纪元，见 [DESIGN.md](./DESIGN.md)「界面原语」。
 

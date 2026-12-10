@@ -1,5 +1,5 @@
-import { randomUUID } from 'node:crypto'
-import { mkdtemp, rm } from 'node:fs/promises'
+import { generateKeyPairSync, randomUUID } from 'node:crypto'
+import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { setTimeout as delay } from 'node:timers/promises'
@@ -11,6 +11,9 @@ import type { TestDevice } from '@latch-code/testkit'
 import { createOfflineTicket } from '../src/auth.ts'
 import { HarnessHub } from '../src/hub.ts'
 import { HostRelayController } from '../src/relay/controller.ts'
+import { NativePush } from '../src/native-push.ts'
+import { NativeReplay } from '../src/native-replay.ts'
+import { HostNotificationHub } from '../src/notifications.ts'
 import type { TrafficSummary } from '../src/traffic.ts'
 import { startTestHost, type TestHost, type TestHostOptions } from './helpers/host.ts'
 
@@ -586,6 +589,18 @@ describe('streamed task state', () => {
 
   it('uses the O(1) summary fast path for unwatched background sessions without invoking detail() or spamming other sessions', async () => {
     const dataDir = await directory()
+    await mkdir(join(dataDir, 'identity'), { recursive: true, mode: 0o700 })
+    const { privateKey } = generateKeyPairSync('ec', { namedCurve: 'prime256v1' })
+    await writeFile(
+      join(dataDir, 'identity', 'apns.json'),
+      JSON.stringify({
+        environment: 'sandbox',
+        teamId: 'ABCDEFGHIJ',
+        keyId: '1234567890',
+        privateKey: privateKey.export({ type: 'pkcs8', format: 'pem' }),
+      }),
+      { mode: 0o600 },
+    )
     let notify: (sessionId?: string) => void = () => {}
     const baseMs = Math.floor(Date.now() / 60_000) * 60_000
     const ts = (offsetMs: number) => new Date(baseMs + offsetMs).toISOString()
@@ -595,6 +610,7 @@ describe('streamed task state', () => {
         id: 'bg-session',
         title: 'Background',
         status: 'running',
+        runId: 'r1',
         updatedAt: ts(1_000),
         usage: { inputTokens: 100, outputTokens: 10 },
         live: { runId: 'r1', activity: 'tool', since: ts(0), lastEventAt: ts(1_000) },
@@ -647,7 +663,10 @@ describe('streamed task state', () => {
         }
       },
     }
-    const { device } = await testHost({
+    // The fixture can enroll both readers before an external run starts.
+    const running = bg.summary
+    bg.summary = { ...running, status: 'idle', live: undefined }
+    const { t, device } = await testHost({
       dataDir,
       demo: false,
       harnessId: 'fast-bg',
@@ -663,15 +682,30 @@ describe('streamed task state', () => {
         },
       ],
     })
-    await delay(100)
-    const fgEvents = await events(device, `?sessionId=${fg.summary.id}`)
+    const work = await t.enroll({ listener: 'loopback-tcp', scopes: ['view'], dataScope: 'work' })
+    const narrowEvents = await events(work, '?activity=1')
+    const legacyEvents = await events(device, '')
+    const push = vi.spyOn(NativePush.prototype, 'schedule')
+    const replay = vi.spyOn(NativeReplay.prototype, 'publish')
+    const reconciled = vi.spyOn(HostNotificationHub.prototype, 'reconcile')
+    const listings = vi.spyOn(t.host.bridge, 'listTasksProven')
+    cleanups.push(async () => {
+      push.mockRestore()
+      replay.mockRestore()
+      reconciled.mockRestore()
+      listings.mockRestore()
+    })
+    const fgEvents = await events(device, `?sessionId=${fg.summary.id}&activity=1`)
     await vi.waitFor(() => expect(fgEvents.length).toBeGreaterThanOrEqual(1))
     detailCalls.length = 0
 
     // First background update establishes its summary signature and invalidates once.
+    bg.summary = running
     notify(bg.summary.id)
     await vi.waitFor(() => expect(fgEvents.some(e => e.type === 'tasks-invalidated' && e.sessionId === bg.summary.id)).toBe(true))
     expect(detailCalls).toEqual([])
+    await vi.waitFor(() => expect(reconciled).toHaveBeenCalled())
+    expect(push).toHaveBeenCalled()
 
     // Repeated sub-minute running ticks (updatedAt + usage + lastEventAt) must call neither detail() nor tasks-invalidated.
     const countBefore = fgEvents.filter(e => e.type === 'tasks-invalidated').length
@@ -688,10 +722,93 @@ describe('streamed task state', () => {
     expect(detailCalls).toEqual([])
     expect(fgEvents.filter(e => e.type === 'tasks-invalidated')).toHaveLength(countBefore)
 
-    // Completing the background run immediately notifies the foreground stream without ever reading bg's detail().
-    bg.summary = { ...bg.summary, status: 'idle', updatedAt: ts(11_000), live: undefined }
-    notify(bg.summary.id)
-    await vi.waitFor(() => expect(fgEvents.filter(e => e.type === 'tasks-invalidated')).toHaveLength(countBefore + 1))
+    const backgroundEvents = (stream: typeof fgEvents) =>
+      stream.filter((event): event is ChangeEvent => event.type === 'tasks-invalidated' && event.sessionId === bg.summary.id)
+    const baseRevision = backgroundEvents(fgEvents)[0]!.revision
+    listings.mockClear()
+    reconciled.mockClear()
+    push.mockClear()
+    for (const [step, activity] of (['model', 'command', 'tool', 'model'] as const).entries()) {
+      const at = ts(11_000 + step * 1_000)
+      bg.summary = {
+        ...bg.summary,
+        updatedAt: at,
+        live: { ...bg.summary.live!, activity, commandName: 'detail-only command', since: at, lastEventAt: at },
+      }
+      notify(bg.summary.id)
+      await vi.waitFor(() => {
+        for (const stream of [fgEvents, narrowEvents])
+          expect(backgroundEvents(stream).at(-1)).toMatchObject({
+            activityUpdate: { baseRevision, updatedAt: at, live: { runId: 'r1', activity } },
+          })
+      })
+      const event = backgroundEvents(fgEvents).at(-1)
+      await vi.waitFor(() => expect(backgroundEvents(legacyEvents).at(-1)?.revision).toBe(event?.revision))
+      expect(backgroundEvents(legacyEvents).at(-1)?.activityUpdate).toBeUndefined()
+      expect(JSON.stringify(event)).not.toContain('detail-only command')
+      expect(replay.mock.calls.some(([retained]) => retained.type === 'tasks-invalidated' && retained.revision === event?.revision)).toBe(
+        true,
+      )
+      expect(replay.mock.calls.every(([retained]) => retained.type !== 'tasks-invalidated' || retained.activityUpdate === undefined)).toBe(
+        true,
+      )
+    }
     expect(detailCalls).toEqual([])
+    expect(listings).not.toHaveBeenCalled()
+    expect(reconciled).not.toHaveBeenCalled()
+    expect(push).not.toHaveBeenCalled()
+
+    // Real decisions can still come from a driver's detail, and need the full notification path.
+    bg.approvals = [
+      { id: 'background-approval', sessionId: bg.summary.id, toolName: 'shell', reason: 'Fixture request', requestedAt: ts(15_000) },
+    ]
+    bg.summary = {
+      ...bg.summary,
+      status: 'waiting-approval',
+      updatedAt: ts(15_000),
+      live: { ...bg.summary.live!, activity: 'approval', since: ts(15_000), lastEventAt: ts(15_000) },
+    }
+    notify(bg.summary.id)
+    await vi.waitFor(() => expect(reconciled.mock.calls.at(-1)?.[0].approvals).toMatchObject([{ id: 'background-approval' }]))
+    expect(listings).toHaveBeenCalled()
+    expect(push).toHaveBeenCalled()
+    expect(backgroundEvents(fgEvents).at(-1)?.activityUpdate).toBeUndefined()
+    expect(detailCalls).toContain(bg.summary.id)
+
+    // Completion still needs an ordinary invalidation without a detail read.
+    detailCalls.length = 0
+    reconciled.mockClear()
+    bg.approvals = []
+    bg.summary = { ...bg.summary, status: 'idle', updatedAt: ts(16_000), live: undefined }
+    notify(bg.summary.id)
+    await vi.waitFor(() => {
+      expect(backgroundEvents(fgEvents)).toHaveLength(countBefore + 6)
+      expect(reconciled.mock.calls.at(-1)?.[0].tasks).toEqual(
+        expect.arrayContaining([expect.objectContaining({ id: bg.summary.id, status: 'idle' })]),
+      )
+    })
+    expect(backgroundEvents(fgEvents).at(-1)?.activityUpdate).toBeUndefined()
+    expect(detailCalls).toEqual([])
+
+    bg.summary = {
+      ...bg.summary,
+      agentPrivate: true,
+      status: 'running',
+      runId: 'private-run',
+      updatedAt: ts(17_000),
+      live: { runId: 'private-run', activity: 'model', since: ts(17_000), lastEventAt: ts(17_000) },
+    }
+    notify(bg.summary.id)
+    await vi.waitFor(() => expect(backgroundEvents(fgEvents)).toHaveLength(countBefore + 7))
+    bg.summary = { ...bg.summary, live: { ...bg.summary.live!, activity: 'tool', since: ts(18_000), lastEventAt: ts(18_000) } }
+    notify(bg.summary.id)
+    await vi.waitFor(() => expect(backgroundEvents(fgEvents)).toHaveLength(countBefore + 8))
+    expect(backgroundEvents(fgEvents).at(-1)?.activityUpdate).toBeUndefined()
+    fg.summary = { ...fg.summary, title: 'Public update after the private changes' }
+    notify(fg.summary.id)
+    await vi.waitFor(() =>
+      expect(narrowEvents.some(event => event.type === 'tasks-invalidated' && event.sessionId === fg.summary.id)).toBe(true),
+    )
+    expect(backgroundEvents(narrowEvents)).toHaveLength(countBefore + 6)
   })
 })

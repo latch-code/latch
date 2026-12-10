@@ -2,7 +2,7 @@
 import { act, createElement } from 'react'
 import { createRoot } from 'react-dom/client'
 import { expect, it, vi } from 'vitest'
-import type { AppSnapshot, TaskDetail } from '@latch-code/protocol'
+import type { AppSnapshot, ChangeEvent, RunLive, TaskDetail } from '@latch-code/protocol'
 import { api, ApiError } from '../src/core/api.ts'
 import { connectEventStream, type EventStreamHandlers } from '../src/core/eventStream.ts'
 import { useHarness } from '../src/core/useHarness.ts'
@@ -484,6 +484,224 @@ it('shows a refusal of one session’s read at that session and keeps the connec
     expect(vi.mocked(api).mock.calls.map(([path]) => path)).toEqual(['snapshot', 'tasks/session?history=tail'])
     expect(harness.connection).toBe('connected')
     expect(harness.failure).toBeNull()
+  } finally {
+    act(() => root.unmount())
+    container.remove()
+    vi.useRealTimers()
+    vi.resetAllMocks()
+    vi.unstubAllGlobals()
+  }
+})
+
+it('applies repeated background phase changes from the same run and reads the list when their baseline cannot be used', async () => {
+  vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] })
+  const container = document.createElement('div')
+  document.body.append(container)
+  const root = createRoot(container)
+  const startedAt = '2026-12-10T00:00:00.000Z'
+  const updateAt = '2026-12-10T00:01:00.000Z'
+  const liveOf = (id: string, activity: RunLive['activity'] = 'model'): RunLive => ({
+    runId: `run-${id}`,
+    activity,
+    since: startedAt,
+    lastEventAt: updateAt,
+    runStartedAt: startedAt,
+  })
+  const row = (id: string): TaskDetail['summary'] => ({
+    id,
+    harnessId: 'standard',
+    title: id,
+    status: 'running',
+    updatedAt: startedAt,
+    live: liveOf(id),
+  })
+  let revision = 10
+  let dataScope: AppSnapshot['device']['dataScope'] = 'all'
+  let tasks = [row('a'), { ...row('b'), agentPrivate: true as const }]
+  const snapshot = (): AppSnapshot => ({
+    instanceId: 'host',
+    host: { hostId: 'host', devMode: false, presence: { status: 'unavailable' }, tls: null },
+    demo: true,
+    hostName: 'test',
+    revision,
+    tasks,
+    tasksComplete: true,
+    approvals: [],
+    device: {
+      id: 'reader',
+      name: 'Reader',
+      current: true,
+      listener: 'loopback-tcp',
+      scopes: ['view'],
+      status: 'active',
+      dataScope,
+      renewAfter: '',
+      createdAt: '',
+      lastSeenAt: '',
+      credentialExpiresAt: '',
+      fingerprint: '',
+      pairedBy: { method: 'invitation' },
+    },
+  })
+  vi.mocked(api).mockImplementation(async path => {
+    if (path === 'snapshot') return snapshot()
+    expect(path).toBe('tasks/b?history=tail')
+    if (dataScope !== 'all') throw new ApiError(403, 'scope-required', '这台设备没有这个权限。')
+    return {
+      summary: tasks[1]!,
+      liveText: '',
+      cursor: revision,
+      approvals: [],
+      messages: [],
+      sync: { instanceId: 'host', revision },
+    } satisfies TaskDetail
+  })
+  let handlers!: EventStreamHandlers
+  vi.mocked(connectEventStream).mockImplementation((_url, next) => {
+    handlers = next
+    return {
+      open: true,
+      close() {},
+      reconnect() {},
+      repair: () => false,
+      suspend() {},
+      deferReconnect() {},
+    }
+  })
+  let harness!: ReturnType<typeof useHarness>
+  function App() {
+    harness = useHarness(true)
+    return null
+  }
+  const listed = (id: string) => harness.snapshot?.tasks.find(task => task.id === id)
+  const advance = () => act(async () => vi.advanceTimersByTimeAsync(250))
+  const dispatch = (event: ChangeEvent, reader = handlers) =>
+    act(async () => reader.onEvent({ event: event.type, data: JSON.stringify(event) }))
+  const activity = (
+    eventRevision: number,
+    sessionId: string,
+    current: RunLive['activity'],
+    options: Partial<NonNullable<ChangeEvent['activityUpdate']>> = {},
+  ) =>
+    dispatch({
+      type: 'tasks-invalidated',
+      instanceId: 'host',
+      revision: eventRevision,
+      sessionId,
+      activityUpdate: { baseRevision: 10, live: liveOf(sessionId, current), updatedAt: updateAt, ...options },
+    })
+  const requests = () => vi.mocked(api).mock.calls.map(([path]) => path)
+
+  try {
+    await act(async () => root.render(createElement(App)))
+    await act(async () => handlers.onOpen())
+    expect(harness.connection).toBe('connected')
+    expect(vi.mocked(connectEventStream).mock.calls.at(-1)?.[0]).toBe('/link/api/events?activity=1')
+    vi.mocked(api).mockClear()
+    const untouched = listed('b')
+    const usage = { inputTokens: 132, outputTokens: 31 }
+    await activity(11, 'a', 'tool', { usage })
+    expect(listed('a')).toMatchObject({ title: 'a', live: liveOf('a', 'tool'), updatedAt: updateAt, usage })
+    expect(listed('b')).toBe(untouched)
+    await activity(11, 'b', 'command')
+    expect(listed('b')?.live?.activity).toBe('command')
+    await activity(12, 'a', 'model')
+    expect(listed('a')?.live?.activity).toBe('model')
+    expect(listed('a')).not.toHaveProperty('usage')
+    expect(harness.snapshot?.revision).toBe(10)
+    await advance()
+    expect(requests()).toEqual([])
+
+    await act(async () => harness.select('b'))
+    await act(async () => handlers.onOpen())
+    expect(harness.detail?.summary.id).toBe('b')
+    const revokedReader = handlers
+    vi.mocked(api).mockClear()
+    await activity(12, 'a', 'tool')
+    expect(listed('a')?.live?.activity).toBe('tool')
+
+    // A global change at the same revision still reads the current authority and clears the revoked selection.
+    revision = 12
+    dataScope = 'work'
+    tasks = [row('a')]
+    await dispatch({ type: 'refresh', instanceId: 'host', revision })
+    expect(requests()).toEqual(['snapshot', 'tasks/b?history=tail'])
+    expect(listed('a')?.live?.activity).toBe('model')
+    expect(listed('b')).toBeUndefined()
+    expect(harness.detail).toBeNull()
+    await dispatch(
+      {
+        type: 'tasks-invalidated',
+        instanceId: 'host',
+        revision: 13,
+        sessionId: 'b',
+        activityUpdate: { baseRevision: 12, live: liveOf('b', 'tool'), updatedAt: updateAt },
+      },
+      revokedReader,
+    )
+    expect(listed('b')).toBeUndefined()
+    expect(requests()).toEqual(['snapshot', 'tasks/b?history=tail'])
+    await act(async () => harness.select(null))
+    await act(async () => handlers.onOpen())
+    vi.mocked(api).mockClear()
+
+    // A live hint from before a more recent projected phase must never roll it back.
+    await activity(14, 'a', 'tool', { baseRevision: 12 })
+    revision = 14
+    tasks = [{ ...row('a'), live: liveOf('a', 'tool'), updatedAt: updateAt }]
+    await activity(13, 'a', 'command', { baseRevision: 12 })
+    expect(listed('a')?.live?.activity).toBe('tool')
+    expect(requests()).toEqual(['snapshot'])
+    await advance()
+
+    // A missing row and a baseline newer than the confirmed snapshot require HTTP.
+    vi.mocked(api).mockClear()
+    revision = 15
+    tasks = [row('a')]
+    await activity(15, 'unknown', 'tool', { baseRevision: 14 })
+    expect(listed('unknown')).toBeUndefined()
+    expect(requests()).toEqual(['snapshot'])
+
+    // Another invalidation within the coalescing interval defers the read; a phase cannot overtake it.
+    revision = 16
+    await activity(16, 'unknown', 'tool', { baseRevision: 15 })
+    await activity(16, 'a', 'tool', { baseRevision: 15 })
+    expect(listed('a')?.live?.activity).toBe('model')
+    expect(requests()).toEqual(['snapshot'])
+    await advance()
+    expect(requests()).toEqual(['snapshot', 'snapshot'])
+    vi.mocked(api).mockClear()
+    revision = 18
+    await activity(18, 'a', 'tool', { baseRevision: 17 })
+    expect(listed('a')?.live?.activity).toBe('model')
+    await advance()
+    expect(requests()).toEqual(['snapshot'])
+    await advance()
+
+    // An in-flight read can have sampled the old state. Leave it in charge and queue a new listing.
+    vi.mocked(api).mockClear()
+    const earlier = snapshot()
+    let finishListing!: () => void
+    vi.mocked(api).mockImplementationOnce(
+      () =>
+        new Promise(resolve => {
+          finishListing = () => resolve(earlier)
+        }),
+    )
+    const pending = harness.refresh()
+    revision = 19
+    tasks = [{ ...row('a'), live: liveOf('a', 'command'), updatedAt: updateAt }]
+    await activity(19, 'a', 'command', { baseRevision: 18 })
+    expect(listed('a')?.live?.activity).toBe('model')
+    expect(requests()).toEqual(['snapshot'])
+    await act(async () => {
+      finishListing()
+      await pending
+    })
+    expect(requests()).toEqual(['snapshot', 'snapshot'])
+    expect(harness.snapshot?.revision).toBe(19)
+    expect(listed('a')?.live?.activity).toBe('command')
   } finally {
     act(() => root.unmount())
     container.remove()

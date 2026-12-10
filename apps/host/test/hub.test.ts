@@ -7,7 +7,8 @@ import type { Approval, RunLive, TaskSummary } from '@latch-code/protocol'
 import { AppError, type HarnessDriver, type ModelProvider, type Bridge } from '@latch-code/sdk'
 import { createRuntime } from '@latch-code/core'
 import { harnessPromptSource } from '@latch-code/harness-acp'
-import { HarnessHub, listSignature, type HarnessMount } from '../src/hub.ts'
+import { HarnessHub, type HarnessMount } from '../src/hub.ts'
+import { listSignature } from '../src/session-observations.ts'
 import { BranchReader } from '../src/branch-reader.ts'
 
 const cleanups: Array<() => Promise<void>> = []

@@ -1,5 +1,6 @@
 import { approvalPresentation, NativePush, pushActivity, pushChange, pushLookup, type PendingPush } from './native-push.ts'
 import { HostNotificationHub, type RemoteWorkNoticeInput } from './notifications.ts'
+import { SessionObservations } from './session-observations.ts'
 import { ConfigRequests, notSentConfig, type ConfigBegin } from './config-requests.ts'
 import {
   HeldPlugins,
@@ -521,7 +522,7 @@ import {
   type WorkspaceRecord,
 } from './config.ts'
 import type { HarnessKind } from './harness-trust.ts'
-import { HarnessHub, listSignature, runEndOutline, type HubCreateInput } from './hub.ts'
+import { HarnessHub, runEndOutline, type HubCreateInput } from './hub.ts'
 import { BoardDelivery, boardPlace, type DeliveryTarget } from './board.ts'
 import {
   checkedAcceptance,
@@ -1445,6 +1446,7 @@ interface EventStream {
   delta?: TaskDeltaStream
   /** The reader holds the newest turns and reads older ones by cursor: complete states carry only the newest page. */
   historyTail?: true
+  activityUpdates?: true
   scope: string
 }
 
@@ -2882,7 +2884,7 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
       },
       changed: () => refresh(),
       queued: sessionId => {
-        if (sessionId && !sideQuestionModels.has(sessionId)) refresh(sessionId)
+        if (sessionId && !sideQuestionModels.has(sessionId)) queueChange(sessionId)
       },
     })
     // One ledger and one set of budgets for the gateway and the built-in harness: usage metadata, never audit.
@@ -4149,7 +4151,7 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
         fileRoutes.forgetSession(id)
         await attachmentStore.removeTask(id).catch(() => logNoted('cleanup-failed', {}, '未能清理已删除会话的附件'))
         await fileReferences.remove(id).catch(() => logNoted('cleanup-failed', {}, '未能清理已删除会话的文件引用记录'))
-        summaries.delete(id)
+        sessionObservations.forget(id)
         refresh()
       } finally {
         removingSessions.delete(id)
@@ -4224,7 +4226,8 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
     const heldStateTimers = new Map<string, ReturnType<typeof setTimeout>>()
     const nativeReplay = new NativeReplay(instanceId)
     const pendingTasks = new Map<string, number>()
-    const summaries = new Map<string, string>()
+    const sessionObservations = new SessionObservations()
+    const webInvalidations = new WeakMap<ChangeEvent, ChangeEvent>()
     // One decision per approval at a time, so a retried request sees the first one's outcome.
     const decisionLocks = new Map<string, Promise<void>>()
     // One answer per cancel request at a time, so a copy sent while the first is settling gets the same receipt.
@@ -13517,6 +13520,8 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
           res.once('close', () => stream.nativeOpening?.padding?.activity(res, false))
         }
       }
+      // Use the same visibility checks for both versions. Native replay keeps the plain invalidation.
+      if (stream.activityUpdates && event.type === 'tasks-invalidated') event = webInvalidations.get(event) ?? event
       const canonical = event
       const nativeCursor = nativeCursorOverride ?? (stream.nativeOpening ? nativeReplay.cursorOf(canonical) : undefined)
       if (workOnly && event.type === 'task-state') {
@@ -13669,6 +13674,49 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
       eventTimer.unref()
     }
 
+    function hasQueuedNext(sessionId: string): boolean {
+      return promptQueues.view(sessionId).some(item => item.state === 'waiting' || item.delivery === 'sending')
+    }
+
+    function prNoticeOf(sessionId: string) {
+      const follow = harnessHub.prFollow(sessionId)
+      if (!follow?.enabled || !follow.notice) return undefined
+      return { sessionId, at: follow.notice.at, ...(follow.notice.outcome ? { outcome: follow.notice.outcome } : {}) }
+    }
+
+    function observeSummary(summary: TaskSummary, approvals: Approval[], revision: number) {
+      consultationReplies.observed(summary)
+      const { id } = summary
+      const isPrivate = privateSession(summary) || harnessHub.agentPrivate(id)
+      const result = sessionObservations.observe(
+        summary,
+        approvals,
+        {
+          isPrivate,
+          queuedNext: !ACTIVE_STATUSES.has(summary.status) && hasQueuedNext(id),
+          prNotice: prNoticeOf(id),
+          settledApprovalIds: approvals.length
+            ? approvals.filter(approval => harnessHub.receipts.approval(approval.id) !== undefined).map(approval => approval.id)
+            : undefined,
+          pendingQuestionIds: summary.pendingQuestions
+            ? questions
+                .view(id)
+                .filter(question => question.state === 'pending')
+                .map(question => question.id)
+            : undefined,
+        },
+        revision,
+      )
+      return { ...result, isPrivate }
+    }
+
+    function publishInvalidation(sessionId: string, revision: number, isPrivate: boolean, activityUpdate: ChangeEvent['activityUpdate']) {
+      const event = nativeReplay.publish({ type: 'tasks-invalidated', instanceId, revision, sessionId })
+      if (isPrivate) privateHints.add(event)
+      if (activityUpdate && event.type === 'tasks-invalidated') webInvalidations.set(event, { ...event, activityUpdate })
+      return event
+    }
+
     async function flushEvents(): Promise<void> {
       flushing = true
       const global = pendingGlobal
@@ -13703,7 +13751,7 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
           for (const res of streams.keys()) send(res, event)
         }
         let fallback = false
-        let anySummaryChanged = false
+        let anyAttentionChanged = false
         const watchedSessions = new Set<string>()
         for (const stream of streams.values()) if (stream.sessionId) watchedSessions.add(stream.sessionId)
         type TaskFlushItem =
@@ -13744,7 +13792,7 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
           if (item.kind === 'error') {
             // Deleted or unreadable: one refresh per batch lets clients resync from the snapshot.
             for (const stream of streams.values()) if (stream.sessionId === sessionId) stream.delta?.clear()
-            summaries.delete(sessionId)
+            sessionObservations.forget(sessionId)
             if (nativeBodies.get(sessionId)?.open === 0) {
               nativeBodyLeftOut(sessionId, globalRevision, hub!.agentPrivate(sessionId))
               nativeBodies.delete(sessionId)
@@ -13760,23 +13808,25 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
               if (nativeBodyHeld(sessionId)) queueChange(sessionId)
               else nativeBodyLeftOut(sessionId, globalRevision, privateSession(item.summary) || hub!.agentPrivate(sessionId))
             }
-            consultationReplies.observed(item.summary)
-            const signature = JSON.stringify([listSignature(item.summary), item.approvals])
-            const summaryChanged = summaries.get(sessionId) !== signature
-            summaries.set(sessionId, signature)
-            if (!summaryChanged) continue
-            anySummaryChanged = true
-            const invalidated = nativeReplay.publish({ type: 'tasks-invalidated', instanceId, revision: globalRevision, sessionId })
-            if (privateSession(item.summary) || hub!.agentPrivate(sessionId)) privateHints.add(invalidated)
-            for (const [res, stream] of streams) if (stream.sessionId !== sessionId) send(res, invalidated)
+            const { summaryChanged, attentionChanged, isPrivate, activityUpdate } = observeSummary(
+              item.summary,
+              item.approvals,
+              globalRevision,
+            )
+            anyAttentionChanged ||= attentionChanged
+            if (summaryChanged) {
+              const invalidated = publishInvalidation(sessionId, globalRevision, isPrivate, activityUpdate)
+              for (const [res, stream] of streams) if (stream.sessionId !== sessionId) send(res, invalidated)
+            }
             continue
           }
           const { detail } = item
-          consultationReplies.observed(detail.summary)
-          const signature = JSON.stringify([listSignature(detail.summary), detail.approvals])
-          const summaryChanged = summaries.get(sessionId) !== signature
-          if (summaryChanged) anySummaryChanged = true
-          summaries.set(sessionId, signature)
+          const { summaryChanged, attentionChanged, isPrivate, activityUpdate } = observeSummary(
+            detail.summary,
+            detail.approvals,
+            globalRevision,
+          )
+          anyAttentionChanged ||= attentionChanged
           const sentAt = hostTime()
           const source = { ...detail, sync: { instanceId, revision: globalRevision, hostTime: sentAt } }
           const full: TaskStateEvent = {
@@ -13788,7 +13838,7 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
             hostTime: sentAt,
           }
           const held = nativeBodyHeld(sessionId)
-          if (!held) nativeBodyLeftOut(sessionId, globalRevision, privateSession(detail.summary) || hub!.agentPrivate(sessionId))
+          if (!held) nativeBodyLeftOut(sessionId, globalRevision, isPrivate)
           // Wall time, not `now()`: the timer that follows a deferred state runs on it.
           else nativeBodies.get(sessionId)!.keptAt = Date.now()
           // `jsonOf` caches the text, so web and desktop readers of `full` below reuse what the log wrote.
@@ -13808,14 +13858,9 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
             filesEvents.set(event, filesEvent)
             if (retained !== event && retained.type === 'task-state') filesEvents.set(retained, filesEvent)
           }
-          const invalidated = summaryChanged
-            ? nativeReplay.publish({ type: 'tasks-invalidated', instanceId, revision: globalRevision, sessionId })
-            : undefined
+          const invalidated = summaryChanged ? publishInvalidation(sessionId, globalRevision, isPrivate, activityUpdate) : undefined
           // Recorded with the event, so a replay after the session is gone still hides it.
-          if (privateSession(detail.summary) || hub!.agentPrivate(sessionId)) {
-            if (invalidated) privateHints.add(invalidated)
-            if (retained.type === 'refresh') privateHints.add(retained)
-          }
+          if (retained.type === 'refresh' && isPrivate) privateHints.add(retained)
           const retainedFrameBytes = retained.type === 'task-state' ? (nativeReplay.frameBytes(retained) ?? Infinity) : Infinity
           const retainedCursor = nativeReplay.cursorOf(retained)
           const windowedByScope = new Map<string, TaskStateEvent | null>()
@@ -13880,11 +13925,9 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
           void promptQueues
             .changed(sessionId, running.has(sessionId), observed.get(sessionId))
             .catch(() => logNoted('queue-update-failed', {}, '排队状态未能更新，请手动检查队列'))
-        // What push reads of a session (status, approvals, questions, title, privacy, owner) is in its list signature; a
-        // session that could not be read may have gone with its decisions.
-        if (anySummaryChanged || fallback) nativePush?.schedule()
-        // Decouple notification reconciliation from the 40 ms streaming loop and skip it on text-only deltas.
-        if (global || anySummaryChanged || (tasks.length > 0 && !notificationHub?.isSeeded())) scheduleNotificationReconcile()
+        // An unreadable session may have gone with its decisions. Ordinary display updates do not need another full scan.
+        if (anyAttentionChanged || fallback) nativePush?.schedule()
+        if (global || anyAttentionChanged || (tasks.length > 0 && !notificationHub?.isSeeded())) scheduleNotificationReconcile()
         if (fallback && !global) {
           const event = nativeReplay.publish({
             type: 'refresh',
@@ -13915,8 +13958,8 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
     }
 
     /**
-     * A Harness's notification, as often as every streamed chunk. Push plans another pass from `flushEvents` once the
-     * session's summary or approvals read differently; an in-flight send is still withdrawn at once.
+     * A Harness's notification, as often as every streamed chunk. Push plans another pass from `flushEvents` when
+     * attention changes. An in-flight send is still checked at once.
      */
     function harnessChanged(sessionId?: string): void {
       if (!sessionId) return refresh()
@@ -14030,22 +14073,12 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
         }
         const approvals = await decorateAll(rawApprovals, [...listedTasks])
         const proposalRows = new Map(workItems.proposals().map(row => [row.id, row]))
-        const prNotices = harnessHub.followedPrs().flatMap(sessionId => {
-          const follow = harnessHub.prFollow(sessionId)
-          if (!follow?.enabled || !follow.notice) return []
-          return [
-            {
-              sessionId,
-              at: follow.notice.at,
-              ...(follow.notice.outcome ? { outcome: follow.notice.outcome } : {}),
-            },
-          ]
-        })
+        const prNotices = harnessHub.followedPrs().flatMap(sessionId => prNoticeOf(sessionId) ?? [])
         return notifications.reconcile({
           tasks: listedTasks,
           approvals,
           questions: id => questions.view(id),
-          hasQueuedNext: id => promptQueues.view(id).some(item => item.state === 'waiting' || item.delivery === 'sending'),
+          hasQueuedNext,
           workProposals: workProposalRoutes.summaries('all'),
           isProposalPrivate: id => {
             const row = proposalRows.get(id)
@@ -19401,6 +19434,9 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
           lastSentRevision: nativeOpening && resume?.kind === 'events' ? 0 : revision,
           meter,
           scope: JSON.stringify([caller.device.dataScope, caller.device.scopes.toSorted()]),
+          ...(!nativeOpening && !isNativeListener(listener.listener) && query.get('activity') === '1'
+            ? { activityUpdates: true as const }
+            : {}),
           ...(sessionId && !nativeOpening && query.get(TASK_HISTORY_QUERY) === TASK_HISTORY_TAIL ? { historyTail: true as const } : {}),
           ...(sessionId && req.headers[TASK_DELTA_HEADER] === TASK_DELTA_PROTOCOL
             ? { delta: new TaskDeltaStream(randomUUID(), deltaCache) }
