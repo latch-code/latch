@@ -257,6 +257,67 @@ describe('streamed task state', () => {
     }
   })
 
+  it('keeps an actively draining session stream connected when follow-up updates arrive while a large frame is still draining', async () => {
+    const { t, device } = await testHost({ dataDir: await directory() })
+    const bridge = t.host.bridge
+    const { sessionId } = await bridge.createTask({ prompt: 'hello', mode: 'chat', requestId: randomUUID() })
+    await expect.poll(async () => (await bridge.summary(sessionId)).status).toBe('idle')
+
+    const detail = bridge.detail.bind(bridge)
+    const largeText = 'x'.repeat(600 * 1024)
+    let mode: 'large' | 'follow' = 'large'
+    const spy = vi.spyOn(bridge, 'detail').mockImplementation(async id => ({
+      ...(await detail(id)),
+      messages: [
+        {
+          id: 'msg-1',
+          role: 'assistant',
+          text: mode === 'large' ? largeText : largeText + '-done',
+        },
+      ],
+    }))
+    const controller = new AbortController()
+    try {
+      const response = await device.request(`events?sessionId=${sessionId}`, {
+        signal: controller.signal,
+        headers: { 'x-latch-state': 'delta-v2' },
+      })
+      expect(response.status).toBe(200)
+      const reader = response.body!.getReader()
+      // Drain the initial refresh frame.
+      const firstChunk = await reader.read()
+      expect(firstChunk.done).toBe(false)
+
+      // Queue a ~600 KiB baseline frame (> 256 KiB writableLimit over unix socket).
+      await bridge.updateMeta(sessionId, { title: 'Large baseline' })
+      const traffic = async () => (await device.json<TrafficSummary>('traffic')).connections[0]
+      await expect.poll(async () => (await traffic())?.bytes ?? 0).toBeGreaterThan(600 * 1024)
+
+      // Read a partial slice so `writableLength` strictly decreases while still staying above 256 KiB,
+      // then trigger a follow-up update before draining the rest.
+      let drained = 0
+      while (drained < 64 * 1024) {
+        const step = await reader.read()
+        expect(step.done).toBe(false)
+        drained += step.value!.byteLength
+      }
+      mode = 'follow'
+      await bridge.updateMeta(sessionId, { title: 'Follow-up while draining' })
+
+      const decoder = new TextDecoder()
+      let transcript = decoder.decode(firstChunk.value, { stream: true })
+      while (!transcript.includes('Follow-up while draining')) {
+        const next = await reader.read()
+        expect(next.done).toBe(false)
+        transcript += decoder.decode(next.value, { stream: true })
+      }
+      expect((await traffic())?.closedAt).toBeUndefined()
+    } finally {
+      controller.abort()
+      spy.mockRestore()
+    }
+  })
+
   it('coalesces a 1000-token flood, targets only the selected session, and delivers the final authoritative message with the same ID', async () => {
     const dataDir = await directory()
     const start = deferred()

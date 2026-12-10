@@ -33,6 +33,8 @@ const FILE_EDIT_PATH = /^\/link\/api\/tasks\/[^/]+\/files\/[A-Za-z0-9_-]{22}$/
 /** As the Host's `ATTACHMENT_FILE_BYTES`: one attachment on any entrance. */
 const UPLOAD_BODY_LIMIT = 50 * 1024 * 1024
 const JSON_RESPONSE_LIMIT = 1024 * 1024
+/** Byte budget buffered per streamed upstream response so 8 KiB Unix-socket chunks drain without per-chunk IPC pauses. */
+const STREAM_HIGH_WATER_BYTES = 512 * 1024
 const RENEW_INTERVAL_MS = 24 * 60 * 60 * 1000
 const RENEW_CHECK_MS = 12 * 60 * 60 * 1000
 const RENEW_RETRY_MS = 60 * 1000
@@ -791,71 +793,82 @@ function streamedResponse({ request: upstreamRequest, response }, method, observ
     return new Response(null, { status, headers })
   }
   let finished = false
-  const body = new ReadableStream({
-    start(controller) {
-      if (response.errored) {
+  const body = new ReadableStream(
+    {
+      start(controller) {
+        if (response.errored) {
+          finished = true
+          controller.error(response.errored)
+          return
+        }
+        if (response.destroyed || response.readableEnded) {
+          finished = true
+          if (response.readableEnded && !response.errored) controller.close()
+          else controller.error(new Error('Latch 服务连接中断'))
+          return
+        }
+        response.on('data', chunk => {
+          if (finished) return
+          try {
+            observe?.(chunk)
+            const bytes = ArrayBuffer.isView(chunk)
+              ? new Uint8Array(chunk.buffer, chunk.byteOffset, chunk.byteLength)
+              : new Uint8Array(chunk)
+            controller.enqueue(bytes)
+            if ((controller.desiredSize ?? 1) <= 0) response.pause()
+          } catch {
+            finished = true
+            upstreamRequest.destroy()
+            response.destroy()
+          }
+        })
+        response.once('end', () => {
+          if (!finished) {
+            finished = true
+            try {
+              controller.close()
+            } catch {
+              /* Stream already cancelled by renderer. */
+            }
+          }
+        })
+        response.once('error', error => {
+          if (!finished) {
+            finished = true
+            try {
+              controller.error(error)
+            } catch {
+              /* Stream already cancelled by renderer. */
+            }
+          }
+        })
+        response.once('close', () => {
+          if (!finished) {
+            finished = true
+            try {
+              controller.error(new Error('Latch 服务连接中断'))
+            } catch {
+              /* Stream already cancelled by renderer. */
+            }
+          }
+        })
+      },
+      pull() {
+        if (!finished) response.resume()
+      },
+      cancel() {
         finished = true
-        controller.error(response.errored)
-        return
-      }
-      if (response.destroyed || response.readableEnded) {
-        finished = true
-        if (response.readableEnded && !response.errored) controller.close()
-        else controller.error(new Error('Latch 服务连接中断'))
-        return
-      }
-      response.on('data', chunk => {
-        if (finished) return
-        try {
-          observe?.(chunk)
-          controller.enqueue(new Uint8Array(chunk))
-          if ((controller.desiredSize ?? 1) <= 0) response.pause()
-        } catch {
-          finished = true
-          upstreamRequest.destroy()
-          response.destroy()
-        }
-      })
-      response.once('end', () => {
-        if (!finished) {
-          finished = true
-          try {
-            controller.close()
-          } catch {
-            /* Stream already cancelled by renderer. */
-          }
-        }
-      })
-      response.once('error', error => {
-        if (!finished) {
-          finished = true
-          try {
-            controller.error(error)
-          } catch {
-            /* Stream already cancelled by renderer. */
-          }
-        }
-      })
-      response.once('close', () => {
-        if (!finished) {
-          finished = true
-          try {
-            controller.error(new Error('Latch 服务连接中断'))
-          } catch {
-            /* Stream already cancelled by renderer. */
-          }
-        }
-      })
+        upstreamRequest.destroy()
+        response.destroy()
+      },
     },
-    pull() {
-      if (!finished) response.resume()
+    {
+      highWaterMark: STREAM_HIGH_WATER_BYTES,
+      size(chunk) {
+        return chunk.byteLength
+      },
     },
-    cancel() {
-      finished = true
-      upstreamRequest.destroy()
-      response.destroy()
-    },
-  })
+  )
   return new Response(body, { status, headers })
 }
 
@@ -1146,7 +1159,7 @@ function createShellProxy(options) {
    */
   async function shellCall(send, status) {
     if (!store.current()) return { refused: refusal(401, 'unauthorized', NOT_ENROLLED) }
-    if (renewAfter !== 0 && renewDue()) await renew()
+    if (renewing || (renewAfter !== 0 && renewDue())) await renew()
     for (let attempt = 0; ; attempt++) {
       const used = store.current()?.credential
       if (used === undefined) return { refused: refusal(401, 'unauthorized', NOT_ENROLLED) }
@@ -1349,7 +1362,7 @@ function createShellProxy(options) {
             ? BROWSER_IMAGE_BODY_LIMIT
             : REQUEST_BODY_LIMIT,
     )
-    if (renewAfter !== 0 && renewDue()) await renew()
+    if (renewing || (renewAfter !== 0 && renewDue())) await renew()
     let used
     const send = () => {
       // Read the freshest credential right before writing so a concurrent renewal cannot leave this request stale.
@@ -1641,6 +1654,7 @@ module.exports = {
   REMOTE_HOME,
   CLEARING_CODES,
   JSON_RESPONSE_LIMIT,
+  STREAM_HIGH_WATER_BYTES,
   PLUGIN_DRAFT_BODY_LIMIT,
   FILE_EDIT_BODY_LIMIT,
   FILE_EDIT_PATH,

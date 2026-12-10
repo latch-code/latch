@@ -132,6 +132,13 @@ export function backoffDelay(attempt: number, initialMs = 1000, maxMs = 15_000):
   return Math.min(maxMs, initialMs * 2 ** Math.max(0, attempt))
 }
 
+/** Maximum quiet interval (2x the Host's 15 s heartbeat) before a wake check replaces an open stream instead of polling. */
+export const STREAM_STALE_MS = 30_000
+/** Delay before the first retry when an already-live stream drops unexpectedly, avoiding a 1 s stall on transient blips. */
+const FAST_RETRY_MS = 50
+/** Minimum lifetime before a replacement stream re-arms silent EOF/background-stall rotation and fast-retry allowances. */
+const STABLE_STREAM_MS = 5_000
+
 export function connectEventStream(url: string, handlers: EventStreamHandlers, options: EventStreamOptions = {}): EventStreamConnection {
   const fetchImpl = options.fetch ?? globalThis.fetch.bind(globalThis)
   const stallMs = options.stallMs ?? 45_000
@@ -145,6 +152,11 @@ export function connectEventStream(url: string, handlers: EventStreamHandlers, o
   let attempt = 0
   /** One immediate reconnect per renewal: a Host that keeps answering renewal-required falls back to the backoff. */
   let immediateUsed = false
+  /** First live stream (and any later stream open >= 5 s) may silently rotate once on clean EOF or background/wake stall. */
+  let initialLiveArmed = false
+  let silentRecoveryArmed = false
+  /** First live stream (and any later stream open >= 5 s) retries after `FAST_RETRY_MS` once before normal 1 s+ backoff. */
+  let fastRetryArmed = false
   /** The shortest wait between attempts the Host asked for; cleared once a stream opens. */
   let floorMs = 0
   let delta = options.taskDelta === true
@@ -173,9 +185,26 @@ export function connectEventStream(url: string, handlers: EventStreamHandlers, o
     request = controller
     let stall: ReturnType<typeof setTimeout> | undefined
     let reader: ReadableStreamDefaultReader<Uint8Array> | undefined
+    let receivedBytes = false
     const armTimer = (ms: number) => {
       clearTimeout(stall)
+      const armedAt = Date.now()
       stall = setTimeout(() => {
+        // Background tab throttling or an OS sleep/wake clock jump can delay heartbeat delivery past `stallMs` while the
+        // Host is healthy: rotate silently once; if the immediate replacement fails, normal error reporting takes over.
+        if (
+          open
+          && receivedBytes
+          && silentRecoveryArmed
+          && !closed
+          && !suspended
+          && floorMs === 0
+          && ((typeof document !== 'undefined' && document.visibilityState === 'hidden') || Date.now() - armedAt >= ms + 15_000)
+        ) {
+          silentRecoveryArmed = false
+          restartRequested = true
+          silentRestart = true
+        }
         controller.abort()
         void reader?.cancel().catch(() => {})
       }, ms)
@@ -228,19 +257,42 @@ export function connectEventStream(url: string, handlers: EventStreamHandlers, o
       const decoder = new TextDecoder()
       const parser = new EventStreamParser()
       armTimer(stallMs)
+      let cleanEof = false
       while (!closed && !suspended && !controller.signal.aborted) {
         const { value, done } = await reader.read()
-        if (done) break
+        if (done) {
+          cleanEof = true
+          break
+        }
+        receivedBytes = true
         lastActivityAt = Date.now()
         // Only reset backoff once bytes actually arrive (or the stream stayed open >= 5 s) to stop flapping 200-EOF loops.
         attempt = 0
+        if (!initialLiveArmed || Date.now() - openedAt >= STABLE_STREAM_MS) {
+          initialLiveArmed = true
+          silentRecoveryArmed = true
+          fastRetryArmed = true
+        }
         armTimer(stallMs)
         for (const event of parser.feed(decoder.decode(value, { stream: true }))) {
           if (closed || suspended || controller.signal.aborted) break
           handlers.onEvent(event)
         }
       }
-      if (Date.now() - openedAt >= 5_000) attempt = 0
+      if (Date.now() - openedAt >= STABLE_STREAM_MS) {
+        attempt = 0
+        if (receivedBytes) {
+          silentRecoveryArmed = true
+          fastRetryArmed = true
+        }
+      }
+      // When the Host cleanly ends an active stream (e.g. after background credential rotation's 60 s grace window),
+      // rotate immediately without flashing the interruption banner; if the reopen fails, the next pass reports it.
+      if (cleanEof && receivedBytes && silentRecoveryArmed && !closed && !suspended && !controller.signal.aborted && floorMs === 0) {
+        silentRecoveryArmed = false
+        restartRequested = true
+        silentRestart = true
+      }
       return 'backoff'
     } catch {
       return 'backoff'
@@ -275,12 +327,19 @@ export function connectEventStream(url: string, handlers: EventStreamHandlers, o
       restartRequested = false
       silentRestart = false
       open = false
-      if (!silent) handlers.onError(lastStatus)
+      if (!silent && result !== 'retry-now') handlers.onError(lastStatus)
       if (closed) break
       if (suspended) continue
       if (restart || result === 'retry-now') continue
-      const base = backoffDelay(attempt++, options.initialDelayMs, options.maxDelayMs)
-      const delay = options.jitter ? Math.round(base * (0.8 + Math.random() * 0.4)) : base
+      let delay: number
+      if (fastRetryArmed && floorMs === 0) {
+        fastRetryArmed = false
+        const base = backoffDelay(0, options.initialDelayMs, options.maxDelayMs)
+        delay = Math.min(FAST_RETRY_MS, base)
+      } else {
+        const base = backoffDelay(attempt++, options.initialDelayMs, options.maxDelayMs)
+        delay = options.jitter ? Math.round(base * (0.8 + Math.random() * 0.4)) : base
+      }
       await wait(Math.max(floorMs, delay))
     }
     open = false
@@ -308,7 +367,7 @@ export function connectEventStream(url: string, handlers: EventStreamHandlers, o
           restartRequested = true
           request.abort()
           void activeReader?.cancel().catch(() => {})
-        } else if (reconnectOptions?.force || (lastActivityAt > 0 && Date.now() - lastActivityAt > 20_000)) {
+        } else if (reconnectOptions?.force || (lastActivityAt > 0 && Date.now() - lastActivityAt > STREAM_STALE_MS)) {
           restartRequested = true
           silentRestart = true
           open = false

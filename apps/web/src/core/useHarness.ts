@@ -4,7 +4,7 @@ import type { AppSnapshot, ChangeEvent, TaskDetail, TaskHistoryPage } from '@lat
 import { api, ApiError, errorMessage, setAuthHooks } from './api.ts'
 import { browserRenewal, RenewalScheduler } from './credentials.ts'
 import type { EnrolledResult } from './enrollment.ts'
-import { backoffDelay, connectEventStream, type EventStreamConnection } from './eventStream.ts'
+import { backoffDelay, connectEventStream, STREAM_STALE_MS, type EventStreamConnection } from './eventStream.ts'
 import { frameGate } from './frameGate.ts'
 import { bodyOnlyChange, LiveDetail } from './liveDetail.ts'
 import { connectionFailure, noticeOf, parseHostState, refusesOnlySession, type ConnectionFailure, type HostNotice } from './hostState.ts'
@@ -30,7 +30,7 @@ export type ConnectionStatus = 'connecting' | 'connected' | 'reconnecting' | 'of
 type SyncMode = 'list' | 'poll' | 'all'
 const SYNC_PRIORITY: Record<SyncMode, number> = { list: 0, poll: 1, all: 2 }
 function streamIsFresh(stream: EventStreamConnection | undefined): boolean {
-  return stream?.open === true && stream.lastActivityAt !== undefined && Date.now() - stream.lastActivityAt < 20_000
+  return stream?.open === true && stream.lastActivityAt !== undefined && Date.now() - stream.lastActivityAt < STREAM_STALE_MS
 }
 export const snapshotAuthority = (snapshot: AppSnapshot) =>
   JSON.stringify([
@@ -358,7 +358,11 @@ export function useHarness(startAtHome = false) {
     const current = latestSnapshot.current
     const host = current ? hostView(current) : undefined
     if (current && !host) return false
-    return renewal.renew(host ? { hostId: host.hostId, deviceId: current!.device.id } : {})
+    const renewed = await renewal.renew(host ? { hostId: host.hostId, deviceId: current!.device.id } : {})
+    if (renewed && activeStream.current?.stream.open === true) {
+      activeStream.current.stream.reconnect({ force: true })
+    }
+    return renewed
   }, [renewal])
 
   /** `resync`: the request re-establishes state (first load, reconnect) rather than following a change. */
@@ -1275,6 +1279,7 @@ export function useHarness(startAtHome = false) {
         wakeRead = undefined
         request.current?.abort()
       }
+      stream.reconnect(forceStream ? { force: true } : undefined)
       const done = wakeRead ?? synchronize('all', true)
       if (!stream.open) {
         // Visibility, online, and opening during the same authority check can share it. Recheck a later opening.
@@ -1283,11 +1288,20 @@ export function useHarness(startAtHome = false) {
           if (wakeRead === done) wakeRead = undefined
         })
       }
-      stream.reconnect(forceStream ? { force: true } : undefined)
       syncConnection(done)
     }
     const online = () => {
-      if (isLocalShell() && stream.open && connectionRef.current === 'connected') return
+      if (isLocalShell()) {
+        if (connectionRef.current !== 'reconnecting' && lastSyncFailure.current === null) return
+        reconnect()
+        return
+      }
+      const freshStream =
+        streamIsFresh(stream) && connectionRef.current === 'connected' && lastSyncFailure.current === null && noticeRef.current === null
+      if (freshStream) {
+        void synchronize('poll')
+        return
+      }
       setConnection('reconnecting')
       reconnect()
     }

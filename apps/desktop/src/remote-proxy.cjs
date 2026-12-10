@@ -863,7 +863,7 @@ function createRemoteProxy(options) {
       request,
       pluginDraft ? PLUGIN_DRAFT_BODY_LIMIT : fileEdit ? FILE_EDIT_BODY_LIMIT : REQUEST_BODY_LIMIT,
     )
-    if (api && renewAfter !== 0 && renewDue()) await renew()
+    if (api && (renewing || (renewAfter !== 0 && renewDue()))) await renew()
     // Static files are public: they go without a credential.
     const combinedSignal = request.signal && signal ? AbortSignal.any([request.signal, signal]) : (request.signal ?? signal)
     const accept = request.headers.get('accept') ?? ''
@@ -1028,7 +1028,7 @@ function createRemoteProxy(options) {
       return { state: error instanceof RemoteError ? error.state : 'offline' }
     }
     if (revoked || !store.current()) return { state: 'revoked' }
-    if (renewDue()) await renew()
+    if (renewing || (renewAfter !== 0 && renewDue())) await renew()
     const cookie = credentialCookie()
     if (!cookie) return { state: 'revoked' }
     try {
@@ -1050,6 +1050,10 @@ function createRemoteProxy(options) {
         return { state: revoked ? 'revoked' : 'offline' }
       }
       if (status !== 200) return { state: 'offline' }
+      if (renewAfter === 0) {
+        const due = Date.parse(json?.device?.renewAfter ?? '')
+        if (Number.isFinite(due)) renewAfter = due
+      }
       return {
         state: 'online',
         name: computerNameOf(json?.hostName),

@@ -1451,8 +1451,10 @@ interface EventStream {
   sessionId?: string
   lastSentRevision: number
   lastBodyRefreshAt?: number
-  /** Bytes of notifications still allowed behind one oversized frame in this synchronous broadcast. */
+  /** Bytes of notifications still allowed behind an above-limit write in this synchronous broadcast. */
   noticeBytesLeft?: number
+  /** Timestamp (`now()`) when `writableLength` first stayed above `writableLimit`; cleared once it drains back below. */
+  drainingSince?: number
   meter: StreamMeter
   delta?: TaskDeltaStream
   /** The reader holds the newest turns and reads older ones by cursor: complete states carry only the newest page. */
@@ -13879,11 +13881,20 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
       // Equal revisions are valid for different events in the same batch.
       if (event.revision < stream.lastSentRevision) return
       // Disconnect lagging readers; native readers accept windowed frames up to ~400 KiB.
+      // Allow a bounded 2 s / 2 MiB drain window so clients reading through chunked proxy/fetch buffers are not cut mid-burst.
       const writableLimit = stream.nativeOpening ? 524_288 : 262_144
-      if (res.writableLength > writableLimit && (event.type === 'task-state' || !stream.noticeBytesLeft)) {
-        res.destroy()
-        forgetStream(res)
-        return
+      const maxDrainingBytes = 2 * 1024 * 1024
+      const drainGraceMs = 2_000
+      if (res.writableLength <= writableLimit) {
+        delete stream.drainingSince
+      } else {
+        const draining =
+          stream.drainingSince !== undefined && res.writableLength < maxDrainingBytes && now() - stream.drainingSince <= drainGraceMs
+        if (!draining && (event.type === 'task-state' || !stream.noticeBytesLeft)) {
+          res.destroy()
+          forgetStream(res)
+          return
+        }
       }
       if (stream.nativeOpening) {
         if (event.type === 'task-state') stream.nativeOpening.padding?.activity(res, ACTIVE_STATUSES.has(event.detail.summary.status))
@@ -13947,10 +13958,22 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
 
     function write(res: ServerResponse, stream: EventStream, kind: FrameKind, frame: string, sessionId?: string): boolean {
       const writableLimit = stream.nativeOpening ? 524_288 : 262_144
+      const maxDrainingBytes = 2 * 1024 * 1024
+      const drainGraceMs = 2_000
       const bytes = Buffer.byteLength(frame)
+      if (res.writableLength <= writableLimit) {
+        delete stream.drainingSince
+      }
       const behind = res.writableLength > writableLimit
       const noticeBytesLeft = stream.noticeBytesLeft ?? 0
-      if (res.destroyed || res.writableEnded || (behind && bytes > noticeBytesLeft)) {
+      const withinNotice = behind && bytes <= noticeBytesLeft
+      const draining =
+        behind
+        && !withinNotice
+        && stream.drainingSince !== undefined
+        && res.writableLength + bytes <= maxDrainingBytes
+        && now() - stream.drainingSince <= drainGraceMs
+      if (res.destroyed || res.writableEnded || (behind && !withinNotice && !draining)) {
         forgetStream(res)
         if (!res.destroyed) res.destroy()
         return false
@@ -13962,14 +13985,19 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
         if (!res.destroyed) res.destroy()
         return false
       }
-      if (behind) stream.noticeBytesLeft = noticeBytesLeft - bytes
-      else if (bytes > writableLimit && res.writableLength > writableLimit) {
-        // Node may keep the whole frame queued until this broadcast returns, even when the peer is reading.
-        // Allow the same batch's small trailing events; on the next turn the normal backlog limit applies again.
-        stream.noticeBytesLeft = 16 * 1024
-        queueMicrotask(() => {
-          delete stream.noticeBytesLeft
-        })
+      if (res.writableLength <= writableLimit) {
+        delete stream.drainingSince
+      } else {
+        stream.drainingSince ??= now()
+        if (withinNotice) stream.noticeBytesLeft = noticeBytesLeft - bytes
+        else if (stream.noticeBytesLeft === undefined) {
+          // Node may keep the frame queued until this broadcast returns, even when the peer is reading.
+          // Allow the same batch's small trailing events; across turns the 2 s / 2 MiB drain window applies.
+          stream.noticeBytesLeft = 16 * 1024
+          queueMicrotask(() => {
+            delete stream.noticeBytesLeft
+          })
+        }
       }
       traffic.frame(stream.meter, kind, bytes, sessionId)
       return true

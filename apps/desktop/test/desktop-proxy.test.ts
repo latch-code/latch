@@ -72,6 +72,7 @@ interface RouteInfo {
 const proxy = require('../src/proxy.cjs') as {
   HTML_CSP: string
   REQUEST_BODY_LIMIT: number
+  STREAM_HIGH_WATER_BYTES: number
   RENEW_RETRY_MS: number
   RENEW_RETRY_MAX_MS: number
   EXTERNAL_URL_LIMIT: number
@@ -138,6 +139,24 @@ const proxy = require('../src/proxy.cjs') as {
     now?(): number
   }): ShellProxy
   createAssetCache(options?: { maxBytes?: number; maxEntryBytes?: number }): AssetCache
+  streamedResponse(
+    upstream: {
+      request: { destroy(): void }
+      response: {
+        statusCode: number
+        headers: Record<string, string | string[] | undefined>
+        errored?: Error | null
+        destroyed?: boolean
+        readableEnded?: boolean
+        on(event: string, listener: (chunk: Buffer) => void): void
+        once(event: string, listener: (error?: Error) => void): void
+        pause(): void
+        resume(): void
+        destroy(): void
+      }
+    },
+    method: string,
+  ): Response
 }
 interface AssetCache {
   get(instance: string | undefined, path: string): { bytes: Buffer } | undefined
@@ -1843,6 +1862,91 @@ describe('desktop shell proxy', () => {
     )
     expect(context.host.seen.at(-1)!.headers.authorization).toBe(`Latch-Device ${after.credential}`)
     expect(context.handler.state().renewAfter).toBeGreaterThan(Date.now() + 86_000_000)
+  })
+
+  it('buffers multi-chunk event-stream bursts up to STREAM_HIGH_WATER_BYTES without per-chunk socket pauses, and pauses past the budget', async () => {
+    const listeners = new Map<string, Array<(arg?: unknown) => void>>()
+    let pauses = 0
+    let resumes = 0
+    const upstreamResponse = {
+      statusCode: 200,
+      headers: { 'content-type': 'text/event-stream' },
+      errored: null,
+      destroyed: false,
+      readableEnded: false,
+      on(event: string, listener: (chunk: Buffer) => void) {
+        const list = listeners.get(event) ?? []
+        list.push(listener as (arg?: unknown) => void)
+        listeners.set(event, list)
+      },
+      once(event: string, listener: (error?: Error) => void) {
+        const list = listeners.get(event) ?? []
+        list.push(listener as (arg?: unknown) => void)
+        listeners.set(event, list)
+      },
+      pause() {
+        pauses++
+      },
+      resume() {
+        resumes++
+      },
+      destroy() {
+        this.destroyed = true
+      },
+    }
+    const response = proxy.streamedResponse(
+      {
+        request: { destroy() {} },
+        response: upstreamResponse,
+      },
+      'GET',
+    )
+    const emitChunk = (bytes: number) => {
+      const chunk = Buffer.alloc(bytes, 0x61)
+      for (const listener of listeners.get('data') ?? []) listener(chunk)
+    }
+    // 48 * 8 KiB = 384 KiB (typical large SSE frame over macOS 8 KiB host.sock): must not pause once.
+    for (let i = 0; i < 48; i++) emitChunk(8 * 1024)
+    expect(pauses).toBe(0)
+    expect(proxy.STREAM_HIGH_WATER_BYTES).toBe(512 * 1024)
+
+    // Pushing past 512 KiB while unread pauses the upstream socket; pulling drains and resumes.
+    for (let i = 0; i < 20; i++) emitChunk(8 * 1024)
+    expect(pauses).toBeGreaterThan(0)
+    const reader = response.body!.getReader()
+    let readBytes = 0
+    while (readBytes < 68 * 8 * 1024) {
+      const { value, done } = await reader.read()
+      if (done) break
+      readBytes += value.byteLength
+    }
+    expect(readBytes).toBe(68 * 8 * 1024)
+    expect(resumes).toBeGreaterThan(0)
+    await reader.cancel()
+  })
+
+  it('joins an in-flight startup renewal when renewAfter is still 0 so event streams open on the fresh credential', async () => {
+    const context = await shell()
+    await enroll(context)
+    const initial = context.store.current()!
+    // Simulate a fresh desktop launch loading a stored credential (`renewAfter === 0`).
+    const freshProxy = proxy.createShellProxy({
+      hostId: HOST_ID,
+      store: context.store,
+      resolveSocket: async () => context.host.socketPath,
+      log: () => {},
+    })
+    expect(freshProxy.state().renewAfter).toBe(0)
+    const [renewed, eventsResponse] = await Promise.all([
+      freshProxy.renew(),
+      freshProxy.handle(new Request('latch://app/link/api/snapshot', { headers: { accept: 'application/json' } })),
+    ])
+    expect(renewed).toBe(true)
+    expect(eventsResponse.status).toBe(200)
+    const rotated = context.store.current()!
+    expect(rotated.credential).not.toBe(initial.credential)
+    const snapshotSeen = context.host.seen.filter(item => item.url === '/link/api/snapshot').at(-1)!
+    expect(snapshotSeen.headers.authorization).toBe(`Latch-Device ${rotated.credential}`)
   })
 
   it('renews before forwarding once renewAfter has passed', async () => {

@@ -343,6 +343,126 @@ describe('fetch-based event stream connection', () => {
     expect(calls).toBe(3)
     connection.close()
   })
+
+  it('does not fire onError on 401 renewal-required when renewal succeeds, and silently rotates once on clean EOF after receiving data', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    let streamController: ReadableStreamDefaultController<Uint8Array> | undefined
+    let call = 0
+    const fetchMock = vi.fn(async () => {
+      call++
+      if (call === 1) {
+        return new Response(JSON.stringify({ error: 'renewal-required', message: 'renew' }), { status: 401 })
+      }
+      if (call === 2) {
+        return new Response(
+          new ReadableStream<Uint8Array>({
+            start(controller) {
+              streamController = controller
+              controller.enqueue(new TextEncoder().encode('event: refresh\ndata: {"r":1}\n\n'))
+            },
+          }),
+          { status: 200, headers: { 'content-type': 'text/event-stream' } },
+        )
+      }
+      if (call === 3) {
+        // Immediate replacement after clean EOF opens and delivers data.
+        return new Response(
+          new ReadableStream<Uint8Array>({
+            start(controller) {
+              streamController = controller
+              controller.enqueue(new TextEncoder().encode('event: refresh\ndata: {"r":2}\n\n'))
+            },
+          }),
+          { status: 200, headers: { 'content-type': 'text/event-stream' } },
+        )
+      }
+      return new Response(null, { status: 503 })
+    })
+    const onError = vi.fn()
+    const events: string[] = []
+    const connection = connectEventStream(
+      '/link/api/events',
+      {
+        onOpen: () => {},
+        onEvent: event => events.push(event.data),
+        onError,
+        onUnauthorized: () => 'renewed',
+      },
+      { fetch: fetchMock as unknown as typeof fetch, initialDelayMs: 1_000 },
+    )
+    try {
+      await vi.waitFor(() => expect(events).toEqual(['{"r":1}']))
+      // Successful 401 -> renewed -> 200 must never flash onError(401).
+      expect(onError).not.toHaveBeenCalled()
+
+      // Host ends the stream cleanly (e.g. 60 s after background credential rotation): rotates at once with no onError.
+      streamController!.close()
+      await vi.waitFor(() => expect(events).toEqual(['{"r":1}', '{"r":2}']))
+      expect(onError).not.toHaveBeenCalled()
+      expect(fetchMock).toHaveBeenCalledTimes(3)
+
+      // A second immediate EOF within 5 s is not silently masked when the replacement fails (503).
+      streamController!.close()
+      await vi.advanceTimersByTimeAsync(1_000)
+      await vi.waitFor(() => expect(onError).toHaveBeenCalled())
+    } finally {
+      connection.close()
+    }
+  })
+
+  it('rotates silently when a hidden tab hits stallMs, and fast-retries within 50 ms on a foreground drop', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] })
+    const fakeDocument = { visibilityState: 'hidden' as DocumentVisibilityState }
+    vi.stubGlobal('document', fakeDocument)
+    let activeController: ReadableStreamDefaultController<Uint8Array> | undefined
+    let attempts = 0
+    const fetchMock = vi.fn(async (_url: string, init?: RequestInit) => {
+      attempts++
+      const stream = new ReadableStream<Uint8Array>({
+        start(controller) {
+          activeController = controller
+          controller.enqueue(new TextEncoder().encode(`event: refresh\ndata: {"n":${attempts}}\n\n`))
+        },
+      })
+      init?.signal?.addEventListener('abort', () => {
+        void stream.cancel().catch(() => {})
+      })
+      return new Response(stream, { status: 200, headers: { 'content-type': 'text/event-stream' } })
+    })
+    const onError = vi.fn()
+    const events: string[] = []
+    const connection = connectEventStream(
+      '/link/api/events',
+      {
+        onOpen: () => {},
+        onEvent: event => events.push(event.data),
+        onError,
+        onUnauthorized: () => 'retry',
+      },
+      { fetch: fetchMock as unknown as typeof fetch, initialDelayMs: 1_000, stallMs: 1_000 },
+    )
+    try {
+      await vi.waitFor(() => expect(events).toEqual(['{"n":1}']))
+      // Hidden tab timer throttling crosses stallMs -> silent immediate rotation without calling onError.
+      await vi.advanceTimersByTimeAsync(1_000)
+      await vi.waitFor(() => expect(events).toEqual(['{"n":1}', '{"n":2}']))
+      expect(onError).not.toHaveBeenCalled()
+
+      // Foreground stream open >= 5 s re-arms fast-retry; an unexpected stream error retries in 50 ms instead of 1000 ms.
+      fakeDocument.visibilityState = 'visible'
+      for (let step = 0; step < 7; step++) {
+        await vi.advanceTimersByTimeAsync(800)
+        activeController!.enqueue(new TextEncoder().encode(`: heartbeat\n\n`))
+        await vi.advanceTimersByTimeAsync(0)
+      }
+      activeController!.error(new TypeError('socket reset'))
+      await vi.waitFor(() => expect(onError).toHaveBeenCalledTimes(1))
+      await vi.advanceTimersByTimeAsync(50)
+      await vi.waitFor(() => expect(events).toEqual(['{"n":1}', '{"n":2}', '{"n":3}']))
+    } finally {
+      connection.close()
+    }
+  })
 })
 
 describe('api()', () => {

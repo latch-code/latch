@@ -338,13 +338,21 @@ it('auto-retries after initial load failure, recovers transient sync errors whil
     expect(harness.connection).toBe('connected')
     expect(harness.hostNotice).toBeNull()
 
-    // 4. Local Electron shell ignores window 'offline' (host.sock stays reachable with Wi-Fi off).
+    // 4. Local Electron shell ignores window 'offline' and spurious 'online' events while healthy.
     await act(async () => {
       window.dispatchEvent(new Event('offline'))
     })
     expect(harness.connection).toBe('connected')
+    vi.mocked(api).mockClear()
+    streamReconnect.mockClear()
+    await act(async () => {
+      window.dispatchEvent(new Event('online'))
+    })
+    expect(harness.connection).toBe('connected')
+    expect(streamReconnect).not.toHaveBeenCalled()
+    expect(vi.mocked(api)).not.toHaveBeenCalled()
 
-    // 5. Shell resume aborts an in-flight hung snapshot read and forces an SSE reconnect immediately.
+    // 5. Shell resume aborts an in-flight hung snapshot read, forces an SSE reconnect immediately, and shares one in-flight sync pass.
     let abortedHung = false
     vi.mocked(api).mockImplementationOnce(
       (_path, init) =>
@@ -356,13 +364,31 @@ it('auto-retries after initial load failure, recovers transient sync errors whil
         }),
     )
     const hungRefresh = harness.refresh()
+    let releaseResumeSnapshot!: () => void
+    vi.mocked(api).mockImplementationOnce(
+      () =>
+        new Promise(resolve => {
+          releaseResumeSnapshot = () => resolve(snapshot())
+        }),
+    )
     streamReconnect.mockClear()
+    streamReconnect.mockImplementationOnce(() => {
+      open = false
+    })
+    vi.mocked(api).mockClear()
     await act(async () => {
       for (const callback of resumeCallbacks) callback()
     })
-    await hungRefresh.catch(() => {})
     expect(abortedHung).toBe(true)
     expect(streamReconnect).toHaveBeenCalledWith({ force: true })
+    open = true
+    await act(async () => handlers.onOpen())
+    await act(async () => {
+      releaseResumeSnapshot()
+      await hungRefresh.catch(() => {})
+    })
+    expect(harness.connection).toBe('connected')
+    expect(vi.mocked(api).mock.calls.map(([path]) => path)).toEqual(['snapshot'])
   } finally {
     act(() => root.unmount())
     container.remove()
