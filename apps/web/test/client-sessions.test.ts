@@ -545,6 +545,102 @@ describe('arranging and ordering the sidebar', () => {
     ])
   })
 
+  const live = (day: number): RunLive => ({
+    runId: 'r',
+    activity: 'model',
+    since: started(day),
+    lastEventAt: started(day),
+    runStartedAt: started(day),
+  })
+  const shelfIds = (groups: ReturnType<typeof groupSessions>) => groups.map(group => [group.id, ...group.tasks.map(item => item.id)])
+
+  it('keeps a run and its project in place as live activity updates, then orders its settled result by update time', () => {
+    const run = task('run', at(12), { cwd: '/code/site', status: 'running', live: live(12) })
+    const site = task('site', at(17), { cwd: '/code/site' })
+    const docs = task('docs', at(20), { cwd: '/code/docs' })
+    const before = shelfIds(groupSessions([docs, site, run], workspaces))
+    expect(before).toEqual([
+      ['project:docs', 'docs'],
+      ['project:site', 'site', 'run'],
+    ])
+
+    const command = {
+      ...run,
+      updatedAt: started(23),
+      live: { ...live(12), activity: 'command' as const, since: started(23), lastEventAt: started(23) },
+    }
+    const updated = groupSessions([command, docs, site], workspaces)
+    expect(shelfIds(updated)).toEqual(before)
+    expect(updated[1]?.tasks[1]).toBe(command)
+    expect(rowStatus(command)).toEqual({ kind: 'running' })
+
+    const waiting = {
+      ...command,
+      status: 'waiting-approval' as const,
+      live: { ...command.live, activity: 'approval' as const },
+      board: { group: 'attention' as const, reason: 'approval' as const },
+    }
+    const failed = task('failed', at(22), { status: 'failed', board: { group: 'attention', reason: 'failed' } })
+    expect(shelfIds(groupSessions([waiting, failed, docs, site], workspaces, { waitingFrom: [waiting, failed] }))[0]).toEqual([
+      'waiting',
+      'run',
+      'failed',
+    ])
+    expect(rowStatus(waiting)).toEqual({ kind: 'waiting' })
+
+    // A settled summary is ordered by its update, even if it still carries stale live information.
+    const settled = { ...command, status: 'idle' as const, updatedAt: started(24) }
+    expect(shelfIds(groupSessions([settled, docs, site], workspaces))).toEqual([
+      ['project:site', 'run', 'site'],
+      ['project:docs', 'docs'],
+    ])
+  })
+
+  it('breaks tied run starts consistently and uses update time when a Host did not provide a valid start', () => {
+    const first = task('a', at(10), { status: 'running', live: live(10) })
+    const second = task('b', at(20), { status: 'running', live: live(10) })
+    const missing = task('missing', at(24), { status: 'running' })
+    const older = task('older', at(23), {
+      status: 'running',
+      live: { runId: 'legacy', activity: 'command', since: started(2), lastEventAt: started(23) },
+    })
+    const malformed = task('malformed', at(22), { status: 'running', live: { ...live(1), runStartedAt: 'invalid' } })
+    const idle = task('idle', at(8))
+
+    const list = (rows: TaskSummary[]) => shelfIds(groupSessions(rows, workspaces, { layout: 'merged' }))
+    const expected = [['all', 'missing', 'older', 'malformed', 'a', 'b', 'idle']]
+    expect(list([missing, older, malformed, second, first, idle])).toEqual(expected)
+    expect(list([{ ...first, updatedAt: started(27) }, missing, older, malformed, second, idle])).toEqual(expected)
+  })
+
+  it('keeps pinned rows first and retains the independent creation order in the sidebar and keyboard list', () => {
+    const run = task('run', at(23), { cwd: '/code/site', status: 'running', live: live(12), pinned: true, createdAt: started(3) })
+    const pinned = task('pinned', at(15), { cwd: '/code/docs', pinned: true, createdAt: started(1) })
+    const idle = task('idle', at(19), { cwd: '/code/site', createdAt: started(2) })
+    const active = [run, pinned, idle]
+
+    expect(shelfIds(groupSessions(active, workspaces, { pinnedShelf: true }))).toEqual([
+      ['pinned', 'pinned', 'run'],
+      ['project:site', 'run', 'idle'],
+      ['project:docs', 'pinned'],
+    ])
+    expect(shelfIds(groupSessions(active, workspaces, { pinnedShelf: true, sort: 'created' }))).toEqual([
+      ['pinned', 'run', 'pinned'],
+      ['project:site', 'run', 'idle'],
+      ['project:docs', 'pinned'],
+    ])
+    expect(
+      listedSessions(active, workspaces, {
+        filter: 'all',
+        search: '',
+        folded: new Set(),
+        layout: 'merged',
+        projectTree: true,
+        sort: 'created',
+      }).map(item => item.id),
+    ).toEqual(['run', 'pinned', 'idle'])
+  })
+
   it('puts this computer’s sessions on one shelf named for it, or in one list, without a 置顶 shelf beside the pinned rows', () => {
     expect(shelves({ layout: 'computer', computer: '工作室' })).toEqual([
       ['here', 'pinned', 'site-new', 'docs', 'chat', 'legacy', 'site-old'],
