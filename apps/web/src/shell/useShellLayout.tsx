@@ -3106,7 +3106,12 @@ export function useShellLayout({ harness, snapshot }: { harness: Harness; snapsh
   const closeInfoPage = () => {
     setSubagentView(null)
     setInfoPage(false)
-    if (panelSelected === 'changes') setFileExpanded(false)
+    setFileExpanded(false)
+    if (placed.kind === 'sheet') {
+      lastFile.current = fileTabs.active?.id
+      fileTabs.select(undefined)
+      setSurfaceShown(false)
+    }
     if (phone && selectedId === null) {
       lastFile.current = fileTabs.active?.id
       fileTabs.select(undefined)

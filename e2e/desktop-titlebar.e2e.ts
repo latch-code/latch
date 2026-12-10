@@ -11,6 +11,7 @@ import { writeHostState } from '@latch-code/host/host-state'
 import { desktopShellEnvironment } from '@latch-code/host/desktop-host'
 import { latchEnv } from '@latch-code/host/env'
 import { startTestHost, type TestHost } from './helpers/host.ts'
+import { openSession, settleShell } from './helpers/layout.ts'
 import { switchView } from './helpers/workbench.ts'
 
 const OUT = 'test-results/desktop-titlebar'
@@ -380,6 +381,112 @@ it.skipIf(latchEnv(process.env, 'ELECTRON_E2E') !== '1' || process.platform !== 
     } finally {
       startReply()
       finishReply()
+      await app?.close().catch(() => {})
+      await host.close()
+      await rm(root, { recursive: true, force: true })
+    }
+  },
+)
+
+async function dragExclusion(control: ReturnType<Page['locator']>) {
+  return control.evaluate(element => {
+    const bar = document.querySelector('.app-shell > .titlebar')!
+    const area = bar.getBoundingClientRect()
+    const bounds = element.getBoundingClientRect()
+    const x = bounds.left + bounds.width / 2
+    const y = bounds.top + bounds.height / 2
+    const hit = document.elementFromPoint(x, y)
+    const region = (node: Element) => getComputedStyle(node).getPropertyValue('-webkit-app-region')
+    let excluded = false
+    for (let node: Element | null = element; node; node = node.parentElement) {
+      if (region(node) === 'no-drag') excluded = true
+    }
+    return {
+      inTitlebar: x >= area.left && x < area.right && y >= area.top && y < area.bottom,
+      titlebar: region(bar),
+      excluded,
+      topmost: hit ? element === hit || element.contains(hit) : false,
+    }
+  })
+}
+
+it.skipIf(latchEnv(process.env, 'ELECTRON_E2E') !== '1' || process.platform !== 'darwin')(
+  'keeps workspace header controls and a maximised panel’s 返回对话 clickable over the draggable title row',
+  async () => {
+    const root = await mkdtemp(join(tmpdir(), 'latch-electron-panel-back-'))
+    const host = await startTestHost({ demo: true, hostName: '面板返回电脑' })
+    let app: ElectronApplication | undefined
+    try {
+      const sessionId = (
+        await host.host.bridge.createTask({
+          prompt: 'Open Latch Browser Baidu',
+          requestId: randomUUID(),
+          mode: 'agent',
+        })
+      ).sessionId
+      app = await launchDesktop(host, root)
+      const page = await app.firstWindow()
+      page.setDefaultTimeout(10_000)
+      await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0]!.setSize(1360, 850))
+      await page.getByRole('button', { name: '继续', exact: true }).click()
+      await page.locator('.app-shell[data-connection="connected"]').waitFor()
+      await openSession(page, sessionId)
+      await settleShell(page)
+
+      const titleButton = page.locator('.workspace .topbar-title-button')
+      await titleButton.waitFor({ state: 'visible' })
+      expect(await dragExclusion(titleButton)).toEqual({
+        inTitlebar: true,
+        titlebar: 'drag',
+        excluded: true,
+        topmost: true,
+      })
+
+      // Wide desktop: 概要 starts in the side column; 铺满 turns it into the page over the conversation, and 返回对话
+      // exits the page while keeping the side column open beside the conversation.
+      const toggle = page.getByRole('button', { name: '侧边面板', exact: true }).filter({ visible: true })
+      if ((await toggle.getAttribute('aria-pressed')) !== 'true') await toggle.click()
+      await expect.poll(() => page.locator('.app-shell').getAttribute('data-inspector')).toBe('open')
+      await page.getByRole('button', { name: '铺满', exact: true }).click()
+      const infoPage = page.locator('.info-page')
+      await infoPage.waitFor({ state: 'visible' })
+      await infoPage.evaluate(async el => {
+        await Promise.allSettled(el.getAnimations({ subtree: true }).map(animation => animation.finished))
+      })
+      const back = infoPage.getByRole('button', { name: '返回对话', exact: true })
+      expect(await dragExclusion(back)).toEqual({
+        inTitlebar: true,
+        titlebar: 'drag',
+        excluded: true,
+        topmost: true,
+      })
+      await back.click()
+      await infoPage.waitFor({ state: 'detached' })
+      await expect.poll(() => page.locator('.app-shell').getAttribute('data-inspector')).toBe('open')
+      await page.getByRole('button', { name: '铺满', exact: true }).waitFor({ state: 'visible' })
+
+      // Narrow tablet width (floating sheet): 铺满 also puts 返回对话 in the title row, and 返回对话 returns to the
+      // uncovered conversation rather than leaving a floating sheet over it.
+      await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0]!.setSize(820, 850))
+      await settleShell(page)
+      const sheetToggle = page.getByRole('button', { name: '侧边面板', exact: true }).filter({ visible: true })
+      if ((await sheetToggle.getAttribute('aria-pressed')) !== 'true') await sheetToggle.click()
+      await expect.poll(() => page.locator('.app-shell').getAttribute('data-inspector')).toBe('sheet')
+      await page.getByRole('button', { name: '铺满', exact: true }).click()
+      await infoPage.waitFor({ state: 'visible' })
+      await infoPage.evaluate(async el => {
+        await Promise.allSettled(el.getAnimations({ subtree: true }).map(animation => animation.finished))
+      })
+      expect(await dragExclusion(back)).toEqual({
+        inTitlebar: true,
+        titlebar: 'drag',
+        excluded: true,
+        topmost: true,
+      })
+      await back.click()
+      await infoPage.waitFor({ state: 'detached' })
+      await expect.poll(() => page.locator('.app-shell').getAttribute('data-inspector')).toBeNull()
+    } finally {
       await app?.close().catch(() => {})
       await host.close()
       await rm(root, { recursive: true, force: true })

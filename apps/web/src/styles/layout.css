@@ -39,8 +39,9 @@ body {
 }
 
 /*
- * The title row. On the desktop app it moves the window, except over its controls; a menu or dialog above it takes the
- * pointer, so the row stops moving the window while one is open.
+ * The title row. On the desktop app it moves the window, except over its controls; surfaces whose top edge shares row 1
+ * with `.titlebar` outside its DOM exclude their controls too. A menu or dialog above it takes the pointer, so the row
+ * stops moving the window while one is open.
  */
 .titlebar {
   --lead-button-width: 28px;
@@ -52,7 +53,9 @@ body {
   -webkit-user-select: none;
   -webkit-app-region: drag;
 }
-.titlebar :is(button, a, input, select, textarea, [tabindex]) {
+.titlebar :is(button, a, input, select, textarea, [tabindex]),
+:is(.workspace .topbar, .workspace .item-conversation-back, .info-page, .workbench-home, .marketplace-workspace)
+  :is(button, a, input, select, textarea, [tabindex]) {
   -webkit-app-region: no-drag;
 }
 body:has(dialog[open], :popover-open:not(.ui-tooltip), .sidebar.is-open) .titlebar {
