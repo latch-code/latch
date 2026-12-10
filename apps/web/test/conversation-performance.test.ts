@@ -94,7 +94,24 @@ describe('heavy multi-step transcript rendering and memoization', () => {
         root.render(createElement(Transcript, { detail, approvals: [], harnessName: 'Claude', findOpen: true }))
       })
       expect(container.querySelectorAll('.tool-card').length).toBe(305)
-      expect(container.querySelector('[data-message-id="tool-290"]')).not.toBeNull()
+      const target = container.querySelector('[data-message-id="tool-290"]')
+      expect(target).not.toBeNull()
+
+      const rest = container.querySelector<HTMLButtonElement>('.steps-rest')!
+      rest.focus()
+      await act(async () => rest.click())
+      expect(rest.getAttribute('aria-expanded')).toBe('true')
+      expect(document.activeElement).toBe(rest)
+      expect(document.getElementById(rest.getAttribute('aria-controls')!)).toBe(rest.nextElementSibling)
+      // Once the reader opens a section, leaving find or closing the section preserves the rows they inspected.
+      await act(async () => {
+        root.render(createElement(Transcript, { detail, approvals: [], harnessName: 'Claude' }))
+        toggle!.click()
+      })
+      expect(toggle!.getAttribute('aria-expanded')).toBe('false')
+      await act(async () => toggle!.click())
+      expect(rest.getAttribute('aria-expanded')).toBe('true')
+      expect(container.querySelector('[data-message-id="tool-290"]')).toBe(target)
     } finally {
       await act(async () => root.unmount())
       container.remove()

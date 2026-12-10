@@ -39,16 +39,18 @@ describe('read output highlighting', () => {
     await page?.close()
     page = await browser.newPage({ viewport: { width, height }, colorScheme, reducedMotion: 'reduce' })
     page.setDefaultTimeout(30_000)
-    await page.addInitScript(() => localStorage.setItem('latch.preferences', JSON.stringify({ workDisplay: 'all' })))
     await page.goto(`${server.resolvedUrls!.local[0]!}test/transcript-harness.html`)
     await page.waitForFunction(() => typeof window.showDetail === 'function')
   }
   const show = (value: TaskDetail) => page.evaluate(next => window.showDetail(next), value)
   const row = (id: string) => page.locator(`[data-message-id="${id}"]`)
+  const openSection = async (id: string, timeout?: number) => {
+    await row(id).waitFor({ state: 'attached', timeout })
+    const summary = page.locator('.steps-row', { has: row(id) }).locator('> .process-row[aria-expanded="false"]')
+    if (await summary.count()) await summary.click({ timeout })
+  }
   const expand = async (id: string) => {
-    // A run of finished reads folds into one row (「读取 3 个文件」): open it to reach the read itself.
-    const group = page.locator('.reads-row', { has: row(id) }).locator('> .process-row[aria-expanded="false"]')
-    if (await group.count()) await group.click()
+    await openSection(id)
     await row(id).locator('.tool-card-header').click()
     await row(id).locator('.tool-output').waitFor()
   }
@@ -75,6 +77,7 @@ describe('read output highlighting', () => {
     await open()
     for (let tries = 0; tries < 90; tries++) {
       await show(detail(turn([read('warm', 'a.rs', RUST)]))).catch(() => {})
+      await openSection('warm', 1000).catch(() => {})
       await row('warm')
         .locator('.tool-card-header')
         .click({ timeout: 1000 })
@@ -134,7 +137,6 @@ describe('read output highlighting', () => {
       } as Message
     })
     await open(390, 844)
-    // A settled turn: while one runs its steps are rows of their own.
     await show(detail(turn(commands)))
     // Finished commands fold into one counted row that lists 8 steps when opened: open it and the rest to reach them all.
     await page.getByRole('button', { name: `运行 ${commands.length} 条命令`, exact: true }).click()
@@ -201,6 +203,7 @@ describe('read output highlighting', () => {
         ]),
       ),
     )
+    await openSection('done')
     for (const id of ['redirect', 'error', 'silent', 'done', 'historical']) await row(id).locator('.tool-card-header').click()
     expect(await row('redirect').locator('.command-empty').textContent()).toBe(`命令将标准输出和错误输出重定向到 ${log}`)
     expect(await row('error').locator('.tool-output').textContent()).toBe('Permission denied')
@@ -356,8 +359,9 @@ describe('read output highlighting', () => {
     await page.locator('[data-message-id="a11"]').waitFor()
     // A reader who scrolled up is not following the end, so nothing but this row can move the view.
     await page.mouse.move(195, 350)
-    for (let tries = 0; tries < 30 && !(await row('t').locator('.tool-card-header').isVisible()); tries++) await page.mouse.wheel(0, -600)
-    await page.mouse.wheel(0, -1)
+    await page.mouse.wheel(0, -600)
+    await page.getByRole('button', { name: /回到最新/u }).waitFor()
+    await openSection('t')
     await row('t').evaluate(element => element.scrollIntoView({ block: 'center' }))
     const place = () =>
       page.evaluate(() => {

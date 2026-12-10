@@ -60,9 +60,6 @@ const COPY = defineCopy(
     list: '列出',
     currentFolder: '当前文件夹',
     toolCall: '工具调用',
-    worked: (time: string) => `已工作${time}`,
-    failedSteps: (count: number) => `${count} 步失败`,
-    deniedSteps: (count: number) => `${count} 步被拒绝`,
     unsuccessful: '没有成功',
     exitCode: (code: number) => `退出码 ${code}`,
     received: 'Mac 已收到',
@@ -146,9 +143,6 @@ const COPY = defineCopy(
     list: 'List',
     currentFolder: 'Current folder',
     toolCall: 'Tool call',
-    worked: (time: string) => `Worked ${time}`,
-    failedSteps: (count: number) => plural(count, { one: '{n} step failed', other: '{n} steps failed' }),
-    deniedSteps: (count: number) => plural(count, { one: '{n} step denied', other: '{n} steps denied' }),
     unsuccessful: 'Didn’t succeed',
     exitCode: (code: number) => `Exit code ${code}`,
     received: 'Received by Mac',
@@ -1042,16 +1036,13 @@ export function reasoningSections(text: string, live = false): ReasoningSection[
 
 // ---- A turn's blocks and its fold --------------------------------------------------------------------------------
 
-/**
- * A row of the work: a tool, a block's reasoning, a run of finished steps with the thoughts between them as one counted
- * row, or, where the reader chose to keep the work folded, the steps between the rows that always show.
- */
-export type WorkStep = { kind: 'tool' | 'thinking'; message: Message }
+type ThoughtMessage = Pick<Message, 'id' | 'reasoning' | 'reasoningMs'>
 
-export type WorkItem = WorkStep | { kind: 'run'; items: WorkStep[] } | { kind: 'steps'; items: WorkStep[] }
+/** A tool or a span of reasoning in the order the Host reported it. */
+export type WorkStep = { kind: 'tool'; message: Message } | { kind: 'thinking'; message: ThoughtMessage; hasProse: boolean }
 
-/** How much of the work a reader keeps in view (设置 › 通用 › 工作过程). */
-export type WorkLevel = 'all' | 'failures' | 'folded'
+/** An individual row or the consecutive steps within an in-place disclosure. */
+export type WorkItem = WorkStep | { kind: 'steps'; items: WorkStep[] }
 
 /**
  * A turn in reading order. The work is what folds; prose and notes never do, so they are blocks of their own, and an
@@ -1073,7 +1064,7 @@ const isQuestion = (message: Message) => message.toolName === 'ask_user'
 export const isPictureRow = (message: Message) => message.role === 'tool' && message.tool?.imageGeneration === true
 
 /**
- * A row that shows whatever the reader chose to hide: a call that waits for them, one that failed, was refused,
+ * A row that stays visible: a call that waits for the reader, one that failed, was refused,
  * cancelled or interrupted, one whose result is unknown or contradicts its approval, and a subagent that can still be
  * stopped or that holds such a step. Questions and failure notes are not work and are never hidden at all.
  */
@@ -1164,37 +1155,17 @@ function countWords(counts: StepCounts): string {
 }
 
 /**
- * Subagents have their own inspectable group. Attachments and attention labels stay beside the prose. A call that is
- * only announced (`queued`) is not among them: every call starts so, and a row drawn apart and then taken into its
- * section a moment later is a row that jumps.
+ * Attachments and attention labels stay beside the prose. An announced call (`queued`) is not an exception on
+ * its own: every call starts so, and a row drawn apart and then taken into its section would jump.
  */
 function separateWorkRow(message: Message): boolean {
-  if (message.subagent || message.attachments?.length) return true
+  if (message.attachments?.length) return true
   if (message.tool?.judged?.outcome === 'denied') return true
   if (toolKind(message) !== 'execute') return false
   return bypassesComputer(approvalCommand(message.tool)?.command ?? toolLabel(message).object)
 }
 
-/** The rows a level leaves: all, only the exceptions, or individually expandable sections between the exceptions. */
-function atLevel(items: WorkStep[], level: WorkLevel, live: boolean): WorkItem[] {
-  if (level === 'all') return live ? [...items] : joinRuns(items)
-  const out: WorkItem[] = []
-  let rest: WorkStep[] = []
-  const flush = () => {
-    if (rest.length) out.push({ kind: 'steps', items: rest })
-    rest = []
-  }
-  for (const item of items) {
-    if (item.kind === 'tool' && (alwaysShown(item.message) || (level === 'folded' && separateWorkRow(item.message)))) {
-      flush()
-      out.push(item)
-    } else if (level === 'folded') rest.push(item)
-  }
-  flush()
-  return out
-}
-
-/** How many finished tool steps in a row run together into one counted row; the thoughts between them are not counted. */
+/** How many finished tool steps in a row form one counted row in a subagent's step list. */
 const RUN_MIN = 3
 
 /**
@@ -1206,11 +1177,7 @@ const RUN_MIN = 3
  * row of its own.
  */
 function runStep(message: Message): boolean {
-  if (message.state !== 'completed' || shownToolState(message) !== 'completed') return false
-  return runKind(message)
-}
-
-function runKind(message: Message): boolean {
+  if (message.subagent || message.state !== 'completed' || shownToolState(message) !== 'completed') return false
   const tool = message.tool
   if (tool?.decision || tool?.blocked || tool?.diffs?.length || isReview(tool) || separateWorkRow(message)) return false
   if (tool?.judged && !quietJudgement(tool.judged)) return false
@@ -1221,42 +1188,6 @@ function runKind(message: Message): boolean {
 /** A judgement that decided nothing a person needs to see: the call ran unasked, or Latch 内置's own model approved it. */
 const quietJudgement = (judged: NonNullable<NonNullable<Message['tool']>['judged']>) =>
   judged.own ? judged.outcome === 'approved' : judged.outcome === 'unasked'
-
-/**
- * Consecutive finished steps as one row once there are `RUN_MIN` of them. A thought never ends a run: it is part of the
- * run around it, in its place, and of the run that follows or else the one before it. A run keeps the key of its first
- * step. Runs are made of a turn that has settled: while it runs every step is a row (`atLevel`), so no row is drawn and
- * then taken into a run.
- */
-function joinRuns(items: readonly WorkStep[]): WorkItem[] {
-  const out: WorkItem[] = []
-  let run: WorkStep[] = []
-  const flush = () => {
-    if (run.filter(item => item.kind === 'tool').length >= RUN_MIN) out.push({ kind: 'run', items: run })
-    else out.push(...run)
-    run = []
-  }
-  for (const item of items) {
-    if (item.kind === 'thinking' || runStep(item.message)) run.push(item)
-    else {
-      flush()
-      out.push(item)
-    }
-  }
-  flush()
-  return out
-}
-
-/**
- * The rows an opened section shows: its steps and thoughts in order, never runs. The section's own row already counts
- * them, and a list that turned into run rows as steps ended would move every row the reader is looking at.
- */
-export function sectionRows(items: readonly WorkStep[]): WorkItem[] {
-  return [...items]
-}
-
-/** The tool messages of a run, in order. */
-export const runTools = (items: readonly WorkStep[]): Message[] => items.filter(item => item.kind === 'tool').map(item => item.message)
 
 /** What a run did, counted from the steps themselves, the most frequent first: 「运行 6 条命令，读取 5 个文件，另 3 项」. */
 export function runWords(messages: readonly Message[]): string {
@@ -1271,32 +1202,24 @@ export function runGlyph(messages: readonly Message[]): 'read' | 'search' | 'ste
   return 'steps'
 }
 
-/** How many steps an opened run or section lists before 「显示其余 N 步」. */
+/** How many tool steps an opened work section lists before 「显示其余 N 步」. */
 export const STEP_CAP = 8
 
 /**
- * An opened list cut after its first `STEP_CAP` steps: what shows, what waits behind 「显示其余 N 步」 and how many steps
- * that is. A step that went wrong or waits is never behind it, and the rows keep their order. A rest of one step is shown
- * rather than replaced by a button. A step in flight past the cut waits behind it like the rest: drawn below the button
- * it would vanish into the count when it ended, and the row above the list already says what is running.
+ * Cut an opened section at the first tool beyond its cap. Exceptions are already independent rows. Reasoning keeps
+ * its place without contributing to the count, and a single remaining tool stays visible.
  */
-export function capRows(rows: readonly WorkItem[]): { shown: WorkItem[]; rest: WorkItem[]; count: number } {
-  const steps = (item: WorkItem): number =>
-    'items' in item ? item.items.filter(step => step.kind === 'tool').length : item.kind === 'tool' ? 1 : 0
-  const whole = { shown: [...rows], rest: [], count: 0 }
-  let cut = 0
-  // A closed run is one row of the list, whatever it holds.
-  const weight = (item: WorkItem) => (item.kind === 'run' ? 1 : steps(item))
-  for (let seen = 0; cut < rows.length && seen + weight(rows[cut]!) <= STEP_CAP; cut++) seen += weight(rows[cut]!)
-  // Nothing that always shows waits behind it: the list is shown up to the last such row.
-  for (let index = cut; index < rows.length; index++) {
-    const item = rows[index]!
-    if (item.kind === 'tool' && alwaysShown(item.message)) cut = index + 1
+export function capRows(rows: readonly WorkStep[]): { shown: readonly WorkStep[]; rest: readonly WorkStep[]; count: number } {
+  let cut = rows.length
+  let tools = 0
+  for (let index = 0; index < rows.length; index++) {
+    if (rows[index]!.kind !== 'tool') continue
+    if (tools === STEP_CAP) cut = index
+    tools++
   }
-  const rest = rows.slice(cut)
-  const count = rest.reduce((sum, item) => sum + steps(item), 0)
-  if (count < 2) return whole
-  return { shown: rows.slice(0, cut), rest, count }
+  const count = tools - STEP_CAP
+  if (count < 2) return { shown: rows, rest: [], count: 0 }
+  return { shown: rows.slice(0, cut), rest: rows.slice(cut), count }
 }
 
 const CHECKLIST_TOOL_NAMES = new Set([
@@ -1353,9 +1276,8 @@ export function planStepActivity(turn: Turn, active: boolean): string | undefine
 export type SubagentStepItem = { kind: 'run'; messages: Message[] } | { kind: 'step'; message: Message }
 
 /**
- * A subagent's own step list with consecutive finished steps joined into one counted row by the same rule as the turn's
- * (`runStep`, `RUN_MIN`), preserving edits, failures, assistant notes, follow-up prompts and nested subagents in order.
- * While the subagent still runs (`live`) every step is a row, as in the turn.
+ * A subagent's own step list joins consecutive finished steps once the subagent settles, preserving edits, failures,
+ * assistant notes, follow-up prompts and nested subagents in order. While it runs, every step is a row.
  */
 export function joinSubagentSteps(steps: readonly Message[], live = false): SubagentStepItem[] {
   if (live) return steps.map(message => ({ kind: 'step' as const, message }))
@@ -1432,86 +1354,58 @@ export function subagentDuration(
   return undefined
 }
 
-/**
- * The turn's blocks. At 「全部显示」 a turn that still runs (`live`) lists every step as its own row, in the place it
- * keeps until the turn settles; then three or more consecutive finished steps, with the thoughts between them, are one
- * row, 「运行 4 条命令，读取 2 个文件」, keyed by its first step. `level` otherwise leaves only the rows that always show
- * (`alwaysShown`), or those with the rest folded between them; a block it leaves nothing of is gone.
- */
-export function turnBlocks(turn: Turn, level: WorkLevel = 'all', keepMessageId?: string, live = false): TurnBlock[] {
-  const blocks: TurnBlock[] = []
-  let work: WorkStep[] = []
-  const flush = () => {
-    if (work.length === 0) return
-    const items = atLevel(work, level, live)
-    if (items.length > 0) blocks.push({ kind: 'work', key: `work:${work[0]!.message.id}`, items })
-    work = []
+function appendWorkStep(blocks: TurnBlock[], step: WorkStep, separate = false) {
+  let block = blocks.at(-1)
+  if (block?.kind !== 'work') {
+    block = { kind: 'work', key: `work:${step.message.id}`, items: [] }
+    blocks.push(block)
   }
+  if (separate) {
+    block.items.push(step)
+  } else {
+    const last = block.items.at(-1)
+    if (last?.kind === 'steps') last.items.push(step)
+    else block.items.push({ kind: 'steps', items: [step] })
+  }
+}
+
+function appendAssistantReply(blocks: TurnBlock[], message: Message) {
+  if (message.reasoning) appendWorkStep(blocks, { kind: 'thinking', message, hasProse: Boolean(message.text) })
+  if (message.text || message.attachments?.length) blocks.push({ kind: 'prose', message })
+}
+
+/** Fold consecutive routine steps in place. Prose, pictures, notes and tool exceptions keep their own rows. */
+export function turnBlocks(turn: Turn, keepMessageId?: string): TurnBlock[] {
+  const blocks: TurnBlock[] = []
   for (const message of turn.replies) {
     if (isPictureRow(message)) {
-      flush()
       blocks.push({ kind: 'picture', message })
-      continue
+    } else if (message.role === 'tool' && !isQuestion(message)) {
+      const separate = message.subagent !== undefined || alwaysShown(message) || separateWorkRow(message)
+      if (!separate && message.id !== keepMessageId && isChecklistRow(message)) continue
+      appendWorkStep(blocks, { kind: 'tool', message }, separate)
+    } else if (message.role === 'assistant') {
+      appendAssistantReply(blocks, message)
+    } else {
+      blocks.push({ kind: 'note', message })
     }
-    if (message.role === 'tool' && !isQuestion(message)) {
-      if (isChecklistRow(message) && message.id !== keepMessageId) continue
-      work.push({ kind: 'tool', message })
-      continue
-    }
-    if (message.role === 'assistant') {
-      if (message.reasoning) work.push({ kind: 'thinking', message })
-      if (!message.text && !message.attachments?.length) continue
-      flush()
-      blocks.push({ kind: 'prose', message })
-      continue
-    }
-    flush()
-    blocks.push({ kind: 'note', message })
   }
-  flush()
   return blocks
 }
 
-/**
- * Whether a settled turn's work folds into 「已工作 … ›」: it finished, it did something, and it answered. A failed or
- * stopped turn stays open, and so does one that ended without a word, because its last row is all it said.
- */
-export function workFolds(turn: Turn, outcome: TurnOutcome | undefined): boolean {
-  if (outcome !== 'completed') return false
-  return (
-    turn.replies.some(message => message.role === 'tool' && !isQuestion(message) && !isPictureRow(message) && !isChecklistRow(message))
-    && turnText(turn).trim().length > 0
-  )
-}
-
-/** The fold's words: 「已工作 2 分 13 秒」 when the Host recorded it, 「已工作」 for older history, and what it must not hide. */
-export function foldWords(turn: Turn): string {
-  const spent = formatDuration(turnTimes(turn).activeMs ?? 0)
-  const count = (state: ShownToolState) =>
-    turn.replies.filter(message => message.role === 'tool' && !isPictureRow(message) && shownToolState(message) === state).length
-  const failed = count('failed')
-  const rejected = count('rejected')
-  // What the Harness's own model stopped happened without the person, so the fold says it, its subagents' too.
-  const denied = countCalls(turn.replies, tool => tool.judged?.outcome === 'denied' || tool.blocked?.source === 'model')
-  const ruled = countCalls(turn.replies, tool => tool.blocked?.source === 'rule')
-  return [
-    COPY.worked(spent ? ` ${spent}` : ''),
-    ...(failed ? [COPY.failedSteps(failed)] : []),
-    ...(rejected ? [COPY.deniedSteps(rejected)] : []),
-    ...(denied ? [JUDGED_COPY.deniedCount(denied)] : []),
-    ...(ruled ? [JUDGED_COPY.ruleBlockedCount(ruled)] : []),
-  ].join(' · ')
-}
-
-/** The calls, its subagents' too, that match. */
-function countCalls(messages: readonly Message[], matches: (tool: NonNullable<Message['tool']>) => boolean): number {
-  return messages.reduce(
-    (sum, message) =>
-      message.role !== 'tool'
-        ? sum
-        : sum + (message.tool && matches(message.tool) ? 1 : 0) + countCalls(message.subagent?.steps ?? [], matches),
-    0,
-  )
+/** Extend the last work block without revisiting its committed tools or depending on the live prose. */
+export function appendLiveReasoning(committed: readonly TurnBlock[], message: ThoughtMessage, hasProse: boolean): readonly TurnBlock[] {
+  if (!message.reasoning) return committed
+  const blocks = [...committed]
+  const last = committed.at(-1)
+  if (last?.kind === 'work') {
+    const items = [...last.items]
+    const section = items.at(-1)
+    if (section?.kind === 'steps') items[items.length - 1] = { ...section, items: [...section.items] }
+    blocks[blocks.length - 1] = { ...last, items }
+  }
+  appendWorkStep(blocks, { kind: 'thinking', message, hasProse })
+  return blocks
 }
 
 /** A line that names an error, which a test runner's output puts after the cases that passed. */

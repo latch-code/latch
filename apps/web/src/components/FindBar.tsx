@@ -17,6 +17,7 @@ import {
 
 const CLEARANCE = 'margin-block-start'
 const clearanceOn = (content: HTMLElement) => Number.parseFloat(content.style.getPropertyValue(CLEARANCE)) || 0
+const TOOL_OUTPUT = '.tool-output'
 
 const COPY = defineCopy(
   {
@@ -77,15 +78,16 @@ export function FindBar({
   const [query, setQuery] = useState(''),
     [found, setFound] = useState<Found[]>([]),
     [index, setIndex] = useState(0),
-    [materialized, setMaterialized] = useState<Array<{ match: Found; range: Range }>>([]),
-    [recoloured, setRecoloured] = useState(0)
+    [materialized, setMaterialized] = useState<Array<{ key: string; range: Range }>>([]),
+    [recoloured, setRecoloured] = useState(0),
+    [outputVersion, setOutputVersion] = useState(0)
   const input = useRef<HTMLInputElement>(null)
   const bar = useRef<HTMLDivElement>(null)
   const previous = useRef(document.activeElement instanceof HTMLElement ? document.activeElement : null)
   // A rescan of the same search (code was coloured, a running turn added text) finds the same matches: the reader stays
   // where they are. Only a match that has not been shown yet moves the view, so a rescan landing before the frame that
   // shows it does not lose the step.
-  const shownMatch = useRef<string | null>(null)
+  const shownMatch = useRef<{ key: string; positioned: boolean } | null>(null)
   const scanned = useRef({ query: '', sessionId })
   useEffect(() => {
     const fallback = fallbackFocus?.current
@@ -116,7 +118,7 @@ export function FindBar({
     for (let node = walker.nextNode(); node && matches.length < 500; node = walker.nextNode()) {
       const element = node.parentElement,
         row = element?.closest<HTMLElement>('[data-message-id]')
-      if (!row || element?.closest('button, input, textarea, [aria-hidden="true"], .tool-output')) continue
+      if (!row || element?.closest(`button, input, textarea, [aria-hidden="true"], ${TOOL_OUTPUT}`)) continue
       // Code and a command line are searched as one text: colouring splits their text into tokens, which must not change
       // what matches.
       const code = element?.closest('.message-code code, .command-line')
@@ -154,16 +156,28 @@ export function FindBar({
   useEffect(() => {
     const root = document.querySelector('.transcript-content')
     if (!root || !query) return
-    // Colouring a block as it nears the view replaces its text nodes, which empties the ranges found in them. Expanding
-    // an uncoloured block changes the text of the one node it has.
+    // A lazy output can mount after the reveal frame. Syntax colouring can replace text nodes after either kind of
+    // range was built. Output matches already have stable keys, so those changes only need to refresh their ranges.
     let frame = 0
-    const inCode = ({ target }: MutationRecord) =>
-      (target instanceof Element ? target : target.parentElement)?.closest('.message-code code')
+    let codeChanged = false
+    let outputChanged = false
+    const element = (node: Node) => (node instanceof Element ? node : node.parentElement)
+    const inCode = ({ target }: MutationRecord) => element(target)?.closest('.message-code code')
+    const touchesOutput = ({ target, addedNodes, removedNodes }: MutationRecord) =>
+      element(target)?.closest(TOOL_OUTPUT)
+      || [...addedNodes, ...removedNodes].some(
+        node => node instanceof Element && (node.matches(TOOL_OUTPUT) || node.querySelector(TOOL_OUTPUT)),
+      )
     const observer = new MutationObserver(changes => {
-      if (frame || !changes.some(inCode)) return
+      codeChanged ||= changes.some(inCode)
+      outputChanged ||= changes.some(touchesOutput)
+      if (frame || (!codeChanged && !outputChanged)) return
       frame = requestAnimationFrame(() => {
         frame = 0
-        setRecoloured(value => value + 1)
+        if (codeChanged) setRecoloured(value => value + 1)
+        if (outputChanged) setOutputVersion(value => value + 1)
+        codeChanged = false
+        outputChanged = false
       })
     })
     observer.observe(root, { childList: true, characterData: true, subtree: true })
@@ -171,15 +185,12 @@ export function FindBar({
       observer.disconnect()
       cancelAnimationFrame(frame)
     }
-  }, [query])
+  }, [query, sessionId])
   useEffect(() => {
     if ('highlights' in CSS && typeof Highlight !== 'undefined') {
       const ranges = [...found.flatMap(item => (item.range ? [item.range] : [])), ...materialized.map(item => item.range)]
       const target = found[index]
-      // A rescan builds new matches, so the one materialized for this place is told by where it is.
-      const current =
-        target?.range
-        ?? materialized.find(item => item.match.messageId === target?.messageId && item.match.outputIndex === target?.outputIndex)?.range
+      const current = target?.range ?? materialized.find(item => item.key === target?.key)?.range
       CSS.highlights.set('latch-find', new Highlight(...ranges))
       CSS.highlights.set('latch-find-current', new Highlight(...(current ? [current] : [])))
       return () => {
@@ -191,25 +202,34 @@ export function FindBar({
   }, [found, index, materialized])
   useEffect(() => {
     const target = found[index]
-    if (!target) document.querySelector<HTMLElement>('.transcript-content')?.style.removeProperty(CLEARANCE)
-    if (!target || shownMatch.current === target.key) return
-    const inner =
-      target.outputIndex === undefined
-        ? target.range?.startContainer.parentElement
-        : target.row.querySelector('.tool-tray > .ui-collapse > .ui-collapse-inner')
-    for (const start of [inner, target.row])
-      for (let hidden = start?.closest('[hidden="until-found"]'); hidden; hidden = hidden.parentElement?.closest('[hidden="until-found"]'))
+    if (!target) {
+      document.querySelector<HTMLElement>('.transcript-content')?.style.removeProperty(CLEARANCE)
+      return
+    }
+    if (shownMatch.current?.key !== target.key) {
+      const inner =
+        target.outputIndex === undefined
+          ? target.range?.startContainer.parentElement
+          : target.row.querySelector('.tool-tray > .ui-collapse > .ui-collapse-inner')
+      for (
+        let hidden = (inner ?? target.row).closest('[hidden="until-found"]');
+        hidden;
+        hidden = hidden.parentElement?.closest('[hidden="until-found"]') ?? null
+      )
         hidden.dispatchEvent(new Event('beforematch'))
+    }
     const frame = requestAnimationFrame(() => {
-      shownMatch.current = target.key
       const shown = found.flatMap(match => {
         if (match.outputIndex === undefined) return []
-        const output = match.row.querySelector('.tool-output'),
+        const output = match.row.querySelector(TOOL_OUTPUT),
           range = output ? outputRange(output, query, match.outputIndex) : undefined
-        return range ? [{ match, range }] : []
+        return range ? [{ key: match.key, range }] : []
       })
       setMaterialized(shown)
-      const range = target.range ?? shown.find(item => item.match === target)?.range
+      const range = target.range ?? shown.find(item => item.key === target.key)?.range
+      const previous = shownMatch.current
+      if (previous?.key === target.key && (previous.positioned || !range)) return
+      shownMatch.current = { key: target.key, positioned: range !== undefined }
       const pane = target.row.closest('.transcript')
       if (!range || !pane) {
         onReveal(target.messageId)
@@ -230,7 +250,7 @@ export function FindBar({
       if (place.move) onReveal(target.messageId, place.offset)
     })
     return () => cancelAnimationFrame(frame)
-  }, [found, index, onReveal, query])
+  }, [found, index, onReveal, query, outputVersion])
   const next = (step: number) => {
     setIndex(value => (found.length ? (value + step + found.length) % found.length : 0))
   }

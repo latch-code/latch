@@ -91,6 +91,32 @@ describe('subagent execution flow presentation', () => {
     ])
   })
 
+  it('joins quiet model judgments only after the subagent settles and preserves decisions as individual rows', () => {
+    const judged = (id: string, judgement: NonNullable<NonNullable<Message['tool']>['judged']>): Message => ({
+      ...readStep(id, `${id}.ts`),
+      tool: { kind: 'read', judged: judgement },
+    })
+    const finished = [
+      judged('first', { by: 'Codex', outcome: 'unasked' }),
+      readStep('second', 'second.ts'),
+      judged('third', { by: 'Latch 内置', outcome: 'approved', own: true }),
+    ]
+    const individualRows = (messages: Message[]) => messages.map(message => ({ kind: 'step', message }))
+    expect(joinSubagentSteps(finished)).toEqual([{ kind: 'run', messages: finished }])
+    expect(joinSubagentSteps(finished, true)).toEqual(individualRows(finished))
+    const exceptions = [
+      judged('denied', { by: 'Codex', outcome: 'denied' }),
+      judged('none', { by: 'Codex', outcome: 'none' }),
+      judged('referred', { by: 'Latch 内置', outcome: 'referred', own: true }),
+      judged('own-unasked', { by: 'Latch 内置', outcome: 'unasked', own: true }),
+      { ...readStep('allowed', 'file.ts'), tool: { kind: 'read', decision: { outcome: 'allowed', at: '2026-12-01T00:00:00Z' } } },
+    ] satisfies Message[]
+    for (const exception of exceptions) {
+      const steps = [finished[0]!, finished[1]!, exception, finished[2]!]
+      expect(joinSubagentSteps(steps)).toEqual(individualRows(steps))
+    }
+  })
+
   it('reports awaitingSubagents in activityWords and runStatus while reactive wakeup waits', () => {
     const live = {
       runId: 'r1',

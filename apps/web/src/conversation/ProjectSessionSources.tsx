@@ -1,4 +1,4 @@
-import { createContext, useContext, type MouseEvent } from 'react'
+import { createContext, memo, useContext, type MouseEvent } from 'react'
 import {
   PROJECT_SESSIONS_LIMIT,
   PROJECT_SESSIONS_RESULT_SOURCE,
@@ -95,7 +95,7 @@ export interface ProjectSessionContextValue {
 
 export const ProjectSessionContext = createContext<ProjectSessionContextValue | undefined>(undefined)
 
-export function ProjectSessionSources({ replies }: { replies: readonly Message[] }) {
+export const ProjectSessionSources = memo(function ProjectSessionSources({ replies }: { replies: readonly Message[] }) {
   useLocale()
   const context = useContext(ProjectSessionContext)
   if (!context) return null
@@ -149,4 +149,4 @@ export function ProjectSessionSources({ replies }: { replies: readonly Message[]
       </section>
     )
   })
-}
+})

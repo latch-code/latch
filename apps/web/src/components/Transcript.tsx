@@ -21,15 +21,11 @@ import { wasSendingBubblePainted } from './SendingMessage.tsx'
 import { TeamResults } from '../teams/TeamResults.tsx'
 import { returnOf } from '../teams/model.ts'
 import {
+  appendLiveReasoning,
   capRows,
   deliveryWords,
-  foldWords,
   planStepActivity,
   reasoningSections,
-  runGlyph,
-  runTools,
-  runWords,
-  sectionRows,
   isBlocked,
   isPictureRow,
   isLive,
@@ -47,10 +43,10 @@ import {
   turnRoute,
   turnOutcome,
   turnTimes,
-  workFolds,
   workSectionSummary,
   type TranscriptProjection,
   type Turn,
+  type TurnBlock,
   type TurnOutcome,
   type WorkItem,
   type WorkStep,
@@ -74,7 +70,6 @@ import { PlanRow } from '../conversation/PlanRow.tsx'
 import { TurnSummaryOptions, type TurnSummaryOptionsValue } from '../conversation/summaryOptions.ts'
 import { announceChangesWrite, useChangesRevision, useTurnChanges } from '../conversation/useTurnChanges.ts'
 import { isActive, messageTime } from '../format.ts'
-import { usePreferences } from '../preferences.ts'
 import { FileSession } from './FileChip.tsx'
 import { FileReferences } from './FileReferences.tsx'
 import {
@@ -127,6 +122,7 @@ const COPY = defineCopy(
     otherService: '另一个模型服务',
     sourceSession: '返回来源会话',
     restSteps: (count: number) => `显示其余 ${formatNumber(count)} 步`,
+    hideRestSteps: (count: number) => `收起其余 ${formatNumber(count)} 步`,
   },
   {
     forkBegin: 'Forked from “',
@@ -139,6 +135,7 @@ const COPY = defineCopy(
     otherService: 'Another model service',
     sourceSession: 'Back to source session',
     restSteps: (count: number) => plural(count, { one: 'Show {n} more step', other: 'Show {n} more steps' }),
+    hideRestSteps: (count: number) => plural(count, { one: 'Hide {n} extra step', other: 'Hide {n} extra steps' }),
   },
 )
 
@@ -190,123 +187,83 @@ function QuestionRow({ message, context }: { message: Message; context: RowConte
 const DEFER_WORK_STEPS = 24
 const DEFER_REST_STEPS = 16
 
-function messageContainsId(message: Message, id: string): boolean {
+type Disclosure = 'unopened' | 'open' | 'closed'
+
+function messageContainsId(message: Pick<Message, 'id' | 'subagent'>, id: string): boolean {
   if (message.id === id) return true
   return message.subagent?.steps.some(step => messageContainsId(step, id)) === true
 }
 
-function workItemContainsId(item: WorkItem, id: string): boolean {
-  if (item.kind === 'run' || item.kind === 'steps') return item.items.some(step => messageContainsId(step.message, id))
-  return messageContainsId(item.message, id)
-}
-
-function workItemCount(item: WorkItem): number {
-  return item.kind === 'run' || item.kind === 'steps' ? item.items.length : 1
+function containsStep(rows: readonly WorkStep[], id: string | undefined): boolean {
+  return id !== undefined && rows.some(item => messageContainsId(item.message, id))
 }
 
 /**
- * An opened list of steps, compact: its first `STEP_CAP` steps, then 「显示其余 N 步」 with the rest kept in the document
- * (find and `reveal` open it). Nothing that always shows is behind the button.
+ * The first steps in a section, with a second disclosure for the rest. Find and reveal can mount both disclosures.
  */
-function StepList({ rows, context, visible }: { rows: readonly WorkItem[]; context: RowContext; visible: boolean }) {
-  const [all, setAll] = useState(false)
+function StepList({ rows, context, visible }: { rows: readonly WorkStep[]; context: RowContext; visible: boolean }) {
+  const [rest, setRest] = useState<Disclosure>('unopened')
+  const all = rest === 'open'
+  const restId = useId()
   const hydration = useContext(TranscriptHydrationContext)
   const capped = useMemo(() => capRows(rows), [rows])
-  const restCount = useMemo(() => capped.rest.reduce((sum, item) => sum + workItemCount(item), 0), [capped.rest])
-  const restHasTarget =
-    hydration.revealMessageId !== undefined && capped.rest.some(item => workItemContainsId(item, hydration.revealMessageId!))
-  const lazyRest = !all && !hydration.forceMount && !restHasTarget && restCount > DEFER_REST_STEPS
-  const row = (item: WorkItem) => <WorkRow key={workItemKey(item)} item={item} context={context} visible={visible} />
-  if (capped.count === 0) return <div className="reads-rows">{rows.map(row)}</div>
+  const lazyRest =
+    rest === 'unopened'
+    && !hydration.forceMount
+    && capped.rest.length > DEFER_REST_STEPS
+    && !containsStep(capped.rest, hydration.revealMessageId)
   return (
     <div className="reads-rows">
-      {capped.shown.map(row)}
-      {!all && (
-        <button
-          type="button"
-          className="process-row steps-rest"
-          onClick={() => {
-            setAll(true)
-          }}>
-          <span className="kind-glyph" aria-hidden="true" />
-          <span className="process-label">
-            <span className="process-object">{COPY.restSteps(capped.count)}</span>
-          </span>
-        </button>
+      <StepRows rows={capped.shown} context={context} visible={visible} />
+      {capped.count > 0 && (
+        <>
+          <button
+            type="button"
+            className="process-row steps-rest"
+            aria-expanded={all}
+            aria-controls={restId}
+            onClick={() => {
+              setRest(all ? 'closed' : 'open')
+            }}>
+            <span className="kind-glyph" aria-hidden="true" />
+            <span className="process-label">
+              <span className="process-object">{all ? COPY.hideRestSteps(capped.count) : COPY.restSteps(capped.count)}</span>
+            </span>
+          </button>
+          <Collapse
+            id={restId}
+            className="steps-rest-body"
+            open={all}
+            lazy={lazyRest}
+            onReveal={() => {
+              setRest('open')
+            }}>
+            {!lazyRest && <StepRows rows={capped.rest} context={context} visible={visible && all} />}
+          </Collapse>
+        </>
       )}
-      <Collapse
-        className="steps-rest-body"
-        open={all}
-        lazy={lazyRest}
-        onReveal={() => {
-          setAll(true)
-        }}>
-        {capped.rest.map(row)}
-      </Collapse>
     </div>
   )
 }
 
-/**
- * Consecutive finished steps as one counted row, 「运行 6 条命令，读取 5 个文件，另 3 项」, closed until the reader opens
- * it; opened, it lists its steps and the thoughts between them as compact rows.
- */
-function RunRow({ items, context }: { items: WorkStep[]; context: RowContext }) {
-  const [open, setOpen] = useState(false)
-  const locale = useLocale()
-  const hydration = useContext(TranscriptHydrationContext)
-  const tools = useMemo(() => runTools(items), [items])
-  const words = useMemo(() => runWords(tools), [locale, tools])
-  const hasTarget =
-    hydration.revealMessageId !== undefined && items.some(item => messageContainsId(item.message, hydration.revealMessageId!))
-  const lazy = !open && !hydration.forceMount && !hasTarget && items.length > DEFER_WORK_STEPS
-  return (
-    <div className="reads-row" data-open={open ? '' : undefined}>
-      <button
-        type="button"
-        className="process-row"
-        aria-expanded={open}
-        onClick={() => {
-          setOpen(!open)
-        }}>
-        <KindGlyph kind={runGlyph(tools)} />
-        <span className="process-label">
-          <span className="process-object">{words}</span>
-        </span>
-        <ChevronRightGlyph className="process-chevron" size={12} nonScalingStroke strokeWidth={ICON_STROKE[12]} aria-hidden="true" />
-      </button>
-      <Collapse
-        open={open}
-        lazy={lazy}
-        onReveal={() => {
-          setOpen(true)
-        }}>
-        <StepList rows={items} context={context} visible={open} />
-      </Collapse>
-    </div>
-  )
+// Collapse can defer this component's render, including the allocation of every row element.
+function StepRows({ rows, context, visible }: { rows: readonly WorkStep[]; context: RowContext; visible: boolean }) {
+  return rows.map(item => <WorkRow key={workItemKey(item)} item={item} context={context} visible={visible} />)
 }
 
 const workItemKey = (item: WorkItem): string =>
-  item.kind === 'run'
-    ? `run:${runTools(item.items)[0]!.id}`
-    : item.kind === 'steps'
-      ? `steps:${workItemKey(item.items[0]!)}`
-      : `${item.kind}:${item.message.id}`
+  item.kind === 'steps' ? `steps:${workItemKey(item.items[0]!)}` : `${item.kind}:${item.message.id}`
 
-/** One disclosure at the section’s original position, from its first activity through the settled reply. */
-function StepsRow({
-  items,
-  context,
-  clock,
-  between = false,
-}: {
-  items: Extract<WorkItem, { kind: 'steps' }>['items']
+interface StepsRowProps {
+  items: readonly WorkStep[]
   context: RowContext
   clock?: RunLive | undefined
   /** The turn ends with this section and its next step has not arrived. */
   between?: boolean
-}) {
+}
+
+/** One disclosure at the section’s original position, from its first activity through the settled reply. */
+const StepsRow = memo(function StepsRow({ items, context, clock, between = false }: StepsRowProps) {
   const locale = useLocale()
   const bodyId = useId()
   const last = items.at(-1)
@@ -314,7 +271,7 @@ function StepsRow({
   const thinkingId =
     last?.kind === 'thinking'
     && context.liveReasoning?.ms === undefined
-    && (!last.message.text || parseTime(context.liveReasoning?.startedAt) !== undefined)
+    && (!last.hasProse || parseTime(context.liveReasoning?.startedAt) !== undefined)
       ? context.streamingId
       : undefined
   const summary = useMemo(() => workSectionSummary(items, thinkingId, context.running), [items, thinkingId, context.running, locale])
@@ -331,12 +288,12 @@ function StepsRow({
     ?? (thinking || waiting ? (context.person ? THOUGHT_WORDS.live : MESSAGE_COPY.thinking) : settledThoughtWords(duration, context.person))
   const text = thought?.reasoning
   const sections = useMemo(() => (text ? reasoningSections(text, thinking) : undefined), [text, thinking])
-  const [open, setOpen] = useState(false)
+  const [disclosure, setDisclosure] = useState<Disclosure>('unopened')
+  const open = disclosure === 'open'
   const hydration = useContext(TranscriptHydrationContext)
-  const hasTarget =
-    hydration.revealMessageId !== undefined && items.some(item => messageContainsId(item.message, hydration.revealMessageId!))
-  const lazy = !open && !hydration.forceMount && !hasTarget && !sections && items.length > DEFER_WORK_STEPS
-  const rows = useMemo(() => (thought || lazy ? [] : sectionRows(items)), [thought, lazy, items])
+  // An unopened live section can grow beyond the mounting budget. Keep its contents after the reader opens it.
+  const lazy =
+    disclosure === 'unopened' && !hydration.forceMount && items.length > DEFER_WORK_STEPS && !containsStep(items, hydration.revealMessageId)
   // An open group shows activity on the step itself. A lone thought owns its body and keeps the indicator here.
   const showSpinner = waiting || (summary.running && (!open || thought !== undefined))
   return (
@@ -349,7 +306,7 @@ function StepsRow({
         aria-expanded={open}
         aria-controls={bodyId}
         onClick={() => {
-          setOpen(!open)
+          setDisclosure(open ? 'closed' : 'open')
         }}>
         {showSpinner ? (
           <span className="kind-glyph" aria-hidden="true">
@@ -371,17 +328,17 @@ function StepsRow({
         open={open}
         lazy={lazy}
         onReveal={() => {
-          setOpen(true)
+          setDisclosure('open')
         }}>
         {sections ? (
           <ThinkingBody sections={sections} open={open} streaming={thinking} observe={context.observeStream === true && !context.frozen} />
-        ) : (
-          <StepList rows={rows} context={context} visible={open} />
-        )}
+        ) : !thought && !lazy ? (
+          <StepList rows={items} context={context} visible={open} />
+        ) : null}
       </Collapse>
     </div>
   )
-}
+}, sameStepsProps)
 
 /** Work items in order, with subagents a turn started one after another gathered into one block. */
 function gathered(items: WorkItem[]): Array<WorkItem | { kind: 'team'; messages: Message[] }> {
@@ -412,14 +369,13 @@ function WorkRow({
   between?: boolean
 }) {
   if (item.kind === 'steps') return <StepsRow items={item.items} context={context} clock={clock} between={between === true} />
-  if (item.kind === 'run') return <RunRow items={item.items} context={context} />
   if (item.kind === 'tool' && item.message.subagent) return <SubagentRow message={item.message} frozen={context.frozen} />
   if (item.kind === 'tool') return <ToolRow message={item.message} context={context} onRetry={onRetry} />
   const streaming = visible && item.message.id === context.streamingId
   return (
     <ThinkingRow
       text={item.message.reasoning ?? ''}
-      live={streaming && !item.message.text}
+      live={streaming && !item.hasProse}
       streaming={streaming}
       observeStream={context.observeStream === true}
       reasoningMs={item.message.reasoningMs}
@@ -430,8 +386,46 @@ function WorkRow({
   )
 }
 
+type WorkBlock = Extract<TurnBlock, { kind: 'work' }>
+
+interface WorkBlockProps {
+  block: WorkBlock
+  context: RowContext
+  clock?: RunLive | undefined
+  clockStep?: WorkStep | undefined
+  between?: boolean | undefined
+  retryId?: string | undefined
+  onRetry?: (() => void) | undefined
+}
+
+const WorkBlockView = memo(function WorkBlockView({ block, context, clock, clockStep, between, retryId, onRetry }: WorkBlockProps) {
+  return (
+    <SubagentApprovals.Provider value={context.approvals}>
+      <div className="work-rows">
+        {gathered(block.items).map(item => {
+          if (item.kind === 'team')
+            return <SubagentGroup key={`team:${item.messages[0]!.id}`} messages={item.messages} frozen={context.frozen} />
+          const ownsClock = item.kind === 'steps' && item.items[0] === clockStep
+          return (
+            <WorkRow
+              key={workItemKey(item)}
+              item={item}
+              context={context}
+              clock={ownsClock ? clock : undefined}
+              between={ownsClock && between === true}
+              onRetry={item.kind === 'tool' && item.message.id === retryId ? onRetry : undefined}
+            />
+          )
+        })}
+      </div>
+    </SubagentApprovals.Provider>
+  )
+}, sameWorkBlockProps)
+
 interface TurnViewProps {
   turn: Turn
+  /** The last projected turn when `turn` also carries an uncommitted streaming reply. */
+  committedTurn?: Turn | undefined
   sourceMessages?: readonly Message[]
   onRevealSource?: (messageId: string) => void
   context: RowContext
@@ -488,7 +482,7 @@ interface TurnViewProps {
   changesRevision: string
   changesEnabled: boolean
   onChangesError?: (error: unknown) => void
-  /** A context contributor points to this tool row even when the device shows only failures. */
+  /** Keep this tool row from the context contributor visible, including plan-update calls. */
   contextToolMessageId?: string
 }
 
@@ -499,6 +493,44 @@ function sameShallowObject(a: object | undefined, b: object | undefined): boolea
     right = b as Record<string, unknown>
   const keys = Object.keys(left)
   return keys.length === Object.keys(right).length && keys.every(key => Object.hasOwn(right, key) && Object.is(left[key], right[key]))
+}
+
+function sameRowContext(left: RowContext, right: RowContext): boolean {
+  if (left === right) return true
+  const fields = Object.keys(left) as Array<keyof RowContext>
+  if (fields.length !== Object.keys(right).length) return false
+  return fields.every(
+    field =>
+      Object.is(left[field], right[field])
+      || ((field === 'approvals' || field === 'questions' || field === 'liveReasoning') && sameData(left[field], right[field])),
+  )
+}
+
+/** The header clock reads only the run's start and the time spent waiting for approval. */
+function sameClock(left: RunLive | undefined, right: RunLive | undefined): boolean {
+  return (
+    left === right
+    || (left !== undefined
+      && right !== undefined
+      && left.runStartedAt === right.runStartedAt
+      && left.runWaitMs === right.runWaitMs
+      && left.runWaitingSince === right.runWaitingSince)
+  )
+}
+
+function sameStepsProps(left: StepsRowProps, right: StepsRowProps): boolean {
+  return (
+    left.items === right.items
+    && sameClock(left.clock, right.clock)
+    && left.between === right.between
+    && sameRowContext(left.context, right.context)
+  )
+}
+
+function sameWorkBlockProps(left: WorkBlockProps, right: WorkBlockProps): boolean {
+  const { context: leftContext, clock: leftClock, ...leftProps } = left
+  const { context: rightContext, clock: rightClock, ...rightProps } = right
+  return sameShallowObject(leftProps, rightProps) && sameClock(leftClock, rightClock) && sameRowContext(leftContext, rightContext)
 }
 
 /**
@@ -518,16 +550,7 @@ function sameTurnProps(a: TurnViewProps, b: TurnViewProps): boolean {
     if (key === 'status') return sameShallowObject(a.status, b.status)
     if (key === 'harness' || key === 'changes' || key === 'plan' || key === 'login' || key === 'speaker' || key === 'teamReturn')
       return sameData(a[key], b[key])
-    if (key !== 'context') return false
-    const left = a.context,
-      right = b.context
-    const fields = Object.keys(left) as Array<keyof RowContext>
-    if (fields.length !== Object.keys(right).length) return false
-    return fields.every(
-      field =>
-        Object.is(left[field], right[field])
-        || ((field === 'approvals' || field === 'questions' || field === 'liveReasoning') && sameData(left[field], right[field])),
-    )
+    return key === 'context' && sameRowContext(a.context, b.context)
   })
 }
 
@@ -698,6 +721,7 @@ function OutcomeRecord({ turn, outcome, onRetry }: { turn: Turn; outcome: TurnOu
 const TurnView = memo(function TurnView({
   login,
   turn,
+  committedTurn,
   onRevealSource,
   sourceMessages,
   replyViewport,
@@ -739,25 +763,30 @@ const TurnView = memo(function TurnView({
   contextToolMessageId,
 }: TurnViewProps) {
   const locale = useLocale()
-  const hydration = useContext(TranscriptHydrationContext)
   const slot = useContext(TurnSlotContext)
   const turnKey = turn.key
   const slotRef = useCallback((element: HTMLDivElement | null) => (element && slot ? slot(turnKey, element) : undefined), [slot, turnKey])
   const [tapped, setTapped] = useState(false)
   const [confirming, setConfirming] = useState(false)
-  const [foldChoice, setFoldChoice] = useState<boolean | null>(null)
-  // 工作过程, this device's choice: what always shows (approvals, failures, unknown results) is never among what it hides.
-  const workDisplay = usePreferences().workDisplay
-  const level = contextToolMessageId && workDisplay === 'failures' ? 'folded' : workDisplay
-  // While the turn runs, 全部显示 lists every step in the place it keeps; runs are made once it has settled.
-  const blocks = useMemo(
-    () => turnBlocks(turn, level, contextToolMessageId, trailingLive),
-    [turn, level, contextToolMessageId, trailingLive],
+  const committed = committedTurn ?? turn
+  const liveReply = committedTurn ? turn.replies.at(-1)! : undefined
+  const committedBlocks = useMemo(() => turnBlocks(committed, contextToolMessageId), [committed, contextToolMessageId])
+  const liveReplyId = liveReply?.id
+  const liveReasoning = liveReply?.reasoning
+  const liveHasProse = Boolean(liveReply?.text)
+  // Reasoning stays on the reply after prose starts. Only the prose row redraws as more text arrives.
+  const workBlocks = useMemo(
+    () =>
+      liveReplyId !== undefined && liveReasoning
+        ? appendLiveReasoning(committedBlocks, { id: liveReplyId, reasoning: liveReasoning }, liveHasProse)
+        : committedBlocks,
+    [committedBlocks, liveReplyId, liveReasoning, liveHasProse],
   )
+  const blocks: readonly TurnBlock[] = liveReply?.text ? [...workBlocks, { kind: 'prose', message: liveReply }] : workBlocks
   // What the turn's generated pictures measure, so the reply's 「下载原图」 to the same file is not shown again.
   const pictured = useMemo(
     () =>
-      blocks.flatMap(block =>
+      committedBlocks.flatMap(block =>
         block.kind === 'picture'
           ? (block.message.attachments ?? [])
               .filter(item => item.kind === 'image')
@@ -768,22 +797,23 @@ const TurnView = memo(function TurnView({
               }))
           : [],
       ),
-    [blocks],
+    [committedBlocks],
   )
-  // Only the full trace retains its turn-wide control. Other levels have independent sections and exposed exceptions.
-  const turnFold =
-    level === 'all' && !trailingLive && blocks.some(block => block.kind === 'work' && block.items.some(item => item.kind !== 'thinking'))
-  // The rows stay in one tree from the first to the last, so the fold is seen to happen when the turn settles.
-  const workOpen = !turnFold || (foldChoice ?? !workFolds(turn, outcome))
   const end = turn.replies.at(-1) ?? turn.user
-  const recorded = [...(turn.user ? [turn.user] : []), ...turn.replies].findLast(
-    message => message.outputs !== undefined || message.outputsTruncated || message.outputsUnavailable,
-  )
+  const recorded = useMemo(() => {
+    const hasRecordedOutputs = (message: Message) => message.outputs !== undefined || message.outputsTruncated || message.outputsUnavailable
+    return (
+      committed.replies.findLast(hasRecordedOutputs) ?? (committed.user && hasRecordedOutputs(committed.user) ? committed.user : undefined)
+    )
+  }, [committed])
   const outputs = recorded && !recorded.outputsPending ? recorded : undefined
   const hasOutputs = !!(recorded?.outputs?.length || recorded?.outputsTruncated || recorded?.outputsUnavailable)
   const hasReply = turn.replies.length > 0 || trailingLive || hasOutputs || Boolean(plan?.length)
   const planActive = trailingLive && !rowContext.frozen
-  const planActivity = useMemo(() => planStepActivity(turn, planActive), [turn, planActive, locale])
+  const planVisible = Boolean(plan?.length)
+  const planActivity = useMemo(() => planStepActivity(committed, planActive && planVisible), [committed, planActive, planVisible, locale])
+  const personal = speaker !== undefined
+  const hasProjectSources = useMemo(() => personal && committed.replies.some(isProjectSessionResult), [personal, committed])
   // The reply's author line and first block fade in when the page saw them appear, not after a load or a switch.
   const replyBefore = useLivePrevious(hasReply)
   const replyArrived = hasReply && (arrived || replyBefore === false)
@@ -792,23 +822,31 @@ const TurnView = memo(function TurnView({
   const hasAnswer = end?.role === 'assistant' && (end.text || end.attachments?.length || end.id === rowContext.streamingId)
   const live = trailingLive && !rowContext.frozen && summary?.status === 'running' ? summary.live : undefined
   const queued = live?.harnessQueue !== undefined || live?.queued === true
-  const activeStepId = level === 'folded' && live && !queued ? (status?.messageFacts?.trailing?.id ?? rowContext.streamingId) : undefined
-  const clockLive = level === 'folded' && live !== undefined && !queued
-  const clockPlace = useMemo(() => {
-    if (!clockLive) return undefined
-    if (activeStepId)
-      for (const block of blocks) {
-        if (block.kind !== 'work') continue
-        const section = block.items.find(item => item.kind === 'steps' && item.items.some(step => step.message.id === activeStepId))
-        if (section) return { section, between: false }
+  const activeStepId = live && !queued ? (status?.messageFacts?.trailing?.id ?? rowContext.streamingId) : undefined
+  const clockLive = live !== undefined && !queued
+  const committedActiveId = activeStepId === liveReply?.id ? undefined : activeStepId
+  const committedClock = useMemo(() => {
+    if (committedActiveId === undefined) return undefined
+    for (const block of committedBlocks) {
+      if (block.kind !== 'work') continue
+      for (const item of block.items) {
+        if (item.kind === 'steps' && item.items.some(step => step.message.id === committedActiveId))
+          return { blockKey: block.key, step: item.items[0] }
       }
-    // Between two steps nothing runs or streams: the section the turn ends with keeps the clock until the next row.
-    const lastBlock = blocks.at(-1)
-    const lastItem = lastBlock?.kind === 'work' ? lastBlock.items.at(-1) : undefined
-    return lastItem?.kind === 'steps' ? { section: lastItem, between: true } : undefined
-  }, [blocks, activeStepId, clockLive])
-  const clockSection = clockPlace?.section
-  const thinking = (queued || !hasAnswer) && !clockSection ? live : undefined
+    }
+    return undefined
+  }, [committedBlocks, committedActiveId])
+  const reasoningNow = Boolean(liveReply?.reasoning && liveReply.id === activeStepId)
+  // The active synthetic thought may directly precede the prose. Otherwise a section gets the fallback clock only at the end.
+  const lastBlock = blocks.at(reasoningNow && liveReply?.text ? -2 : -1)
+  const lastItem = lastBlock?.kind === 'work' ? lastBlock.items.at(-1) : undefined
+  const clockPlace =
+    committedClock
+    ?? (clockLive && lastBlock?.kind === 'work' && lastItem?.kind === 'steps'
+      ? { blockKey: lastBlock.key, step: lastItem.items[0] }
+      : undefined)
+  const between = !committedClock && !reasoningNow
+  const thinking = (queued || !hasAnswer) && !clockPlace ? live : undefined
   const voice = speaker?.name ?? engine ?? harnessName
   const endVoice = summary?.runEnd?.reason === 'login-required' ? harnessName : voice
   const runEnd = summary && !trailingLive && latest ? runEndLine(summary, endVoice) : undefined
@@ -818,12 +856,15 @@ const TurnView = memo(function TurnView({
   })
   const onRetry = retry ? pressRetry : undefined
   // One 重试 in the turn's reading order: on what failed last. A call the harness refused itself did not fail.
-  const failedHere = (message: Message) =>
-    (message.role === 'tool' || message.role === 'system') && message.state === 'failed' && !isBlocked(message)
-  // A picture that was not made says so in its own place, with no 重试 of its own.
-  const lastFailed = turn.replies.findLast(message => failedHere(message) && !isPictureRow(message))?.id
-  // A failure says itself once: a failed note or row already has the words, and the run's end note has its own.
-  const speaksFailure = turn.replies.some(failedHere)
+  const { lastFailed, speaksFailure } = useMemo(() => {
+    const failedHere = (message: Message) =>
+      (message.role === 'tool' || message.role === 'system') && message.state === 'failed' && !isBlocked(message)
+    return {
+      // A picture that was not made says so in its own place, with no 重试 of its own.
+      lastFailed: committed.replies.findLast(message => failedHere(message) && !isPictureRow(message))?.id,
+      speaksFailure: committed.replies.some(failedHere),
+    }
+  }, [committed])
   const showOutcome = outcome !== undefined && outcome !== 'completed' && !runEnd && !(outcome === 'failed' && speaksFailure)
   return (
     <div
@@ -880,18 +921,6 @@ const TurnView = memo(function TurnView({
               fallback={fallback}
             />
           )}
-          {turnFold && (
-            <button
-              type="button"
-              className="work-fold"
-              aria-expanded={workOpen}
-              onClick={() => {
-                setFoldChoice(!workOpen)
-              }}>
-              <span>{foldWords(turn)}</span>
-              <ChevronRightGlyph className="process-chevron" size={12} nonScalingStroke strokeWidth={ICON_STROKE[12]} aria-hidden="true" />
-            </button>
-          )}
           {/* The turn's pictures share one viewer, stepping from one to the next. */}
           <PictureGroup>
             {blocks.map(block => {
@@ -931,51 +960,31 @@ const TurnView = memo(function TurnView({
                   />
                 )
               }
-              const blockSteps = block.items.reduce((sum, item) => sum + workItemCount(item), 0)
-              const blockHasTarget =
-                hydration.revealMessageId !== undefined && block.items.some(item => workItemContainsId(item, hydration.revealMessageId!))
-              const lazyWork = !workOpen && !hydration.forceMount && !blockHasTarget && blockSteps > DEFER_WORK_STEPS
+              const ownsClock = block.key === clockPlace?.blockKey
               return (
-                <Collapse
+                <WorkBlockView
                   key={block.key}
-                  className="work-group"
-                  open={workOpen}
-                  lazy={lazyWork}
-                  onReveal={() => {
-                    setFoldChoice(true)
-                  }}>
-                  <SubagentApprovals.Provider value={rowContext.approvals}>
-                    <div className="work-rows">
-                      {gathered(block.items).map(item =>
-                        item.kind === 'team' ? (
-                          <SubagentGroup key={`team:${item.messages[0]!.id}`} messages={item.messages} frozen={rowContext.frozen} />
-                        ) : (
-                          <WorkRow
-                            key={workItemKey(item)}
-                            item={item}
-                            context={rowContext}
-                            clock={item === clockSection ? live : undefined}
-                            between={item === clockSection && clockPlace?.between === true}
-                            onRetry={!runEnd && item.kind === 'tool' && item.message.id === lastFailed ? onRetry : undefined}
-                          />
-                        ),
-                      )}
-                    </div>
-                  </SubagentApprovals.Provider>
-                </Collapse>
+                  block={block}
+                  context={rowContext}
+                  clock={ownsClock ? live : undefined}
+                  clockStep={ownsClock ? clockPlace?.step : undefined}
+                  between={ownsClock && between}
+                  retryId={lastFailed}
+                  onRetry={runEnd ? undefined : onRetry}
+                />
               )
             })}
           </PictureGroup>
           {sourceMessages && onRevealSource && (
             <ChatHistorySources
-              replies={turn.replies}
+              replies={committed.replies}
               messages={sourceMessages}
               sessionId={rowContext.sessionId}
               turnKey={turn.key}
               onReveal={onRevealSource}
             />
           )}
-          {speaker && turn.replies.some(isProjectSessionResult) && <ProjectSessionSources replies={turn.replies} />}
+          {hasProjectSources && <ProjectSessionSources replies={committed.replies} />}
           {plan && plan.length > 0 && (
             <PlanRow plan={plan} active={planActive} defaultOpen={trailingLive || latest} activity={planActivity} />
           )}
@@ -1044,12 +1053,12 @@ const TurnView = memo(function TurnView({
           )}
           <TurnFooter
             key={turn.key}
-            turn={turn}
+            turn={committed}
+            liveReply={liveReply?.text}
             live={trailingLive}
             outcome={outcome}
             pinned={tapped || (latest && rowContext.coarse)}
             context={reportedContext}
-            worked={turnFold}
             person={speaker !== undefined}
             {...(onRetry ? { onRetry } : {})}
             actions={
@@ -1087,9 +1096,8 @@ const TurnView = memo(function TurnView({
 }, sameTurnProps)
 
 /**
- * The conversation as turns: each prompt, then what answered it under one author line. The work folds into one line once
- * the turn has settled, but prose never does; a footer follows the last row. The latest turn of a running session ends
- * with the status line instead.
+ * The conversation as turns: each prompt, then what answered it under one author line. Folded sections sit among the
+ * replies in reading order. A footer follows the last row of a settled turn, and a status line follows a live turn.
  */
 interface TranscriptProps {
   detail: TaskDetail
@@ -1214,6 +1222,17 @@ export const Transcript = memo(function Transcript({
   const ownProjection = useTranscriptProjection(props.projection ? null : detail)
   const projection = props.projection ?? ownProjection
   const tail = liveTurn(projection, detail)
+  const committedTail = projection.turns.at(-1)
+  const tailModel = useMemo(() => (committedTail ? turnModel(committedTail) : undefined), [committedTail])
+  const showSourceLinks = Boolean(onReveal && speaker)
+  const tailHasSourceLinks = useMemo(
+    () => showSourceLinks && committedTail?.replies.some(isChatHistoryResult),
+    [showSourceLinks, committedTail],
+  )
+  const tailIncludesContextTool = useMemo(
+    () => contextToolMessageId !== undefined && committedTail?.replies.some(message => message.id === contextToolMessageId),
+    [contextToolMessageId, committedTail],
+  )
   const switches = projection.switches
   const liveId = isLive(detail) ? liveMessageId(detail) : undefined
   const revealSource = useStableCallback((id: string) => onReveal?.(id))
@@ -1354,8 +1373,10 @@ export const Transcript = memo(function Transcript({
     ...(frozenAt !== undefined ? { frozenAt } : {}),
     ...(onReveal ? { onView: revealSource } : {}),
   }
-  const hasTurnPlan = projection.turns.some(item => (item.user?.turn?.plan?.length ?? 0) > 0)
-  const renderTurn = (turn: Turn, index: number, latest: boolean) => {
+  const hasTurnPlan = useMemo(() => projection.turns.some(item => (item.user?.turn?.plan?.length ?? 0) > 0), [projection.turns])
+  const renderTurn = (turn: Turn, latest: boolean) => {
+    const committed = latest && committedTail ? committedTail : turn
+    const synthetic = latest && committed !== turn
     // A resumed run is announced before its prompt is recorded. Its predecessor keeps its settled reply and footer.
     const runId = detail.summary.runId ?? detail.summary.live?.runId
     const previousRun = turn.user?.turnId !== undefined && runId !== undefined && turn.user.turnId !== runId
@@ -1363,7 +1384,7 @@ export const Transcript = memo(function Transcript({
       latest && active && isActive(detail.summary.status) && !previousRun && !turn.user?.turn?.endedAt && !turn.user?.imported
     const outcome = trailingLive
       ? undefined
-      : turnOutcome(turn, latest && !isActive(detail.summary.status) ? detail.summary.status : undefined)
+      : turnOutcome(committed, latest && !isActive(detail.summary.status) ? detail.summary.status : undefined)
     const resend = latest ? tailResend : undefined
     const rowIds = new Set<string>()
     const collectRowIds = (rows: readonly Message[]) => {
@@ -1372,15 +1393,19 @@ export const Transcript = memo(function Transcript({
         if (message.subagent) collectRowIds(message.subagent.steps)
       }
     }
-    if (approvals.length || detail.questions?.length) collectRowIds(turn.replies)
+    if (approvals.length || detail.questions?.length) collectRowIds(committed.replies)
     const ownApprovals = approvals.length
       ? approvals.filter(
           approval => rowIds.has(toolRowId(approval) ?? '') || (approval.subagentId ? rowIds.has(approval.subagentId) : false),
         )
       : NONE
     const ownQuestions = detail.questions?.length ? detail.questions.filter(question => rowIds.has(`tool:${question.toolCallId}`)) : NONE
-    const streaming = liveId !== undefined && turn.replies.some(message => message.id === liveId)
-    const stamped = turnModel(turn)
+    const streaming = liveId !== undefined && (synthetic || turn.replies.some(message => message.id === liveId))
+    const stamped = latest ? tailModel : turnModel(turn)
+    const hasSourceLinks = latest ? tailHasSourceLinks : showSourceLinks && committed.replies.some(isChatHistoryResult)
+    const includesContextTool = latest
+      ? tailIncludesContextTool
+      : contextToolMessageId !== undefined && committed.replies.some(message => message.id === contextToolMessageId)
     const liveModel = trailingLive ? (startingModel ?? detail.summary.model) : undefined
     const route = trailingLive ? undefined : turnRoute(turn)
     const providerId = stamped?.model ? stamped.providerId : trailingLive ? detail.summary.providerId : undefined
@@ -1401,9 +1426,8 @@ export const Transcript = memo(function Transcript({
         <TurnView
           key={turn.key}
           turn={turn}
-          {...(onReveal && speaker && turn.replies.some(isChatHistoryResult)
-            ? { onRevealSource: revealSource, sourceMessages: detail.messages }
-            : {})}
+          {...(synthetic ? { committedTurn: committed } : {})}
+          {...(hasSourceLinks ? { onRevealSource: revealSource, sourceMessages: detail.messages } : {})}
           replyViewport={replyViewport}
           context={{
             sessionId,
@@ -1456,7 +1480,7 @@ export const Transcript = memo(function Transcript({
           changesRevision={hasChangeRecord ? cardsRevision : ''}
           changesEnabled={changes?.enabled === true}
           onChangesError={changesError}
-          {...(contextToolMessageId && turn.replies.some(message => message.id === contextToolMessageId) ? { contextToolMessageId } : {})}
+          {...(includesContextTool && contextToolMessageId ? { contextToolMessageId } : {})}
           {...(onHandoff && !trailingLive ? { onHandoff: handoff } : {})}
         />
         {insert}
@@ -1510,7 +1534,7 @@ export const Transcript = memo(function Transcript({
     const { elements, built, grouping } = current
     const row = (index: number) => {
       const turn = projection.history[index]!
-      if (windowing.mounted(index)) return (elements[index] ??= renderTurn(turn, index, false))
+      if (windowing.mounted(index)) return (elements[index] ??= renderTurn(turn, false))
       const insert = inserts?.get(turn.key)
       return (
         <Fragment key={turn.key}>
@@ -1535,10 +1559,7 @@ export const Transcript = memo(function Transcript({
   }
   const { groups, remainder, grouping } = current
   const rows = tail
-    ? [
-        ...groups,
-        <TurnGroup key={grouping.starts.at(-1)?.id ?? 0} rows={[...remainder, renderTurn(tail, projection.history.length, true)]} />,
-      ]
+    ? [...groups, <TurnGroup key={grouping.starts.at(-1)?.id ?? 0} rows={[...remainder, renderTurn(tail, true)]} />]
     : groups
 
   return (

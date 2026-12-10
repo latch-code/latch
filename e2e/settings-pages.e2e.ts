@@ -126,13 +126,14 @@ describe('settings pages', () => {
         await shot('appearance')
 
         await openSection(settings, '模型服务')
-        await settings.getByRole('heading', { name: '模型服务', exact: true }).waitFor()
+        const services = settings.getByRole('region', { name: '模型服务', exact: true })
+        await services.getByRole('heading', { name: '模型服务', exact: true }).waitFor()
         // Every service starts 检测中, and more than one may still be at it when the page is first drawn.
-        await settings.getByText('检测中', { exact: true }).first().waitFor()
-        await settings.getByText('已连接', { exact: true }).waitFor()
-        await settings.getByText('密钥无效', { exact: true }).waitFor()
+        await services.getByText('检测中', { exact: true }).first().waitFor()
+        await services.getByText('已连接', { exact: true }).waitFor()
+        await services.getByText('密钥无效', { exact: true }).waitFor()
         // A browser cannot take a key: the way out is drawn, disabled, and says where to go.
-        await settings.getByRole('button', { name: '更新密钥', exact: true }).waitFor()
+        await services.getByRole('button', { name: '更新密钥', exact: true }).waitFor()
         await settings.getByRole('heading', { name: '显示的模型', exact: true }).waitFor()
         await noHorizontalOverflow(page, settings)
         await shot('models')

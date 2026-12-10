@@ -260,7 +260,7 @@
   }
 }
 
-/* The reply: the author line, then blocks 12 apart. The work's groups keep their own gap, so a folded one takes none. */
+/* The reply: the author line, then blocks 12 apart. */
 .turn-reply {
   position: relative;
   display: flex;
@@ -497,11 +497,7 @@
   flex-direction: column;
   gap: var(--sp-2);
   min-width: 0;
-  margin-top: var(--sp-12);
   padding-left: var(--sp-12);
-}
-.work-fold + .work-group > .ui-collapse-inner > .work-rows {
-  margin-top: var(--sp-8);
 }
 /* A segment summary carries its own rail when opened. Command blocks interrupt the rail too. */
 .work-rows > :not(.is-block) {
@@ -554,8 +550,7 @@
   background: var(--press);
 }
 .process-row:focus-visible,
-.tool-tray > .tool-card-header:focus-visible,
-.work-fold:focus-visible {
+.tool-tray > .tool-card-header:focus-visible {
   outline: 2px solid var(--accent);
   outline-offset: -2px;
 }
@@ -735,7 +730,7 @@
     transform calc(var(--m-panel) * 0.7) var(--e-exit),
     opacity var(--m-micro) var(--e-micro);
 }
-:is(.process-row, .tool-card-header, .work-fold, .plan-card-head)[aria-expanded='true'] > .process-chevron {
+:is(.process-row, .tool-card-header, .plan-card-head)[aria-expanded='true'] > .process-chevron {
   transform: rotate(90deg);
   transition:
     transform var(--m-panel) var(--e-panel),
@@ -1253,26 +1248,6 @@
   border-top: 1px solid var(--line);
 }
 
-/* 「已工作 2 分 13 秒 ›」: the turn's work on one line, over a hairline. Prose stays where it is whether it is open or not. */
-.work-fold {
-  display: flex;
-  align-items: center;
-  width: 100%;
-  min-height: 24px;
-  padding: 0 0 var(--sp-4);
-  border: 0;
-  border-bottom: 1px solid color-mix(in srgb, var(--line) 60%, transparent);
-  background: transparent;
-  color: var(--muted);
-  text-align: left;
-  font-size: var(--fs-prose);
-  line-height: var(--lh-ui);
-  transition: color var(--m-micro) var(--e-micro);
-}
-.work-fold:hover {
-  color: var(--ink-2);
-}
-
 /*
  * The status line under a running turn: what really runs in the muted ink, with one clock. It asks in amber when the run
  * has gone quiet, with what can be done about it; when the connection is down it says only when it last knew.
@@ -1576,8 +1551,7 @@ button.summary-file:hover {
   height: auto;
   min-height: 24px;
 }
-.turn-reply > .message-user + :not(.ui-collapse),
-.turn-reply > .message-user + .ui-collapse > .ui-collapse-inner > .work-rows {
+.turn-reply > .message-user + :not(.ui-collapse) {
   margin-top: var(--sp-4);
 }
 .turn-footer-row {
@@ -1612,8 +1586,7 @@ button.summary-file:hover {
   text-overflow: ellipsis;
 }
 @media (max-width: 767.98px) {
-  .turn-fact-unit,
-  .turn-fact-worked {
+  .turn-fact-unit {
     display: none;
   }
 }

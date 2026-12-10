@@ -9,15 +9,7 @@ import { deviceAccess } from '../core/permissions.ts'
 import { computerLabel } from '../core/securityCopy.ts'
 import { currentShell } from '../core/shell.ts'
 import { keepAwakeLine, loginItemNote, useShellLifecycle } from '../core/shellLifecycle.ts'
-import {
-  backdropLevel,
-  setPreference,
-  usePreferences,
-  type FollowUpDefault,
-  type SendKey,
-  type ThemePreference,
-  type WorkDisplay,
-} from '../preferences.ts'
+import { backdropLevel, setPreference, usePreferences, type FollowUpDefault, type SendKey, type ThemePreference } from '../preferences.ts'
 import { SettingsFold, SettingsGroup, SettingsRow } from './common.tsx'
 import { SETTINGS_COPY } from './settings.copy.ts'
 import { NotificationSettings } from './NotificationSettings.tsx'
@@ -55,10 +47,6 @@ const COPY = defineCopy(
     enter: '⏎ 发送',
     commandEnter: '⌘⏎ 发送',
     controlEnter: 'Ctrl ⏎ 发送',
-    work: '工作过程',
-    showAll: '全部显示',
-    failures: '只留失败',
-    fold: '收起',
     autoOpen: '新文档生成后自动打开',
     name: '名称',
     editor: '编辑器',
@@ -86,10 +74,6 @@ const COPY = defineCopy(
     enter: '⏎ Send',
     commandEnter: '⌘⏎ Send',
     controlEnter: 'Ctrl ⏎ Send',
-    work: 'Work details',
-    showAll: 'Show all',
-    failures: 'Failures',
-    fold: 'Collapsed',
     autoOpen: 'Open new documents automatically',
     name: 'Name',
     editor: 'Editor',
@@ -301,25 +285,6 @@ export function GeneralSettings({ snapshot, admin, onChanged }: { snapshot: AppS
                 { value: 'queue', label: COPY.queue },
               ]}
               onValueChange={value => setPreference('followUpDefault', value)}
-            />
-          }
-        />
-        {/* What the conversation shows of a turn's work, on this device. Approvals, questions and failures show at every level. */}
-        <SettingsRow
-          title={COPY.work}
-          trailing={
-            <SegmentedControl<WorkDisplay>
-              className="work-details-choice"
-              label={COPY.work}
-              value={preferences.workDisplay}
-              options={[
-                { value: 'all', label: COPY.showAll },
-                { value: 'failures', label: COPY.failures },
-                { value: 'folded', label: COPY.fold },
-              ]}
-              onValueChange={value => {
-                setPreference('workDisplay', value)
-              }}
             />
           }
         />
