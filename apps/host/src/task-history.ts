@@ -98,35 +98,37 @@ const CHECKPOINT_EVERY = 64
  * list grows in revision and index alike. `floor` stands for every revision before the session was first seen here.
  */
 interface Rewrites {
-  messages: readonly Message[]
+  /** The previous order, independent of mutable arrays returned by drivers. */
+  rows: readonly Message[]
   floor: number
   entries: Array<{ revision: number; index: number }>
   /** `checkpoints[k]` covers rows `[0, (k + 1) * CHECKPOINT_EVERY)` of `messages`, so a page's facts never recount from row 0. */
   checkpoints: Checkpoint[]
 }
 const REWRITES = new Map<string, Rewrites>()
-/** Frozen arrays of frozen rows, seen whole: nothing in them can change. */
-const SETTLED = new WeakSet<readonly Message[]>()
 const REWRITE_SESSIONS = 256
 const REWRITE_ENTRIES = 64
+
+function snapshotRows(messages: readonly Message[]): readonly Message[] {
+  return isDeepFrozen(messages) ? messages : messages.slice()
+}
 
 /**
  * Records `messages`, the session's rows as the Host holds them at `revision` (the current one, never older than the
  * content), against what it last saw. Rows are frozen and shared while unchanged, so a row that is not the same frozen
  * object is a changed one. Changes the Host did not see are stamped when next seen: later than they were, never earlier.
  */
-export function observeHistory(sessionId: string, messages: readonly Message[], revision: number): void {
+export function observeHistory(sessionId: string, messages: readonly Message[], revision: number): Rewrites {
   let seen = REWRITES.get(sessionId)
   if (seen) REWRITES.delete(sessionId)
-  if (!seen) seen = { messages, floor: revision, entries: [], checkpoints: [] }
+  if (!seen) seen = { rows: snapshotRows(messages), floor: revision, entries: [], checkpoints: [] }
   else {
     // Compared row by row even for the same array, unless it and every row in it are frozen: a row that is not may have
     // changed inside it.
-    const before = seen.messages
+    const before = seen.rows
     const shared = Math.min(before.length, messages.length)
-    let index = before === messages && SETTLED.has(messages) ? shared : 0
-    while (index < shared && before[index] === messages[index] && Object.isFrozen(messages[index])) index++
-    if (index === messages.length && Object.isFrozen(messages)) SETTLED.add(messages)
+    let index = before === messages ? shared : 0
+    while (index < shared && before[index] === messages[index] && isDeepFrozen(messages[index])) index++
     // Only appended rows (or none changed) leave every earlier row as it was.
     // Facts carried over rows that changed are counted again; those over rows still the same are kept.
     seen.checkpoints.length = Math.min(seen.checkpoints.length, Math.floor(index / CHECKPOINT_EVERY))
@@ -141,16 +143,15 @@ export function observeHistory(sessionId: string, messages: readonly Message[], 
         entries.unshift({ revision: second.revision, index: first.index })
       }
     }
-    seen.messages = messages
+    if (index < before.length || index < messages.length) seen.rows = snapshotRows(messages)
   }
   REWRITES.set(sessionId, seen)
   while (REWRITES.size > REWRITE_SESSIONS) REWRITES.delete(REWRITES.keys().next().value!)
+  return seen
 }
 
 /** The newest revision at which a row before `start` may have changed, as `TaskHistory.earlierSince` tells it. */
-function earlierSince(sessionId: string, start: number): number | undefined {
-  const seen = REWRITES.get(sessionId)
-  if (!seen) return undefined
+function earlierSince(seen: Rewrites, start: number): number {
   let since = seen.floor
   for (const entry of seen.entries) if (entry.index < start) since = Math.max(since, entry.revision)
   return since
@@ -160,9 +161,8 @@ function earlierSince(sessionId: string, start: number): number | undefined {
  * Facts over `messages[0, end)`: from the session's kept checkpoints when `messages` are the rows the Host last saw of it
  * (`observeHistory`), so reading every page of a long session counts each row once, not once per page.
  */
-function earlierFacts(messages: readonly Message[], end: number, sessionId?: string): TaskHistoryFacts {
-  const seen = sessionId === undefined ? undefined : REWRITES.get(sessionId)
-  if (!seen || seen.messages !== messages) return historyFacts(messages, end)
+function earlierFacts(messages: readonly Message[], end: number, seen: Rewrites | undefined): TaskHistoryFacts {
+  if (!seen) return historyFacts(messages, end)
   const { checkpoints } = seen
   const k = Math.min(checkpoints.length, Math.floor(end / CHECKPOINT_EVERY))
   const kept = k > 0 ? checkpoints[k - 1]! : undefined
@@ -174,15 +174,14 @@ function earlierFacts(messages: readonly Message[], end: number, sessionId?: str
   )
 }
 
-function describe(messages: readonly Message[], start: number, sessionId?: string): TaskHistory {
-  const since = sessionId === undefined ? undefined : earlierSince(sessionId, start)
+function describe(messages: readonly Message[], start: number, seen?: Rewrites, observed?: readonly Message[]): TaskHistory {
   return {
     total: messages.length,
     start,
     hasOlder: start > 0,
     ...(start > 0 ? { cursor: historyCursor(messages, start), previousId: messages[start - 1].id } : {}),
-    earlier: earlierFacts(messages, start, sessionId),
-    ...(since !== undefined ? { earlierSince: since } : {}),
+    earlier: earlierFacts(messages, start, observed === undefined || messages === observed ? seen : undefined),
+    ...(seen ? { earlierSince: earlierSince(seen, start) } : {}),
   }
 }
 
@@ -221,13 +220,13 @@ function fitted(
  */
 export function historyTail(detail: TaskDetail, project: (detail: TaskDetail) => TaskDetail, watch?: HistoryWatch): TaskDetail {
   const all = detail.messages
-  if (watch) observeHistory(detail.summary.id, watch.messages ?? all, watch.revision)
+  const seen = watch && observeHistory(detail.summary.id, watch.messages ?? all, watch.revision)
   const starts = turnStarts(all, all.length, HISTORY_TAIL_TURNS)
   const from = starts.at(-1) ?? 0
   const shown = project(from === 0 ? detail : { ...detail, messages: all.slice(from) })
   const { start, messages } = fitted(shown.messages, from, starts, HISTORY_TAIL_BYTES)
   const { sync: _sync, ...rest } = shown
-  return { ...rest, messages: messages as Message[], history: describe(all, start, watch && detail.summary.id) }
+  return { ...rest, messages: messages as Message[], history: describe(all, start, seen, watch?.messages) }
 }
 
 /** The whole turns ending right before `cursor`'s message, as `project` shows them. */
@@ -239,12 +238,12 @@ export function historyPage(
   watch?: HistoryWatch,
 ): TaskHistoryPage {
   const all = detail.messages
-  if (watch) observeHistory(detail.summary.id, watch.messages ?? all, watch.revision)
+  const seen = watch && observeHistory(detail.summary.id, watch.messages ?? all, watch.revision)
   const end = historyCursorIndex(all, cursor)
   const starts = turnStarts(all, end, HISTORY_PAGE_TURNS)
   const from = starts.at(-1) ?? 0
   // Only the rows this page carries are projected; the rest of the detail is the newest page's concern.
   const shown = project({ summary: detail.summary, messages: all.slice(from, end), approvals: [], liveText: '', cursor: detail.cursor })
   const { start, messages } = fitted(shown.messages, from, starts, HISTORY_PAGE_BYTES)
-  return { sessionId: detail.summary.id, messages: messages as Message[], history: describe(all, start, watch && detail.summary.id), sync }
+  return { sessionId: detail.summary.id, messages: messages as Message[], history: describe(all, start, seen, watch?.messages), sync }
 }

@@ -259,6 +259,21 @@ describe('scoped text delta encoding', () => {
     expect(encoder.encode(updated).type).toBe('task-state')
   })
 
+  it.each(['delta-v1', 'delta-v2'] as const)('sees a nested tool update behind a shallow-frozen row in %s', protocol => {
+    const encoder = new TaskDeltaStream('subscription-a', new TaskDeltaCache(), protocol)
+    const tool = { title: 'Check', output: 'before' }
+    const message = Object.freeze({ id: 'old', role: 'tool' as const, text: 'check', tool })
+    const first = state()
+    first.detail.messages = [message]
+    encoder.encode(first)
+    const next = state('正文🙂追加', 2)
+    tool.output = 'after'
+    next.detail.messages = [message]
+    const frame = encoder.encode(next)
+    if (protocol === 'delta-v1') expect(frame).toMatchObject({ type: 'task-state', detail: { messages: [message] } })
+    else expect(frame).toMatchObject({ type: 'task-messages', messages: { update: [{ index: 0, message }] } })
+  })
+
   it('keeps absent reasoning distinct from an empty present string', () => {
     const encoder = stream()
     const empty = state()

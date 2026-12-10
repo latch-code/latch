@@ -24,7 +24,7 @@ const frozenMessageDigest = new WeakMap<Message, string>()
  * re-serialize and re-hash hundreds of settled tool rows while mutable objects are always hashed fresh.
  */
 function messageDigest(message: Message): string {
-  if (Object.isFrozen(message)) {
+  if (isDeepFrozen(message)) {
     const cached = frozenMessageDigest.get(message)
     if (cached !== undefined) return cached
     const digest = createHash('sha256').update(JSON.stringify(message)).digest('hex')
@@ -34,21 +34,22 @@ function messageDigest(message: Message): string {
   return createHash('sha256').update(JSON.stringify(message)).digest('hex')
 }
 
-function messagesSignature(messages: readonly Message[]): string {
-  if (messages.length === 0) return ''
+/** Use the same digest chain for either row table or a text-only scan. */
+function messagesSignature<T>(rows: readonly T[], digestOf: (row: T) => string | undefined): string | undefined {
+  if (rows.length === 0) return ''
   const hash = createHash('sha256')
-  hash.update(String(messages.length))
-  for (const message of messages) {
+  hash.update(String(rows.length))
+  for (const row of rows) {
+    const digest = digestOf(row)
+    if (digest === undefined) return
     hash.update('\0')
-    hash.update(messageDigest(message))
+    hash.update(digest)
   }
   return hash.digest('hex')
 }
 
 interface Projection {
   revision: number
-  instanceId: string
-  sessionId: string
   runId: string
   liveMessageId: string
   signature: string
@@ -59,16 +60,23 @@ interface Projection {
   bytes: number
 }
 
+const BODY_OVERHEAD_BYTES = 512
+// Two bytes per character of a SHA-256 hex digest, plus the array slots and identity token.
+const ROW_OVERHEAD_BYTES = 192
+
 /**
- * What a `delta-v2` reader last received apart from the live text, as only what a comparison needs: each message's ID,
- * its digest, and for a deep-frozen one an identity token (an unchanged frozen row costs one comparison), plus a print
- * of every other top-level field but `sync`. The messages themselves are not kept, so `bytes` counts all that is.
+ * What a `delta-v2` reader last received, keeping a frozen row's identity token, its ID and digest. The rows
+ * themselves are not kept. The signature is shared if these exact rows remain the same for another text frame.
  */
-interface Body {
+interface RowTable {
   ids: readonly string[]
-  /** Per row: the frozen object's token from `frozenRowTokens`, or 0 for a row that is not deep-frozen. */
   tokens: readonly number[]
   digests: readonly string[]
+  signature?: string
+  bytes: number
+}
+interface Body {
+  rows: RowTable
   fields: ReadonlyMap<string, string>
   bytes: number
 }
@@ -111,32 +119,33 @@ export class TaskDeltaCache {
     if (previous) this.retainedBytes -= previous.bytes
     this.entries.delete(id)
   }
+  canFitRows(id: string, count: number): boolean {
+    const previous = this.get(id)
+    if (!previous && this.size >= this.limits.maxEntries) return false
+    const previousBytes = previous?.bytes ?? 0
+    const bytes = BODY_OVERHEAD_BYTES + count * ROW_OVERHEAD_BYTES
+    return bytes <= this.limits.perEntryBytes && bytes <= this.limits.maxBytes - this.bytes + previousBytes
+  }
   put(id: string, value: Baseline | undefined): void {
     this.clear(id)
-    if (
-      !value
-      || value.bytes > this.limits.perEntryBytes
-      || this.size >= this.limits.maxEntries
-      || value.bytes > this.limits.maxBytes - this.bytes
-    )
-      return
+    if (!value || this.size >= this.limits.maxEntries) return
+    const limit = Math.min(this.limits.perEntryBytes, this.limits.maxBytes - this.bytes)
+    if (value.bytes > limit) {
+      // The text baseline can still fit when the row table cannot. A later row change gets a full state.
+      if (!value.text || value.text.bytes > limit) return
+      value = { ...value, body: undefined, bytes: value.text.bytes }
+    }
     this.entries.set(id, value)
     this.retainedBytes += value.bytes
   }
 }
 
 /** Unknown fields remain in this immutable signature. Only the documented scalar append/clock fields are removed. */
-function capture(event: TaskStateEvent): Projection | undefined {
+function capture(event: TaskStateEvent, rows?: RowTable): Projection | undefined {
   const { detail, revision, hostTime: _hostTime, stream: _stream, ...envelope } = event
   const { liveText, liveReasoning, cursor: _cursor, lastOutputAt: _output, sync, summary, messages, ...facts } = detail
   const { updatedAt: _updated, live, ...summaryFacts } = summary
-  if (
-    summary.status !== 'running'
-    || !summary.runId
-    || (live !== undefined && live.runId !== summary.runId)
-    || !detail.liveMessageId
-    || messages.some(message => message.id === detail.liveMessageId)
-  )
+  if (summary.status !== 'running' || !summary.runId || (live !== undefined && live.runId !== summary.runId) || !detail.liveMessageId)
     return
   const textBytes = scalarUtf8Length(liveText)
   const reasoningBytes = liveReasoning === undefined ? undefined : scalarUtf8Length(liveReasoning)
@@ -146,12 +155,19 @@ function capture(event: TaskStateEvent): Projection | undefined {
     || (liveReasoning !== undefined && (reasoningBytes === undefined || reasoningBytes > MAX_TASK_TEXT_BYTES))
   )
     return
+  const liveMessageId = detail.liveMessageId
+  const history = rows
+    ? rows.ids.includes(liveMessageId)
+      ? undefined
+      : (rows.signature ??= messagesSignature(rows.digests, digest => digest)!)
+    : messagesSignature(messages, message => (message.id === liveMessageId ? undefined : messageDigest(message)))
+  if (history === undefined) return
   const { lastEventAt: _event, lastOutputAt: _liveOutput, ...liveFacts } = live ?? {}
   const { instanceId: _instance, revision: _revision, hostTime: _time, ...syncFacts } = sync ?? {}
   const serialized = JSON.stringify([
     envelope,
     facts,
-    messagesSignature(messages),
+    history,
     summaryFacts,
     live ? liveFacts : null,
     sync ? syncFacts : null,
@@ -161,8 +177,6 @@ function capture(event: TaskStateEvent): Projection | undefined {
   const signature = serialized.length > 32_768 ? createHash('sha256').update(serialized).digest('hex') : serialized
   return {
     revision,
-    instanceId: event.instanceId,
-    sessionId: event.sessionId,
     runId: summary.runId,
     liveMessageId: detail.liveMessageId,
     signature,
@@ -170,7 +184,7 @@ function capture(event: TaskStateEvent): Projection | undefined {
     reasoning: liveReasoning,
     textBytes,
     reasoningBytes,
-    bytes: 2 * (signature.length + liveText.length + (liveReasoning?.length ?? 0)) + 512,
+    bytes: 2 * (signature.length + summary.runId.length + liveMessageId.length + liveText.length + (liveReasoning?.length ?? 0)) + 512,
   }
 }
 
@@ -189,28 +203,34 @@ function fieldPrint(value: unknown): string | undefined {
 const frozenRowTokens = new WeakMap<Message, number>()
 let nextRowToken = 1
 
-function body(detail: TaskDetail): BodyCapture {
-  // A copy, since a driver may grow its own array while the broadcast is under way.
-  const rows = detail.messages.slice()
+function rowTable(rows: readonly Message[]): RowTable {
   const ids: string[] = []
   const tokens: number[] = []
   const digests: string[] = []
-  const fields = new Map<string, string>()
-  let bytes = 512
+  // Reserve room for the history signature computed on the first text frame.
+  let bytes = 128
   for (const message of rows) {
-    // Only deep-frozen rows may be trusted by identity or a cached digest; any other row is hashed as it is now.
     let token = 0
     if (isDeepFrozen(message)) {
       token = frozenRowTokens.get(message) ?? 0
       if (!token) frozenRowTokens.set(message, (token = nextRowToken++))
     }
-    const digest = token ? messageDigest(message) : createHash('sha256').update(JSON.stringify(message)).digest('hex')
     ids.push(message.id)
     tokens.push(token)
-    digests.push(digest)
-    // The ID and digest strings, the token and the array slots: everything kept for this row.
-    bytes += 2 * (message.id.length + digest.length) + 64
+    digests.push(messageDigest(message))
+    bytes += ROW_OVERHEAD_BYTES + 2 * message.id.length
   }
+  return { ids, tokens, digests, bytes }
+}
+
+function body(detail: TaskDetail, previous: RowTable | undefined): BodyCapture {
+  // Readers sharing a broadcast must see the same row order even if a driver reuses its own array.
+  const rows = detail.messages.slice()
+  const unchanged =
+    previous?.ids.length === rows.length && rows.every((message, index) => previous.tokens[index] === frozenRowTokens.get(message))
+  const table = unchanged ? previous : rowTable(rows)
+  const fields = new Map<string, string>()
+  let bytes = BODY_OVERHEAD_BYTES + table.bytes
   for (const [key, value] of Object.entries(detail)) {
     if (key === 'messages' || key === 'sync') continue
     // A field JSON leaves out (`undefined`) reads as absent, as on a complete frame.
@@ -219,7 +239,7 @@ function body(detail: TaskDetail): BodyCapture {
     fields.set(key, print)
     bytes += 2 * (key.length + print.length) + 32
   }
-  return { rows, body: { ids, tokens, digests, fields, bytes } }
+  return { rows, body: { rows: table, fields, bytes } }
 }
 
 /**
@@ -227,7 +247,8 @@ function body(detail: TaskDetail): BodyCapture {
  * smaller than the complete state. A row identical to the one sent and deep-frozen costs one comparison; another row
  * is compared by digest.
  */
-function messageChanges(previous: Body, next: Body, rows: readonly Message[]): TaskMessageChanges | undefined {
+function messageChanges(previous: RowTable, next: RowTable, rows: readonly Message[]): TaskMessageChanges | undefined {
+  if (previous === next) return { from: next.ids.length, keep: next.ids.length, update: [], append: [] }
   const limit = Math.min(previous.ids.length, rows.length)
   const update: TaskMessageChanges['update'] = []
   let keep = 0
@@ -269,8 +290,9 @@ export class TaskDeltaStream {
       captured = {}
       batch?.set(event, captured)
     }
-    if (!('text' in captured)) captured.text = capture(event)
-    if (messages && !captured.body) captured.body = body(event.detail)
+    if (messages && !captured.body && this.cache.canFitRows(this.subscriptionId, event.detail.messages.length))
+      captured.body = body(event.detail, previous?.body?.rows)
+    if (!('text' in captured)) captured.text = capture(event, captured.body?.body.rows)
     const next = captured.text,
       nextCapture = messages ? captured.body : undefined,
       nextBody = nextCapture?.body
@@ -337,7 +359,7 @@ function messagesFrame(
   captured: BodyCapture,
 ): TaskMessagesEvent | undefined {
   const next = captured.body
-  const changes = messageChanges(previous, next, captured.rows)
+  const changes = messageChanges(previous.rows, next.rows, captured.rows)
   if (!changes) return
   const detail = event.detail as unknown as Record<string, unknown>
   const set: Record<string, unknown> = {}

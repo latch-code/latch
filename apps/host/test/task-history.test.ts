@@ -110,6 +110,31 @@ describe('paged history', () => {
     expect(read(open, 22).history?.earlierSince).toBe(22)
   })
 
+  it('preserves the previous row order when a driver replaces a frozen row in its own array', () => {
+    const messages = session(40)
+    const detail = detailOf(messages)
+    detail.summary.id = `mutable-history-${randomUUID()}`
+    const read = (revision: number) => historyTail(detail, allTaskContent, { revision }).history!
+    const before = read(10)
+    const row = messages[1]!
+    messages[1] = freeze({ ...row, turn: { ...row.turn!, activeMs: 1150 } })
+    expect(read(11)).toMatchObject({ earlierSince: 11, earlier: { activeMs: before.earlier.activeMs + 150 } })
+  })
+
+  it('recounts an earlier turn when a shallow-frozen row still holds mutable facts', () => {
+    const messages = session(40)
+    const turn = { ...messages[1]!.turn! }
+    messages[1] = Object.freeze({ ...messages[1]!, turn })
+    Object.freeze(messages)
+    const detail = detailOf(messages)
+    detail.summary.id = `shallow-history-${randomUUID()}`
+    const read = (revision: number) => historyTail(detail, allTaskContent, { revision }).history!
+    const first = read(10)
+    expect(read(11).earlier.activeMs).toBe(first.earlier.activeMs)
+    turn.activeMs = 1150
+    expect(read(12)).toMatchObject({ earlierSince: 12, earlier: { activeMs: first.earlier.activeMs + 150 } })
+  })
+
   it('opens on the newest ten whole turns with what the earlier ones add', () => {
     const messages = session(30)
     const tail = historyTail(detailOf(messages), allTaskContent)

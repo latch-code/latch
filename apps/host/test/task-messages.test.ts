@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import { taskDelta, taskMessages, type Message, type TaskDetail, type TaskMessagesEvent, type TaskStateEvent } from '@latch-code/protocol'
-import { TaskDeltaCache, TaskDeltaStream } from '../src/task-delta.ts'
+import { TaskDeltaCache, TaskDeltaStream, type TaskDeltaBatch } from '../src/task-delta.ts'
 import { allTaskContent, workTaskContent } from '../src/task-content.ts'
 
 const at = '2026-11-14T00:00:00.000Z'
@@ -180,6 +180,49 @@ describe('message-level changes negotiated with delta-v2', () => {
     expect(taskDelta(wire(delta))).toBeDefined()
   })
 
+  it('checks each unchanged immutable row only once even when the driver returns a fresh array', () => {
+    const encoder = v2()
+    const rows = history(2000)
+    const summary = { ...state(rows, 1).detail.summary, status: 'running' as const, runId: 'run-a' }
+    encoder.encode(state(rows.slice(), 1, { summary, liveText: 'first', liveMessageId: 'live-a' }))
+    let indexedReads = 0
+    const copy = new Proxy(rows.slice(), {
+      get(target, key, receiver) {
+        if (typeof key === 'string' && /^\d+$/u.test(key)) indexedReads++
+        return Reflect.get(target, key, receiver)
+      },
+    })
+    const next = state(copy, 2, { summary, liveText: 'first second', liveMessageId: 'live-a' })
+    expect(encoder.encode(next)).toMatchObject({ type: 'task-delta', text: { append: ' second' } })
+    expect(indexedReads).toBeLessThanOrEqual(rows.length)
+  })
+
+  it('keeps bounded text deltas when the row table cannot fit, then sends a full state on a row edit', () => {
+    const cache = new TaskDeltaCache({ maxEntries: 1, maxBytes: 4000, perEntryBytes: 4000 })
+    const encoder = v2(cache)
+    const rows = history(100)
+    const summary = { ...state(rows, 1).detail.summary, status: 'running' as const, runId: 'run-a' }
+    const running = (text: string, revision: number, messages = rows) =>
+      state(messages, revision, { summary, liveText: text, liveMessageId: 'live-a' })
+    expect(encoder.encode(running('first', 1)).type).toBe('task-state')
+    expect(cache.bytes).toBeGreaterThan(0)
+    expect(cache.bytes).toBeLessThan(4000)
+    expect(encoder.encode(running('first second', 2))).toMatchObject({ type: 'task-delta', text: { append: ' second' } })
+    const edited = [row(rows[0]!.id, 'changed'), ...rows.slice(1)]
+    expect(encoder.encode(running('first second', 3, edited))).toMatchObject({ type: 'task-state', detail: { messages: edited } })
+    expect(encoder.encode(running('first second third', 4, edited))).toMatchObject({ type: 'task-delta', text: { append: ' third' } })
+  })
+
+  it('accounts for the live message ID when an oversized row table leaves only a text baseline', () => {
+    const cache = new TaskDeltaCache({ maxEntries: 2, maxBytes: 10_000, perEntryBytes: 4_000 })
+    const encoder = v2(cache)
+    const first = state(history(100), 1, { liveText: 'first', liveMessageId: 'a'.repeat(40_000) })
+    first.detail.summary.status = 'running'
+    first.detail.summary.runId = 'run-a'
+    expect(encoder.encode(first).type).toBe('task-state')
+    expect(cache.size).toBe(0)
+  })
+
   it('never sends a message change to a delta-v1 reader', () => {
     const encoder = new TaskDeltaStream('subscription-a', new TaskDeltaCache())
     const rows = history(20)
@@ -212,8 +255,9 @@ describe('message-level changes negotiated with delta-v2', () => {
     for (const event of states) {
       const workEvent = project(event, workTaskContent),
         allEvent = project(event, allTaskContent)
-      const workFrame = work.encode(workEvent),
-        allFrame = all.encode(allEvent)
+      const batch: TaskDeltaBatch = new Map()
+      const workFrame = work.encode(workEvent, batch),
+        allFrame = all.encode(allEvent, batch)
       expect(JSON.stringify(workFrame)).not.toMatch(/private-file-bytes|second-private-bytes|third-private-bytes/u)
       workBase = workFrame.type === 'task-messages' ? apply(workBase!, workFrame) : (workFrame as TaskStateEvent).detail
       allBase = allFrame.type === 'task-messages' ? apply(allBase!, allFrame) : (allFrame as TaskStateEvent).detail

@@ -1617,10 +1617,16 @@ export class AgentRuntime implements Bridge {
       // Rows are changed in place as well as replaced, so only a row equal to its last frozen copy keeps that copy: the
       // same object, whose digest and projection the Host already holds, instead of all of them anew per revision. A
       // copy marked stoppable never equals its row; under the same `stopsKey` an equal row would be marked the same.
-      const earlier = cached?.stopsKey === stopsKey ? new Map(cached.messages.map(message => [message.id, message])) : undefined
+      const earlier = cached?.stopsKey === stopsKey ? cached.messages : undefined
+      let byId: Map<string, Message> | undefined
       const fresh: number[] = []
       const messages = task.messages.map((message, index) => {
-        const kept = earlier?.get(message.id)
+        let kept = earlier?.[index]
+        if (earlier && kept && kept.id !== message.id) {
+          // Appended and in-place changes keep their index. Build the lookup only when the order changed.
+          byId ??= new Map(earlier.map(row => [row.id, row]))
+          kept = byId.get(message.id)
+        } else if (!kept && byId) kept = byId.get(message.id)
         if (kept && isDeepStrictEqual(message, kept)) return kept
         fresh.push(index)
         return structuredClone(message)

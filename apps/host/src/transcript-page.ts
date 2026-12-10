@@ -2,7 +2,7 @@ import { createHash } from 'node:crypto'
 import type { Message, MessageClip, TaskDetail } from '@latch-code/protocol'
 import { AppError } from '@latch-code/sdk'
 import { NATIVE_JSON, nativeJsonFits, nativeJsonGrowth } from './native-json.ts'
-import { taskTextExceeds } from './task-content.ts'
+import { isDeepFrozen, taskTextExceeds } from './task-content.ts'
 
 const PAGE_UNITS = 12_000
 const MAX_PAGE_UNITS = 96_000
@@ -313,7 +313,6 @@ function tailWindowEntity(
   return appendSyncWithEtag(tailWindowParts(shown, sync), sync)
 }
 
-const DEEP_FROZEN_ENTITY = new WeakSet<object>()
 const FROZEN_MESSAGE_JSON = new WeakMap<object, string>()
 const ENTITY_CACHE_LIMIT = 32
 
@@ -326,22 +325,6 @@ interface CachedDetailEntity {
 }
 
 const ENTITY_CACHE = new Map<string, CachedDetailEntity>()
-
-function isPlainRecord(value: object): boolean {
-  const proto: unknown = Object.getPrototypeOf(value)
-  return proto === Object.prototype || proto === null
-}
-
-function isDeepFrozen(value: unknown, depth = 0): boolean {
-  if (value === null || typeof value !== 'object') return true
-  if (DEEP_FROZEN_ENTITY.has(value)) return true
-  if (depth > 32 || !Object.isFrozen(value)) return false
-  if (!Array.isArray(value) && !isPlainRecord(value)) return false
-  const children = Array.isArray(value) ? value : Object.values(value)
-  for (const child of children) if (!isDeepFrozen(child, depth + 1)) return false
-  DEEP_FROZEN_ENTITY.add(value)
-  return true
-}
 
 function sameMessageRefs(a: readonly unknown[], b: readonly unknown[]): boolean {
   if (a.length !== b.length) return false
