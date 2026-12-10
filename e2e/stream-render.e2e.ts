@@ -470,7 +470,8 @@ describe('how a turn of work is drawn', () => {
           const failureHeader = failed.locator('.tool-card-header')
           expect(await failureHeader.getAttribute('aria-expanded')).toBe('false')
           expect(await failed.innerText()).not.toContain('AssertionError')
-          expect(await running.getAttribute('class')).toContain('is-block')
+          // A row for its first second, so a command that ends at once never becomes a well and a row again.
+          await expect.poll(async () => (await running.getAttribute('class')) ?? '').toContain('is-block')
           const tail = await running.locator('.command-tail').evaluate(element => {
             const style = getComputedStyle(element)
             return {
@@ -531,19 +532,54 @@ describe('how a turn of work is drawn', () => {
   it('draws three or more finished steps, commands too, as one counted row that opens to them', async () => {
     const id = await start('reads', '读取的会话')
     await poll(async () => (await detail(id)).messages.some(message => message.id.endsWith('act_12')), 'the running read')
+    // While the turn runs every step is a row of its own, where it stays: none is counted into a group and taken away.
+    const live = await open(1440, 420, 'light', id)
+    const liveRead = (words: string) => live.locator('.tool-card[data-kind="read"]').filter({ hasText: words })
+    await liveRead('slow.txt').waitFor()
+    expect(await live.locator('.reads-row').count()).toBe(0)
+    expect(await liveRead('a.txt').isVisible()).toBe(true)
+    // The reader looks at the first rows; the running read finishing below must not move them.
+    const scroller = live.locator('.transcript')
+    await scroller.hover()
+    await live.mouse.wheel(0, -(await scroller.evaluate(element => element.scrollHeight)))
+    await expect.poll(() => scroller.evaluate(element => element.scrollTop)).toBe(0)
+    await expect.poll(() => live.locator('.jump-latest').count()).toBeGreaterThan(0)
+    const anchor = liveRead('a.txt')
+    const before = await anchor.evaluate(element => element.getBoundingClientRect().top)
+    const slowTop = await liveRead('slow.txt').evaluate(element => element.getBoundingClientRect().top)
+    // On the other device the reader follows the latest output and stays at its end.
+    const follower = await open(390, 844, 'light', id)
+    const end = () =>
+      follower
+        .locator('main.workspace:not([inert]) .transcript')
+        .evaluate(element => element.scrollHeight - element.scrollTop - element.clientHeight)
+    await advance(1)
+    await expect.poll(async () => (await liveRead('slow.txt').getAttribute('class')) ?? '').toContain('tool-completed')
+    expect(await live.locator('.reads-row').count()).toBe(0)
+    expect(Math.abs((await anchor.evaluate(element => element.getBoundingClientRect().top)) - before)).toBeLessThanOrEqual(1)
+    expect(Math.abs((await liveRead('slow.txt').evaluate(element => element.getBoundingClientRect().top)) - slowTop)).toBeLessThanOrEqual(1)
+    expect(Math.abs(await end())).toBeLessThanOrEqual(2)
+    await advance(2)
+    await settled(id)
+    await follower.locator('.work-fold').first().waitFor()
+    expect(Math.abs(await end())).toBeLessThanOrEqual(2)
+    // Settled, the steps are counted into rows under 已工作.
     for (const [width, height] of SIZES)
       for (const theme of THEMES) {
         const page = await open(width, height, theme, id)
         try {
           const row = (kind: string, words: string) => page.locator(`.tool-card[data-kind="${kind}"]`).filter({ hasText: words })
           const groups = page.locator('.reads-row')
+          const fold = page.locator('.work-fold[aria-expanded="false"]')
+          if ((await fold.count()) > 0) await fold.first().click()
+          await groups.first().waitFor()
           // Seven finished steps, a command among them, are one row that counts them, the most frequent first.
-          expect(await groups.locator('> .process-row').allInnerTexts()).toEqual(['读取 4 个文件，搜索 2 次，另 1 项', '读取 3 个文件'])
+          expect(await groups.locator('> .process-row').allInnerTexts()).toEqual(['读取 4 个文件，搜索 2 次，另 1 项', '读取 4 个文件'])
           expect(await row('read', 'a.txt').isVisible()).toBe(false)
           expect(await page.locator('.tool-card.is-command').filter({ hasText: 'echo ok' }).isVisible()).toBe(false)
-          // A failed read and the one still running stay rows.
+          // A failed read stays a row.
           expect(await row('read', 'missing.txt').getAttribute('class')).toContain('tool-failed')
-          expect(await row('read', 'slow.txt').isVisible()).toBe(true)
+          expect(await row('read', 'slow.txt').isVisible()).toBe(false)
           expect(await row('read', 'SKILL.md').isVisible()).toBe(false)
           await noHorizontalOverflow(page)
           await shot(page, 'reads-grouped', width, theme)
@@ -591,34 +627,6 @@ describe('how a turn of work is drawn', () => {
           throw error
         }
       }
-    const page = await open(1440, 420, 'light', id)
-    await page.locator('.reads-row').first().locator('> .process-row').click()
-    // The reader looks at the first rows; the running read joining its group below must not move them.
-    const scroller = page.locator('.transcript')
-    await scroller.hover()
-    await page.mouse.wheel(0, -(await scroller.evaluate(element => element.scrollHeight)))
-    // Opening the group already detached follow. Measure only once the reader's wheel has reached the top.
-    await expect.poll(() => scroller.evaluate(element => element.scrollTop)).toBe(0)
-    await expect.poll(() => page.locator('.jump-latest').count()).toBeGreaterThan(0)
-    const anchor = page.locator('.tool-card[data-kind="read"]').filter({ hasText: 'a.txt' })
-    const before = await anchor.evaluate(element => element.getBoundingClientRect().top)
-    // On the other device the reader follows the latest output and stays at its end.
-    const follower = await open(390, 844, 'light', id)
-    await advance(1)
-    await expect.poll(() => page.locator('.reads-row').last().locator('> .process-row').innerText()).toBe('读取 4 个文件')
-    expect(Math.abs((await anchor.evaluate(element => element.getBoundingClientRect().top)) - before)).toBeLessThanOrEqual(1)
-    await follower.locator('.reads-row').last().getByText('读取 4 个文件', { exact: true }).waitFor()
-    const live = await follower
-      .locator('main.workspace:not([inert]) .transcript')
-      .evaluate(element => element.scrollHeight - element.scrollTop - element.clientHeight)
-    expect(Math.abs(live)).toBeLessThanOrEqual(2)
-    await advance(2)
-    await settled(id)
-    await follower.locator('.work-fold').first().waitFor()
-    const gap = await follower
-      .locator('main.workspace:not([inert]) .transcript')
-      .evaluate(element => element.scrollHeight - element.scrollTop - element.clientHeight)
-    expect(Math.abs(gap)).toBeLessThanOrEqual(2)
   })
 
   it('offers the way back to the latest output in a strip of its own, in words', async () => {
@@ -883,8 +891,9 @@ describe('how a turn of work is drawn', () => {
           await openSession(page, id)
           let seen = rows(page)
           await seen.failed.waitFor()
+          // The turn still waits on its approval: its steps are rows of their own until it settles.
           expect([await seen.group.count(), await seen.thinking.count(), await seen.done.count(), await seen.steps.count()]).toEqual([
-            1, 1, 1, 0,
+            0, 1, 1, 0,
           ])
           await shot(page, 'levels-all', width, theme)
           // 只留失败: the failed command, the call that waits and its card; nothing that went well.

@@ -361,7 +361,8 @@ describe('streaming render', () => {
   })
 
   it('keeps each work segment at its own paragraph as tools arrive and the turn finishes', async () => {
-    await open(768, 640)
+    // Tall enough that the running turn, the place kept for its status line included, still fits when the fold is opened.
+    await open(768, 680)
     const command = (id: string, state: Message['state'] = 'completed'): Message => ({
       id,
       role: 'tool',

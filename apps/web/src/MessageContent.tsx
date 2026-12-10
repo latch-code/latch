@@ -16,7 +16,7 @@ import {
 import Markdown, { type Components, type Options, type UrlTransform } from 'react-markdown'
 import remarkGfm from 'remark-gfm'
 import remarkMath from 'remark-math'
-import { HighlightedCode } from './preview/HighlightedCode.tsx'
+import { HighlightedCode, hasHighlightedTokens } from './preview/HighlightedCode.tsx'
 import { MathFormula } from './preview/MathFormula.tsx'
 import { useHeightTransition } from './hooks/useHeightTransition.ts'
 import { ReplyViewport, useSeen } from './preview/viewportGate.ts'
@@ -274,6 +274,7 @@ const CodeBlock = memo(function CodeBlock({
   const prepareHeight = useHeightTransition(pre)
   const viewport = useContext(ReplyViewport)
   const seen = useSeen(pre, viewport)
+  const held = useMemo(() => closed && hasHighlightedTokens(code, language), [closed, code, language])
   const mounted = useRef(false)
   const resetTimer = useRef<ReturnType<typeof setTimeout>>(undefined)
   const lines = useMemo(() => (code ? code.split('\n').length - (code.endsWith('\n') ? 1 : 0) : 0), [code])
@@ -339,7 +340,7 @@ const CodeBlock = memo(function CodeBlock({
           <HighlightedCode
             code={code}
             language={language}
-            enabled={seen}
+            enabled={seen || held}
             streaming={!closed}
             {...(tail ? { tail: TAIL_LINES } : collapsed ? { colourLines: COLLAPSED_LINES + 1 } : {})}
           />

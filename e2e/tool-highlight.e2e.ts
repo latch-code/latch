@@ -134,7 +134,8 @@ describe('read output highlighting', () => {
       } as Message
     })
     await open(390, 844)
-    await show(detail(turn(commands), true))
+    // A settled turn: while one runs its steps are rows of their own.
+    await show(detail(turn(commands)))
     // Finished commands fold into one counted row that lists 8 steps when opened: open it and the rest to reach them all.
     await page.getByRole('button', { name: `运行 ${commands.length} 条命令`, exact: true }).click()
     await page.getByRole('button', { name: `显示其余 ${commands.length - 8} 步`, exact: true }).click()

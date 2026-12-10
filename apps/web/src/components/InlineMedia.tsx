@@ -48,17 +48,22 @@ export function InlineMedia({
   const [loadedUrl, setLoadedUrl] = useState<string | undefined>(cachedReady ? media.url : undefined)
   const [videoReadyUrl, setVideoReadyUrl] = useState<string>()
   const loaded = cachedReady || loadedUrl === media.url
+  // This element has the picture, which a URL loaded before does not say: an element made anew (a session opened again)
+  // is empty until it has decoded, and its box is held for it until then.
+  const [drawnUrl, setDrawnUrl] = useState<string>()
+  const drawn = drawnUrl === media.url
   const { allowed, done } = useMediaLoadSlot(isImage ? media.url : undefined, loaded)
 
   useLayoutEffect(() => {
-    if (!isImage || loaded || !allowed) return
+    if (!isImage || drawn || !allowed) return
     const element = imageRef.current
     if (element?.complete && element.naturalWidth > 0) {
       markImageLoaded(media.url)
       done()
       setLoadedUrl(media.url)
+      setDrawnUrl(media.url)
     }
-  }, [isImage, loaded, allowed, media.url, done])
+  }, [isImage, drawn, allowed, media.url, done])
 
   const { open, viewer, menu } = usePictureViewer(
     isImage
@@ -104,7 +109,7 @@ export function InlineMedia({
     <img
       ref={imageRef}
       className="inline-media-image"
-      data-loaded={loaded ? '' : undefined}
+      data-loaded={drawn ? '' : undefined}
       data-instant={cachedReady ? '' : undefined}
       {...(allowed ? { src: media.url } : {})}
       alt={name}
@@ -116,6 +121,7 @@ export function InlineMedia({
         markImageLoaded(media.url)
         done()
         setLoadedUrl(media.url)
+        setDrawnUrl(media.url)
       }}
       onError={() => {
         unmarkImageLoaded(media.url)
@@ -129,7 +135,7 @@ export function InlineMedia({
     media.width && media.height
       ? {
           maxWidth: inlineImageWidth(media.width, media.height),
-          ...(!loaded ? { aspectRatio: `${media.width} / ${media.height}` } : {}),
+          ...(!drawn ? { aspectRatio: `${media.width} / ${media.height}` } : {}),
         }
       : undefined
   return (
@@ -138,7 +144,7 @@ export function InlineMedia({
         ref={button}
         type="button"
         className="inline-media inline-media-open"
-        data-loading={!loaded ? '' : undefined}
+        data-loading={!drawn ? '' : undefined}
         style={style}
         aria-label={COPY.open(name)}
         aria-haspopup="dialog"

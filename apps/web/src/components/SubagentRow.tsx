@@ -224,7 +224,9 @@ export function SubagentStepsRail({
     return agent.steps
   }, [agent.steps, effectiveResult])
 
-  const joined = useMemo(() => joinSubagentSteps(rawSteps), [rawSteps])
+  const isRunning = agent.status === 'running' || agent.status === 'waiting'
+  // While it runs every step is a row in its place; runs are made once it has ended.
+  const joined = useMemo(() => joinSubagentSteps(rawSteps, isRunning), [rawSteps, isRunning])
 
   let hiddenSteps = 0
   let visible = joined
@@ -240,8 +242,6 @@ export function SubagentStepsRail({
     if (foldEnd >= 2) visible = joined.slice(foldEnd)
     else hiddenSteps = 0
   }
-
-  const isRunning = agent.status === 'running' || agent.status === 'waiting'
 
   return (
     <>

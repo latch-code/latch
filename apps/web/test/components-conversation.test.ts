@@ -647,6 +647,12 @@ describe('tool rows and command blocks', () => {
     )
   const tail = (html: string) => /<pre class="command-tail"[^>]*>(.*?)<\/pre>/su.exec(html)?.[1]
 
+  it('keeps a command that only just started a row, and draws the well once it has run a second', () => {
+    const ago = (ms: number) => new Date(Date.now() - ms).toISOString()
+    expect(run({ startedAt: ago(100) })).toContain('tool-card tool-running is-command"')
+    expect(run({ startedAt: ago(5_000) })).toContain('tool-card tool-running is-command is-block')
+  })
+
   it('draws the run glyph and accents only the program in its command heading', () => {
     const html = run({})
     expect(html).toContain('tool-card tool-running is-command is-block')

@@ -206,12 +206,12 @@ function workItemCount(item: WorkItem): number {
 
 /**
  * An opened list of steps, compact: its first `STEP_CAP` steps, then 「显示其余 N 步」 with the rest kept in the document
- * (find and `reveal` open it), and what still runs or streams below. Nothing that always shows is behind the button.
+ * (find and `reveal` open it). Nothing that always shows is behind the button.
  */
 function StepList({ rows, context, visible }: { rows: readonly WorkItem[]; context: RowContext; visible: boolean }) {
   const [all, setAll] = useState(false)
   const hydration = useContext(TranscriptHydrationContext)
-  const capped = useMemo(() => capRows(rows, context.streamingId), [rows, context.streamingId])
+  const capped = useMemo(() => capRows(rows), [rows])
   const restCount = useMemo(() => capped.rest.reduce((sum, item) => sum + workItemCount(item), 0), [capped.rest])
   const restHasTarget =
     hydration.revealMessageId !== undefined && capped.rest.some(item => workItemContainsId(item, hydration.revealMessageId!))
@@ -243,7 +243,6 @@ function StepList({ rows, context, visible }: { rows: readonly WorkItem[]; conte
         }}>
         {capped.rest.map(row)}
       </Collapse>
-      {capped.tail.map(row)}
     </div>
   )
 }
@@ -300,10 +299,13 @@ function StepsRow({
   items,
   context,
   clock,
+  between = false,
 }: {
   items: Extract<WorkItem, { kind: 'steps' }>['items']
   context: RowContext
   clock?: RunLive | undefined
+  /** The turn ends with this section and its next step has not arrived. */
+  between?: boolean
 }) {
   const locale = useLocale()
   const bodyId = useId()
@@ -317,12 +319,16 @@ function StepsRow({
       : undefined
   const summary = useMemo(() => workSectionSummary(items, thinkingId, context.running), [items, thinkingId, context.running, locale])
   const thinking = summary.running && summary.words === undefined
+  // The turn's last section between two steps: the Harness is still at work and nothing of this section runs. It keeps
+  // the turn's indicator and clock, so they do not leave for a line below and come back with every step.
+  const waiting = between && clock !== undefined && !summary.running
+  const active = summary.running || waiting
   const thought = items.length === 1 && last?.kind === 'thinking' ? last.message : undefined
   const liveThought = thought !== undefined && thought.id === context.streamingId
   const duration = parseDuration(liveThought ? context.liveReasoning?.ms : thought?.reasoningMs)
   const words =
     summary.words
-    ?? (thinking ? (context.person ? THOUGHT_WORDS.live : MESSAGE_COPY.thinking) : settledThoughtWords(duration, context.person))
+    ?? (thinking || waiting ? (context.person ? THOUGHT_WORDS.live : MESSAGE_COPY.thinking) : settledThoughtWords(duration, context.person))
   const text = thought?.reasoning
   const sections = useMemo(() => (text ? reasoningSections(text, thinking) : undefined), [text, thinking])
   const [open, setOpen] = useState(false)
@@ -330,9 +336,9 @@ function StepsRow({
   const hasTarget =
     hydration.revealMessageId !== undefined && items.some(item => messageContainsId(item.message, hydration.revealMessageId!))
   const lazy = !open && !hydration.forceMount && !hasTarget && !sections && items.length > DEFER_WORK_STEPS
-  const rows = useMemo(() => (thought || lazy ? [] : sectionRows(items, context.streamingId)), [thought, lazy, items, context.streamingId])
+  const rows = useMemo(() => (thought || lazy ? [] : sectionRows(items)), [thought, lazy, items])
   // An open group shows activity on the step itself. A lone thought owns its body and keeps the indicator here.
-  const showSpinner = summary.running && (!open || thought !== undefined)
+  const showSpinner = waiting || (summary.running && (!open || thought !== undefined))
   return (
     <div
       className={`reads-row steps-row${thought ? ' thinking' : ''}${thought && thinking ? ' is-live' : ''}`}
@@ -357,7 +363,7 @@ function StepsRow({
             <VisibleText text={words} />
           </span>
         </span>
-        {summary.running && clock && <RunClock live={clock} named />}
+        {active && clock && <RunClock live={clock} named />}
         <ChevronRightGlyph className="process-chevron" size={12} nonScalingStroke strokeWidth={ICON_STROKE[12]} aria-hidden="true" />
       </button>
       <Collapse
@@ -396,14 +402,16 @@ function WorkRow({
   onRetry,
   visible = true,
   clock,
+  between,
 }: {
   item: WorkItem
   context: RowContext
   onRetry?: (() => void) | undefined
   visible?: boolean
   clock?: RunLive | undefined
+  between?: boolean
 }) {
-  if (item.kind === 'steps') return <StepsRow items={item.items} context={context} clock={clock} />
+  if (item.kind === 'steps') return <StepsRow items={item.items} context={context} clock={clock} between={between === true} />
   if (item.kind === 'run') return <RunRow items={item.items} context={context} />
   if (item.kind === 'tool' && item.message.subagent) return <SubagentRow message={item.message} frozen={context.frozen} />
   if (item.kind === 'tool') return <ToolRow message={item.message} context={context} onRetry={onRetry} />
@@ -741,9 +749,11 @@ const TurnView = memo(function TurnView({
   // 工作过程, this device's choice: what always shows (approvals, failures, unknown results) is never among what it hides.
   const workDisplay = usePreferences().workDisplay
   const level = contextToolMessageId && workDisplay === 'failures' ? 'folded' : workDisplay
-  // The thought still streaming stays out of a run until it settles, as the step still running does.
-  const liveId = rowContext.streamingId
-  const blocks = useMemo(() => turnBlocks(turn, level, contextToolMessageId, liveId), [turn, level, contextToolMessageId, liveId])
+  // While the turn runs, 全部显示 lists every step in the place it keeps; runs are made once it has settled.
+  const blocks = useMemo(
+    () => turnBlocks(turn, level, contextToolMessageId, trailingLive),
+    [turn, level, contextToolMessageId, trailingLive],
+  )
   // What the turn's generated pictures measure, so the reply's 「下载原图」 to the same file is not shown again.
   const pictured = useMemo(
     () =>
@@ -783,15 +793,21 @@ const TurnView = memo(function TurnView({
   const live = trailingLive && !rowContext.frozen && summary?.status === 'running' ? summary.live : undefined
   const queued = live?.harnessQueue !== undefined || live?.queued === true
   const activeStepId = level === 'folded' && live && !queued ? (status?.messageFacts?.trailing?.id ?? rowContext.streamingId) : undefined
-  const clockSection = useMemo(() => {
-    if (!activeStepId) return undefined
-    for (const block of blocks) {
-      if (block.kind !== 'work') continue
-      const section = block.items.find(item => item.kind === 'steps' && item.items.some(step => step.message.id === activeStepId))
-      if (section) return section
-    }
-    return undefined
-  }, [blocks, activeStepId])
+  const clockLive = level === 'folded' && live !== undefined && !queued
+  const clockPlace = useMemo(() => {
+    if (!clockLive) return undefined
+    if (activeStepId)
+      for (const block of blocks) {
+        if (block.kind !== 'work') continue
+        const section = block.items.find(item => item.kind === 'steps' && item.items.some(step => step.message.id === activeStepId))
+        if (section) return { section, between: false }
+      }
+    // Between two steps nothing runs or streams: the section the turn ends with keeps the clock until the next row.
+    const lastBlock = blocks.at(-1)
+    const lastItem = lastBlock?.kind === 'work' ? lastBlock.items.at(-1) : undefined
+    return lastItem?.kind === 'steps' ? { section: lastItem, between: true } : undefined
+  }, [blocks, activeStepId, clockLive])
+  const clockSection = clockPlace?.section
   const thinking = (queued || !hasAnswer) && !clockSection ? live : undefined
   const voice = speaker?.name ?? engine ?? harnessName
   const endVoice = summary?.runEnd?.reason === 'login-required' ? harnessName : voice
@@ -939,6 +955,7 @@ const TurnView = memo(function TurnView({
                             item={item}
                             context={rowContext}
                             clock={item === clockSection ? live : undefined}
+                            between={item === clockSection && clockPlace?.between === true}
                             onRetry={!runEnd && item.kind === 'tool' && item.message.id === lastFailed ? onRetry : undefined}
                           />
                         ),

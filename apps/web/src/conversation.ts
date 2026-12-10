@@ -1094,13 +1094,16 @@ export function workSectionSummary(
   executing = true,
 ): { words: string | undefined; running: boolean } {
   const tools = items.filter(item => item.kind === 'tool').map(item => item.message)
-  const running = tools.findLast(message => message.state === 'running')
+  const last = items.at(-1)
+  // A call the Harness has announced and not yet started is what the section is doing, as the one that runs is.
+  const running =
+    tools.findLast(message => message.state === 'running')
+    ?? (last?.kind === 'tool' && last.message.state === 'queued' ? last.message : undefined)
   if (running) {
     const label = toolLabel(running)
     const activity = firstLine(label.verb ? `${label.verb} ${label.object}` : label.object) ?? COPY.toolCall
     return { words: executing ? COPY.workingOn(activity) : activity, running: executing }
   }
-  const last = items.at(-1)
   const thinking = last?.kind === 'thinking' && last.message.id === thinkingId
   if (!tools.length || thinking) return { words: undefined, running: executing && thinking }
 
@@ -1160,17 +1163,21 @@ function countWords(counts: StepCounts): string {
   return parts.join(currentLocale() === 'en' ? ', ' : '，')
 }
 
-/** Subagents have their own inspectable group. Attachments and attention labels stay beside the prose. */
+/**
+ * Subagents have their own inspectable group. Attachments and attention labels stay beside the prose. A call that is
+ * only announced (`queued`) is not among them: every call starts so, and a row drawn apart and then taken into its
+ * section a moment later is a row that jumps.
+ */
 function separateWorkRow(message: Message): boolean {
-  if (message.subagent || message.attachments?.length || message.state === 'queued') return true
+  if (message.subagent || message.attachments?.length) return true
   if (message.tool?.judged?.outcome === 'denied') return true
   if (toolKind(message) !== 'execute') return false
   return bypassesComputer(approvalCommand(message.tool)?.command ?? toolLabel(message).object)
 }
 
 /** The rows a level leaves: all, only the exceptions, or individually expandable sections between the exceptions. */
-function atLevel(items: WorkStep[], level: WorkLevel, liveId: string | undefined): WorkItem[] {
-  if (level === 'all') return joinRuns(items, liveId)
+function atLevel(items: WorkStep[], level: WorkLevel, live: boolean): WorkItem[] {
+  if (level === 'all') return live ? [...items] : joinRuns(items)
   const out: WorkItem[] = []
   let rest: WorkStep[] = []
   const flush = () => {
@@ -1200,6 +1207,10 @@ const RUN_MIN = 3
  */
 function runStep(message: Message): boolean {
   if (message.state !== 'completed' || shownToolState(message) !== 'completed') return false
+  return runKind(message)
+}
+
+function runKind(message: Message): boolean {
   const tool = message.tool
   if (tool?.decision || tool?.blocked || tool?.diffs?.length || isReview(tool) || separateWorkRow(message)) return false
   if (tool?.judged && !quietJudgement(tool.judged)) return false
@@ -1211,16 +1222,13 @@ function runStep(message: Message): boolean {
 const quietJudgement = (judged: NonNullable<NonNullable<Message['tool']>['judged']>) =>
   judged.own ? judged.outcome === 'approved' : judged.outcome === 'unasked'
 
-/** The thought that still streams, its answer not begun: like the step still running, it stays out of any run. */
-const liveThought = (item: WorkStep, liveId: string | undefined) =>
-  item.kind === 'thinking' && item.message.id === liveId && !item.message.text
-
 /**
- * Consecutive finished steps as one row once there are `RUN_MIN` of them. A settled thought never ends a run: it is
- * part of the run around it, in its place, and of the run that follows or else the one before it. A run keeps the key of
- * its first step as it grows; the step still running and the thought still streaming stay below it until they settle.
+ * Consecutive finished steps as one row once there are `RUN_MIN` of them. A thought never ends a run: it is part of the
+ * run around it, in its place, and of the run that follows or else the one before it. A run keeps the key of its first
+ * step. Runs are made of a turn that has settled: while it runs every step is a row (`atLevel`), so no row is drawn and
+ * then taken into a run.
  */
-function joinRuns(items: readonly WorkStep[], liveId?: string): WorkItem[] {
+function joinRuns(items: readonly WorkStep[]): WorkItem[] {
   const out: WorkItem[] = []
   let run: WorkStep[] = []
   const flush = () => {
@@ -1229,7 +1237,7 @@ function joinRuns(items: readonly WorkStep[], liveId?: string): WorkItem[] {
     run = []
   }
   for (const item of items) {
-    if (item.kind === 'thinking' ? !liveThought(item, liveId) : runStep(item.message)) run.push(item)
+    if (item.kind === 'thinking' || runStep(item.message)) run.push(item)
     else {
       flush()
       out.push(item)
@@ -1240,18 +1248,11 @@ function joinRuns(items: readonly WorkStep[], liveId?: string): WorkItem[] {
 }
 
 /**
- * The rows an opened section shows. Its runs are joined as everywhere else, but a section that is one run, with nothing
- * beside it but what is still running or streaming, shows that run's steps directly: the section's own row already says
- * what they were, and a live section does not switch between a list and a run row with every step.
+ * The rows an opened section shows: its steps and thoughts in order, never runs. The section's own row already counts
+ * them, and a list that turned into run rows as steps ended would move every row the reader is looking at.
  */
-export function sectionRows(items: readonly WorkStep[], liveId?: string): WorkItem[] {
-  const joined = joinRuns(items, liveId)
-  const runs = joined.filter(item => item.kind === 'run').length
-  if (runs !== 1) return joined
-  const settled = joined.some(
-    item => item.kind === 'tool' && item.message.state !== 'running' && item.message.state !== 'queued' && !liveThought(item, liveId),
-  )
-  return settled ? joined : [...items]
+export function sectionRows(items: readonly WorkStep[]): WorkItem[] {
+  return [...items]
 }
 
 /** The tool messages of a run, in order. */
@@ -1275,41 +1276,27 @@ export const STEP_CAP = 8
 
 /**
  * An opened list cut after its first `STEP_CAP` steps: what shows, what waits behind 「显示其余 N 步」 and how many steps
- * that is. A step that went wrong or waits, and what still runs or streams at the end, is never behind it, and the rows
- * keep their order. A rest of one step is shown rather than replaced by a button.
+ * that is. A step that went wrong or waits is never behind it, and the rows keep their order. A rest of one step is shown
+ * rather than replaced by a button. A step in flight past the cut waits behind it like the rest: drawn below the button
+ * it would vanish into the count when it ended, and the row above the list already says what is running.
  */
-export function capRows(
-  rows: readonly WorkItem[],
-  liveId?: string,
-): { shown: WorkItem[]; rest: WorkItem[]; tail: WorkItem[]; count: number } {
+export function capRows(rows: readonly WorkItem[]): { shown: WorkItem[]; rest: WorkItem[]; count: number } {
   const steps = (item: WorkItem): number =>
     'items' in item ? item.items.filter(step => step.kind === 'tool').length : item.kind === 'tool' ? 1 : 0
-  const whole = { shown: [...rows], rest: [], tail: [], count: 0 }
+  const whole = { shown: [...rows], rest: [], count: 0 }
   let cut = 0
   // A closed run is one row of the list, whatever it holds.
   const weight = (item: WorkItem) => (item.kind === 'run' ? 1 : steps(item))
   for (let seen = 0; cut < rows.length && seen + weight(rows[cut]!) <= STEP_CAP; cut++) seen += weight(rows[cut]!)
-  // What is still running or streaming stays below the button.
-  let end = rows.length
-  while (end > cut) {
-    const item = rows[end - 1]!
-    if (
-      item.kind === 'thinking'
-        ? liveThought(item, liveId)
-        : item.kind === 'tool' && (item.message.state === 'running' || item.message.state === 'queued')
-    )
-      end--
-    else break
-  }
   // Nothing that always shows waits behind it: the list is shown up to the last such row.
-  for (let index = cut; index < end; index++) {
+  for (let index = cut; index < rows.length; index++) {
     const item = rows[index]!
     if (item.kind === 'tool' && alwaysShown(item.message)) cut = index + 1
   }
-  const rest = rows.slice(cut, end)
+  const rest = rows.slice(cut)
   const count = rest.reduce((sum, item) => sum + steps(item), 0)
   if (count < 2) return whole
-  return { shown: rows.slice(0, cut), rest, tail: rows.slice(end), count }
+  return { shown: rows.slice(0, cut), rest, count }
 }
 
 const CHECKLIST_TOOL_NAMES = new Set([
@@ -1368,8 +1355,10 @@ export type SubagentStepItem = { kind: 'run'; messages: Message[] } | { kind: 's
 /**
  * A subagent's own step list with consecutive finished steps joined into one counted row by the same rule as the turn's
  * (`runStep`, `RUN_MIN`), preserving edits, failures, assistant notes, follow-up prompts and nested subagents in order.
+ * While the subagent still runs (`live`) every step is a row, as in the turn.
  */
-export function joinSubagentSteps(steps: readonly Message[]): SubagentStepItem[] {
+export function joinSubagentSteps(steps: readonly Message[], live = false): SubagentStepItem[] {
+  if (live) return steps.map(message => ({ kind: 'step' as const, message }))
   const out: SubagentStepItem[] = []
   let run: Message[] = []
   const flush = () => {
@@ -1444,18 +1433,17 @@ export function subagentDuration(
 }
 
 /**
- * The turn's blocks. At 「全部显示」 three or more consecutive finished steps, with the thoughts between them, are one
- * row, 「运行 4 条命令，读取 2 个文件」, in a running turn as in a settled one: the step still running and the thought
- * still streaming (`liveId`) stay below it and join it once they settle. The run is keyed by its first step, so it keeps
- * its place and whether it is open while it grows. `level` then leaves every row, only the rows that always show
+ * The turn's blocks. At 「全部显示」 a turn that still runs (`live`) lists every step as its own row, in the place it
+ * keeps until the turn settles; then three or more consecutive finished steps, with the thoughts between them, are one
+ * row, 「运行 4 条命令，读取 2 个文件」, keyed by its first step. `level` otherwise leaves only the rows that always show
  * (`alwaysShown`), or those with the rest folded between them; a block it leaves nothing of is gone.
  */
-export function turnBlocks(turn: Turn, level: WorkLevel = 'all', keepMessageId?: string, liveId?: string): TurnBlock[] {
+export function turnBlocks(turn: Turn, level: WorkLevel = 'all', keepMessageId?: string, live = false): TurnBlock[] {
   const blocks: TurnBlock[] = []
   let work: WorkStep[] = []
   const flush = () => {
     if (work.length === 0) return
-    const items = atLevel(work, level, liveId)
+    const items = atLevel(work, level, live)
     if (items.length > 0) blocks.push({ kind: 'work', key: `work:${work[0]!.message.id}`, items })
     work = []
   }

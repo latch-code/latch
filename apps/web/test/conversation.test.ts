@@ -435,8 +435,12 @@ describe("a turn's blocks and its fold", () => {
     expect(shape(turn(read('r1'), read('r2'), tool('s', { tool: { kind: 'search' } }), tool('e', { tool: { kind: 'edit' } })))).toEqual([
       ['run:3', 'tool:e'],
     ])
-    // The step still running stays out, and joins once it finishes.
+    // A run is made of finished steps only.
     expect(shape(turn(read('r1'), read('r2'), read('r3'), read('r4', { state: 'running' })))).toEqual([['run:3', 'tool:r4']])
+    // While the turn runs every step is a row in the place it keeps: none is drawn and then taken into a run.
+    const live = (...replies: Message[]) => turnBlocks(firstTurn([user('u'), ...replies]), 'all', undefined, true)
+    for (const state of ['queued', 'running', 'completed'] as const)
+      expect(shape(live(read('r1'), read('r2'), read('r3'), read('r4', { state })))).toEqual([['tool:r1', 'tool:r2', 'tool:r3', 'tool:r4']])
     expect(shape(turn(read('r1'), read('r2'), read('r3'), read('r4')))).toEqual([['run:4']])
     // A failed step in the middle keeps both sides apart; neither side reaches three.
     expect(shape(turn(read('r1'), read('r2'), read('f', { state: 'failed', text: 'x' }), read('r3'), read('r4')))).toEqual([
@@ -704,12 +708,12 @@ describe('runs of work: consecutive finished steps as one counted row', () => {
             ? item.message.id
             : `~${item.message.id}`,
     )
-  const work = (level: 'all' | 'folded', replies: Message[], liveId?: string) => {
-    const block = turnBlocks(firstTurn([user('u'), ...replies]), level, undefined, liveId).find(item => item.kind === 'work')
+  const work = (level: 'all' | 'folded', replies: Message[]) => {
+    const block = turnBlocks(firstTurn([user('u'), ...replies]), level).find(item => item.kind === 'work')
     return block?.kind === 'work' ? block.items : []
   }
-  const section = (replies: Message[], liveId?: string) => {
-    const steps = work('folded', replies, liveId).find(item => item.kind === 'steps')
+  const section = (replies: Message[]) => {
+    const steps = work('folded', replies).find(item => item.kind === 'steps')
     return steps?.kind === 'steps' ? steps.items : []
   }
 
@@ -725,7 +729,7 @@ describe('runs of work: consecutive finished steps as one counted row', () => {
     expect(rows(work('all', [thought('t1'), thought('t2'), thought('t3')]))).toEqual(['~t1', '~t2', '~t3'])
   })
 
-  it('ends a run at a failure, an edit and visible text, and keeps the step running and the thought streaming out', () => {
+  it('ends a run at a failure, an edit and visible text, and leaves out what has not finished', () => {
     const failed = run('f', 'pnpm test', { state: 'failed', text: 'boom' })
     const edit = tool('e', { tool: { kind: 'edit', diffs: [{ path: 'a.ts', newText: 'x' }] } })
     expect(rows(work('all', [run('c1'), run('c2'), run('c3'), failed, run('c4'), run('c5'), run('c6')]))).toEqual([
@@ -746,10 +750,24 @@ describe('runs of work: consecutive finished steps as one counted row', () => {
       'run[c1,c2,c3]',
       'c4',
     ])
-    // The thought still streaming is a row below the run; once settled it joins, under the same key.
-    const live = thought('live')
-    expect(rows(work('all', [run('c1'), run('c2'), run('c3'), live], 'live'))).toEqual(['run[c1,c2,c3]', '~live'])
-    expect(rows(work('all', [run('c1'), run('c2'), run('c3'), live]))).toEqual(['run[c1,c2,c3,~live]'])
+    // A thought is part of the run around it, the last one too.
+    expect(rows(work('all', [run('c1'), run('c2'), run('c3'), thought('t9')]))).toEqual(['run[c1,c2,c3,~t9]'])
+  })
+
+  it('keeps an announced call in its folded section, so no row is drawn apart and then taken in', () => {
+    const states = ['queued', 'running', 'completed'] as const
+    for (const state of states) {
+      const items = work('folded', [run('c1'), run('c2', 'sleep 3', { state })])
+      expect(rows(items)).toEqual(['steps'])
+      expect(items[0]!.kind === 'steps' && items[0].items.map(step => step.message.id)).toEqual(['c1', 'c2'])
+    }
+    // Announced, it is what the section is doing, as when it runs.
+    expect(workSectionSummary(section([run('c1'), run('c2', 'sleep 3', { state: 'queued' })]))).toEqual({
+      words: '进行中 · 运行 sleep 3',
+      running: true,
+    })
+    // One that waits for the person still leaves the section.
+    expect(rows(work('folded', [run('c1'), run('w', 'rm -rf x', { state: 'awaiting-approval' })]))).toEqual(['steps', 'w'])
   })
 
   it('joins a step that ran unasked or that Latch 内置’s own model approved, never one a person or another verdict decided', () => {
@@ -810,16 +828,14 @@ describe('runs of work: consecutive finished steps as one counted row', () => {
     expect(toolLabel(run('one', 'git status'))).toEqual({ verb: '运行', object: 'git status', mono: true })
   })
 
-  it('opens a section that is one run straight to its steps, without a second summary', () => {
+  it('opens a section to its steps in order, never to runs that would form as steps end', () => {
     const steps = [thought('t1'), run('c1'), run('c2'), thought('t2'), run('c3'), read('r1')]
     expect(rows(sectionRows(section(steps)))).toEqual(['~t1', 'c1', 'c2', '~t2', 'c3', 'r1'])
-    // The step still running beside it does not turn the list into a run row with every step.
     const running = run('c4', 'sleep 3', { state: 'running' })
     expect(rows(sectionRows(section([...steps, running])))).toEqual(['~t1', 'c1', 'c2', '~t2', 'c3', 'r1', 'c4'])
-    // An edit in the section ends a run: then the section lists its runs and rows.
+    // An edit among them changes nothing above it.
     const edit = tool('e', { tool: { kind: 'edit', diffs: [{ path: 'a.ts', newText: 'x' }] } })
-    expect(rows(sectionRows(section([run('c1'), run('c2'), run('c3'), edit, run('c4')])))).toEqual(['run[c1,c2,c3]', 'e', 'c4'])
-    expect(rows(sectionRows(section([run('c1'), edit, run('c2')])))).toEqual(['c1', 'e', 'c2'])
+    expect(rows(sectionRows(section([run('c1'), run('c2'), run('c3'), edit, run('c4')])))).toEqual(['c1', 'c2', 'c3', 'e', 'c4'])
   })
 
   it(`lists ${STEP_CAP} steps of an opened list and keeps the rest behind a count, never a failure`, () => {
@@ -831,7 +847,7 @@ describe('runs of work: consecutive finished steps as one counted row', () => {
     const first = items[0]!
     const capped = capRows(sectionRows(first.kind === 'steps' ? first.items : []))
     expect(capped.shown.map(item => (item.kind === 'tool' ? item.message.id : ''))).toEqual(many('a', 8).map(message => message.id))
-    expect([capped.count, capped.rest.length, capped.tail.length]).toEqual([4, 4, 0])
+    expect([capped.count, capped.rest.length]).toEqual([4, 4])
     // Thoughts are no steps: they show between the first eight steps and do not count toward the rest.
     const thoughtful = capRows(
       [thought('t0'), ...many('a', 10)].map(message => ({ kind: message.role === 'tool' ? 'tool' : 'thinking', message }) as WorkItem),
@@ -844,17 +860,16 @@ describe('runs of work: consecutive finished steps as one counted row', () => {
     const kept = capRows(withFailure)
     expect(kept.shown.at(-1)).toMatchObject({ message: { id: 'f' } })
     expect(kept.count).toBe(4)
-    // A closed run in a section is one row toward the cap, however many steps it holds.
+    // A closed run is one row toward the cap, however many steps it holds.
     const edit = tool('e', { tool: { kind: 'edit', diffs: [{ path: 'a.ts', newText: 'x' }] } })
-    const mixed = work('folded', [...many('a', 9), edit, ...many('b', 9)])[0]!
-    const opened = capRows(sectionRows(mixed.kind === 'steps' ? mixed.items : []))
+    const opened = capRows(work('all', [...many('a', 9), edit, ...many('b', 9)]))
     expect(rows(opened.shown)).toEqual(['run[a1,a2,a3,a4,a5,a6,a7,a8,a9]', 'e', 'run[b1,b2,b3,b4,b5,b6,b7,b8,b9]'])
     expect(opened.count).toBe(0)
-    // What still runs stays below the button.
+    // What still runs past the cut waits behind the button with the rest: it is not drawn below it and then counted.
     const live = capRows(
       [...many('a', 12), run('now', 'sleep 3', { state: 'running' })].map(message => ({ kind: 'tool' as const, message })),
     )
-    expect([live.count, live.tail.map(item => (item.kind === 'tool' ? item.message.id : ''))]).toEqual([4, ['now']])
+    expect([live.count, live.rest.at(-1)]).toMatchObject([5, { message: { id: 'now' } }])
   })
 })
 
@@ -1520,7 +1535,11 @@ describe('a settled turn', () => {
     expect(active).not.toContain('thinking-line')
     expect(render('running', false, true)).not.toMatch(/thinking-clock|thinking-line/u)
     expect(render('running', true)).toMatch(/class="thinking-line".*排队中 · 第 2 位.*>1:12</su)
-    expect(render('completed')).toMatch(/class="thinking-line".*思考中.*>1:12</su)
+    // Between two steps the turn's last section keeps the clock: it does not leave for a line below and come back.
+    const between = render('completed')
+    expect(between.match(/本轮 1:12/gu)).toHaveLength(1)
+    expect(between.indexOf('本轮 1:12')).toBeGreaterThan(between.indexOf('我再检查另一处。'))
+    expect(between).not.toContain('thinking-line')
   })
 
   it('keeps a resumed run off the previous reply until its own prompt is recorded', () => {
@@ -1550,8 +1569,9 @@ describe('a settled turn', () => {
     expect(render(answered)).not.toContain('thinking-line')
     for (const state of ['running', 'completed'] as const) {
       const afterTool = [...answered, tool('tool:read', { state })]
-      if (state === 'running') expect(render(afterTool)).not.toContain('thinking-line')
-      else expect(render(afterTool)).toContain('thinking-line')
+      // Running or between two steps, the section the turn ends with carries the indicator.
+      expect(render(afterTool)).not.toContain('thinking-line')
+      expect(render(afterTool)).toMatch(/steps-row.*ui-spinner/su)
       expect(render(afterTool, { liveMessageId: 'a3', liveText: '接下来' })).not.toContain('thinking-line')
     }
   })

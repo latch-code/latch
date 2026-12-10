@@ -47,6 +47,22 @@ async function turn(sessionId, promptText) {
     say('检查完成。')
     return { stopReason: 'end_turn' }
   }
+  if (promptText.includes('排队步骤')) {
+    // A call as a real Harness reports it: announced, started, ended, each when the test says so.
+    const stages = ['start', 'end', 'say']
+    const stage = () => { try { return stages.indexOf(readFileSync(control + '-step', 'utf8').trim()) } catch { return -1 } }
+    const until = async value => { while (stage() < stages.indexOf(value)) await wait(20) }
+    tool({ toolCallId: 'queue_1', title: 'git status -sb', kind: 'execute', status: 'completed', rawInput: { command: 'git status -sb' } })
+    tool({ toolCallId: 'queue_2', title: 'ls src', kind: 'execute', status: 'completed', rawInput: { command: 'ls src' } })
+    tool({ toolCallId: 'queue_3', title: 'cat notes.txt', kind: 'execute', status: 'pending', rawInput: { command: 'cat notes.txt' } })
+    await until('start')
+    tool({ toolCallId: 'queue_3', status: 'in_progress' }, 'tool_call_update')
+    await until('end')
+    tool({ toolCallId: 'queue_3', status: 'completed', content: [text('notes')] }, 'tool_call_update')
+    await until('say')
+    say('看完了。')
+    return { stopReason: 'end_turn' }
+  }
   if (promptText.includes('多段折叠步骤')) {
     think('先盘点仓库状态和插件目录。')
     tool({ toolCallId: 'burst_1', title: 'git status -sb', kind: 'execute', status: 'completed', rawInput: { command: 'git status -sb' } })
@@ -524,6 +540,103 @@ describe('tool rows and command blocks', () => {
         await page.screenshot({ path: `${OUTPUT}/failed-group-${width}-${theme}.png` })
         throw error
       }
+    }
+  })
+
+  it('draws a step where it stays from the moment it is announced, at both levels', async () => {
+    const step = (value: string) => writeFile(`${control}-step`, value)
+    const setWorkDisplay = (value: 'folded' | 'all') =>
+      wide.evaluate(mode => {
+        const key = 'latch.preferences'
+        const saved = JSON.parse(localStorage.getItem(key) ?? '{}') as Record<string, unknown>
+        localStorage.setItem(key, JSON.stringify({ ...saved, workDisplay: mode }))
+      }, value)
+    try {
+      for (const level of ['all', 'folded'] as const) {
+        await step('')
+        const title = `排队步骤的会话 ${level}`
+        const { sessionId } = await owner.json<{ sessionId: string }>('tasks', {
+          method: 'POST',
+          body: { harnessId: 'rows-agent', prompt: '排队步骤', requestId: randomUUID() },
+        })
+        await owner.json(`tasks/${sessionId}`, { method: 'PATCH', body: { title } })
+        const state = async () => (await detail(sessionId)).messages.find(message => message.id.endsWith('queue_3'))?.state
+        await poll(async () => (await state()) === 'queued', 'the announced call')
+        await setWorkDisplay(level)
+        const page = await open(1440, 900, 'light', title)
+        try {
+          const row = page.locator('[data-message-id$="queue_3"]')
+          const first = page.locator('.work-rows > *').first()
+          // Where the row is drawn: 0 as a row of the turn's work, 1 inside a section. It is in the document once.
+          const depth = () => row.evaluateAll(rows => rows.map(item => (item.closest('.reads-rows') ? 1 : 0)))
+          const shape = () => page.locator('.work-rows > *').evaluateAll(items => items.map(item => item.className.split(' ')[0]))
+          const top = () => first.evaluate(element => element.getBoundingClientRect().top)
+          // 全部显示 lists every step of a running turn; 收起 keeps them in one section whose row says what runs.
+          const where = level === 'all' ? [0] : [1]
+          const rows = level === 'all' ? ['tool-card', 'tool-card', 'tool-card'] : ['reads-row']
+          const head = page.locator('.work-rows > .steps-row > .process-row')
+          await row.first().waitFor({ state: 'attached' })
+          if (level === 'folded') await expect.poll(() => head.innerText()).toContain('cat notes.txt')
+          expect(await depth()).toEqual(where)
+          expect(await shape()).toEqual(rows)
+          const before = await top()
+          const reply = page.locator('.turn-reply').last()
+          const tall = () => reply.evaluate(element => element.getBoundingClientRect().height)
+          let height = await tall()
+          for (const [next, stateName] of [
+            ['start', 'running'],
+            ['end', 'completed'],
+          ] as const) {
+            await step(next)
+            await poll(async () => (await state()) === stateName, `the ${stateName} call`)
+            if (level === 'folded') await expect.poll(() => head.innerText()).toContain(next === 'end' ? '运行 3 条命令' : 'cat notes.txt')
+            else await expect.poll(() => row.getAttribute('class')).toContain(`tool-${stateName}`)
+            // The row did not change its container, no group formed around it, and nothing above it moved.
+            expect(await depth()).toEqual(where)
+            expect(await shape()).toEqual(rows)
+            expect(await top()).toBeCloseTo(before, 0)
+            // The reply never gets shorter while it runs: nothing is taken away under a reader following its end.
+            const now = await tall()
+            expect(now).toBeGreaterThanOrEqual(height - 0.5)
+            height = now
+          }
+          const line = page.locator('.turn-reply > .thinking-line')
+          if (level === 'folded') {
+            // Between two steps the turn's indicator stays on the section: no line below it comes and goes.
+            expect(await line.count()).toBe(0)
+            expect(await head.locator('.ui-spinner').count()).toBe(1)
+          } else {
+            // 全部显示 says it on a line under the reply, which hangs below it and takes no height of its own.
+            await line.waitFor()
+            const [hung, box] = await Promise.all([line.boundingBox(), reply.boundingBox()])
+            expect(hung!.y).toBeGreaterThanOrEqual(box!.y + box!.height - 1)
+            expect(await tall()).toBeCloseTo(height, 0)
+          }
+          for (const [width, tallness, theme] of [
+            [390, 844, 'dark'],
+            [768, 1024, 'light'],
+          ] as const) {
+            await page.setViewportSize({ width, height: tallness })
+            await page.emulateMedia({ colorScheme: theme })
+            await row.first().waitFor({ state: 'attached' })
+            await noHorizontalOverflow(page)
+            await page.screenshot({ path: `${OUTPUT}/c1-between-steps-${level}--${width}--${theme}.png`, animations: 'disabled' })
+          }
+        } catch (error) {
+          await page.screenshot({ path: `${OUTPUT}/failed-queued-${level}.png` })
+          throw error
+        } finally {
+          await step('say')
+          await poll(async () => (await detail(sessionId)).summary.status === 'idle', 'the queued-step session to settle')
+        }
+        if (level === 'all') {
+          // Once the turn has settled its three finished steps are one counted row, inside the turn's fold.
+          await page.setViewportSize({ width: 1440, height: 900 })
+          await expect.poll(() => page.locator('.work-rows > .reads-row').count()).toBe(1)
+        }
+      }
+    } finally {
+      await setWorkDisplay('all')
     }
   })
 

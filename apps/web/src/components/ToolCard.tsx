@@ -1,4 +1,4 @@
-import { Fragment, memo, useContext, useId, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { Fragment, memo, useContext, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { Camera, CircleDashed, FolderOpen, RotateCcw, TimerOff } from 'lucide-react'
 import {
   sideQuestionToolOutput,
@@ -253,6 +253,9 @@ export function commandTail(output: string, lines = COMMAND_TAIL_LINES): string 
     .map(line => (line.length > TAIL_LINE_CHARS ? line.slice(0, TAIL_LINE_CHARS) : line))
     .join('\n')
 }
+
+/** How long a command runs as a row before it is drawn as a well with its output's tail. */
+const WELL_AFTER_MS = 1000
 
 /** How long the tool ran, ticking every second while it runs and frozen once it settles; nothing under a second. */
 function ToolTime({ message, frozen }: { message: Message; frozen: boolean }) {
@@ -678,7 +681,23 @@ export const ToolCard = memo(
         observer.disconnect()
       }
     }, [open, headed, object])
-    const well = command && (state === 'running' || shown === 'interrupted' || shown === 'unknown')
+    // Most commands end within a moment: one drawn as a well and then as a row again moved every row under it twice.
+    // A running command is a row first, and a well once the Host's clock says it has run a second.
+    const ranMs = command && state === 'running' && message?.startedAt !== undefined ? toolDuration(message, hostNow())?.ms : undefined
+    const wellIn = ranMs === undefined ? 0 : Math.max(0, WELL_AFTER_MS - ranMs)
+    const rowId = message?.id
+    const [waitedFor, setWaitedFor] = useState<string>()
+    useEffect(() => {
+      if (wellIn <= 0) return undefined
+      const timer = setTimeout(() => {
+        setWaitedFor(rowId)
+      }, wellIn)
+      return () => {
+        clearTimeout(timer)
+      }
+    }, [wellIn, rowId])
+    const brief = wellIn > 0 && waitedFor !== rowId
+    const well = command && ((state === 'running' && !brief) || shown === 'interrupted' || shown === 'unknown')
     const swapsTail = well && Boolean(tool?.output)
     // A judgement's words, once its call settled: the review's verdict, or that the call ran without an ask.
     // Latch 内置's own judgement says 放行 only; a call its model left to the person reads as the person's decision.
