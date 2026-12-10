@@ -74,7 +74,7 @@ Provider.stream             Standard Runtime             Host                   
 
 ## Host 的状态流
 
-源码：[server.ts](../apps/host/src/server.ts)、[hub.ts](../apps/host/src/hub.ts)、[bridge.ts](../packages/sdk/src/bridge.ts)、[types.ts](../packages/protocol/src/types.ts)。各 Harness 的变化通知先经 HarnessHub 汇合。
+源码：[server.ts](../apps/host/src/server.ts)、[hub.ts](../apps/host/src/hub.ts)、[bridge.ts](../packages/sdk/src/bridge.ts)、[types.ts](../packages/protocol/src/types.ts)。各 Harness 的变化通知先经 HarnessHub 汇合。Host 读取变化会话后，由 [SessionObservations](../apps/host/src/session-observations.ts) 对比上次的摘要、审批和待处理事项，分别决定是否更新列表、是否核对通知。普通运行只在模型、命令和工具间切换时，Host 跳过这次通知核对与手机推送调度。
 
 **订阅。** `GET /link/api/events?sessionId=<当前会话>`，凭据与其他 API 相同，需要 `view`。不传 `sessionId` 时只收整体与列表变化。只推选中会话的正文是带宽策略，不是会话级权限；私有会话另按设备的数据范围过滤。流打开后 Host 先发一个 `refresh`。
 
@@ -85,10 +85,12 @@ Provider.stream             Standard Runtime             Host                   
 | `task-state` | 某会话变化，且此连接选中它 | 经版本门禁后替换当前 detail，并合并该会话的摘要与审批 |
 | `task-delta` | 已协商且已发过完整基线，只有正文或思考变长（见[协商后的正文追加](#协商后的正文追加)） | 校验基线后重建 detail，再过同一道版本门禁 |
 | `task-messages` | 协商了 `delta-v2` 且已发过完整基线，其他内容变了（见[协商后的消息变化](#协商后的消息变化)） | 校验基线后只替换变了的消息与字段，再过同一道版本门禁 |
-| `tasks-invalidated` | 未选中的会话的摘要或审批变了 | 只同步 snapshot，不为每个 token 拉取 detail |
+| `tasks-invalidated` | 未选中的会话的摘要或审批变了 | 后台运行只切换模型、工具或命令时，网页可原地更新已有行；其他变化重读 snapshot |
 | `refresh` | 设备、配置等整体变化（含 Harness 版本检测结果），流刚打开，或本轮有会话读取失败 | 同步 snapshot 与选中的 detail |
 | `host-state` | Host 即将不再应答（`stopping`、`sleeping`）或电脑醒来（`awake`） | 见 [Host 宣布的停止与睡眠](#host-宣布的停止与睡眠) |
 | `app.data`、`app.updated` | 插件页面的文档或已应用页面变了 | 见 [APP-PAGES.md](./APP-PAGES.md#存储) 与[桥](./APP-PAGES.md#桥) |
+
+网页以 `activity=1` 订阅。普通 Code 会话的阶段变化可以带 `activityUpdate`；涉及私有数据、待办或团队等汇总视图时沿用完整列表同步。网页收到阶段更新时，只在连接已同步、完整快照的版本至少为 `baseRevision`、列表里仍是同一次运行时应用。行只接收列表可见的运行状态、更新时间和用量。正在重读快照、缺少对应行或基线过旧时，按普通列表提示同步。更新一行沿用原快照的版本，同批其他会话的提示仍会处理。原生重放保留普通列表提示。
 
 摘要里的看板组（`board`）随会话元数据、记号与 Host 的交付事实变化，也经 `tasks-invalidated` 与 `task-state` 送达，事件种类不变。
 
@@ -132,7 +134,7 @@ Provider.stream             Standard Runtime             Host                   
 
 **Host 的基线缓存。**
 
-- 每个订阅至多一份，Host 合计至多 128 份、32 MiB，单份至多 4 MiB（按 UTF-16 字符串占用估算并计固定开销）；超过预算只发完整帧。
+- 每个订阅至多一份，Host 合计至多 128 份、32 MiB，单份至多 4 MiB（按 UTF-16 字符串占用估算并计固定开销）。行表超过预算时，可在剩余预算内只保留正文基线，继续发送同一段的文字追加。旧行或其他非追加字段变化时发送完整帧。连正文基线也放不下时只发完整帧。
 - 基线保存当前追加的字符串与其余字段的签名。其余字段的 JSON 超过 32,768 个 UTF-16 单元时保存完整序列化内容的 SHA-256；任何历史编辑都会使下一帧重新发送完整状态。一次广播里看到同一投影的读者共用这次计算，各订阅独立记录已经收到的版本。
 - 每次编码前先按当前设备、凭据与数据范围过滤。scopes 或数据范围改变、失去授权、私有事件被省略或连接关闭时立即清掉基线；被省略的事件不推进序号也不发提示，恢复可见后先发完整基线。
 - 未协商的完整帧共用一份序列化；带订阅回执的完整帧与追加帧按连接编码，不改共享事件与原生重放。
@@ -159,7 +161,7 @@ Provider.stream             Standard Runtime             Host                   
 - `set` 是 detail 中除 `messages` 与 `sync` 外变了或新增的顶层字段的完整值，`unset` 是去掉的字段名；`sync` 由帧的实例、revision 与 `hostTime` 生成，与完整帧相同。
 - 客户端拒绝未知字段、`set` 或 `unset` 中的 `messages` 与 `sync`、同时出现在两者中的字段，以及非 `delta-v2` 的回执。
 
-**Host 的比较。** 基线另存上次发给该订阅的消息数组副本（驱动可能原地追加自己的数组）、未深度冻结消息的 SHA-256，以及其余每个顶层字段的指纹（JSON 不超过 1024 个 UTF-16 单元时为 JSON 本身，否则为其 SHA-256）。深度冻结且引用相同的消息只比较一次引用；引用不同按摘要比较（冻结消息的摘要按引用缓存）。驱动与投影都复用未变的冻结行，所以长会话的一次工具更新只花在变了的行上。同一广播里看到同一投影的读者共用这些计算；基线占用计入同一预算。
+**Host 的比较。** 每份消息基线存储行 ID、摘要、深度冻结行的身份标记，以及其他顶层字段的指纹（JSON 不超过 1024 个 UTF-16 单元时用原文，否则用 SHA-256）。纯文字追加时，若每行仍是原位置的同一份深度冻结数据，沿用已算好的行表和历史摘要。嵌套对象仍可修改或带有 getter 的行按现有内容重新比较。同一广播中读到同一权限投影的连接可以共用计算结果，各自的基线仍受订阅预算限制。
 
 **投影。** 变化只从该读者已投影（`work`、`files`、`all`）、已授权的事件计算，`set` 与消息都取自它；客户端据此重建的 detail 与该读者此刻的完整帧相同，不会多出完整帧会隐藏的内容。范围变化、私有事件省略、失去授权与读取失败照旧清掉基线，下一帧完整发送。
 
@@ -238,7 +240,7 @@ Host 从启动起在内存里计数自己发出的字节（[traffic.ts](../apps/
 
 状态读取失败后点「重试」，页面重读快照及选中的会话。若当前事件流在最近 20 秒内收到过响应头、数据或心跳，就沿用它；流已断开或过久没有动静时，同时重开事件流。旧连接上的读取完成后，仍须由新连接完成自己的同步。
 
-**`refresh` 与 `tasks-invalidated`** 只在 `instanceId` 与当前 Host 相同且 revision 新于当前 snapshot 时触发同步；`instanceId` 不同则立即重新同步并重新绑定。收到更新的全局 `refresh` 时，浏览器中断还在等待的旧详情，先检查新快照，再读取仍可见的会话。
+**`refresh` 与 `tasks-invalidated`** 在 `instanceId` 与当前 Host 相同且 revision 新于当前 snapshot 时处理；`instanceId` 不同则立即重新同步并重新绑定。收到更新的全局 `refresh` 时，浏览器中断还在等待的旧详情，先检查新快照，再读取仍可见的会话。
 
 **重新建立与跟随。** `useHarness` 的 `resyncs` 只在重新建立状态的同步发布快照时加一：首次加载与连接页的重试、事件流首次打开或断开后重连、重新联网或页面重新可见、续期之后、任一请求发现凭据失效之后、断线时的同步，以及人按下的同步或重试。跟随变化的同步（`refresh`、`tasks-invalidated`、`task-state`、用户操作之后的刷新、选择会话）不加；排在一起的请求有一个是重新建立就算重新建立。界面用它作一次性过渡的纪元，见 [DESIGN.md](./DESIGN.md)「界面原语」。
 

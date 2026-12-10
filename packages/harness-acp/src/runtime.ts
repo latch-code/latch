@@ -314,7 +314,16 @@ import {
 } from './history.ts'
 import { listPiSessions, piProjectTrust, readPiHeader, readPiSession, type PiPlace } from './pi-store.ts'
 import { readAntigravityParentSubagents, readAntigravitySubagent, type AntigravityStorePlace } from './antigravity-store.ts'
-import { createAcpStore, emptyAcpState, type AcpRecord, type AcpState, type AcpStore, type AcpTask, type StartChoice } from './store.ts'
+import {
+  createAcpStore,
+  emptyAcpState,
+  type AcpReceipt,
+  type AcpRecord,
+  type AcpState,
+  type AcpStore,
+  type AcpTask,
+  type StartChoice,
+} from './store.ts'
 import type { AccountBindingRecord, AgentHealth, AgentRecord, ResolvedOptions } from './types.ts'
 import { assertVersion, compareVersions, knownVersion } from './version.ts'
 
@@ -1267,22 +1276,19 @@ export class AgentRuntime implements Bridge {
   private storageFailure?: unknown
   private writing?: Promise<void>
   private writeTimer?: ReturnType<typeof setTimeout>
-  /** When the pending `writeTimer` fires (`performance.now()`); read only while it is set. */
-  private writeDue = 0
+  /** Pending output-only changes enter the write queue at their deadline or when that session is flushed. */
+  private readonly progressWrites = new Map<string, ReturnType<typeof setTimeout>>()
   private version = 0
-  /** The latest version marked by a change other than a running call's output. */
-  private urgentVersion = 0
   private durable = 0
   private waiters: Array<{ version: number; resolve(): void; reject(error: unknown): void }> = []
   /** Sessions changed since the last write began; each has its own file (`createAcpStore`). */
   private readonly unwritten = new Set<string>()
   /** A change that names no session (`mark()`): every session is compared with its file at the next write. */
   private allUnwritten = false
-  /**
-   * Receipts, catalogue, quota or another field beside the sessions may have changed: every mark but `markProgress`,
-   * which only running output makes, sets it.
-   */
+  /** Top-level catalogue, quota, or other metadata changed. */
   private headerUnwritten = false
+  /** Receipt key to task ID, including receipts removed since the last write began. */
+  private readonly receiptsUnwritten = new Map<string, string>()
   /**
    * Sessions whose rows took running output in place: their revision, snapshot and notice wait for `OUTPUT_NOTIFY_MS`.
    * `dirty` is false when the output changed nothing (the notice still reports the session alive).
@@ -1514,7 +1520,7 @@ export class AgentRuntime implements Bridge {
       if (changed.size) {
         // Only the sessions recovery changed are written again.
         for (const id of changed) this.invalidateCaches(id)
-        this.markMeta()
+        this.markWrite()
         await this.flush()
       }
     })())
@@ -1612,10 +1618,16 @@ export class AgentRuntime implements Bridge {
       // Rows are changed in place as well as replaced, so only a row equal to its last frozen copy keeps that copy: the
       // same object, whose digest and projection the Host already holds, instead of all of them anew per revision. A
       // copy marked stoppable never equals its row; under the same `stopsKey` an equal row would be marked the same.
-      const earlier = cached?.stopsKey === stopsKey ? new Map(cached.messages.map(message => [message.id, message])) : undefined
+      const earlier = cached?.stopsKey === stopsKey ? cached.messages : undefined
+      let byId: Map<string, Message> | undefined
       const fresh: number[] = []
       const messages = task.messages.map((message, index) => {
-        const kept = earlier?.get(message.id)
+        let kept = earlier?.[index]
+        if (earlier && kept && kept.id !== message.id) {
+          // Appended and in-place changes keep their index. Build the lookup only when the order changed.
+          byId ??= new Map(earlier.map(row => [row.id, row]))
+          kept = byId.get(message.id)
+        } else if (!kept && byId) kept = byId.get(message.id)
         if (kept && isDeepStrictEqual(message, kept)) return kept
         fresh.push(index)
         return structuredClone(message)
@@ -2028,6 +2040,7 @@ export class AgentRuntime implements Bridge {
       options,
       reportedAt: this.now(),
     })
+    this.headerUnwritten = true
   }
 
   promptCapabilities(): { images: boolean; text: boolean } | undefined {
@@ -3444,7 +3457,7 @@ export class AgentRuntime implements Bridge {
     if (receipt) {
       if (receipt.payloadHash !== payloadHash) throw new AppError(409, 'request-conflict', '同一个请求标识不能用于不同任务内容')
       if (receipt.deleted) throw new AppError(410, 'task-deleted', '该任务已删除')
-      await this.flush()
+      await this.flush(receipt.taskId)
       return { sessionId: receipt.taskId }
     }
     if (
@@ -3634,7 +3647,7 @@ export class AgentRuntime implements Bridge {
           ...(attachments?.length ? { leadAttachments: attachments } : {}),
         },
       }
-      this.state.receipts[create.key] = { taskId: sessionId, payloadHash: create.payloadHash, kind: 'create' }
+      this.changeReceipt(create.key, { taskId: sessionId, payloadHash: create.payloadHash, kind: 'create' })
       this.tools.set(sessionId, { seq: 0, calls: new Map() })
       this.mark(sessionId)
       this.notify(sessionId)
@@ -3642,7 +3655,7 @@ export class AgentRuntime implements Bridge {
         await this.flush()
       } catch (error) {
         delete this.state.tasks[sessionId]
-        delete this.state.receipts[create.key]
+        this.changeReceipt(create.key)
         this.tools.delete(sessionId)
         this.mark(sessionId)
         throw error
@@ -3718,7 +3731,7 @@ export class AgentRuntime implements Bridge {
         ...(fork ? { fork } : {}),
       },
     }
-    this.state.receipts[create.key] = { taskId: sessionId, payloadHash: create.payloadHash, kind: 'create' }
+    this.changeReceipt(create.key, { taskId: sessionId, payloadHash: create.payloadHash, kind: 'create' })
     this.tools.set(sessionId, { seq: 1, calls: new Map() })
     this.mark(sessionId)
     this.notify(sessionId)
@@ -3781,7 +3794,7 @@ export class AgentRuntime implements Bridge {
         seed: create.seed,
       },
     }
-    this.state.receipts[create.key] = { taskId: sessionId, payloadHash: create.payloadHash, kind: 'create' }
+    this.changeReceipt(create.key, { taskId: sessionId, payloadHash: create.payloadHash, kind: 'create' })
     this.tools.set(sessionId, { seq: 0, calls: new Map() })
     this.mark(sessionId)
     this.notify(sessionId)
@@ -3789,7 +3802,7 @@ export class AgentRuntime implements Bridge {
       await this.flush()
     } catch (error) {
       delete this.state.tasks[sessionId]
-      delete this.state.receipts[create.key]
+      this.changeReceipt(create.key)
       this.tools.delete(sessionId)
       this.mark(sessionId)
       throw error
@@ -3833,7 +3846,7 @@ export class AgentRuntime implements Bridge {
       const receipt = this.state.receipts[key]
       if (receipt) {
         if (receipt.payloadHash !== payloadHash) throw new AppError(409, 'request-conflict', '同一个请求标识不能用于不同输入')
-        return this.flush()
+        return this.flush(sessionId)
       }
       const pending = this.inflight.get(key)
       if (pending) {
@@ -3949,12 +3962,12 @@ export class AgentRuntime implements Bridge {
         delete current.summary.runOutcome
         delete current.summary.runEnd
         this.touch(current)
-        this.state.receipts[key] = { taskId: sessionId, payloadHash, kind: 'prompt' }
+        this.changeReceipt(key, { taskId: sessionId, payloadHash, kind: 'prompt' })
         this.tools.set(sessionId, { seq: run.seq, calls: new Map() })
         this.stray.delete(sessionId)
         this.mark(sessionId)
         this.notify(sessionId)
-        await this.flush()
+        await this.flush(sessionId)
       } catch (error) {
         this.release(run)
         this.notify(sessionId)
@@ -4004,7 +4017,7 @@ export class AgentRuntime implements Bridge {
       this.notify(sessionId)
     }
     // An earlier call can have changed the in-memory mark while its first write is still pending.
-    await this.flush()
+    await this.flush(sessionId)
   }
 
   async cancel(sessionId: string, options: CancelOptions = {}): Promise<boolean> {
@@ -4016,7 +4029,7 @@ export class AgentRuntime implements Bridge {
       const asked = [...this.permissions.values()].filter(permission => permission.taskId === sessionId && permission.statusAfter)
       if (!asked.length || (options.runId !== undefined && task.summary.runId !== options.runId)) return false
       for (const permission of asked) this.closePermission(permission, CANCELLED_OUTCOME, this.unanswered())
-      await this.flush().catch(() => {})
+      await this.flush(sessionId).catch(() => {})
       if (this.storageFailure) throw new AppError(503, 'storage-unavailable', '执行已停止，但取消状态未能持久化')
       return true
     }
@@ -4124,7 +4137,10 @@ export class AgentRuntime implements Bridge {
     if (receipt || pending) {
       if ((receipt ?? pending)!.payloadHash !== payloadHash) throw new AppError(409, 'request-conflict', '同一个请求标识不能用于不同输入')
       if (pending) return pending.promise
-      if (receipt!.steer === 'injected' || receipt!.steer === 'prompt-required') return receipt!.steer
+      if (receipt!.steer === 'injected' || receipt!.steer === 'prompt-required') {
+        await this.flush(sessionId)
+        return receipt!.steer
+      }
       throw steerUnknown()
     }
     const promptKey = digest(['prompt', sessionId, requestId])
@@ -4141,9 +4157,9 @@ export class AgentRuntime implements Bridge {
       || (queued && run.id !== queued.runId)
     ) {
       // The caller now sends or queues the text as a turn; a retry must get that answer, not steer it into the turn.
-      this.state.receipts[key] = { taskId: sessionId, payloadHash, kind: 'steer', steer: 'prompt-required' }
-      this.markMeta()
-      await this.flush()
+      this.changeReceipt(key, { taskId: sessionId, payloadHash, kind: 'steer', steer: 'prompt-required' })
+      this.markWrite()
+      await this.flush(sessionId)
       return 'prompt-required'
     }
     const promise = this.steerOnce(run, key, payloadHash, prompt, requestId, attachments, userText, options).finally(() =>
@@ -4197,25 +4213,25 @@ export class AgentRuntime implements Bridge {
   ): Promise<SteerOutcome> {
     const live = run.live!
     const queued = options && 'runId' in options ? options : undefined
-    this.state.receipts[key] = { taskId: run.taskId, payloadHash, kind: 'steer', steer: 'sending' }
-    this.markMeta()
-    await this.flush()
+    this.changeReceipt(key, { taskId: run.taskId, payloadHash, kind: 'steer', steer: 'sending' })
+    this.markWrite()
+    await this.flush(run.taskId)
     let blocks: unknown[]
     try {
       blocks = await this.inputBlocks(run.taskId, live, prompt, attachments)
       await options?.authorize?.()
       this.assertNotChecking(run.taskId)
     } catch (error) {
-      delete this.state.receipts[key]
-      this.markMeta()
-      await this.flush()
+      this.changeReceipt(key)
+      this.markWrite()
+      await this.flush(run.taskId)
       throw error
     }
     // Writing the receipt and rechecking the devices may outlast the turn the person saw.
     if (this.runs.get(run.taskId) !== run || !this.steerable(run)) {
-      this.state.receipts[key] = { taskId: run.taskId, payloadHash, kind: 'steer', steer: 'prompt-required' }
-      this.markMeta()
-      await this.flush()
+      this.changeReceipt(key, { taskId: run.taskId, payloadHash, kind: 'steer', steer: 'prompt-required' })
+      this.markWrite()
+      await this.flush(run.taskId)
       return 'prompt-required'
     }
     let outcome = 'unknown'
@@ -4241,17 +4257,17 @@ export class AgentRuntime implements Bridge {
         createdAt: this.now(),
         ...(queued ? { queuedAt: queued.queuedAt } : {}),
       })
-      this.state.receipts[key] = { taskId: run.taskId, payloadHash, kind: 'steer', steer: 'injected' }
+      this.changeReceipt(key, { taskId: run.taskId, payloadHash, kind: 'steer', steer: 'injected' })
       this.touch(task)
       this.mark(task.summary.id)
     }
     // A refusal known only after the answer timed out: nothing reached the turn, so the same request may send it again.
     const refused = (): void => {
       if (added || this.state.receipts[key]?.steer !== 'sending') return
-      delete this.state.receipts[key]
+      this.changeReceipt(key)
       steersSinceOutput.delete(requestId)
-      this.markMeta()
-      void this.flush().catch(() => {})
+      this.markWrite()
+      void this.flush(run.taskId).catch(() => {})
     }
     try {
       if (attachments.length) {
@@ -4292,11 +4308,11 @@ export class AgentRuntime implements Bridge {
     if (outcome !== 'injected') {
       steersSinceOutput.delete(requestId)
       if (outcome === 'promptRequired')
-        this.state.receipts[key] = { taskId: run.taskId, payloadHash, kind: 'steer', steer: 'prompt-required' }
-      else delete this.state.receipts[key]
+        this.changeReceipt(key, { taskId: run.taskId, payloadHash, kind: 'steer', steer: 'prompt-required' })
+      else this.changeReceipt(key)
     }
-    this.markMeta()
-    await this.flush()
+    this.markWrite()
+    await this.flush(run.taskId)
     this.notify(run.taskId)
     if (outcome === 'injected') return 'injected'
     if (outcome === 'promptRequired') return 'prompt-required'
@@ -4384,8 +4400,8 @@ export class AgentRuntime implements Bridge {
     this.extensionReports.forget(sessionId)
     for (const [key, receipt] of Object.entries(this.state.receipts)) {
       if (receipt.taskId !== sessionId) continue
-      if (receipt.kind === 'create') receipt.deleted = true
-      else delete this.state.receipts[key]
+      if (receipt.kind === 'create') this.changeReceipt(key, { ...receipt, deleted: true })
+      else this.changeReceipt(key)
     }
     this.tools.delete(sessionId)
     this.stray.delete(sessionId)
@@ -5919,10 +5935,10 @@ export class AgentRuntime implements Bridge {
     return task
   }
 
-  private touch(task: AcpTask): void {
+  private touch(task: AcpTask, write: 'soon' | 'progress' = 'soon'): void {
     task.revision++
     task.summary.updatedAt = this.now()
-    this.unwritten.add(task.summary.id)
+    if (write === 'soon') this.unwritten.add(task.summary.id)
     this.staleDetailMessages(task.summary.id)
     this.detailStaticCache.delete(task.summary.id)
   }
@@ -5962,7 +5978,7 @@ export class AgentRuntime implements Bridge {
     this.lagging.delete(taskId)
     if (this.state.tasks[taskId] !== pending.task) return
     if (pending.dirty) {
-      this.touch(pending.task)
+      this.touch(pending.task, 'progress')
       this.markProgress(taskId)
     }
     this.notify(taskId)
@@ -7211,56 +7227,71 @@ export class AgentRuntime implements Bridge {
   private schedulePump(): void {
     if (this.writing || this.storageFailure || !this.loaded || this.durable >= this.version) return
     if (this.waiters.length > 0) {
-      if (this.writeTimer !== undefined) {
-        clearTimeout(this.writeTimer)
-        this.writeTimer = undefined
-      }
       this.pump()
       return
     }
-    // Output-only progress waits longer; any other change pulls a waiting write in to its own delay.
-    const delay = this.urgentVersion > this.durable ? WRITE_DELAY_MS : PROGRESS_WRITE_DELAY_MS
-    const due = performance.now() + delay
-    if (this.writeTimer !== undefined) {
-      if (this.writeDue <= due) return
-      clearTimeout(this.writeTimer)
-    }
-    this.writeDue = due
+    if (this.writeTimer !== undefined) return
     this.writeTimer = setTimeout(() => {
       this.writeTimer = undefined
       this.pump()
-    }, delay)
+    }, WRITE_DELAY_MS)
     this.writeTimer.unref()
   }
 
   /** One task's record changed (`taskId`), or, without one, any task's: only those caches are dropped. */
   private mark(taskId?: string): void {
     this.invalidateCaches(taskId)
-    this.headerUnwritten = true
+    this.markWrite()
+  }
+
+  /** Records a receipt's new value before the caller marks the write, together with any accompanying task changes. */
+  private changeReceipt(key: string, receipt?: AcpReceipt): void {
+    const id = receipt?.taskId ?? this.state.receipts[key]?.taskId
+    if (id === undefined) return
+    if (receipt === undefined) delete this.state.receipts[key]
+    else this.state.receipts[key] = receipt
+    this.receiptsUnwritten.set(key, id)
+  }
+
+  private markWrite(): void {
     this.version++
-    this.urgentVersion = this.version
     this.schedulePump()
   }
 
-  /** Marks top-level metadata (receipts, catalogue, quota, custom models) dirty without marking a session. */
+  /** Marks top-level metadata dirty without marking a session. */
   private markMeta(): void {
     this.headerUnwritten = true
-    this.version++
-    this.urgentVersion = this.version
-    this.schedulePump()
+    this.markWrite()
   }
 
-  /** A running call's output alone changed: written with the next change, or after `PROGRESS_WRITE_DELAY_MS`. */
   private markProgress(taskId: string): void {
-    this.invalidateCaches(taskId)
-    this.version++
-    this.schedulePump()
+    if (this.storageFailure || this.progressWrites.has(taskId)) return
+    const timer = setTimeout(() => {
+      this.progressWrites.delete(taskId)
+      this.unwritten.add(taskId)
+      this.version++
+      this.pump()
+    }, PROGRESS_WRITE_DELAY_MS)
+    timer.unref()
+    this.progressWrites.set(taskId, timer)
+  }
+
+  private clearProgressWrite(taskId: string): boolean {
+    const timer = this.progressWrites.get(taskId)
+    if (timer === undefined) return false
+    clearTimeout(timer)
+    this.progressWrites.delete(taskId)
+    return true
   }
 
   /** Writes what changed since the last write began; the store serializes it before its first await. */
   private writeChanges(): Promise<void> {
     const sessions = this.allUnwritten ? ('all' as const) : new Set(this.unwritten)
+    const progress = sessions === 'all' ? this.progressWrites.keys() : sessions
+    for (const id of progress) this.clearProgressWrite(id)
     const header = this.headerUnwritten
+    const receipts = new Map(this.receiptsUnwritten)
+    this.receiptsUnwritten.clear()
     this.unwritten.clear()
     this.allUnwritten = false
     this.headerUnwritten = false
@@ -7269,13 +7300,19 @@ export class AgentRuntime implements Bridge {
       this.detailMessagesCache.delete(id)
       this.detailStaticCache.delete(id)
     }
-    return this.store.write(this.state, { sessions, header })
+    return this.store.write(this.state, { sessions, header, receipts })
   }
 
-  /** Resolves once every change made so far is durable. */
-  private flush(): Promise<void> {
+  /** Waits for queued changes and the deferred output of this session, or all deferred output on a full flush. */
+  private flush(taskId?: string): Promise<void> {
     if (this.storageFailure)
       return Promise.reject(new AppError(503, 'storage-unavailable', '持久化失败，运行节点已停止接收新操作。请检查数据存储。'))
+    const progress = taskId === undefined ? this.progressWrites.keys() : [taskId]
+    for (const id of progress) {
+      if (!this.clearProgressWrite(id)) continue
+      this.unwritten.add(id)
+      this.version++
+    }
     if (this.durable >= this.version) return Promise.resolve()
     if (this.writeTimer !== undefined) {
       clearTimeout(this.writeTimer)
@@ -7307,6 +7344,7 @@ export class AgentRuntime implements Bridge {
     })()
       .catch(error => {
         this.storageFailure = error
+        for (const id of this.progressWrites.keys()) this.clearProgressWrite(id)
         for (const waiter of this.waiters.splice(0))
           waiter.reject(new AppError(503, 'storage-unavailable', '持久化失败，运行节点已停止接收新操作。请检查数据存储。'))
         for (const run of this.runs.values()) this.requestCancel(run, true)
@@ -8007,7 +8045,7 @@ export class AgentRuntime implements Bridge {
       this.supersededEnd(run, prior)
       add(injected)
       if (!late) return
-      void this.flush().catch(() => {})
+      void this.flush(run.taskId).catch(() => {})
       this.notify(run.taskId)
     }
     state.answered = (request, value) => {
@@ -8435,10 +8473,10 @@ export class AgentRuntime implements Bridge {
       recordFileOutputs(message, result)
       current.revision++
       this.mark(run.taskId)
-      await this.flush()
+      await this.flush(run.taskId)
       this.notify(run.taskId)
     })
-    void this.flush()
+    void this.flush(run.taskId)
       .catch(() => {})
       .finally(() => run.resolveDone())
   }
@@ -9357,7 +9395,7 @@ export class AgentRuntime implements Bridge {
     if (!current || carried) {
       // A prompt follows at once. Were the Host to crash before this is durable, the task could not find the agent
       // session that received it, and the next prompt would quietly start a fresh one.
-      await this.flush()
+      await this.flush(taskId)
       if (wire.stopping || live.sessions.get(acpSessionId) !== taskId)
         throw new AppError(503, 'agent-exited', `${this.agent.name} 进程已退出，请重试`)
     }
@@ -9634,7 +9672,7 @@ export class AgentRuntime implements Bridge {
     this.touch(current)
     this.mark(taskId)
     this.notify(taskId)
-    await this.flush()
+    await this.flush(taskId)
     return refused
   }
 
@@ -9648,7 +9686,7 @@ export class AgentRuntime implements Bridge {
     this.touch(task)
     this.mark(task.summary.id)
     this.notify(taskId)
-    await this.flush()
+    await this.flush(taskId)
   }
 
   /** The sentence after a refused start: what the next send will use instead, and that it can be changed first. */
@@ -10305,7 +10343,7 @@ export class AgentRuntime implements Bridge {
       }
       this.touch(current)
       this.mark(current.summary.id)
-      durable = await this.flush().then(
+      durable = await this.flush(taskId).then(
         () => true,
         () => false,
       )
@@ -12131,6 +12169,7 @@ export class AgentRuntime implements Bridge {
       }),
       result,
     )
+    this.headerUnwritten = true
   }
 
   /** Per-model options reported up front by Latch's own wires, so switching models or accounts needs no extra process. */
@@ -12167,7 +12206,10 @@ export class AgentRuntime implements Bridge {
   private noteModelOptions(task: AcpTask, options: SessionConfigOption[]): void {
     const stored = this.state.catalogue
     if (!stored || stored.definitionHash !== (task.acp.definitionHash ?? task.acp.launchHash)) return
-    stored.perModel = withModelOptions(stored.perModel, options)
+    const perModel = withModelOptions(stored.perModel, options)
+    if (perModel === stored.perModel) return
+    stored.perModel = perModel
+    this.headerUnwritten = true
   }
 
   private applyModel(task: AcpTask): void {

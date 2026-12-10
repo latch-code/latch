@@ -351,10 +351,21 @@ export function filterSessions(
 
 const timeOf = (value: string | undefined) => (value === undefined ? 0 : Date.parse(value) || 0)
 const byRecency = (a: TaskSummary, b: TaskSummary) => timeOf(b.updatedAt) - timeOf(a.updatedAt)
+
+/** Background activity updates the live row without moving the run or its project. */
+function bySidebarRecency(a: TaskSummary, b: TaskSummary): number {
+  const aStart = parseTime(liveNow(a)?.runStartedAt)
+  const bStart = parseTime(liveNow(b)?.runStartedAt)
+  const recent = (bStart ?? timeOf(b.updatedAt)) - (aStart ?? timeOf(a.updatedAt))
+  if (recent !== 0) return recent
+  // The Host's list can reorder on updatedAt even when two runs started in the same millisecond.
+  return Number(bStart !== undefined) - Number(aStart !== undefined) || (aStart === undefined ? 0 : a.id.localeCompare(b.id))
+}
+
 /** A session from before the Host recorded when it started is placed by its latest change. */
 const byCreation = (a: TaskSummary, b: TaskSummary) => timeOf(b.createdAt ?? b.updatedAt) - timeOf(a.createdAt ?? a.updatedAt)
 
-const orderOf = (sort: SessionSort | undefined) => (sort === 'created' ? byCreation : byRecency)
+const orderOf = (sort: SessionSort | undefined) => (sort === 'created' ? byCreation : bySidebarRecency)
 
 export interface SessionGroup {
   /**

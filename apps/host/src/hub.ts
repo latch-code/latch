@@ -249,50 +249,20 @@ async function listedSummary(bridge: Bridge, sessionId: string): Promise<DriverT
   return summary?.id === sessionId ? summary : undefined
 }
 
-/** A list entry: the list can be read without opening a session's content, so what a run is running stays in its detail. */
-function listed(task: TaskSummary): TaskSummary {
-  const entry = task.runEnd ? { ...task, runEnd: runEndOutline(task.runEnd) } : task
-  if (!entry.live) return entry
-  const { commandName: _commandName, awaitingSubagents: _awaitingSubagents, unrecognized, harnessQueue, ...live } = entry.live
+/** What a run is running stays in its detail, even for readers that are allowed to see the session in the list. */
+export function listedRun(live: RunLive): RunLive {
+  const { commandName: _commandName, awaitingSubagents: _awaitingSubagents, unrecognized, harnessQueue, ...rest } = live
   return {
-    ...entry,
-    live: {
-      ...live,
-      ...(unrecognized ? { unrecognized: { count: unrecognized.count, at: unrecognized.at } } : {}),
-      // The program's words and its place are the session's: the list says only that it waits in a queue.
-      ...(harnessQueue ? { harnessQueue: {} } : {}),
-    },
+    ...rest,
+    ...(unrecognized ? { unrecognized: { count: unrecognized.count, at: unrecognized.at } } : {}),
+    // The program's words and its place are the session's: the list says only that it waits in a queue.
+    ...(harnessQueue ? { harnessQueue: {} } : {}),
   }
 }
 
-/**
- * What makes other devices read the list again. Every word of a stream moves `lastEventAt`, and every tool or token
- * tick during an active turn moves `updatedAt` and `usage` without changing what the session list renders: a row needs
- * to know when status, activity, silence, or non-running timestamps change, and when an engine goes on from a request
- * Latch did not recognise.
- */
-export function listSignature({ live, usage: _usage, updatedAt, board, ...summary }: TaskSummary): unknown {
-  const parsedAt = Date.parse(updatedAt)
-  const running = summary.status === 'running'
-  const listedAt = running && Number.isFinite(parsedAt) ? Math.floor(parsedAt / 60_000) : updatedAt
-  const listedBoard = running && board && board.settle === updatedAt ? { ...board, settle: String(listedAt) } : board
-  const base = { ...summary, updatedAt: listedAt, ...(listedBoard !== undefined ? { board: listedBoard } : {}) }
-  if (!live) return base
-  const { activity, runId, silenceThresholdMs, silent, unrecognized, lastEventAt, queued, queuedFor, harnessQueue } = live
-  return {
-    ...base,
-    live: {
-      activity,
-      queued,
-      queuedFor,
-      harnessQueue: harnessQueue !== undefined,
-      runId,
-      silenceThresholdMs,
-      silent,
-      unrecognized: unrecognized?.count,
-      wentOn: unrecognized && Date.parse(lastEventAt) > Date.parse(unrecognized.at),
-    },
-  }
+function listed(task: TaskSummary): TaskSummary {
+  const entry = task.runEnd ? { ...task, runEnd: runEndOutline(task.runEnd) } : task
+  return entry.live ? { ...entry, live: listedRun(entry.live) } : entry
 }
 
 function message(error: unknown): string {

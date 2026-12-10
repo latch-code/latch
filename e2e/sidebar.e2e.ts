@@ -278,6 +278,7 @@ describe('resizable sidebar', () => {
     await next.getByRole('button', { name: '项目二', exact: true }).waitFor()
     // Ten sessions: shown whole, so the fold travels the full height.
     await showShelvesWhole(page)
+    await first.locator('.session-rest[data-settled]').waitFor()
     const toggle = first.getByRole('button', { name: '项目一', exact: true })
 
     // Closing again after reopening caught the move back toward a position from before the last transition.
@@ -902,6 +903,7 @@ describe('a notification ahead of the page', () => {
       expect((await owner.confirmed('devices/' + deviceId, { method: 'PATCH', body: { dataScope: 'all' } })).status).toBe(200)
       await page.addInitScript(() => {
         const notifications = {
+          get: async () => undefined,
           subscribe: (callback: (id: string) => void) => {
             Reflect.set(window, 'notificationClick', callback)
             return () => {}

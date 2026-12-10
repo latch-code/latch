@@ -31,6 +31,24 @@ const ordinary = (detail: TaskDetail, project = allTaskContent) => {
 }
 const nested = (depth: number): unknown => (depth === 0 ? 1 : [nested(depth - 1)])
 
+it('refreshes the HTTP entity and ETag when a frozen accessor returns new text', () => {
+  let text = 'first'
+  const detail = source([
+    Object.freeze({
+      id: 'accessor',
+      role: 'assistant',
+      get text() {
+        return text
+      },
+    }),
+  ])
+  const before = taskDetailEntity(detail, { instanceId: 'host', revision: 1 })
+  text = 'second'
+  const after = taskDetailEntity(detail, { instanceId: 'host', revision: 2 })
+  expect(after.etag).not.toBe(before.etag)
+  expect(JSON.parse(after.body).messages[0].text).toBe(text)
+})
+
 describe('NativeJSON limits', () => {
   it('matches the Swift decoder at each boundary', () => {
     // A message sits two containers below the root; its fields at three.

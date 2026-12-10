@@ -359,6 +359,8 @@ pnpm exec vitest run --config e2e/vitest.config.ts e2e/harness-acceptance.e2e.ts
 
 内置 Agent 自行组队用 `e2e/team-auto.e2e.ts` 在临时 Host 和本地模型上运行，覆盖 Code、个人固定聊天、借用助手指令、重复使用同一聊天以及人工审核名单。权限收窄、团队停止与结果回传由 `apps/host/test/teams.test.ts` 覆盖。
 
+`e2e/background-activity.e2e.ts` 打开一个会话，让同一临时 Host 上的另外三个会话各切换两次模型和工具。浏览器侧核对每次状态变化、侧栏顺序与选中项，并计数六次切换期间的快照 GET：普通列表提示为六次，启用阶段更新为零次。会话结算并改名后，页面应重读快照显示新标题。
+
 原生会话首屏用 `ios-screens` 的 `inbox-first-rows` 场景验收。夹具先提供会话摘要，测试从模拟器截图中确认项目行已经出现，再放行团队关系，核对同一成员只出现一次并缩进到带队会话下。`inbox-pinned` 核对「置顶」在「等你处理」之后、置顶会话在项目里再出现一次（SE 这类矮屏上第二次落在标签栏下，用默认设备跑）。共用状态的场景登记在 `STATE_WORDS`，检查符号、标题和唯一的操作居中、各出现一次。长会话的尾窗由 `task-content.test.ts`（Host 按序列化后的字节切窗）、`transcript-window.test.ts`（结构超限与过大的消息成为替身、审批与提问原样、`before` 范围读取）与 `native-swift.test.ts`（Host 的结构检查与 Swift 解码一致、整形后的会话都按对话打开、更早的消息接得上）核对；`conversation-window-earlier` 与 `conversation-clipped` 场景截「更早的消息」与「显示全文」。
 
 `conversation-sending` 场景停在发送回执到达前。截图检查新消息、发送进度与输入栏从上到下的顺序，同时核对这段时间没有出现重试按钮。
@@ -378,6 +380,7 @@ Live 模式只在 `LatchScreens`（仅模拟器）中编译，用进程内存里
 | `LATCH_DESKTOP_IDLE_BENCH=1` | `e2e/desktop-idle.e2e.ts` | macOS Electron 使用临时 Host 和长会话。全屏显示 20 分钟、隐藏 15 分钟、恢复显示 10 分钟。每 30 秒记录进程内存与 CPU、自然 JS 堆、DOM 节点与监听器数、请求次数，以及窗口和网页可见状态。核对 renderer PID 与页面时间原点，最后点侧边面板验证响应，再强制 GC 一次区分保留内存与待回收垃圾。`LATCH_DESKTOP_IDLE_PHASE_MS` 可设三个逗号分隔的阶段时长，`LATCH_DESKTOP_IDLE_SAMPLE_MS` 可设采样间隔，均以毫秒计。`LATCH_E2E_UI_DIR` 指定构建，`LATCH_DESKTOP_IDLE_LABEL` 区分 `test-results/desktop-idle/` 下的记录。 |
 | `VITE_LATCH_UI_PERF=1` | `packages/ui/test/v9-performance.test.tsx` | `VITE_LATCH_UI_PERF_ENFORCE=1` 时超过每帧 8ms 的脚本预算即失败；只量脚本，不量合成 |
 | `LATCH_WORKSPACE_SOAK=1` | `e2e/workspace-stability.e2e.ts` | 同一窗口反复经过对话、看板、Agent、搜索、市场和当前设备的设置分类；校验草稿、Host 消息列表与页面身份，记录每轮回收后的堆、节点和监听器。 |
+| `LATCH_ACP_SESSION_BENCH=1` | `e2e/acp-session-performance.e2e.ts` | 在临时 Host 的 ACP 会话文件中分别放入 20 轮和 5,000 轮合成历史，每轮 3 行与 1 条输入回执。重启 Host 后在 Chromium 中打开会话、预热假 Agent，再连续点击发送。记录首个出现发送反馈的动画帧、假 Agent 收到请求的时间、历史页字节数，以及空闲和连续发送时的事件循环延迟。报告同时给出 5 ms 采样间隔的原始读数和扣除间隔的值。默认每组 20 个样本，`LATCH_ACP_SESSION_SAMPLES` 可设为 2–100。`LATCH_ACP_SESSION_PROFILE=1` 另采 CPU 样本。结果在 `test-results/acp-session-performance/<LATCH_ACP_SESSION_LABEL>/result.json`，默认标签 `current`。 |
 | `LATCH_LARGE_HISTORY_BENCH=1` | `e2e/workspace-stability.e2e.ts` | 记录 8 轮长回复的定时读取与详情流量，再验证输入。另往返切换超出详情缓存预算的会话，强制 GC 后用弱引用核对浏览器至多保留一个旧详情的消息数组。`LATCH_E2E_UI_DIR` 和 `LATCH_SPACE_LABEL` 选构建与结果名。 |
 | `LATCH_SPACE_BENCH=1` | `e2e/space-performance.e2e.ts` | 在 60 行 Code 侧栏旁输入，并在两个已打开的聊天间切换。记录点击到选中和正文出现的帧、快照和详情请求数、关闭状态的菜单项数，以及按键到下一帧的耗时。`LATCH_E2E_UI_DIR` 指定构建，`LATCH_SPACE_LABEL` 区分 `test-results/space-performance/` 下的读数。`LATCH_SPACE_SOAK=1` 连续切换 112 次，每隔 32 次在同一空间强制 GC，记录 JS 堆、节点和监听器数。另一例在 25 个真实会话间交替直接点开与悬停 400ms 后点开从未打开过的会话，比较点击到正文出现（`<结果名>-open.json`）；`LATCH_SPACE_THROTTLE=4` 降低 CPU。 |
 | `LATCH_STREAM_BENCH=1` | `e2e/stream-performance.e2e.ts` | `LATCH_STREAM_LABEL`（结果名）、`LATCH_STREAM_TRANSPORT=full`（去掉增量协商作对照）、`LATCH_STREAM_PROFILE=1`、`LATCH_STREAM_QUIET=1`、`LATCH_STREAM_MOTION=1`、`LATCH_STREAM_ENFORCE_BUDGET=1`（每帧脚本不超过 8ms 且没有 50ms 长任务）、`LATCH_STREAM_VIEWPORT=desktop`（1440×900，侧栏、标题行与面板一起画；默认手机宽度）、`LATCH_STREAM_DRAWING=svg|xml|mermaid`（每节加一个图围栏；`xml` 内容同 `svg` 但不绘制，只比切分）、`LATCH_STREAM_TYPING=1`（流到 2000 字后在输入框打 40 个键，记按键到下一帧的耗时）、`LATCH_STREAM_RENDERS=1`（经 React DevTools 钩子记每秒提交数、每次提交渲染的组件数，以及按组件首个元素的首个类名记它每秒参与的提交；遍历提交树有开销，这一轮的脚本耗时不与其他轮比较）；`LATCH_E2E_UI_DIR` 可对照旧构建 |

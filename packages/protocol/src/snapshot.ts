@@ -6,7 +6,7 @@ import type { HandoffSummary } from './handoffs.ts'
 import type { TeamSummary } from './teams.ts'
 import type { AppSummary } from './apps.ts'
 import type { ReviewNoteCounts } from './review-notes.ts'
-import type { Approval, TaskDetail, TaskSummary } from './sessions.ts'
+import type { Approval, RunLive, TaskDetail, TaskSummary } from './sessions.ts'
 import type { CurrentDevice, PermissionLevel, PresenceAvailability } from './devices.ts'
 import type { HarnessInfo } from './harnesses.ts'
 import type { ProviderSummary, SessionDefaults, UnusableProvider, WorkspaceInfo } from './settings.ts'
@@ -156,6 +156,13 @@ export interface ChangeEvent {
   instanceId: string
   revision: number
   sessionId?: string
+  /** A background run changed phase. Applies to a listing at or after baseRevision and the same run. */
+  activityUpdate?: {
+    baseRevision: number
+    live: RunLive
+    updatedAt: string
+    usage?: TaskSummary['usage']
+  }
 }
 
 export interface TaskStateEvent {

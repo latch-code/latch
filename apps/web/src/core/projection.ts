@@ -476,11 +476,13 @@ function newestFirst(tasks: readonly TaskSummary[]): boolean {
  * (after every task as new or newer). Every streamed delta of the open session comes through here, so a listing already
  * in order takes a binary search instead of a filter and a full sort.
  */
-function placeTask(tasks: readonly TaskSummary[], summary: TaskSummary, index: number): TaskSummary[] {
+export function placeTask(tasks: readonly TaskSummary[], summary: TaskSummary, index: number): TaskSummary[] {
   if (!newestFirst(tasks)) {
     const sorted = tasks.filter(task => task.id !== summary.id)
     sorted.push(summary)
-    return sorted.sort((a, b) => collator.compare(b.updatedAt, a.updatedAt))
+    sorted.sort((a, b) => collator.compare(b.updatedAt, a.updatedAt))
+    newestFirstLists.add(sorted)
+    return sorted
   }
   const others = index < 0 ? tasks : tasks.toSpliced(index, 1)
   let low = 0
@@ -490,7 +492,9 @@ function placeTask(tasks: readonly TaskSummary[], summary: TaskSummary, index: n
     if (collator.compare(others[middle]!.updatedAt, summary.updatedAt) >= 0) low = middle + 1
     else high = middle
   }
-  return others.toSpliced(low, 0, summary)
+  const placed = others.toSpliced(low, 0, summary)
+  newestFirstLists.add(placed)
+  return placed
 }
 
 /** A summary or approval equal to the one already listed stays that object, and an unchanged list stays that list. */
@@ -501,7 +505,6 @@ export function mergeTaskSnapshot(snapshot: AppSnapshot, detail: TaskDetail | nu
   const listed = index < 0 ? undefined : snapshot.tasks[index]
   const placed = placeTask(snapshot.tasks, listed === undefined ? detail.summary : structuralShare(listed, detail.summary), index)
   const tasks = sameItems(snapshot.tasks, placed) ? snapshot.tasks : placed
-  newestFirstLists.add(tasks)
   return {
     ...snapshot,
     tasks,

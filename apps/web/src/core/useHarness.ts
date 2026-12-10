@@ -18,6 +18,7 @@ import {
   type AheadTicket,
   type ProjectionTicket,
 } from './projection.ts'
+import { mergeTaskActivity } from './task-list-activity.ts'
 import { TaskStreamProjection } from './taskStream.ts'
 import { announceOlderRows, holdsMessage, registerHistoryLoader, setHistoryLoad } from './sessionHistory.ts'
 import type { EnrollmentReason } from './securityCopy.ts'
@@ -166,6 +167,8 @@ export function useHarness(startAtHome = false) {
   const [refreshHints, setRefreshHints] = useState(0)
   const guard = useRef(new ProjectionGuard())
   const latestSnapshot = useRef<AppSnapshot | null>(null)
+  /** An accepted HTTP listing; the selected slice can add rows to the published snapshot. */
+  const listedTaskIds = useRef<ReadonlySet<string> | null>(null)
   const latestDetail = useRef(EMPTY_DETAIL)
   const restoredDevice = useRef<string | null>(null)
   const skipInitialSelection = useRef(startAtHome)
@@ -332,6 +335,7 @@ export function useHarness(startAtHome = false) {
       renewal.stop()
       setAuth(state)
       setSessionRefusal(null)
+      listedTaskIds.current = null
       publishSnapshot(null, true)
       publishDetail(null)
       restoredDevice.current = null
@@ -416,6 +420,7 @@ export function useHarness(startAtHome = false) {
             listingSucceeded = true
             observeHostTime(next.hostTime)
             if (!alive.current || controller.signal.aborted || !guard.current.current(ticket)) continue
+            listedTaskIds.current = next.tasksComplete === true ? new Set(next.tasks.map(task => task.id)) : null
             const previous = latestSnapshot.current
             const sameAuthority = previous !== null && snapshotAuthority(previous) === snapshotAuthority(next)
             const recovering = lastSyncFailure.current !== null
@@ -1020,6 +1025,7 @@ export function useHarness(startAtHome = false) {
     let openGeneration = 0
     let synchronizedOpen = -1
     let lastListSyncAt = 0
+    let lastActivityRevision = -1
     let listSyncTimer: ReturnType<typeof setTimeout> | undefined
     const clearListSync = () => {
       if (listSyncTimer !== undefined) {
@@ -1048,7 +1054,7 @@ export function useHarness(startAtHome = false) {
     const ticket = guard.current.capture()
     const shadow = ticket.sessionId === null ? null : new TaskStreamProjection(guard.current.instanceId!, ticket.sessionId)
     // The selected session's complete states carry only its newest page (docs/STREAMING.md#分段读取历史).
-    const query = ticket.sessionId === null ? '' : `?sessionId=${encodeURIComponent(ticket.sessionId)}&history=tail`
+    const query = ticket.sessionId === null ? 'activity=1' : `activity=1&sessionId=${encodeURIComponent(ticket.sessionId)}&history=tail`
     // Selection already requested a full read. The opening refresh carries the Host revision and will request another
     // if anything changed while the subscription was rotating. Every later reconnect re-establishes state from scratch.
     const reused = selectionSync.current && guard.current.current(selectionSync.current.ticket) ? selectionSync.current.done : undefined
@@ -1097,6 +1103,35 @@ export function useHarness(startAtHome = false) {
       setConnection(isOnline() ? 'reconnecting' : 'offline')
       stream.deferReconnect(notice.retryAfter * 1000)
     }
+    const applyActivityUpdate = (event: ChangeEvent): boolean => {
+      const current = latestSnapshot.current
+      if (
+        event.activityUpdate === undefined
+        || typeof event.sessionId !== 'string'
+        || event.sessionId === ticket.sessionId
+        || event.revision < lastActivityRevision
+        || current === null
+        || connectionRef.current !== 'connected'
+        || !isOnline()
+        || activeStream.current?.ready() !== true
+        || noticeRef.current !== null
+        || running.current !== null
+        || pending.current !== null
+        || listSyncTimer !== undefined
+        || syncRetryTimer.current !== null
+        || lastSyncFailure.current !== null
+        || !listedTaskIds.current?.has(event.sessionId)
+      )
+        return false
+      const updated = mergeTaskActivity(current, event)
+      if (updated === undefined) return false
+      lastActivityRevision = event.revision
+      if (updated !== current) {
+        latestSnapshot.current = updated
+        setSnapshot(updated)
+      }
+      return true
+    }
     const invalidate = (data: string) => {
       if (disposed || !guard.current.current(ticket)) return
       try {
@@ -1109,7 +1144,7 @@ export function useHarness(startAtHome = false) {
         if (event.type === 'refresh') setRefreshHints(value => value + 1)
         if (event.revision <= (latestSnapshot.current?.revision ?? -1)) return
         if (event.type === 'tasks-invalidated') {
-          scheduleListSync()
+          if (!applyActivityUpdate(event)) scheduleListSync()
           return
         }
         clearListSync()
@@ -1125,13 +1160,14 @@ export function useHarness(startAtHome = false) {
       }
     }
     const stream = connectEventStream(
-      `/link/api/events${query}`,
+      `/link/api/events?${query}`,
       {
         onOpen: () => {
           if (disposed || !guard.current.current(ticket)) return
           setFailure(previous => (previous?.kind === 'unreachable' ? { kind: 'sync-failed' } : previous))
           lastErrorSyncAt = 0
           lastErrorStatus = null
+          lastActivityRevision = -1
           shadow?.reset()
           repairing = false
           const selection = wakeRead ?? openingRead

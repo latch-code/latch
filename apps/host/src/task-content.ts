@@ -1,3 +1,4 @@
+import { types } from 'node:util'
 import { simulatorInputDetail, simulatorInputOptions, simulatorInputTool } from '@latch-code/protocol'
 import type { Approval, DataScope, Message, TaskDetail, ToolDetail } from '@latch-code/protocol'
 import type { ConversationText } from '@latch-code/sdk'
@@ -177,8 +178,12 @@ function shownTool(tool: ToolDetail, name: string | undefined): ToolDetail {
 }
 
 function projectedItems<T>(items: T[], project: (item: T) => T): T[] {
-  const shown = items.map(item => project(item))
-  return shown.every((item, index) => item === items[index]) ? items : shown
+  let shown: T[] | undefined
+  items.forEach((item, index) => {
+    const projected = project(item)
+    if (projected !== item) (shown ??= items.slice())[index] = projected
+  })
+  return shown ?? items
 }
 
 function projectedChild(message: Message, project: (message: Message) => Message) {
@@ -231,12 +236,13 @@ function isPlainObject(value: object): boolean {
 
 /** Frozen plain data all the way down: nothing can change it, so what is derived from it may be kept by identity. */
 export function isDeepFrozen(value: unknown, depth = 0): boolean {
-  if (value === null || typeof value !== 'object') return true
+  if (value === null || typeof value !== 'object') return typeof value !== 'function'
   if (DEEP_FROZEN_MESSAGES.has(value)) return true
-  if (depth > 32 || !Object.isFrozen(value)) return false
-  if (!Array.isArray(value) && !isPlainObject(value)) return false
-  const children = Array.isArray(value) ? value : Object.values(value)
-  for (const child of children) if (!isDeepFrozen(child, depth + 1)) return false
+  if (depth > 32 || types.isProxy(value) || !Object.isFrozen(value)) return false
+  if (Array.isArray(value) ? Object.getPrototypeOf(value) !== Array.prototype : !isPlainObject(value)) return false
+  // Freezing a getter does not freeze the value it will return the next time.
+  for (const property of Object.values(Object.getOwnPropertyDescriptors(value)))
+    if (!('value' in property) || !isDeepFrozen(property.value, depth + 1)) return false
   DEEP_FROZEN_MESSAGES.add(value)
   return true
 }

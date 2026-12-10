@@ -367,7 +367,9 @@ const configAnswerOf = () => {
 const firstEffort = () => (opencode ? 'default' : 'low')
 
 function log(event, data = {}) {
-  if (logFile) appendFileSync(logFile, `${JSON.stringify({ pid: process.pid, event, ...data })}\n`)
+  if (!logFile) return
+  const timing = env.FAKE_ACP_BENCHMARK_CLOCK === '1' ? { atMs: performance.timeOrigin + performance.now() } : {}
+  appendFileSync(logFile, `${JSON.stringify({ pid: process.pid, event, ...timing, ...data })}\n`)
 }
 
 const readDisk = () => {
