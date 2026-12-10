@@ -113,6 +113,7 @@ function Media({
   type,
   src,
   fallbackSrc,
+  placeholderSrc,
   loading = false,
   name,
   caption,
@@ -123,6 +124,8 @@ function Media({
   src?: string
   /** Original full-resolution URL to try if a Host thumbnail (`?variant=thumb`) is unavailable. */
   fallbackSrc?: string
+  /** Already-decoded local object URL held behind `<img>` while the Host handle loads, preventing a skeleton flash. */
+  placeholderSrc?: string
   /** Media handle is resolving: show a calm breathing skeleton instead of flashing a file-type icon first. */
   loading?: boolean
   name: string
@@ -134,15 +137,17 @@ function Media({
   const [fallbackFor, setFallbackFor] = useState<string>()
   const [broken, setBroken] = useState<string>()
   const activeSrc = src && fallbackFor === src && fallbackSrc ? fallbackSrc : src
+  const safePlaceholder = placeholderSrc && placeholderSrc.startsWith('blob:') && placeholderSrc !== activeSrc ? placeholderSrc : undefined
   const cachedReady = type === 'image' && !!activeSrc && (typeof window === 'undefined' || isImageLoaded(activeSrc))
-  const [loadedSrc, setLoadedSrc] = useState<string | undefined>(cachedReady ? activeSrc : undefined)
+  const [loadedSrc, setLoadedSrc] = useState<string>()
   const [videoReadySrc, setVideoReadySrc] = useState<string>()
   const imgRef = useRef<HTMLImageElement>(null)
   const videoRef = useRef<HTMLVideoElement>(null)
-  const loaded = cachedReady || (!!activeSrc && loadedSrc === activeSrc)
+  const elementLoaded = !!activeSrc && loadedSrc === activeSrc
+  const loaded = cachedReady || elementLoaded
   const { src: imageSrc, done } = useMediaLoadSlot(
     type === 'image' && activeSrc && broken !== activeSrc ? activeSrc : undefined,
-    loaded,
+    loaded || Boolean(safePlaceholder),
     imgRef,
   )
 
@@ -152,7 +157,7 @@ function Media({
   }, [src])
 
   useLayoutEffect(() => {
-    if (type === 'image' && activeSrc && !loaded && imageSrc) {
+    if (type === 'image' && activeSrc && !elementLoaded && imageSrc) {
       const element = imgRef.current
       if (element?.complete && element.naturalWidth > 0) {
         markImageLoaded(activeSrc)
@@ -163,20 +168,25 @@ function Media({
       const element = videoRef.current
       if (element && element.readyState >= 2) setVideoReadySrc(activeSrc)
     }
-  }, [type, activeSrc, loaded, imageSrc, done, videoReadySrc])
+  }, [type, activeSrc, elementLoaded, imageSrc, done, videoReadySrc])
 
   if (activeSrc && broken !== activeSrc && type === 'image')
     return (
       <>
-        {!loaded && <span className="attachment-tile-skeleton ui-skeleton" aria-hidden="true" />}
+        {!loaded
+          && (safePlaceholder ? (
+            <span className="attachment-tile-placeholder" style={{ backgroundImage: `url("${safePlaceholder}")` }} aria-hidden="true" />
+          ) : (
+            <span className="attachment-tile-skeleton ui-skeleton" aria-hidden="true" />
+          ))}
         <img
           ref={imgRef}
           data-loaded={loaded ? '' : undefined}
-          data-instant={cachedReady ? '' : undefined}
+          data-instant={cachedReady || Boolean(safePlaceholder) ? '' : undefined}
           src={imageSrc}
           alt=""
-          decoding="async"
-          loading={loaded ? 'lazy' : 'eager'}
+          decoding={cachedReady ? 'sync' : 'async'}
+          loading={elementLoaded ? 'lazy' : 'eager'}
           draggable={false}
           onLoad={() => {
             markImageLoaded(activeSrc)
@@ -270,6 +280,8 @@ export interface AttachmentTileProps {
   src?: string
   /** Full-resolution fallback URL when `src` is a Host thumbnail. */
   fallbackSrc?: string
+  /** Local draft object URL painted behind `<img>` while the Host preview handle loads. */
+  placeholderSrc?: string
   /** Whether the tile is actively resolving its visual preview handle. */
   loading?: boolean
   /** Upload progress, 0–1, while it goes. */
@@ -292,7 +304,7 @@ export interface AttachmentTileProps {
 
 /** A compact square of the attachment itself (a picture, a video's first frame, a typed tile) with its name under it. */
 export const AttachmentTile = forwardRef<HTMLButtonElement, AttachmentTileProps>(function AttachmentTile(
-  { name, type, src, fallbackSrc, loading, progress, busy, failed, title, onOpen, onBroken, disabled, label, corner },
+  { name, type, src, fallbackSrc, placeholderSrc, loading, progress, busy, failed, title, onOpen, onBroken, disabled, label, corner },
   ref,
 ) {
   const [duration, setDuration] = useState<number>()
@@ -304,6 +316,7 @@ export const AttachmentTile = forwardRef<HTMLButtonElement, AttachmentTileProps>
         type={type}
         src={src}
         {...(fallbackSrc ? { fallbackSrc } : {})}
+        {...(placeholderSrc ? { placeholderSrc } : {})}
         {...(loading ? { loading } : {})}
         name={name}
         {...(type === 'audio' && duration !== undefined ? { caption: durationText(duration) } : {})}

@@ -1,4 +1,11 @@
-import { looksSecret, splitChangeNote, type AppSnapshot, type TaskDetail, type WorkItemStartAnswer } from '@latch-code/protocol'
+import {
+  looksSecret,
+  splitChangeNote,
+  type AppSnapshot,
+  type AttachmentRef,
+  type TaskDetail,
+  type WorkItemStartAnswer,
+} from '@latch-code/protocol'
 import { errorMessage, inlineError, isUncertain, removePendingEntry, type PendingSubmission } from './api.ts'
 import { CONNECTION_COPY } from './hostState.ts'
 
@@ -8,6 +15,8 @@ export interface SendingMessage {
   sessionId: string | null
   state: 'sending' | 'unknown' | 'accepted'
   startedAt: number
+  /** Attachment metadata known in this window, so tiles draw immediately before the Host confirms the message. */
+  attachments?: AttachmentRef[]
   /** The Host started the session and reported that it could not join its task. */
   itemOutside?: WorkItemStartAnswer['outside']
 }

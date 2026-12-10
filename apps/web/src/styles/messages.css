@@ -55,7 +55,7 @@
  * into a block is not animated. Under reduced motion they appear at once.
  */
 @media (prefers-reduced-motion: no-preference) {
-  .message-user[data-arrived]:not([data-arrived-settled]) > .user-bubble {
+  .message-user[data-arrived]:not([data-arrived-settled]) > :is(.user-bubble, .message-attachments) {
     animation: message-rise var(--m-enter) var(--e-enter);
   }
   .turn-reply[data-arrived] {

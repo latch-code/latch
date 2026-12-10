@@ -129,11 +129,17 @@ button.attachment-tile-face:disabled {
 .attachment-tile-face > img[data-instant] {
   transition: none;
 }
-.attachment-tile-skeleton {
+.attachment-tile-skeleton,
+.attachment-tile-placeholder {
   position: absolute;
   inset: 0;
   border-radius: inherit;
   pointer-events: none;
+}
+.attachment-tile-placeholder {
+  background-position: center;
+  background-repeat: no-repeat;
+  background-size: cover;
 }
 :root[data-motion='reduce'] .attachment-tile-face > img,
 :root[data-motion='reduce'] .attachment-tile-face > video {

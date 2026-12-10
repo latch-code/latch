@@ -5,6 +5,7 @@ import { join, resolve } from 'node:path'
 import { chromium } from '@playwright/test'
 import { expect, test } from 'vitest'
 import type { AppSnapshot, TaskDetail } from '@latch-code/protocol'
+import type { HarnessPlugin } from '@latch-code/sdk'
 import { FAKE_ACP_AGENT } from '@latch-code/testkit'
 import { browserLaunchOptions, connected, enrollBrowser } from './helpers/browser.ts'
 import { startTestHost } from './helpers/host.ts'
@@ -800,6 +801,182 @@ test('clears sent text from the composer even after switching away and returning
       expect(await promptValue(input)).toBe('')
     } finally {
       release()
+      await context.close()
+    }
+  } finally {
+    await browser.close()
+    await host.close()
+  }
+}, 60_000)
+
+test('draws image attachment tiles immediately during sending without a count placeholder or skeleton flash on confirmation', async () => {
+  const visionPlugin: HarnessPlugin = {
+    id: 'sending-attachment-ui',
+    name: '发送态附件测试',
+    version: '1.0.0',
+    description: '测试',
+    activate(context) {
+      context.registerProvider({
+        id: 'vision',
+        name: 'Fixture vision',
+        model: 'fixture',
+        modelCapabilities: { fixture: { vision: true } },
+        async *stream(input) {
+          const count = input.messages.at(-1)?.attachments?.length ?? 0
+          yield { type: 'text', text: `已收到 ${count} 个附件。` }
+          yield { type: 'finish', reason: 'stop' }
+        },
+      })
+    },
+  }
+  const host = await startTestHost({ uiDir: resolve('dist/web'), demo: false, plugins: [visionPlugin] })
+  const browser = await chromium.launch(browserLaunchOptions())
+  try {
+    const context = await browser.newContext({ viewport: { width: 1440, height: 900 }, colorScheme: 'dark', locale: 'zh-CN' })
+    let releaseStart = () => {}
+    let releaseFollowUp = () => {}
+    try {
+      const page = await context.newPage()
+      await enrollBrowser(page, host, { name: '发送态附件', scopes: ['admin'] })
+      await connected(page)
+
+      const shotDir = resolve('test-results/send-steady')
+      await mkdir(shotDir, { recursive: true })
+      const sampleImage = await page.screenshot({ animations: 'disabled' })
+
+      const home = page.locator('.workbench-home')
+      await expect.poll(() => home.getByRole('button', { name: '添加文件', exact: true }).isEnabled()).toBe(true)
+      await home.getByLabel('选择附件', { exact: true }).setInputFiles({
+        name: 'preview-shot.png',
+        mimeType: 'image/png',
+        buffer: sampleImage,
+      })
+      const drafts = home.getByLabel('消息附件', { exact: true })
+      await expect.poll(() => drafts.locator('[data-state="ready"]').count()).toBe(1)
+      await expect.poll(() => drafts.locator('img').evaluate((img: HTMLImageElement) => img.complete && img.naturalWidth > 0)).toBe(true)
+
+      const startHeld = new Promise<void>(resolve => {
+        releaseStart = resolve
+      })
+      await page.route('**/link/api/tasks', async route => {
+        if (route.request().method() !== 'POST') return route.continue()
+        await startHeld
+        await route.continue()
+      })
+
+      const prompt = '发送中直接展示附件图片，不出现计数占位或闪烁'
+      await homeInput(page).fill(prompt)
+      await homeInput(page).press('Enter')
+
+      const sending = page.locator('main.workspace[data-pending-start]:not([inert]) .sending-message')
+      await sending.locator('.user-bubble').getByText(prompt, { exact: true }).waitFor()
+      expect(await sending.locator('.sending-attachments').count()).toBe(0)
+      expect(await sending.locator('.attachment-tile-skeleton').count()).toBe(0)
+      await expect
+        .poll(() => sending.locator('.message-attachments img').evaluate((img: HTMLImageElement) => img.complete && img.naturalWidth > 0))
+        .toBe(true)
+
+      await expect.poll(() => sending.getByText('发送中…', { exact: true }).isVisible()).toBe(true)
+      await page.screenshot({ path: join(shotDir, 'attachment-sending-dark-1440.png'), animations: 'disabled' })
+
+      const before = await page.evaluate(async () => {
+        const row = document.querySelector('main.workspace:not([inert]) .sending-message .message-user')!
+        const attachmentsEl = row.querySelector('.message-attachments')!
+        const bubbleEl = row.querySelector('.user-bubble')!
+        await Promise.all(
+          [...attachmentsEl.getAnimations(), ...bubbleEl.getAnimations()].map(animation => animation.finished.catch(() => {})),
+        )
+        const skeletonsSeen: number[] = []
+        ;(window as unknown as Record<string, unknown>).__skeletonsSeen = skeletonsSeen
+        const workspace = document.querySelector('main.workspace:not([inert])')!
+        new MutationObserver(() => {
+          const count = workspace.querySelectorAll('.message-user .attachment-tile-skeleton').length
+          if (count > 0) skeletonsSeen.push(count)
+        }).observe(workspace, { childList: true, subtree: true })
+        return {
+          attachmentsY: attachmentsEl.getBoundingClientRect().y,
+          bubbleY: bubbleEl.getBoundingClientRect().y,
+        }
+      })
+
+      releaseStart()
+      await page.locator('.sending-message').waitFor({ state: 'detached' })
+      const confirmedTurn = page.locator('main.workspace:not([inert]) .transcript .turn').first()
+      await confirmedTurn.locator('.user-bubble').getByText(prompt, { exact: true }).waitFor()
+      await page.getByText('已收到 1 个附件。', { exact: true }).waitFor()
+      const after = await page.evaluate(() => {
+        const userRow = document.querySelector('main.workspace:not([inert]) .turn .message-user')!
+        const attachmentsEl = userRow.querySelector('.message-attachments')!
+        const bubbleEl = userRow.querySelector('.user-bubble')!
+        const img = attachmentsEl.querySelector<HTMLImageElement>('img')!
+        const hasPlaceholder = attachmentsEl.querySelector('.attachment-tile-placeholder') !== null
+        return {
+          attachmentsY: attachmentsEl.getBoundingClientRect().y,
+          bubbleY: bubbleEl.getBoundingClientRect().y,
+          replayedArrived: userRow.matches('[data-arrived]:not([data-arrived-settled])'),
+          visiblyPainted: (img.complete && img.naturalWidth > 0) || hasPlaceholder,
+          skeletonsSeen: (window as unknown as Record<string, number[]>).__skeletonsSeen!,
+        }
+      })
+      expect(Math.abs(after.attachmentsY - before.attachmentsY)).toBeLessThanOrEqual(2)
+      expect(Math.abs(after.bubbleY - before.bubbleY)).toBeLessThanOrEqual(2)
+      expect(after.replayedArrived).toBe(false)
+      expect(after.visiblyPainted).toBe(true)
+      expect(after.skeletonsSeen).toEqual([])
+      await expect
+        .poll(() =>
+          confirmedTurn.locator('.message-attachments img').evaluate((img: HTMLImageElement) => img.complete && img.naturalWidth > 0),
+        )
+        .toBe(true)
+      expect(await confirmedTurn.locator('.attachment-tile-placeholder').count()).toBe(0)
+      await page.screenshot({ path: join(shotDir, 'attachment-confirmed-dark-1440.png'), animations: 'disabled' })
+
+      // Image-only follow-up on mobile width in light mode also shows the picture tile directly while sending.
+      await page.setViewportSize({ width: 390, height: 844 })
+      await page.emulateMedia({ colorScheme: 'light' })
+      await noHorizontalOverflow(page)
+
+      const followUpHeld = new Promise<void>(resolve => {
+        releaseFollowUp = resolve
+      })
+      await page.route('**/link/api/tasks/*/prompt', async route => {
+        await followUpHeld
+        await route.continue()
+      })
+
+      const composer = page.locator('.composer').filter({ visible: true }).first()
+      await composer.getByLabel('选择附件', { exact: true }).setInputFiles({
+        name: 'mobile-only.png',
+        mimeType: 'image/png',
+        buffer: sampleImage,
+      })
+      const sessionDrafts = composer.getByLabel('消息附件', { exact: true })
+      await expect.poll(() => sessionDrafts.locator('[data-state="ready"]').count()).toBe(1)
+      await expect
+        .poll(() => sessionDrafts.locator('img').evaluate((img: HTMLImageElement) => img.complete && img.naturalWidth > 0))
+        .toBe(true)
+
+      await composer.getByRole('button', { name: '发送', exact: true }).click()
+      const followSending = page.locator('.sending-message').filter({ visible: true })
+      await followSending.locator('.message-attachments img').waitFor()
+      expect(await followSending.locator('.sending-attachments').count()).toBe(0)
+      expect(await followSending.locator('.attachment-tile-skeleton').count()).toBe(0)
+      await expect
+        .poll(() =>
+          followSending.locator('.message-attachments img').evaluate((img: HTMLImageElement) => img.complete && img.naturalWidth > 0),
+        )
+        .toBe(true)
+      await expect.poll(() => followSending.getByText('发送中…', { exact: true }).isVisible()).toBe(true)
+      await page.screenshot({ path: join(shotDir, 'attachment-only-sending-light-390.png'), animations: 'disabled' })
+
+      releaseFollowUp()
+      await page.locator('.sending-message').waitFor({ state: 'detached' })
+      await expect.poll(() => page.locator('.turn .message-user .message-attachments').count()).toBe(2)
+      await noHorizontalOverflow(page)
+      await page.screenshot({ path: join(shotDir, 'attachment-only-confirmed-light-390.png'), animations: 'disabled' })
+    } finally {
+      releaseStart()
+      releaseFollowUp()
       await context.close()
     }
   } finally {

@@ -20,6 +20,7 @@ export interface ResolvedAttachmentMedia {
 
 const MAX_FILE_MEDIA = 512
 const MAX_ATTACHMENTS = 512
+const MAX_LOCAL_PREVIEWS = 64
 const MAX_DRAWINGS = 64
 const MAX_DRAWING_BYTES = 4 * 1024 * 1024
 const MAX_LOADED_URLS = 1024
@@ -46,6 +47,11 @@ type AttachmentEntry = {
   value: ResolvedAttachmentMedia | 'failed'
   expiresAt: number
 }
+type LocalAttachmentEntry = {
+  ref: AttachmentRef
+  url?: string
+  sessionId?: string
+}
 type DrawingEntry = {
   sessionId?: string
   value: { source: string; name: string }
@@ -59,6 +65,8 @@ let batchAttachmentSupported = true
 
 const fileMediaCache = new Map<string, FileMediaEntry>()
 const attachmentCache = new Map<string, AttachmentEntry>()
+const draftFilePreviewUrls = new Map<File, string>()
+const localAttachmentEntries = new Map<string, LocalAttachmentEntry>()
 const drawingCache = new Map<string, DrawingEntry>()
 let drawingCacheBytes = 0
 const loadedImageUrls = new Set<string>()
@@ -204,6 +212,7 @@ function purgeAllCaches(): void {
   batchAttachmentSupported = true
   fileMediaCache.clear()
   attachmentCache.clear()
+  clearLocalAttachments()
   drawingCache.clear()
   drawingCacheBytes = 0
   loadedImageUrls.clear()
@@ -240,6 +249,12 @@ export function bindMediaAuthority(authority: string | null): void {
 export function forgetSessionMedia(sessionId: string): void {
   for (const [key, entry] of fileMediaCache) if (entry.sessionId === sessionId) fileMediaCache.delete(key)
   for (const [key, entry] of attachmentCache) if (entry.sessionId === sessionId) attachmentCache.delete(key)
+  for (const [id, entry] of localAttachmentEntries) {
+    if (entry.sessionId === sessionId) {
+      localAttachmentEntries.delete(id)
+      revokeIfUnreferenced(entry.url)
+    }
+  }
   for (const [key, entry] of drawingCache) {
     if (entry.sessionId === sessionId) {
       drawingCacheBytes -= entry.bytes
@@ -295,6 +310,137 @@ export function preloadImage(url: string | undefined): void {
   img.decoding = 'async'
   img.onload = () => markImageLoaded(url)
   img.src = url
+}
+
+// --- Local draft & optimistic attachment preview cache ---
+
+function revokeLocalUrl(url: string): void {
+  loadedImageUrls.delete(url)
+  if (typeof URL === 'undefined' || typeof URL.revokeObjectURL !== 'function') return
+  try {
+    URL.revokeObjectURL(url)
+  } catch {
+    /* Ignored in test environments without full Blob URL registries. */
+  }
+}
+
+function isLocalUrlReferenced(url: string): boolean {
+  for (const held of draftFilePreviewUrls.values()) if (held === url) return true
+  for (const entry of localAttachmentEntries.values()) if (entry.url === url) return true
+  return false
+}
+
+function revokeIfUnreferenced(url: string | undefined): void {
+  if (url && !isLocalUrlReferenced(url)) revokeLocalUrl(url)
+}
+
+/** Clears all remembered local draft/uploaded attachment metadata and revokes their object URLs. */
+export function clearLocalAttachments(): void {
+  const urls = new Set<string>(draftFilePreviewUrls.values())
+  for (const entry of localAttachmentEntries.values()) if (entry.url) urls.add(entry.url)
+  draftFilePreviewUrls.clear()
+  localAttachmentEntries.clear()
+  for (const url of urls) revokeLocalUrl(url)
+}
+
+/** Returns a stable object URL for a draft media `File` so composer, sending, and confirmed tiles share one decoded bitmap. */
+export function acquireDraftFilePreview(file: File): string | undefined {
+  if (!file.size || typeof URL === 'undefined' || typeof URL.createObjectURL !== 'function') return undefined
+  const existing = draftFilePreviewUrls.get(file)
+  if (existing) {
+    draftFilePreviewUrls.delete(file)
+    draftFilePreviewUrls.set(file, existing)
+    return existing
+  }
+  let url: string
+  try {
+    url = URL.createObjectURL(file)
+  } catch {
+    return undefined
+  }
+  draftFilePreviewUrls.set(file, url)
+  while (draftFilePreviewUrls.size > MAX_LOCAL_PREVIEWS) {
+    const oldest = draftFilePreviewUrls.keys().next().value
+    if (oldest === undefined) break
+    const evictedUrl = draftFilePreviewUrls.get(oldest)
+    draftFilePreviewUrls.delete(oldest)
+    revokeIfUnreferenced(evictedUrl)
+  }
+  return url
+}
+
+/** Records an uploaded or reused attachment in this window so sending and confirmed rows draw immediately without flashing. */
+export function rememberLocalAttachment(
+  ref: AttachmentRef,
+  file: File,
+  options?: { drawable?: boolean; image?: boolean; secret?: boolean },
+): void {
+  const canPreview =
+    options?.drawable === true
+    && !options.secret
+    && file.size > 0
+    && (options.image !== true || ref.kind === 'image' || Boolean(ref.width && ref.height))
+  const url = canPreview ? acquireDraftFilePreview(file) : undefined
+  const previous = localAttachmentEntries.get(ref.id)
+  localAttachmentEntries.delete(ref.id)
+  localAttachmentEntries.set(ref.id, {
+    ref: { ...ref },
+    ...(url ? { url } : {}),
+    ...(previous?.sessionId ? { sessionId: previous.sessionId } : {}),
+  })
+  if (previous?.url && previous.url !== url) revokeIfUnreferenced(previous.url)
+  while (localAttachmentEntries.size > MAX_LOCAL_PREVIEWS) {
+    const oldest = localAttachmentEntries.keys().next().value
+    if (oldest === undefined) break
+    const evicted = localAttachmentEntries.get(oldest)
+    localAttachmentEntries.delete(oldest)
+    revokeIfUnreferenced(evicted?.url)
+  }
+}
+
+/** Drops the draft `File` key once its tray has been submitted, while keeping any bound attachment preview alive. */
+export function releasePublishedDraftFile(file: File): void {
+  const url = draftFilePreviewUrls.get(file)
+  if (!url) return
+  draftFilePreviewUrls.delete(file)
+  revokeIfUnreferenced(url)
+}
+
+/** Revokes local preview state for an unsent draft attachment that was removed or discarded. */
+export function forgetDraftFilePreview(file: File, attachmentId?: string): void {
+  const fileUrl = draftFilePreviewUrls.get(file)
+  draftFilePreviewUrls.delete(file)
+  const entry = attachmentId ? localAttachmentEntries.get(attachmentId) : undefined
+  if (attachmentId) localAttachmentEntries.delete(attachmentId)
+  revokeIfUnreferenced(fileUrl)
+  if (entry?.url && entry.url !== fileUrl) revokeIfUnreferenced(entry.url)
+}
+
+export function peekLocalAttachmentRef(attachmentId: string): AttachmentRef | undefined {
+  const entry = localAttachmentEntries.get(attachmentId)
+  if (!entry) return undefined
+  localAttachmentEntries.delete(attachmentId)
+  localAttachmentEntries.set(attachmentId, entry)
+  return entry.ref
+}
+
+export function peekLocalAttachmentRefs(attachmentIds: readonly string[] | undefined): AttachmentRef[] {
+  if (!attachmentIds?.length) return []
+  const out: AttachmentRef[] = []
+  for (const id of attachmentIds) {
+    const ref = peekLocalAttachmentRef(id)
+    if (ref) out.push(ref)
+  }
+  return out
+}
+
+export function peekLocalAttachmentPreview(attachmentId: string, sha256: string, sessionId?: string): string | undefined {
+  const entry = localAttachmentEntries.get(attachmentId)
+  if (!entry || entry.ref.sha256 !== sha256 || !entry.url) return undefined
+  if (sessionId && !entry.sessionId) entry.sessionId = sessionId
+  localAttachmentEntries.delete(attachmentId)
+  localAttachmentEntries.set(attachmentId, entry)
+  return entry.url
 }
 
 // --- File media cache & micro-batcher ---

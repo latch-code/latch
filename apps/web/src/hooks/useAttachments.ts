@@ -8,7 +8,9 @@ import {
   type AttachmentSelection,
 } from '@latch-code/protocol'
 import { api, ApiError, ApiTimeoutError, errorMessage, MessageError, newRequestId, NoAnswerError, uploadAttachment } from '../core/api.ts'
+import { tileType } from '../components/AttachmentTile.tsx'
 import { attachmentCapsCache } from '../core/sessionCache.ts'
+import { clearLocalAttachments, forgetDraftFilePreview, releasePublishedDraftFile, rememberLocalAttachment } from '../preview/mediaCache.ts'
 import { looksLikeImage, SHRINK_INPUT_BYTES, ShrinkRefusal, shrinkImage } from './imageShrink.ts'
 import { defineCopy } from '../core/i18n.ts'
 
@@ -242,12 +244,26 @@ function notifyTray(tray: SharedAttachmentTray, cleared = false): void {
   for (const listener of tray.listeners) listener(cleared)
 }
 
+function rememberUploadedRef(ref: AttachmentRef, file: File, secret: boolean): void {
+  const type = tileType(ref)
+  rememberLocalAttachment(ref, file, {
+    drawable: type === 'image' || type === 'video' || type === 'audio',
+    image: type === 'image',
+    secret,
+  })
+}
+
 function resetTray(tray: SharedAttachmentTray, published = false): void {
   tray.generation++
   for (const job of tray.jobs.values()) job.controller.abort()
   tray.jobs.clear()
-  if (!published) {
-    for (const item of tray.items) if (item.ref) void api(`attachments/${item.ref.id}`, { method: 'DELETE' }).catch(() => {})
+  for (const item of tray.items) {
+    if (published) {
+      releasePublishedDraftFile(item.file)
+    } else {
+      forgetDraftFilePreview(item.file, item.ref?.id)
+      if (item.ref) void api(`attachments/${item.ref.id}`, { method: 'DELETE' }).catch(() => {})
+    }
   }
   tray.items = []
   tray.error = ''
@@ -291,6 +307,7 @@ export function pruneSessionAttachmentTrays(liveSessionIds: ReadonlySet<string>)
 export function clearAllAttachmentTrays(deleteRemote = false): void {
   for (const tray of sharedTrays.values()) resetTray(tray, !deleteRemote)
   sharedTrays.clear()
+  clearLocalAttachments()
 }
 
 /** Files remain immutable for a request ID; the Host is the authority for type and capability checks. */
@@ -403,6 +420,10 @@ export function useAttachments({
         ephemeralTray.current.generation++
         for (const job of ephemeralTray.current.jobs.values()) job.controller.abort()
         ephemeralTray.current.jobs.clear()
+        for (const item of ephemeralTray.current.items) {
+          if (item.ref) releasePublishedDraftFile(item.file)
+          else forgetDraftFilePreview(item.file)
+        }
       }
     },
     [ephemeral],
@@ -487,6 +508,7 @@ export function useAttachments({
             void api(`attachments/${ref.id}`, { method: 'DELETE' }).catch(() => {})
             return
           }
+          rememberUploadedRef(ref, file, acknowledgedSecret)
           update(target, items => items.map(entry => (entry.key === key ? { ...entry, ref, file, status: 'ready', progress: 1 } : entry)))
         })
         .catch(cause => {
@@ -521,6 +543,7 @@ export function useAttachments({
         file => {
           if (current !== target.generation || target.jobs.get(key)?.controller !== controller) return
           target.jobs.delete(key)
+          forgetDraftFilePreview(item.file)
           update(target, items =>
             items.map(entry => (entry.key === key ? { ...entry, file, shrink: undefined, shrunkFrom: item.file.size } : entry)),
           )
@@ -578,10 +601,12 @@ export function useAttachments({
       ),
     )
       .then(ref => {
-        if (current !== target.generation || !target.items.some(item => item.key === key)) {
+        const entryItem = target.items.find(entry => entry.key === key)
+        if (current !== target.generation || !entryItem) {
           void api(`attachments/${ref.id}`, { method: 'DELETE' }).catch(() => {})
           return
         }
+        rememberUploadedRef(ref, entryItem.file, acknowledgedSecret)
         update(target, items => items.map(entry => (entry.key === key ? { ...entry, ref, status: 'ready', progress: 1 } : entry)))
       })
       .catch(cause => {
@@ -660,6 +685,7 @@ export function useAttachments({
     const item = target.items.find(item => item.key === key)
     target.jobs.get(key)?.controller.abort()
     target.jobs.delete(key)
+    if (item) forgetDraftFilePreview(item.file, item.ref?.id)
     if (item?.ref) void api(`attachments/${item.ref.id}`, { method: 'DELETE' }).catch(() => {})
     setError('', target)
     update(target, items => items.filter(item => item.key !== key))

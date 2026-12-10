@@ -9,7 +9,9 @@ import { PictureGroup, useInPictureGroup, usePictureViewer } from './PictureView
 import { drawableMedia, type MediaKind, type ResolvedMedia } from '../preview/fileImages.ts'
 import {
   invalidateAttachmentMedia,
+  isImageLoaded,
   peekAttachmentMedia,
+  peekLocalAttachmentPreview,
   resolveAttachmentMedia,
   type ResolvedAttachmentMedia,
 } from '../preview/mediaCache.ts'
@@ -61,12 +63,13 @@ export function MessageAttachment({
   const cached =
     drawn && sessionId && open && retry?.key !== key ? peekAttachmentMedia(sessionId, attachment.id, attachment.sha256) : undefined
   const resolved = failed === key ? undefined : media?.key === key ? media.resolved : cached && cached !== 'failed' ? cached : undefined
-  const picture = type === 'image' && resolved ? resolved.url : undefined
+  const localSrc = drawn && !inline && failed !== key ? peekLocalAttachmentPreview(attachment.id, attachment.sha256, sessionId) : undefined
+  const picture = type === 'image' ? (resolved ? resolved.url : localSrc) : undefined
   const needsResolve = drawn && !!sessionId && !!open && (retry?.key === key || (!resolved && failed !== key && cached !== 'failed'))
 
   useEffect(() => {
     const again = retry?.key === key
-    if (!needsResolve || !sessionId || (!seen && !again)) return
+    if (!needsResolve || !sessionId || (!seen && !again && !localSrc)) return
     const controller = new AbortController()
     void resolveAttachmentMedia(sessionId, attachment, type as MediaKind, controller.signal, again ? { force: true } : undefined)
       .then(found => {
@@ -81,7 +84,7 @@ export function MessageAttachment({
     return () => {
       controller.abort()
     }
-  }, [needsResolve, seen, key, sessionId, attachment, type, retry])
+  }, [needsResolve, seen, localSrc, key, sessionId, attachment, type, retry])
 
   const openPane = () => {
     if (sessionId) open?.({ sessionId, reference: attachment.name, attachmentId: attachment.id })
@@ -112,17 +115,23 @@ export function MessageAttachment({
   const asMedia = !!shown && drawableMedia(shown, here)
   const holding = drawnInline && !shown
   // A sent picture drawn on its tile is shown large over the page the same way.
+  const previewUrl =
+    resolved?.thumbUrl && (localSrc === undefined || isImageLoaded(resolved.thumbUrl))
+      ? resolved.thumbUrl
+      : localSrc && localSrc !== picture
+        ? localSrc
+        : resolved?.thumbUrl
   const large = usePictureViewer(
     picture && !asMedia && !holding
       ? {
           url: picture,
-          ...(resolved?.thumbUrl ? { previewUrl: resolved.thumbUrl } : {}),
+          ...(previewUrl ? { previewUrl } : {}),
           name: attachment.name,
           fileName: attachment.name,
           ...(width && height ? { width, height } : {}),
-          download: resolved?.download === true,
+          download: resolved ? resolved.download === true : false,
           ...(sessionId && open ? { openInFiles: openPane } : {}),
-          renew: () => renewHandle(),
+          ...(resolved ? { renew: () => renewHandle() } : {}),
           element: () => anchor.current,
         }
       : undefined,
@@ -161,9 +170,11 @@ export function MessageAttachment({
       )
     }
   }
-  const tileLoading = drawn && !!sessionId && !!open && failed !== key && cached !== 'failed' && !resolved
-  const tileSrc = resolved ? (type === 'image' && resolved.thumbUrl ? resolved.thumbUrl : resolved.url) : undefined
+  const tileLoading = drawn && !!sessionId && !!open && failed !== key && cached !== 'failed' && !resolved && !localSrc
+  const tileSrc = resolved ? (type === 'image' && resolved.thumbUrl ? resolved.thumbUrl : resolved.url) : localSrc
   const tileFallback = resolved && type === 'image' && resolved.thumbUrl ? resolved.url : undefined
+  const tilePlaceholder = resolved && type === 'image' && localSrc && localSrc !== tileSrc ? localSrc : undefined
+  const canOpen = Boolean(picture || (sessionId && open))
   return (
     <div className={corner ? 'attachment-draft' : 'message-attachment'} data-state={corner ? 'ready' : undefined} data-type={type}>
       <AttachmentTile
@@ -172,10 +183,11 @@ export function MessageAttachment({
         type={type}
         {...(tileSrc ? { src: tileSrc } : {})}
         {...(tileFallback ? { fallbackSrc: tileFallback } : {})}
+        {...(tilePlaceholder ? { placeholderSrc: tilePlaceholder } : {})}
         loading={tileLoading}
         label={`${attachment.name} ${sizeText(attachment.size)}`}
         title={`${attachment.name} · ${sizeText(attachment.size)}`}
-        disabled={!sessionId || !open}
+        disabled={!canOpen}
         corner={corner}
         onBroken={() => renewHandle()}
         onOpen={() => {

@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import {
   type AppSnapshot,
+  type AttachmentRef,
   type HostCatalog,
   type ModelRef,
   type FileMention,
@@ -61,6 +62,7 @@ import {
 } from '../core/sendingMessage.ts'
 import { defineCopy } from '../core/i18n.ts'
 import { snapshotAuthority } from '../core/useHarness.ts'
+import { peekLocalAttachmentRefs } from '../preview/mediaCache.ts'
 
 const COPY = defineCopy(
   {
@@ -276,7 +278,17 @@ export function useSubmission({
   if (destination.current.selectedId !== selectedId || destination.current.creating !== creating)
     destination.current = { selectedId, creating, epoch: destination.current.epoch + 1 }
   const requestOrigins = useRef(
-    new Map<string, { target: SubmissionTargetKey; epoch: number; consumedDraft: boolean; stay: boolean; startDisplay?: StartDisplay }>(),
+    new Map<
+      string,
+      {
+        target: SubmissionTargetKey
+        epoch: number
+        consumedDraft: boolean
+        stay: boolean
+        startDisplay?: StartDisplay
+        attachments?: AttachmentRef[]
+      }
+    >(),
   )
   /** A new session started now stays in the background: the person started it from the board's 新建. */
   const stayRef = useRef(false)
@@ -704,6 +716,9 @@ export function useSubmission({
     if (attachmentIds?.length && !retry && resend === undefined) submission.attachmentIds = attachmentIds
     // An uncertain delivery never rebinds a retry to the input currently on screen.
     const earlier = requestOrigins.current.get(submission.requestId)
+    const knownAttachments =
+      earlier?.attachments ?? (submission.attachmentIds?.length ? peekLocalAttachmentRefs(submission.attachmentIds) : undefined)
+    const attachments = knownAttachments?.length ? knownAttachments : undefined
     const startDisplay =
       !retry && submission.sessionId === undefined && catalog && findHarness(catalog, choice.harnessId)?.level === 'L3'
         ? { choice, catalog, owner: snapshotAuthority(snapshot) }
@@ -711,6 +726,7 @@ export function useSubmission({
     const origin = {
       target,
       ...(startDisplay ? { startDisplay } : {}),
+      ...(attachments ? { attachments } : {}),
       epoch: destination.current.epoch,
       // After a reload only the stored submission says where it came from.
       consumedDraft: earlier?.consumedDraft ?? (resend === undefined && fromInput(submission)),
@@ -757,7 +773,14 @@ export function useSubmission({
     setOutgoingByTarget(previous => {
       const next = new Map(previous)
       if (submission.queue || submission.steer) next.delete(target)
-      else next.set(target, { submission, sessionId: submission.sessionId ?? null, state: 'sending', startedAt: Date.now() })
+      else
+        next.set(target, {
+          submission,
+          sessionId: submission.sessionId ?? null,
+          state: 'sending',
+          startedAt: Date.now(),
+          ...(attachments ? { attachments } : {}),
+        })
       return next
     })
     setError('', target)
@@ -799,6 +822,7 @@ export function useSubmission({
               sessionId,
               state: 'accepted',
               startedAt: Date.now(),
+              ...(attachments ? { attachments } : {}),
               ...(submission.itemId && result.outside ? { itemOutside: result.outside } : {}),
             }
       setOutgoingByTarget(previous => {

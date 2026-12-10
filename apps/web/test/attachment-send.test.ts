@@ -6,12 +6,25 @@ import type { AppSnapshot, AttachmentCapabilities, AttachmentRef } from '@latch-
 import {
   clearAllAttachmentTrays,
   clearAttachmentTray,
+  discardAttachmentTray,
   markAttachmentTrayReleased,
   useAttachments,
   type AttachmentDraftController,
 } from '../src/hooks/useAttachments.ts'
 import { useSubmission } from '../src/hooks/useSubmission.ts'
 import { useDelegation } from '../src/agents/useAgentWrites.ts'
+import { SendingMessage } from '../src/components/SendingMessage.tsx'
+import { MessageAttachments } from '../src/components/MessageAttachments.tsx'
+import { FileSession } from '../src/components/FileChip.tsx'
+import { FileOpenContext } from '../src/preview/fileContext.ts'
+import {
+  acquireDraftFilePreview,
+  bindMediaAuthority,
+  markImageLoaded,
+  peekLocalAttachmentPreview,
+  peekLocalAttachmentRef,
+  resetMediaCaches,
+} from '../src/preview/mediaCache.ts'
 
 ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
 
@@ -130,6 +143,7 @@ function stubAttachmentNetwork(onPrompt?: () => Promise<Response>) {
 
 afterEach(() => {
   clearAllAttachmentTrays(false)
+  resetMediaCaches()
   localStorage.clear()
   vi.unstubAllGlobals()
 })
@@ -369,6 +383,257 @@ describe('clearing attachments synchronously when a submission is accepted', () 
         releaseRefresh()
         expect(await startPromise).toBe('session-1')
       })
+    } finally {
+      act(() => root.unmount())
+    }
+  })
+})
+
+describe('rendering attachment tiles immediately during send and across confirmation', () => {
+  it('draws image tiles immediately while sending (including image-only sends) and holds the decoded preview across Host handle resolution', async () => {
+    let releasePrompt!: (response: Response) => void
+    const promptPending = new Promise<Response>(resolve => {
+      releasePrompt = resolve
+    })
+    let releaseResolve!: (response: Response) => void
+    const resolvePending = new Promise<Response>(resolve => {
+      releaseResolve = resolve
+    })
+
+    const { fetchMock } = stubAttachmentNetwork(() => promptPending)
+    const baseFetch = fetchMock.getMockImplementation()!
+    fetchMock.mockImplementation(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url
+      if (url.endsWith('/attachments/resolve') || /\/attachments\/[^/]+\/resolve$/u.test(url)) return resolvePending
+      return baseFetch(input, init)
+    })
+
+    const createdUrls: string[] = []
+    const revokedUrls: string[] = []
+    vi.spyOn(URL, 'createObjectURL').mockImplementation(() => {
+      const url = `blob:http://localhost:3000/preview-${createdUrls.length + 1}`
+      createdUrls.push(url)
+      return url
+    })
+    vi.spyOn(URL, 'revokeObjectURL').mockImplementation(url => {
+      revokedUrls.push(url)
+    })
+
+    const snapshot = makeSnapshot()
+    let attachments!: AttachmentDraftController
+    let submission!: ReturnType<typeof useSubmission>
+
+    function Harness({ confirmed }: { confirmed?: AttachmentRef[] }) {
+      submission = useSubmission({
+        snapshot,
+        access: { legacy: false, local: true },
+        selectedId: 'session-1',
+        atStart: () => false,
+        creating: false,
+        creatorAllowed: false,
+        select: () => {},
+        refresh: async () => {},
+        onSent: (_id, sent, { consumedDraft }) => {
+          if (consumedDraft && !sent.pluginCreation) clearAttachmentTray(sent.sessionId ? `session:${sent.sessionId}` : 'new')
+        },
+      })
+      attachments = useAttachments({
+        enabled: true,
+        sessionId: 'session-1',
+        trayKey: 'session:session-1',
+        selection: { harnessId: 'standard' },
+        locked: submission.sending || submission.pending !== null,
+      })
+      if (confirmed) {
+        return createElement(
+          FileOpenContext.Provider,
+          { value: () => {} },
+          createElement(
+            FileSession.Provider,
+            { value: { id: 'session-1' } },
+            createElement(MessageAttachments, { attachments: confirmed }),
+          ),
+        )
+      }
+      return submission.sendingMessage ? createElement(SendingMessage, { view: submission.sendingMessage }) : null
+    }
+
+    const container = document.createElement('div')
+    document.body.append(container)
+    const root = createRoot(container)
+    try {
+      await act(async () => {
+        root.render(createElement(Harness))
+      })
+
+      const file = new File([new Uint8Array([1, 2, 3, 4])], 'diagram.png', { type: 'image/png' })
+      // DraftAttachmentCard acquires and decodes the local object URL before send.
+      const draftUrl = acquireDraftFilePreview(file)!
+      expect(draftUrl).toBe('blob:http://localhost:3000/preview-1')
+      markImageLoaded(draftUrl)
+
+      await act(async () => {
+        attachments.add([file])
+      })
+      expect(attachments.items).toHaveLength(1)
+      const uploadedRef = attachments.items[0]!.ref!
+      expect(peekLocalAttachmentPreview(uploadedRef.id, uploadedRef.sha256)).toBe(draftUrl)
+
+      // Send an image-only message (empty prompt): while POST is still in flight, the image tile renders directly with no count text or skeleton.
+      const ids = await act(async () => attachments.wait())
+      let submitPromise!: Promise<boolean>
+      await act(async () => {
+        submitPromise = submission.submit(undefined, undefined, undefined, ids)
+      })
+
+      expect(submission.sendingMessage?.state).toBe('sending')
+      expect(submission.sendingMessage?.attachments).toEqual([uploadedRef])
+      expect(container.querySelector('.sending-attachments')).toBeNull()
+      expect(container.querySelector('.attachment-tile-skeleton')).toBeNull()
+      const sendingImg = container.querySelector<HTMLImageElement>('.sending-message .message-attachments img')
+      expect(sendingImg?.getAttribute('src')).toBe(draftUrl)
+      expect(sendingImg?.hasAttribute('data-loaded')).toBe(true)
+      expect(sendingImg?.hasAttribute('data-instant')).toBe(true)
+
+      // Host confirms the submission; tray clears without revoking the bound preview URL.
+      await act(async () => {
+        releasePrompt(Response.json({ sessionId: 'session-1' }))
+        expect(await submitPromise).toBe(true)
+      })
+      expect(revokedUrls).toEqual([])
+
+      // Confirmed MessageAttachments mounts in Transcript before /attachments/resolve answers: Frame 0 still draws draftUrl with no skeleton.
+      await act(async () => {
+        root.render(createElement(Harness, { confirmed: [{ ...uploadedRef, width: 640, height: 480 }] }))
+      })
+      expect(container.querySelector('.attachment-tile-skeleton')).toBeNull()
+      const initialConfirmedImg = container.querySelector<HTMLImageElement>('.message-attachments img')
+      expect(initialConfirmedImg?.getAttribute('src')).toBe(draftUrl)
+      expect(initialConfirmedImg?.hasAttribute('data-loaded')).toBe(true)
+
+      // Once /attachments/resolve answers with a Host handle, placeholder keeps draftUrl visible behind <img> until the Host URL loads.
+      const handle = 'H'.repeat(22)
+      await act(async () => {
+        releaseResolve(
+          Response.json({
+            file: {
+              handle,
+              name: uploadedRef.name,
+              root: 'attachment',
+              path: uploadedRef.name,
+              ext: 'png',
+              kind: 'image',
+              mime: 'image/png',
+              size: uploadedRef.size,
+              mtime: 0,
+              etag: `"${uploadedRef.sha256.slice(0, 32)}"`,
+              limit: uploadedRef.size,
+              secret: false,
+              source: 'attachment',
+              attachmentId: uploadedRef.id,
+              width: 640,
+              height: 480,
+              actions: { preview: true, download: true, reveal: false, quicklook: false, open: false },
+            },
+          }),
+        )
+        await new Promise(resolve => setTimeout(resolve, 25))
+      })
+
+      const hostUrl = `/link/api/attachments/${handle}/content`
+      const loadingHostImg = container.querySelector<HTMLImageElement>('.message-attachments img')
+      expect(loadingHostImg?.getAttribute('src')).toBe(hostUrl)
+      expect(loadingHostImg?.hasAttribute('data-instant')).toBe(true)
+      expect(container.querySelector('.attachment-tile-skeleton')).toBeNull()
+      const placeholder = container.querySelector<HTMLElement>('.attachment-tile-placeholder')
+      expect(placeholder?.style.backgroundImage).toContain(draftUrl)
+
+      // Firing load on the Host image retires the placeholder cleanly.
+      await act(async () => {
+        loadingHostImg!.dispatchEvent(new Event('load'))
+      })
+      expect(container.querySelector('.attachment-tile-placeholder')).toBeNull()
+      expect(loadingHostImg?.hasAttribute('data-loaded')).toBe(true)
+    } finally {
+      act(() => root.unmount())
+      container.remove()
+    }
+  })
+
+  it('falls back to the count line after a reload when attachment metadata is absent, and revokes previews on discard or authority change', async () => {
+    stubAttachmentNetwork()
+    const revokedUrls: string[] = []
+    let seq = 0
+    vi.spyOn(URL, 'createObjectURL').mockImplementation(() => `blob:http://localhost:3000/local-${++seq}`)
+    vi.spyOn(URL, 'revokeObjectURL').mockImplementation(url => {
+      revokedUrls.push(url)
+    })
+
+    bindMediaAuthority('host-a:device-1')
+    let attachments!: AttachmentDraftController
+    function DraftOnly() {
+      attachments = useAttachments({
+        enabled: true,
+        sessionId: 'session-a',
+        trayKey: 'session:session-a',
+        selection: { harnessId: 'standard' },
+        locked: false,
+      })
+      return null
+    }
+
+    const container = document.createElement('div')
+    const root = createRoot(container)
+    try {
+      await act(async () => {
+        root.render(createElement(DraftOnly))
+      })
+      const first = new File([new Uint8Array([1, 2])], 'first.png', { type: 'image/png' })
+      const second = new File([new Uint8Array([3, 4])], 'second.png', { type: 'image/png' })
+      await act(async () => {
+        attachments.add([first, second])
+      })
+      const firstRef = attachments.items[0]!.ref!
+      const secondRef = attachments.items[1]!.ref!
+      const firstUrl = peekLocalAttachmentPreview(firstRef.id, firstRef.sha256)!
+      const secondUrl = peekLocalAttachmentPreview(secondRef.id, secondRef.sha256)!
+      expect(firstUrl).toContain('blob:')
+      expect(secondUrl).toContain('blob:')
+
+      // Removing an unsent draft revokes its object URL immediately.
+      await act(async () => {
+        attachments.remove(attachments.items[0]!.key)
+      })
+      expect(peekLocalAttachmentRef(firstRef.id)).toBeUndefined()
+      expect(revokedUrls).toContain(firstUrl)
+
+      // Discarding the tray or switching authority revokes remaining previews.
+      act(() => {
+        discardAttachmentTray('session:session-a')
+      })
+      expect(peekLocalAttachmentRef(secondRef.id)).toBeUndefined()
+      expect(revokedUrls).toContain(secondUrl)
+
+      // An unconfirmed submission restored from localStorage after a reload (only attachmentIds known) still displays the count fallback.
+      await act(async () => {
+        root.render(
+          createElement(SendingMessage, {
+            view: {
+              submission: {
+                requestId: 'reloaded-req',
+                prompt: '',
+                sessionId: 'session-a',
+                attachmentIds: ['A'.repeat(22), 'B'.repeat(22)],
+              },
+              sessionId: 'session-a',
+              state: 'unknown',
+              startedAt: Date.now(),
+            },
+          }),
+        )
+      })
+      expect(container.querySelector('.sending-attachments')?.textContent).toContain('2')
+      bindMediaAuthority('host-b:device-2')
     } finally {
       act(() => root.unmount())
     }

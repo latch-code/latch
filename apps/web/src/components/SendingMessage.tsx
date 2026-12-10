@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react'
 import { Count } from '@latch-code/ui'
 import type { SendingMessage as SendingView } from '../core/sendingMessage.ts'
 import { defineCopy } from '../core/i18n.ts'
+import { peekLocalAttachmentRefs } from '../preview/mediaCache.ts'
 import { MessageRow } from './MessageRow.tsx'
 
 const COPY = defineCopy(
@@ -43,7 +44,10 @@ export function SendingMessage({ view, showUnknown = true }: { view: SendingView
     const timer = setTimeout(() => setSlow(true), Math.max(0, 500 - (Date.now() - view.startedAt)))
     return () => clearTimeout(timer)
   }, [view.startedAt])
-  const attachments = view.submission.attachmentIds?.length ?? 0
+  const shownAttachments = view.attachments?.length ? view.attachments : peekLocalAttachmentRefs(view.submission.attachmentIds)
+  const totalAttachments = view.submission.attachmentIds?.length ?? shownAttachments.length
+  const unshownAttachments = Math.max(0, totalAttachments - shownAttachments.length)
+  const showMessage = Boolean(view.submission.prompt) || shownAttachments.length > 0
   return (
     <div
       className="sending-message"
@@ -51,18 +55,19 @@ export function SendingMessage({ view, showUnknown = true }: { view: SendingView
       onAnimationStart={event => {
         if (event.animationName === 'message-rise') markSendingBubblePainted(view.submission.requestId)
       }}>
-      {view.submission.prompt && (
+      {showMessage && (
         <MessageRow
           message={{
             id: `pending:${view.submission.requestId}`,
             requestId: view.submission.requestId,
             role: 'user',
             text: view.submission.prompt,
+            ...(shownAttachments.length ? { attachments: shownAttachments } : {}),
           }}
           arrived={view.state === 'sending'}
         />
       )}
-      {attachments > 0 && <p className="sending-attachments">{COPY.attachments(attachments)}</p>}
+      {unshownAttachments > 0 && <p className="sending-attachments">{COPY.attachments(unshownAttachments)}</p>}
       {((view.state === 'unknown' && showUnknown) || (view.state === 'sending' && slow)) && (
         <div className="sending-message-status" data-state={view.state} role="status">
           {view.state === 'unknown' ? COPY.unknown : COPY.sending}
