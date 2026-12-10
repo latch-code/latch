@@ -103,6 +103,25 @@ describe('message-level changes negotiated with delta-v2', () => {
     expect(wire(base)).toEqual(wire(next.detail))
   })
 
+  it('keeps the subscription when a tool row ID exceeds the message-change wire limit', () => {
+    const encoder = v2()
+    const rows = history(10)
+    encoder.encode(state(rows, 1))
+    // ACP accepts a 256-character toolCallId; the runtime scopes it to the turn before storing the row.
+    const id = `tool:1:${'c'.repeat(256)}`
+    const started = state([...rows, tool(id, 'running')], 2)
+    const completed = state([...rows, tool(id, 'done')], 3)
+    for (const event of [started, completed]) {
+      const frame = encoder.encode(event)
+      const received = frame.type === 'task-messages' ? taskMessages(wire(frame)) : frame
+      expect(received).toMatchObject({ type: 'task-state', stream: { stateSeq: event.revision }, detail: wire(event.detail) })
+    }
+    const next = state([...completed.detail.messages, tool(id.slice(0, 256), 'next')], 4)
+    const delta = encoder.encode(next)
+    expect(delta).toMatchObject({ type: 'task-messages', baseSeq: 3, stream: { stateSeq: 4 } })
+    expect(wire(apply(completed.detail, delta as TaskMessagesEvent))).toEqual(wire(next.detail))
+  })
+
   it('compares rows that are not frozen by content, since a driver may change one in place', () => {
     const encoder = v2()
     const mutable: Message = { id: 'live-tool', role: 'tool', text: 'running' }
