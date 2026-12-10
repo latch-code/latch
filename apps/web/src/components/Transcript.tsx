@@ -202,8 +202,19 @@ function containsStep(rows: readonly WorkStep[], id: string | undefined): boolea
 /**
  * The first steps in a section, with a second disclosure for the rest. Find and reveal can mount both disclosures.
  */
-function StepList({ rows, context, visible }: { rows: readonly WorkStep[]; context: RowContext; visible: boolean }) {
-  const [rest, setRest] = useState<Disclosure>('unopened')
+function StepList({
+  rows,
+  context,
+  visible,
+  rest,
+  setRest,
+}: {
+  rows: readonly WorkStep[]
+  context: RowContext
+  visible: boolean
+  rest: Disclosure
+  setRest: (rest: Disclosure) => void
+}) {
   const all = rest === 'open'
   const restId = useId()
   const hydration = useContext(TranscriptHydrationContext)
@@ -252,19 +263,28 @@ function StepRows({ rows, context, visible }: { rows: readonly WorkStep[]; conte
   return rows.map(item => <WorkRow key={workItemKey(item)} item={item} context={context} visible={visible} />)
 }
 
-const workItemKey = (item: WorkItem): string =>
-  item.kind === 'steps' ? `steps:${workItemKey(item.items[0]!)}` : `${item.kind}:${item.message.id}`
+const workItemKey = (item: WorkStep): string => `${item.kind}:${item.message.id}`
+
+type WorkSection = Extract<WorkItem, { kind: 'steps' }>
+
+interface SectionView {
+  key: number
+  body: Disclosure
+  rest: Disclosure
+}
 
 interface StepsRowProps {
   items: readonly WorkStep[]
   context: RowContext
+  view: SectionView
+  onDisclosure: (key: number, part: 'body' | 'rest', value: Disclosure) => void
   clock?: RunLive | undefined
   /** The turn ends with this section and its next step has not arrived. */
   between?: boolean
 }
 
 /** One disclosure at the section’s original position, from its first activity through the settled reply. */
-const StepsRow = memo(function StepsRow({ items, context, clock, between = false }: StepsRowProps) {
+const StepsRow = memo(function StepsRow({ items, context, view, onDisclosure, clock, between = false }: StepsRowProps) {
   const locale = useLocale()
   const bodyId = useId()
   const last = items.at(-1)
@@ -289,12 +309,11 @@ const StepsRow = memo(function StepsRow({ items, context, clock, between = false
     ?? (thinking || waiting ? (context.person ? THOUGHT_WORDS.live : MESSAGE_COPY.thinking) : settledThoughtWords(duration, context.person))
   const text = thought?.reasoning
   const sections = useMemo(() => (text ? reasoningSections(text, thinking) : undefined), [text, thinking])
-  const [disclosure, setDisclosure] = useState<Disclosure>('unopened')
-  const open = disclosure === 'open'
+  const open = view.body === 'open'
   const hydration = useContext(TranscriptHydrationContext)
   // An unopened live section can grow beyond the mounting budget. Keep its contents after the reader opens it.
   const lazy =
-    disclosure === 'unopened' && !hydration.forceMount && items.length > DEFER_WORK_STEPS && !containsStep(items, hydration.revealMessageId)
+    view.body === 'unopened' && !hydration.forceMount && items.length > DEFER_WORK_STEPS && !containsStep(items, hydration.revealMessageId)
   // An open group shows activity on the step itself. A lone thought owns its body and keeps the indicator here.
   const showSpinner = waiting || (summary.running && (!open || thought !== undefined))
   return (
@@ -307,7 +326,7 @@ const StepsRow = memo(function StepsRow({ items, context, clock, between = false
         aria-expanded={open}
         aria-controls={bodyId}
         onClick={() => {
-          setDisclosure(open ? 'closed' : 'open')
+          onDisclosure(view.key, 'body', open ? 'closed' : 'open')
         }}>
         {showSpinner ? (
           <span className="kind-glyph" aria-hidden="true">
@@ -329,12 +348,20 @@ const StepsRow = memo(function StepsRow({ items, context, clock, between = false
         open={open}
         lazy={lazy}
         onReveal={() => {
-          setDisclosure('open')
+          onDisclosure(view.key, 'body', 'open')
         }}>
         {sections ? (
           <ThinkingBody sections={sections} open={open} streaming={thinking} observe={context.observeStream === true && !context.frozen} />
         ) : !thought && !lazy ? (
-          <StepList rows={items} context={context} visible={open} />
+          <StepList
+            rows={items}
+            context={context}
+            visible={open}
+            rest={view.rest}
+            setRest={value => {
+              onDisclosure(view.key, 'rest', value)
+            }}
+          />
         ) : null}
       </Collapse>
     </div>
@@ -359,17 +386,12 @@ function WorkRow({
   context,
   onRetry,
   visible = true,
-  clock,
-  between,
 }: {
-  item: WorkItem
+  item: WorkStep
   context: RowContext
   onRetry?: (() => void) | undefined
   visible?: boolean
-  clock?: RunLive | undefined
-  between?: boolean
 }) {
-  if (item.kind === 'steps') return <StepsRow items={item.items} context={context} clock={clock} between={between === true} />
   if (item.kind === 'tool' && item.message.subagent) return <SubagentRow message={item.message} frozen={context.frozen} />
   if (item.kind === 'tool') return <ToolRow message={item.message} context={context} onRetry={onRetry} />
   const streaming = visible && item.message.id === context.streamingId
@@ -389,6 +411,57 @@ function WorkRow({
 
 type WorkBlock = Extract<TurnBlock, { kind: 'work' }>
 
+interface WorkSections {
+  items: readonly WorkItem[]
+  views: ReadonlyMap<string, SectionView>
+  nextKey: number
+}
+
+const sectionHead = (section: WorkSection): string => workItemKey(section.items[0]!)
+
+function inheritedDisclosure(views: readonly SectionView[], part: 'body' | 'rest'): Disclosure {
+  if (views.some(view => view[part] === 'open')) return 'open'
+  return views.some(view => view[part] === 'closed') ? 'closed' : 'unopened'
+}
+
+/** An exception can split a section. Its surviving steps keep the disclosure, and the focused part keeps the section key. */
+function workSections(items: readonly WorkItem[], previous?: WorkSections, focusedId?: string): WorkSections {
+  const sections = items.filter(item => item.kind === 'steps')
+  // Appended steps and streamed reasoning usually leave every section head in place. Keep the latest items for when
+  // a head does change, and only then match the individual steps across sections.
+  if (previous && sections.length === previous.views.size && sections.every(section => previous.views.has(sectionHead(section))))
+    return { ...previous, items }
+
+  const previousByStep = new Map<string, SectionView>()
+  if (previous) {
+    for (const item of previous.items) {
+      if (item.kind !== 'steps') continue
+      const view = previous.views.get(sectionHead(item))!
+      for (const step of item.items) previousByStep.set(workItemKey(step), view)
+    }
+  }
+  const focusedKey = focusedId === undefined ? undefined : `tool:${focusedId}`
+  const focusedView = focusedKey === undefined ? undefined : previousByStep.get(focusedKey)
+  const focused =
+    focusedView === undefined ? undefined : sections.find(section => section.items.some(step => workItemKey(step) === focusedKey))
+  const ordered = focused ? [focused, ...sections.filter(section => section !== focused)] : sections
+  const views = new Map<string, SectionView>()
+  const used = new Set<number>()
+  let nextKey = previous?.nextKey ?? 0
+  for (const section of ordered) {
+    const inherited = previousByStep.size
+      ? section.items.map(step => previousByStep.get(workItemKey(step))).filter(view => view !== undefined)
+      : NONE
+    const kept = (section === focused ? focusedView : undefined) ?? inherited.find(view => !used.has(view.key))
+    const key = kept?.key ?? nextKey++
+    used.add(key)
+    const body = inheritedDisclosure(inherited, 'body')
+    const rest = inheritedDisclosure(inherited, 'rest')
+    views.set(sectionHead(section), kept?.body === body && kept.rest === rest ? kept : { key, body, rest })
+  }
+  return { items, views, nextKey }
+}
+
 interface WorkBlockProps {
   block: WorkBlock
   context: RowContext
@@ -400,22 +473,49 @@ interface WorkBlockProps {
 }
 
 const WorkBlockView = memo(function WorkBlockView({ block, context, clock, clockStep, between, retryId, onRetry }: WorkBlockProps) {
+  const [focusedId, setFocusedId] = useState<string>()
+  const [seenSections, setSections] = useState(() => workSections(block.items))
+  const sections = seenSections.items === block.items ? seenSections : workSections(block.items, seenSections, focusedId)
+  if (sections !== seenSections) setSections(sections)
+  const disclose = useCallback((key: number, part: 'body' | 'rest', value: Disclosure) => {
+    setSections(previous => {
+      for (const [section, view] of previous.views) {
+        if (view.key !== key || view[part] === value) continue
+        return { ...previous, views: new Map(previous.views).set(section, { ...view, [part]: value }) }
+      }
+      return previous
+    })
+  }, [])
   return (
     <SubagentApprovals.Provider value={context.approvals}>
-      <div className="work-rows">
+      <div
+        className="work-rows"
+        onFocus={event => {
+          setFocusedId(event.target.closest<HTMLElement>('[data-message-id]')?.dataset.messageId)
+        }}
+        onBlur={event => {
+          if (!event.currentTarget.contains(event.relatedTarget)) setFocusedId(undefined)
+        }}>
         {gathered(block.items).map(item => {
           if (item.kind === 'team')
             return <SubagentGroup key={`team:${item.messages[0]!.id}`} messages={item.messages} frozen={context.frozen} />
-          const ownsClock = item.kind === 'steps' && item.items[0] === clockStep
+          if (item.kind === 'steps') {
+            const view = sections.views.get(sectionHead(item))!
+            const ownsClock = item.items[0] === clockStep
+            return (
+              <StepsRow
+                key={view.key}
+                items={item.items}
+                context={context}
+                view={view}
+                onDisclosure={disclose}
+                clock={ownsClock ? clock : undefined}
+                between={ownsClock && between === true}
+              />
+            )
+          }
           return (
-            <WorkRow
-              key={workItemKey(item)}
-              item={item}
-              context={context}
-              clock={ownsClock ? clock : undefined}
-              between={ownsClock && between === true}
-              onRetry={item.kind === 'tool' && item.message.id === retryId ? onRetry : undefined}
-            />
+            <WorkRow key={workItemKey(item)} item={item} context={context} onRetry={item.message.id === retryId ? onRetry : undefined} />
           )
         })}
       </div>
@@ -522,6 +622,8 @@ function sameClock(left: RunLive | undefined, right: RunLive | undefined): boole
 function sameStepsProps(left: StepsRowProps, right: StepsRowProps): boolean {
   return (
     left.items === right.items
+    && left.view === right.view
+    && left.onDisclosure === right.onDisclosure
     && sameClock(left.clock, right.clock)
     && left.between === right.between
     && sameRowContext(left.context, right.context)
