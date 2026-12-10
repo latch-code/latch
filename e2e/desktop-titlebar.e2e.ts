@@ -1,18 +1,48 @@
 import { _electron, type ElectronApplication, type Page } from '@playwright/test'
 import { execFile } from 'node:child_process'
+import { randomUUID } from 'node:crypto'
 import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { promisify } from 'node:util'
 import { expect, it } from 'vitest'
+import type { AppSnapshot, CustomAgent, TaskDetail } from '@latch-code/protocol'
 import { writeHostState } from '@latch-code/host/host-state'
 import { desktopShellEnvironment } from '@latch-code/host/desktop-host'
 import { latchEnv } from '@latch-code/host/env'
-import { startTestHost } from './helpers/host.ts'
+import { startTestHost, type TestHost } from './helpers/host.ts'
 import { switchView } from './helpers/workbench.ts'
 
 const OUT = 'test-results/desktop-titlebar'
 const run = promisify(execFile)
+
+async function launchDesktop(host: TestHost, root: string) {
+  await writeHostState(host.dataDir, {
+    version: 2,
+    pid: process.pid,
+    hostId: host.host.hostId,
+    instanceId: host.host.instanceId,
+    socketPath: host.host.socketPath,
+    loopbackOrigin: host.host.loopbackOrigin,
+    tlsOrigin: null,
+    startedAt: new Date().toISOString(),
+    dataDir: host.dataDir,
+  })
+  return _electron.launch({
+    args: [
+      resolve('apps/desktop/src/main.cjs'),
+      `--latch-host-state=${join(host.dataDir, 'host.json')}`,
+      `--latch-user-data=${join(root, 'electron')}`,
+      '--latch-onboarding=done',
+      '--use-mock-keychain',
+    ],
+    cwd: process.cwd(),
+    env: Object.fromEntries(
+      Object.entries(desktopShellEnvironment(process.env)).filter((entry): entry is [string, string] => entry[1] !== undefined),
+    ),
+    timeout: 30_000,
+  })
+}
 
 interface Lights {
   /** Window points per captured pixel row and column. */
@@ -137,31 +167,7 @@ it.skipIf(latchEnv(process.env, 'ELECTRON_E2E') !== '1' || process.platform !== 
     let app: ElectronApplication | undefined
     try {
       await mkdir(OUT, { recursive: true })
-      await writeHostState(host.dataDir, {
-        version: 2,
-        pid: process.pid,
-        hostId: host.host.hostId,
-        instanceId: host.host.instanceId,
-        socketPath: host.host.socketPath,
-        loopbackOrigin: host.host.loopbackOrigin,
-        tlsOrigin: null,
-        startedAt: new Date().toISOString(),
-        dataDir: host.dataDir,
-      })
-      app = await _electron.launch({
-        args: [
-          resolve('apps/desktop/src/main.cjs'),
-          `--latch-host-state=${join(host.dataDir, 'host.json')}`,
-          `--latch-user-data=${join(root, 'electron')}`,
-          '--latch-onboarding=done',
-          '--use-mock-keychain',
-        ],
-        cwd: process.cwd(),
-        env: Object.fromEntries(
-          Object.entries(desktopShellEnvironment(process.env)).filter((entry): entry is [string, string] => entry[1] !== undefined),
-        ),
-        timeout: 30_000,
-      })
+      app = await launchDesktop(host, root)
       const page = await app.firstWindow()
       await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0]!.setSize(1200, 800))
       await page.getByRole('button', { name: '继续', exact: true }).click()
@@ -255,4 +261,128 @@ it.skipIf(latchEnv(process.env, 'ELECTRON_E2E') !== '1' || process.platform !== 
     }
   },
   120_000,
+)
+
+it.skipIf(latchEnv(process.env, 'ELECTRON_E2E') !== '1' || process.platform !== 'darwin')(
+  'switches between the Agent chat and home while its first answer is streaming',
+  async () => {
+    const root = await mkdtemp(join(tmpdir(), 'latch-electron-agent-titlebar-'))
+    let startReply!: () => void
+    let finishReply!: () => void
+    const waitingForText = new Promise<void>(resolve => {
+      startReply = resolve
+    })
+    const waitingToFinish = new Promise<void>(resolve => {
+      finishReply = resolve
+    })
+    let calls = 0
+    const host = await startTestHost({
+      demo: false,
+      plugins: [
+        {
+          id: 'titlebar-model',
+          name: 'Titlebar model',
+          version: '1',
+          description: '',
+          activate(context) {
+            context.registerProvider({
+              id: 'titlebar-model',
+              name: 'Titlebar model',
+              model: 'fixture',
+              async *stream() {
+                calls++
+                yield { type: 'reasoning', text: '正在整理来信。' }
+                await waitingForText
+                yield { type: 'text', text: '先列出已确认的事项。' }
+                await waitingToFinish
+                yield { type: 'text', text: '整理完毕。' }
+                yield { type: 'finish', reason: 'stop' }
+              },
+            })
+          },
+        },
+      ],
+    })
+    let app: ElectronApplication | undefined
+    try {
+      app = await launchDesktop(host, root)
+      const page = await app.firstWindow()
+      page.setDefaultTimeout(10000)
+      await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0]!.setSize(1200, 800))
+      await page.getByRole('button', { name: '继续', exact: true }).click()
+      await page.locator('.app-shell[data-connection="connected"]').waitFor()
+      const owner = await host.enroll({ listener: 'unix', dataScope: 'all' })
+      const agent = await owner.json<CustomAgent>('custom-agents', {
+        method: 'POST',
+        body: {
+          requestId: randomUUID(),
+          name: '文档助手',
+          harnessId: 'standard',
+          mode: 'agent',
+          model: { providerId: 'titlebar-model', model: 'fixture' },
+          skills: [],
+        },
+      })
+      await page.getByRole('radio', { name: '我的 Agent', exact: true }).filter({ visible: true }).click()
+      await page
+        .getByRole('navigation', { name: '我的 Agent', exact: true })
+        .getByRole('button', { name: /文档助手/u })
+        .first()
+        .click()
+      const input = page.getByRole('textbox', { name: '给文档助手发消息', exact: true })
+      await input.fill('请整理来信。')
+      await input.press('Meta+Enter')
+      const views = page.getByRole('radiogroup', { name: '视图切换', exact: true }).filter({ visible: true })
+      await page.locator('.agent-frame-actions').filter({ visible: true }).getByText('在想', { exact: true }).waitFor()
+      const chat = (await owner.json<AppSnapshot>('snapshot')).agentChats?.[agent.id]
+      if (chat?.state !== 'ready') throw new Error('Expected an active personal chat')
+      const detail = () => owner.json<TaskDetail>(`tasks/${chat.sessionId}`)
+      const home = views.getByRole('radio', { name: '主页', exact: true })
+      // CDP mouse input reaches the renderer even when macOS would consume the down as a window drag.
+      // Check the native drag geometry at the same point before exercising the renderer's mouse gesture.
+      const hit = await home.evaluate(button => {
+        const bar = document.querySelector('.app-shell > .titlebar')!
+        const area = bar.getBoundingClientRect()
+        const bounds = button.getBoundingClientRect()
+        const x = bounds.left + bounds.width / 2
+        const y = bounds.top + bounds.height / 2
+        const region = (element: Element) => getComputedStyle(element).getPropertyValue('-webkit-app-region')
+        let excluded = false
+        for (let node: Element | null = button; node; node = node.parentElement) {
+          if (region(node) === 'no-drag') excluded = true
+        }
+        return {
+          inTitlebar: x >= area.left && x < area.right && y >= area.top && y < area.bottom,
+          titlebar: region(bar),
+          excluded,
+        }
+      })
+      expect(hit).toEqual({ inTitlebar: true, titlebar: 'drag', excluded: true })
+      await home.hover()
+      await page.mouse.down()
+      startReply()
+      await page
+        .getByLabel('会话记录', { exact: true })
+        .filter({ visible: true })
+        .getByText('先列出已确认的事项。', { exact: false })
+        .waitFor()
+      await page.mouse.up()
+      await page.locator('[data-agent-workbench]').waitFor()
+      await views.getByRole('radio', { name: '对话', exact: true }).click()
+      const transcript = page.getByLabel('会话记录', { exact: true }).filter({ visible: true })
+      await transcript.getByText('先列出已确认的事项。', { exact: false }).waitFor()
+      expect((await detail()).summary.status).toBe('running')
+      finishReply()
+      await transcript.getByText('先列出已确认的事项。整理完毕。', { exact: false }).waitFor()
+      await expect.poll(async () => (await detail()).summary.status).toBe('idle')
+      expect((await owner.json<AppSnapshot>('snapshot')).agentChats?.[agent.id]).toEqual(chat)
+      expect(calls).toBe(1)
+    } finally {
+      startReply()
+      finishReply()
+      await app?.close().catch(() => {})
+      await host.close()
+      await rm(root, { recursive: true, force: true })
+    }
+  },
 )

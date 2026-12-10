@@ -666,10 +666,13 @@ button.agent-memory-topic:hover {
   color: var(--ink);
   text-align: left;
 }
+/* The Agent header overlaps Electron's draggable title row even when it lives outside the titlebar DOM. */
+.agent-frame :is(button, [tabindex]) {
+  -webkit-app-region: no-drag;
+}
 button.agent-frame-who {
   cursor: pointer;
   transition: background-color var(--m-micro) var(--e-micro);
-  -webkit-app-region: no-drag;
 }
 @media (hover: hover) {
   button.agent-frame-who:hover {
