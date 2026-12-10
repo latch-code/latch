@@ -1,4 +1,4 @@
-import { useEffect, useRef, type RefObject } from 'react'
+import { useEffect, useLayoutEffect, useRef, type RefObject } from 'react'
 import { holdsOlder, type TaskDetail } from '@latch-code/protocol'
 import { defineCopy } from '../core/i18n.ts'
 import { loadAllHistory, loadOlderHistory, onOlderRows, useHistoryLoad, useWholeHistory } from '../core/sessionHistory.ts'
@@ -27,6 +27,8 @@ const COPY = defineCopy(
 export const OLDER_NEAR = 1.25
 /** Older pages read one after another without the reader moving, at most. */
 export const OLDER_CHAIN = 3
+/** How long a session opened on a page shorter than its window waits, undrawn, for the page before it. */
+export const OLDER_FILL_MS = 200
 
 type Held = Pick<TaskDetail, 'summary' | 'history'>
 
@@ -43,6 +45,56 @@ export function useOlderHistory(detail: Held | null, scroller: RefObject<HTMLEle
   const chain = useRef(0)
   const live = useRef({ sessionId, older, loading: load.loading, failed: load.failed })
   live.current = { sessionId, older, loading: load.loading, failed: load.failed }
+
+  useLayoutEffect(() => {
+    chain.current = 0
+  }, [sessionId])
+  // A session opened on a newest page that does not fill its window would be drawn short and then filled from above.
+  // Its first frame is laid out undrawn, which is when the turns in view have their own heights; one that is short asks
+  // for the page before it and waits for it, for a moment at most.
+  const opened = useRef<string | null>(null)
+  const filling = useRef<{ sessionId: string; start: number | undefined; timer: ReturnType<typeof setTimeout>; frame: number } | null>(null)
+  useLayoutEffect(() => {
+    const element = scroller.current
+    const shown = () => {
+      if (!filling.current) return
+      clearTimeout(filling.current.timer)
+      cancelAnimationFrame(filling.current.frame)
+      filling.current = null
+      scroller.current?.removeAttribute('data-filling')
+    }
+    const waiting = filling.current
+    if (waiting && (waiting.sessionId !== sessionId || waiting.start !== start || !older || load.failed)) shown()
+    if (sessionId === null) opened.current = null
+    if (!element || sessionId === null || opened.current === sessionId) return
+    opened.current = sessionId
+    if (!older || load.failed) return
+    element.setAttribute('data-filling', '')
+    const measure = () => {
+      const now = filling.current
+      if (!now || now.sessionId !== sessionId) return
+      if (element.clientHeight <= 0 || element.scrollHeight > element.clientHeight + 1) return shown()
+      chain.current = 1
+      void loadOlderHistory(sessionId)
+    }
+    filling.current = {
+      sessionId,
+      start,
+      timer: setTimeout(shown, OLDER_FILL_MS),
+      frame: requestAnimationFrame(() => {
+        if (filling.current?.sessionId === sessionId) filling.current.frame = requestAnimationFrame(measure)
+      }),
+    }
+  }, [scroller, sessionId, start, older, load.failed])
+  useEffect(
+    () => () => {
+      if (!filling.current) return
+      clearTimeout(filling.current.timer)
+      cancelAnimationFrame(filling.current.frame)
+      filling.current = null
+    },
+    [],
+  )
 
   useEffect(() => {
     if (sessionId === null) return
@@ -81,10 +133,6 @@ export function useOlderHistory(detail: Held | null, scroller: RefObject<HTMLEle
       if (frame !== null) cancelAnimationFrame(frame)
     }
   }, [scroller, sessionId, older, start, load.loading])
-
-  useEffect(() => {
-    chain.current = 0
-  }, [sessionId])
 }
 
 /**

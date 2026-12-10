@@ -645,6 +645,17 @@ body:has(dialog[open], :popover-open:not(.ui-tooltip), .sidebar.is-open) .titleb
   margin: 0 auto;
   padding: var(--sp-16) var(--gutter) var(--sp-32);
 }
+/*
+ * Holding only its newest pages, a transcript shorter than its window lies at the end of it, where following leaves it:
+ * the page read before it goes in above and nothing drawn moves. Just opened, it waits undrawn a moment for that page.
+ */
+.transcript-content:has(> .older-history) {
+  min-height: 100%;
+  justify-content: flex-end;
+}
+.transcript[data-filling] > .transcript-content {
+  visibility: hidden;
+}
 .transcript-shell:has(> .conversation-rail) {
   --conversation-rail-width: 28px;
   container-type: inline-size;
