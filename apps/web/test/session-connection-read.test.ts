@@ -119,6 +119,23 @@ it('shares the authoritative read when the browser comes online and its new subs
       'snapshot',
       'tasks/session?history=tail',
     ])
+
+    // A probe that began on the closed stream cannot make a later opening ready before its own sync finishes.
+    open = false
+    blocked = new Promise<void>(resolve => {
+      release = resolve
+    })
+    await act(async () => handlers.onError())
+    open = true
+    await act(async () => handlers.onOpen())
+    let finishNewRead!: () => void
+    blocked = new Promise<void>(resolve => {
+      finishNewRead = resolve
+    })
+    await act(async () => release())
+    expect(harness.connection).toBe('reconnecting')
+    await act(async () => finishNewRead())
+    expect(harness.connection).toBe('connected')
   } finally {
     act(() => root.unmount())
     container.remove()
@@ -187,6 +204,7 @@ it('auto-retries after initial load failure, recovers transient sync errors whil
   let handlers!: EventStreamHandlers
   let open = false
   const streamReconnect = vi.fn()
+  let lastActivityAt = Date.now()
   const deferReconnect = vi.fn(() => {
     open = false
   })
@@ -198,6 +216,9 @@ it('auto-retries after initial load failure, recovers transient sync errors whil
       },
       close() {},
       reconnect: streamReconnect,
+      get lastActivityAt() {
+        return lastActivityAt
+      },
       repair: () => false,
       suspend() {},
       deferReconnect,
@@ -213,6 +234,7 @@ it('auto-retries after initial load failure, recovers transient sync errors whil
     await act(async () => root.render(createElement(App)))
     expect(harness.snapshot).toBeNull()
     expect(harness.connection).toBe('reconnecting')
+    expect(harness.failure).toEqual({ kind: 'unreachable' })
     await act(async () => {
       await vi.advanceTimersByTimeAsync(1_000)
     })
@@ -227,11 +249,48 @@ it('auto-retries after initial load failure, recovers transient sync errors whil
       await harness.refresh()
     })
     expect(harness.connection).toBe('reconnecting')
+    expect(harness.failure).toEqual({ kind: 'sync-failed' })
     await act(async () => {
       await vi.advanceTimersByTimeAsync(1_000)
     })
     expect(harness.connection).toBe('connected')
     expect(harness.error).toBe('')
+
+    // Manual retry preserves a responding stream and replaces one that has stopped producing heartbeats.
+    failNext = true
+    await act(async () => harness.refresh())
+    await act(async () => harness.resync())
+    expect(streamReconnect).not.toHaveBeenCalled()
+    expect(harness.connection).toBe('connected')
+    lastActivityAt -= 30_000
+    failNext = true
+    await act(async () => harness.refresh())
+    expect(harness.failure).toEqual({ kind: 'unreachable' })
+    await act(async () => harness.resync())
+    expect(streamReconnect).toHaveBeenCalledWith({ force: true })
+    lastActivityAt = Date.now()
+
+    // A disconnected stream alone leaves the Host's reachability open, including after the HTTP probe succeeds.
+    open = false
+    let answer!: () => void
+    vi.mocked(api).mockImplementationOnce(() => new Promise(resolve => (answer = () => resolve(snapshot()))))
+    await act(async () => handlers.onError())
+    expect(harness.connection).toBe('reconnecting')
+    expect(harness.failure).toBeNull()
+    await act(async () => answer())
+    expect(harness.connection).toBe('reconnecting')
+    expect(harness.failure).toBeNull()
+    open = true
+    await act(async () => handlers.onOpen())
+    expect(harness.connection).toBe('connected')
+    open = false
+    failNext = true
+    await act(async () => handlers.onError())
+    expect(harness.failure).toEqual({ kind: 'unreachable' })
+    open = true
+    await act(async () => handlers.onOpen())
+    expect(harness.connection).toBe('connected')
+    expect(harness.failure).toBeNull()
 
     // 3. Mac sleeps (host-state: sleeping) then wakes via shell lifecycle.onResume -> reconnects immediately.
     await act(async () =>
@@ -398,11 +457,33 @@ it('shows a refusal of one session’s read at that session and keeps the connec
     await act(async () => harness.select('session'))
     await act(async () => handlers.onOpen())
 
-    // No answer to the session's read is the connection's.
+    // The listing answered on this pass, even though the detail timed out and no recent heartbeat is known.
     read = 'no-answer'
     await refresh()
     expect(harness.connection).toBe('reconnecting')
+    expect(harness.failure).toEqual({ kind: 'sync-failed' })
     expect(harness.error).not.toBe('')
+
+    read = 'ok'
+    await refresh()
+    let failListing!: (error: Error) => void
+    vi.mocked(api).mockImplementationOnce(() => new Promise((_resolve, reject) => (failListing = reject)))
+    const pending = harness.refresh()
+    // This hint was queued while connected. When the earlier read fails it must retry the detail too.
+    await act(async () =>
+      handlers.onEvent({
+        event: 'tasks-invalidated',
+        data: JSON.stringify({ type: 'tasks-invalidated', instanceId: 'host', revision: ++revision }),
+      }),
+    )
+    vi.mocked(api).mockClear()
+    await act(async () => {
+      failListing(new TypeError('Failed to fetch'))
+      await pending
+    })
+    expect(vi.mocked(api).mock.calls.map(([path]) => path)).toEqual(['snapshot', 'tasks/session?history=tail'])
+    expect(harness.connection).toBe('connected')
+    expect(harness.failure).toBeNull()
   } finally {
     act(() => root.unmount())
     container.remove()

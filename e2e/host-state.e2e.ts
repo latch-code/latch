@@ -127,6 +127,67 @@ describe('the Host announcing it stops answering', () => {
 })
 
 describe('the connection line without an announcement', () => {
+  it('distinguishes an interrupted stream from a failed snapshot and recovers each without a manual retry', async () => {
+    const testHost = await startTestHost({ demo: true, hostName: 'studio-mini' })
+    const browser = await chromium.launch(browserLaunchOptions())
+    try {
+      const desktop = { label: 'desktop', viewport: { width: 1440, height: 900 } }
+      const { page } = await openPage(browser, desktop.viewport, false)
+      await page.addInitScript(() => {
+        // Interrupt just the open fetch reader. The browser stays online and still reads snapshots from the Host.
+        const fetch = window.fetch.bind(window)
+        let cut = new AbortController()
+        window.addEventListener('fixture-cut-stream', () => {
+          cut.abort()
+          cut = new AbortController()
+        })
+        window.fetch = (input, init) => {
+          const url = new URL(input instanceof Request ? input.url : String(input), location.href)
+          if (url.pathname !== '/link/api/events') return fetch(input, init)
+          return fetch(input, { ...init, signal: init?.signal ? AbortSignal.any([init.signal, cut.signal]) : cut.signal })
+        }
+      })
+      await enrollBrowser(page, testHost, { name: '同步测试浏览器' })
+      await mkdir('test-results', { recursive: true })
+      const capture = async (name: string, title: string) => {
+        for (const { label, viewport } of [desktop, ...NARROW]) {
+          await page.setViewportSize(viewport)
+          await captureBothThemes(page, `connection-${name}-${label}`, title)
+        }
+      }
+      const banner = page.locator('.banner-region').filter({ visible: true })
+      const events = '**/link/api/events*'
+      const snapshot = '**/link/api/snapshot'
+      const streamTitle = '实时更新已中断，正在重连…'
+      const syncTitle = '会话状态同步失败，正在重试…'
+      await page.route(events, route => route.abort('connectionreset'))
+      const freshSnapshot = page.waitForResponse(response => response.url().endsWith('/link/api/snapshot') && response.ok())
+      // The retry starts after the first one-second backoff. Observe its new request separately from the cut reader.
+      const retriedStream = page.waitForRequest(request => new URL(request.url()).pathname === '/link/api/events', { timeout: 5_000 })
+      await Promise.all([freshSnapshot, retriedStream, page.evaluate(() => window.dispatchEvent(new Event('fixture-cut-stream')))])
+      await capture('stream-interrupted', streamTitle)
+      await page.unroute(events)
+      await connected(page)
+      await banner.getByText(streamTitle, { exact: true }).waitFor({ state: 'hidden' })
+
+      // A real frame now asks for a fresh snapshot on the healthy stream. Only the snapshot read fails.
+      let streamRequests = 0
+      page.on('request', request => {
+        if (new URL(request.url()).pathname === '/link/api/events') streamRequests++
+      })
+      await page.route(snapshot, route => route.abort('connectionreset'))
+      expect((await testHost.raw('unix', 'api/host/state', { method: 'POST', body: { state: 'awake' } })).status).toBe(200)
+      await capture('sync-failed', syncTitle)
+      await page.unroute(snapshot)
+      await connected(page)
+      await banner.getByText(syncTitle, { exact: true }).waitFor({ state: 'hidden' })
+      expect(streamRequests).toBe(0)
+    } finally {
+      await browser.close()
+      await testHost.close()
+    }
+  }, 90_000)
+
   it('says this device has no network only when the browser says so, and otherwise names the computer it cannot reach', async () => {
     const testHost = await startTestHost({ demo: true, hostName: 'studio-mini' })
     const browser = await chromium.launch(browserLaunchOptions())
@@ -260,6 +321,8 @@ describe('a Host older than the page', () => {
     const code = await readFile(oldEntry, 'utf8')
     expect(code).toContain(currentBuild)
     await writeFile(oldEntry, code.replaceAll(currentBuild, previousBuild).replaceAll('"assets/', '"assets/previous/'))
+    // Browsers negotiate a precompressed copy first. This fixture changed the old entry's bytes after the build.
+    await Promise.all(['.br', '.gz'].map(suffix => rm(oldEntry + suffix, { force: true })))
     await writeFile(htmlPath, html.replaceAll('/link/assets/', '/link/assets/previous/'))
 
     const viewport = { width: 1440, height: 900 }

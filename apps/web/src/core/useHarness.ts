@@ -28,6 +28,9 @@ import { forgetStoredDrafts } from './sessionDrafts.ts'
 export type ConnectionStatus = 'connecting' | 'connected' | 'reconnecting' | 'offline'
 type SyncMode = 'list' | 'poll' | 'all'
 const SYNC_PRIORITY: Record<SyncMode, number> = { list: 0, poll: 1, all: 2 }
+function streamIsFresh(stream: EventStreamConnection | undefined): boolean {
+  return stream?.open === true && stream.lastActivityAt !== undefined && Date.now() - stream.lastActivityAt < 20_000
+}
 export const snapshotAuthority = (snapshot: AppSnapshot) =>
   JSON.stringify([
     snapshot.instanceId,
@@ -191,6 +194,7 @@ export function useHarness(startAtHome = false) {
     ticket: ProjectionTicket
     clear: () => void
     ready: () => boolean
+    confirmRead: () => () => void
   } | null>(null)
   /** Renews and then reloads state; set once synchronize exists. */
   const retryRenewal = useRef<() => void>(() => {})
@@ -356,11 +360,8 @@ export function useHarness(startAtHome = false) {
   /** `resync`: the request re-establishes state (first load, reconnect) rather than following a change. */
   const synchronize = useCallback(
     (mode: SyncMode, resync = false): Promise<boolean> => {
-      // Never let a background list invalidation cancel recovery or skip detail synchronization while recovering.
-      const effectiveMode: SyncMode =
-        mode === 'list' && (lastSyncFailure.current !== null || connectionRef.current !== 'connected') ? 'all' : mode
       pendingResync.current = (pending.current !== null && pendingResync.current) || resync
-      if (pending.current === null || SYNC_PRIORITY[effectiveMode] > SYNC_PRIORITY[pending.current]) pending.current = effectiveMode
+      if (pending.current === null || SYNC_PRIORITY[mode] > SYNC_PRIORITY[pending.current]) pending.current = mode
       if (running.current) return running.current
       const sync = async () => {
         let synchronized = false
@@ -368,11 +369,23 @@ export function useHarness(startAtHome = false) {
           clearSyncRetry()
           const pass = ++syncPass.current
           const invalidationsAtStart = globalInvalidations.current
-          const currentMode = pending.current
+          // A list read may have been queued while the previous pass was still healthy.
+          const currentMode = pending.current === 'list' && connectionRef.current !== 'connected' ? 'all' : pending.current
+          if (currentMode !== 'list') synchronized = false
           const currentResync = pendingResync.current
           pending.current = null
           pendingResync.current = false
           const ticket = guard.current.capture()
+          let readTicket = ticket
+          const confirmRead = activeStream.current?.confirmRead()
+          const finishSync = () => {
+            synchronized = true
+            syncRetryAttempt.current = 0
+            lastSyncFailure.current = null
+            setPageError(null)
+            setFailure(null)
+            confirmRead?.()
+          }
           const controller = new AbortController()
           request.current = controller
           let listingSucceeded = false
@@ -402,7 +415,7 @@ export function useHarness(startAtHome = false) {
             const next = await listing
             listingSucceeded = true
             observeHostTime(next.hostTime)
-            if (!alive.current || !guard.current.current(ticket)) continue
+            if (!alive.current || controller.signal.aborted || !guard.current.current(ticket)) continue
             const previous = latestSnapshot.current
             const sameAuthority = previous !== null && snapshotAuthority(previous) === snapshotAuthority(next)
             const recovering = lastSyncFailure.current !== null
@@ -417,11 +430,10 @@ export function useHarness(startAtHome = false) {
             }
             signedOut.current = false
             setAuth(null)
-            setPageError(null)
-            setFailure(null)
+            // A successful listing proves reachability; a failed sync clears only after its selected detail is settled.
+            if (recovering) setFailure({ kind: 'sync-failed' })
             if (noticeRef.current !== null) publishNotice(null)
             renewal.failure = null
-            lastSyncFailure.current = null
             if (restoredDevice.current !== next.device.id) {
               guard.current.invalidate()
               restoredDevice.current = next.device.id
@@ -455,6 +467,7 @@ export function useHarness(startAtHome = false) {
             if (currentMode === 'list' && id !== null && !listed) pending.current = 'all'
             if (currentMode !== 'list') {
               const detailTicket = guard.current.capture()
+              readTicket = detailTicket
               const { cached, detail } = latestDetail.current
               const tracked = activeStream.current
               const seeded = seededDetail.current
@@ -585,20 +598,14 @@ export function useHarness(startAtHome = false) {
                   settleSessionRead(detailTicket.sessionId)
                 }
               }
-              synchronized = true
-              syncRetryAttempt.current = 0
-              const active = activeStream.current
-              if (active && guard.current.current(active.ticket) && active.stream.open && isOnline()) setConnection('connected')
+              finishSync()
             }
           } catch (cause) {
-            if (!alive.current || controller.signal.aborted) continue
+            if (!alive.current || controller.signal.aborted || !guard.current.current(readTicket)) continue
             if (detailSession !== null && refusesOnlySession(cause, listingSucceeded)) {
               // The Host answered this pass: the connection holds, and the session says why.
               setSessionRefusal({ sessionId: detailSession, cause })
-              synchronized = true
-              syncRetryAttempt.current = 0
-              const active = activeStream.current
-              if (active && guard.current.current(active.ticket) && active.stream.open && isOnline()) setConnection('connected')
+              finishSync()
               continue
             }
             synchronized = false
@@ -608,7 +615,10 @@ export function useHarness(startAtHome = false) {
             else {
               // Includes a renewal that failed for a transient reason: retry with the connection, not re-enrollment.
               setPageError({ cause })
-              setFailure(connectionFailure(cause))
+              const active = activeStream.current
+              const hostAnswered =
+                listingSucceeded || (active !== null && guard.current.current(active.ticket) && streamIsFresh(active.stream))
+              setFailure(connectionFailure(cause, hostAnswered))
               setConnection(isOnline() ? 'reconnecting' : 'offline')
               // Retry with bounded backoff when no closed SSE reconnect loop is already driving recovery:
               // during initial load (before a stream exists) or after a transient read error while SSE stays open.
@@ -666,12 +676,14 @@ export function useHarness(startAtHome = false) {
     if (running.current) await running.current
     else await synchronize('all')
   }, [synchronize])
-  /** Reloads state when the person asks to sync the latest state: abort hung requests and kick SSE immediately. */
+  /** Retry a failed read on a healthy stream; a stalled connection also needs a new reader. */
   const resync = useCallback(async (): Promise<void> => {
     clearSyncRetry()
     syncRetryAttempt.current = 0
     request.current?.abort()
-    activeStream.current?.stream.reconnect({ force: true })
+    const active = activeStream.current
+    if (active && (lastSyncFailure.current === null || !guard.current.current(active.ticket) || !streamIsFresh(active.stream)))
+      active.stream.reconnect({ force: true })
     await synchronize('all', true)
   }, [clearSyncRetry, synchronize])
   // A cause that needs re-enrollment is acted on by the snapshot, which then signs out.
@@ -1048,14 +1060,22 @@ export function useHarness(startAtHome = false) {
     else if (!reused) setConnection('connecting')
     let lastErrorSyncAt = 0
     let lastErrorStatus: number | null | undefined = null
-    const syncConnection = (done = synchronize('all', true)) => {
-      const attempt = ++openGeneration
-      void done.then(ok => {
-        if (!disposed && attempt === openGeneration && guard.current.current(ticket) && ok && stream.open && isOnline()) {
+    // A read may finish after a disconnect or a session switch. Only the stream it belongs to can become ready.
+    const confirmRead = () => {
+      const attempt = stream.open ? openGeneration : -1
+      return () => {
+        if (!disposed && attempt === openGeneration && guard.current.current(ticket) && stream.open && isOnline()) {
           synchronizedOpen = attempt
           setConnection('connected')
           publishNotice(null)
         }
+      }
+    }
+    const syncConnection = (done?: Promise<boolean>) => {
+      openGeneration++
+      const confirm = confirmRead()
+      void (done ?? synchronize('all', true)).then(ok => {
+        if (ok) confirm()
       })
     }
     /** The Host's own word on why it stops answering decides when to try again and what the page says meanwhile. */
@@ -1070,6 +1090,9 @@ export function useHarness(startAtHome = false) {
       }
       openGeneration++
       wakeRead = undefined
+      pending.current = null
+      pendingResync.current = false
+      request.current?.abort()
       publishNotice(notice)
       setConnection(isOnline() ? 'reconnecting' : 'offline')
       stream.deferReconnect(notice.retryAfter * 1000)
@@ -1105,6 +1128,8 @@ export function useHarness(startAtHome = false) {
       `/link/api/events${query}`,
       {
         onOpen: () => {
+          if (disposed || !guard.current.current(ticket)) return
+          setFailure(previous => (previous?.kind === 'unreachable' ? { kind: 'sync-failed' } : previous))
           lastErrorSyncAt = 0
           lastErrorStatus = null
           shadow?.reset()
@@ -1146,11 +1171,12 @@ export function useHarness(startAtHome = false) {
             void synchronize('all')
         },
         onError: status => {
-          if (disposed) return
+          if (disposed || !guard.current.current(ticket)) return
           openingRead = undefined
           shadow?.reset()
           wakeRead = undefined
           openGeneration++
+          setFailure(previous => (previous?.kind === 'sync-failed' ? null : previous))
           setConnection(isOnline() ? 'reconnecting' : 'offline')
           // Probe /snapshot immediately on first disconnect or failure-status change (e.g. network -> 503/401),
           // while throttling repeated identical disconnect probes to avoid hammering a down Host.
@@ -1185,6 +1211,7 @@ export function useHarness(startAtHome = false) {
       ticket,
       clear: () => shadow?.reset(),
       ready: () => !disposed && !repairing && stream.open && synchronizedOpen === openGeneration,
+      confirmRead,
     }
     // Offline emulation and some networks keep an open response streaming; the authority is fetched again on reconnect.
     const offline = () => {
@@ -1228,12 +1255,7 @@ export function useHarness(startAtHome = false) {
     const visible = () => {
       if (document.visibilityState !== 'visible' || !isOnline()) return
       const freshStream =
-        stream.open
-        && connectionRef.current === 'connected'
-        && lastSyncFailure.current === null
-        && noticeRef.current === null
-        && stream.lastActivityAt !== undefined
-        && Date.now() - stream.lastActivityAt < 20_000
+        streamIsFresh(stream) && connectionRef.current === 'connected' && lastSyncFailure.current === null && noticeRef.current === null
       if (freshStream) {
         // Quick tab/window switch on a live stream: use light conditional poll instead of full state rebuild.
         void synchronize('poll')

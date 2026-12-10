@@ -225,7 +225,7 @@ describe('negotiated text stream', () => {
         expect(requests[0]?.capability).toBe(remote ? null : 'delta-v2')
         expect(requests).toHaveLength(damage || reconnect || narrow ? 2 : 1)
         // A page that negotiated message changes may get the settled reply as one; after a repair or remotely, complete states.
-        expect(probe.frames.at(-1)?.type).toBe(damage || remote ? 'task-state' : expect.stringMatching(/^task-(state|messages)$/u))
+        expect(probe.frames.at(-1)?.type).toEqual(damage || remote ? 'task-state' : expect.stringMatching(/^task-(state|messages)$/u))
         const deltas = probe.frames.filter(frame => frame.type === 'task-delta')
         if (remote) expect(deltas).toHaveLength(0)
         else expect(deltas.length).toBeGreaterThan(0)

@@ -11,6 +11,7 @@ import type { TestDevice } from '@latch-code/testkit'
 import { createOfflineTicket } from '../src/auth.ts'
 import { HarnessHub } from '../src/hub.ts'
 import { HostRelayController } from '../src/relay/controller.ts'
+import type { TrafficSummary } from '../src/traffic.ts'
 import { startTestHost, type TestHost, type TestHostOptions } from './helpers/host.ts'
 
 const cleanups: Array<() => Promise<void>> = []
@@ -145,7 +146,9 @@ describe('streamed task state', () => {
     })
     notify(current.summary.id)
     await entered.promise
-    current.liveText = 'new'
+    // The selected reader must receive the new state and the other session's list hint in this same batch,
+    // even when the first frame alone exceeds the stream's normal backlog limit.
+    current.liveText = 'x'.repeat(384 * 1024)
     current.cursor++
     notify(current.summary.id)
     notify(other.summary.id)
@@ -156,7 +159,7 @@ describe('streamed task state', () => {
     await vi.waitFor(() =>
       expect(received.some(event => event.type === 'tasks-invalidated' && event.sessionId === other.summary.id)).toBe(true),
     )
-    expect(received.some(event => event.type === 'task-state' && event.detail.liveText === 'new')).toBe(true)
+    expect(received.some(event => event.type === 'task-state' && event.detail.liveText === current.liveText)).toBe(true)
     expect(received.every(event => event.revision >= initialRevision)).toBe(true)
     expect(received.some(event => event.type === 'task-state' && event.detail.liveText === 'old')).toBe(false)
     // Different event types in one pending batch legitimately share a revision.
@@ -221,6 +224,34 @@ describe('streamed task state', () => {
     await vi.waitFor(() => expect(received).toHaveLength(2))
     await delay(100)
     expect(received.map(event => event.type)).toEqual(['refresh', 'refresh'])
+  })
+
+  it('disconnects an unread session stream when a later update arrives behind an undrained large frame', async () => {
+    const { t, device } = await testHost({ dataDir: await directory() })
+    const bridge = t.host.bridge
+    const { sessionId } = await bridge.createTask({ prompt: 'hello', mode: 'chat', requestId: randomUUID() })
+    await expect.poll(async () => (await bridge.summary(sessionId)).status).toBe('idle')
+
+    const detail = bridge.detail.bind(bridge)
+    const text = 'x'.repeat(4 * 1024 * 1024)
+    const large = vi.spyOn(bridge, 'detail').mockImplementation(async id => ({
+      ...(await detail(id)),
+      messages: [{ id: 'large', role: 'assistant', text }],
+    }))
+    const controller = new AbortController()
+    try {
+      const response = await device.request(`events?sessionId=${sessionId}`, { signal: controller.signal })
+      expect(response.status).toBe(200)
+      // Leave the response body unread. Observe writes from a separate request so the stalled peer never drains.
+      const traffic = async () => (await device.json<TrafficSummary>('traffic')).connections[0]
+      await bridge.updateMeta(sessionId, { title: 'First state' })
+      await expect.poll(async () => (await traffic())?.bytes ?? 0).toBeGreaterThan(text.length)
+      await bridge.updateMeta(sessionId, { title: 'Next state' })
+      await expect.poll(async () => (await traffic())?.closedAt).toBeDefined()
+    } finally {
+      controller.abort()
+      large.mockRestore()
+    }
   })
 
   it('coalesces a 1000-token flood, targets only the selected session, and delivers the final authoritative message with the same ID', async () => {

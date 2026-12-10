@@ -16,6 +16,8 @@ export const CONNECTION_COPY = defineCopy(
     start: 'Latch 启动后自动重连',
     error: (computer: string, status: number) => `${computer} 上的 Latch 出错（HTTP ${status}）`,
     reconnecting: (computer: string) => `连不上 ${computer}，正在重连…`,
+    streamInterrupted: '实时更新已中断，正在重连…',
+    syncFailed: '会话状态同步失败，正在重试…',
   },
   {
     offline: 'This device is offline',
@@ -29,6 +31,8 @@ export const CONNECTION_COPY = defineCopy(
     start: 'Reconnecting when Latch starts',
     error: (computer: string, status: number) => `Latch on ${computer} returned an error (HTTP ${status})`,
     reconnecting: (computer: string) => `Can’t reach ${computer}. Reconnecting…`,
+    streamInterrupted: 'Live updates were interrupted. Reconnecting…',
+    syncFailed: 'Couldn’t sync session state. Retrying…',
   },
 )
 
@@ -95,14 +99,18 @@ export function hostNoticeCopy(notice: HostNotice, computer = computerName()): {
 }
 
 /** Why the last read of the Host failed, as far as the page can tell. */
-export type ConnectionFailure = { kind: 'unreachable' } | { kind: 'host-error'; status: number } | { kind: 'refused'; message: string }
+export type ConnectionFailure =
+  | { kind: 'unreachable' | 'sync-failed' }
+  | { kind: 'host-error'; status: number }
+  | { kind: 'refused'; message: string }
 
 const REMOTE_REFUSED_CODES = new Set(['cert-error', 'cert-changed', 'wrong-host', 'outdated'])
 const UNREACHABLE_5XX_CODES = new Set(['host-unavailable', 'host-closing', 'host-stopping'])
 
 /** A failed read: no answer at all (or none in time), the Host answering with an error of its own, or a refusal it explained. */
-export function connectionFailure(cause: unknown): ConnectionFailure {
-  if (!(cause instanceof ApiError)) return { kind: 'unreachable' }
+export function connectionFailure(cause: unknown, hostAnswered = false): ConnectionFailure {
+  if (!(cause instanceof ApiError) || ((cause.status === 502 || cause.status === 503) && UNREACHABLE_5XX_CODES.has(cause.code)))
+    return { kind: hostAnswered ? 'sync-failed' : 'unreachable' }
   if (cause.status === 502 && REMOTE_REFUSED_CODES.has(cause.code)) {
     return {
       kind: 'refused',
@@ -111,7 +119,6 @@ export function connectionFailure(cause: unknown): ConnectionFailure {
       },
     }
   }
-  if ((cause.status === 502 || cause.status === 503) && UNREACHABLE_5XX_CODES.has(cause.code)) return { kind: 'unreachable' }
   if (cause.status >= 500) return { kind: 'host-error', status: cause.status }
   return {
     kind: 'refused',
@@ -156,5 +163,7 @@ export function connectionWords(
   if (notice) return { title: notice.title, text: notice.body }
   if (failure?.kind === 'host-error') return { title: CONNECTION_COPY.error(computer, failure.status), text: '' }
   if (failure?.kind === 'refused') return { title: failure.message, text: '' }
-  return { title: CONNECTION_COPY.reconnecting(computer), text: '' }
+  if (failure?.kind === 'unreachable') return { title: CONNECTION_COPY.reconnecting(computer), text: '' }
+  if (failure?.kind === 'sync-failed') return { title: CONNECTION_COPY.syncFailed, text: '' }
+  return { title: CONNECTION_COPY.streamInterrupted, text: '' }
 }

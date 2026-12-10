@@ -211,6 +211,14 @@ describe('the connection banner says only what the page knows', () => {
     })
   })
 
+  it('distinguishes an interrupted stream from a failed read while another channel answers', () => {
+    expect(words('reconnecting', null).title).toBe('实时更新已中断，正在重连…')
+    expect(words('reconnecting', connectionFailure(new TypeError('Failed to fetch'), true)).title).toBe('会话状态同步失败，正在重试…')
+    expect(words('reconnecting', connectionFailure(new ApiError(503, 'unavailable', ''), true)).title).toBe(
+      'studio-mini 上的 Latch 出错（HTTP 503）',
+    )
+  })
+
   it('says the Host had an error, with its status, when it answers with a 5xx', () => {
     expect(words('reconnecting', connectionFailure(new ApiError(503, 'unavailable', '暂时不可用')))).toEqual({
       title: 'studio-mini 上的 Latch 出错（HTTP 503）',

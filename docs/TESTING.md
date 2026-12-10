@@ -184,7 +184,7 @@ exit "$check_rc"
 | 风险分级与审批 | `risk.test.ts`、`tests/runtime.test.ts`、`hub.test.ts`；Latch 内置的权限档位是 `tests/permission-modes.test.ts`、`builtin-modes.test.ts`、`apps/web/test/builtin-permission.test.ts` 与 `e2e/builtin-modes.e2e.ts` |
 | 审批与取消的回执 | `server.test.ts` 的 `receipts and cancels`、`session-meta.test.ts` |
 | Agent 引用会话 | `conversation-references.test.ts` 检查旧授权、早中晚证据、长消息续页、变更和撤权，`e2e/conversation-references.e2e.ts` 覆盖搜索、选中、取消、授权范围、确认与发送；iOS 的 `conversation-reference` 场景显示同一选择器。 |
-| 事件流与阅读位置 | `streaming.test.ts`、`apps/web/test/reading-position.test.ts`、`e2e/streaming-ui.e2e.ts`、`e2e/takeover.e2e.ts`、`e2e/open-history.e2e.ts`（逐帧检查首次打开、回访、短页补齐和读取失败时的正文位置）、`e2e/streaming-render.e2e.ts`（长历史定位，切回第一帧仍在原段落） |
+| 事件流与阅读位置 | `streaming.test.ts`、`apps/web/test/reading-position.test.ts`、`e2e/streaming-ui.e2e.ts`、`e2e/takeover.e2e.ts`、`e2e/open-history.e2e.ts`（逐帧检查首次打开、回访、短页补齐和读取失败时的正文位置）、`e2e/streaming-render.e2e.ts`（长历史定位，切回第一帧仍在原段落）。连接中断与恢复另跑 `apps/web/test/session-connection-read.test.ts`、`e2e/host-state.e2e.ts`，分别覆盖事件流中断和快照读取失败。 |
 | 助手身份、工作电脑与原回执 | `agent-routes.test.ts` 检查绑定、拒绝来源、发送前改绑、重启后重试；`automations.test.ts` 检查定时授权；`e2e/multi-host-list.e2e.ts` 用两台临时 Host 验证目标运行与失效路径；`e2e/helper-chat.e2e.ts` 核对身份草稿和技能、工具选择。原生对应 `native-swift.test.ts` 与 `e2e/ios-screens.e2e.ts`。 |
 | ACP 进程：环境白名单、启动指纹、权限模式、子 Agent | `packages/harness-acp/test/` 的 `acp.test.ts`、`subagents.test.ts`、`replay.test.ts`；Cursor 的 SDK 路线是 `cursor-sdk.test.ts`（假 SDK 模块 `fixtures/fake-cursor-sdk.mjs`，从不连 Cursor） |
 | ACP 记录的缓存与写入时机 | `packages/harness-acp/test/batching.test.ts` |
