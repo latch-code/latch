@@ -4,20 +4,22 @@ import { mkdir, mkdtemp, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
-import { startFakeModels, type FakeModels, type TestDevice } from '@latch-code/testkit'
+import { FAKE_ACP_AGENT, startFakeModels, type FakeModels, type TestDevice } from '@latch-code/testkit'
+import type { AgentSettings } from '@latch-code/protocol'
 import { browserLaunchOptions, connected, enrollBrowser } from './helpers/browser.ts'
 import { startTestHost, type TestHost } from './helpers/host.ts'
 import { openSession } from './helpers/layout.ts'
 
 const OUTPUT = 'test-results/composer-row'
 const LONG_MODEL = 'a-model-with-a-very-long-identifier-2026-11-preview-extended'
+const LONG_HARNESS = 'External Harness Extended'
 const LONG_PROJECT = '一个名字非常非常长的项目用来检查输入框的控件行'
 /** The composer's own widths, from a phone's to a wide column. */
-const WIDTHS = [320, 400, 480, 560, 640, 700, 760, 820, 880, 960, 1040, 1200]
+const WIDTHS = [320, 400, 408, 440, 480, 560, 640, 700, 760, 820, 880, 960, 1040, 1200]
 
 /**
  * The boxes of everything on the composer's line and the place under it: ＋, the Harness, the one entry, what sits before
- * send, and send, then the folder and branch. None may overlap another, and none may leave the composer.
+ * send, and send, then the folder and branch. None may overlap another, overflow its own button, or leave the composer.
  */
 async function overlaps(page: Page): Promise<string[]> {
   return page.evaluate(() => {
@@ -26,7 +28,7 @@ async function overlaps(page: Page): Promise<string[]> {
     const bounds = stack.getBoundingClientRect()
     const boxes = [
       ...stack.querySelectorAll<HTMLElement>(
-        '.composer-add, [data-composer-control], .home-place > *, .composer-meta > *, .composer-slot > *, .send-button',
+        '.composer-add, [data-composer-control], .home-place > *, .composer-meta > *, .composer-slot > *, .composer-end > *, .composer-microphone, .send-button',
       ),
     ]
       .filter(element => element.getClientRects().length > 0 && !element.closest('[popover], dialog'))
@@ -36,6 +38,11 @@ async function overlaps(page: Page): Promise<string[]> {
     const wrong: string[] = []
     for (const box of boxes)
       if (box.rect.left < bounds.left - 0.5 || box.rect.right > bounds.right + 0.5) wrong.push(`${box.name} leaves the composer`)
+    for (const button of stack.querySelectorAll<HTMLElement>('[data-composer-control] button')) {
+      if (!button.getClientRects().length || button.closest('[popover], dialog')) continue
+      if (button.scrollWidth > button.clientWidth + 1)
+        wrong.push(`${button.className || button.tagName} overflows (${button.scrollWidth} > ${button.clientWidth})`)
+    }
     for (const [index, a] of boxes.entries())
       for (const b of boxes.slice(index + 1)) {
         const x = Math.min(a.rect.right, b.rect.right) - Math.max(a.rect.left, b.rect.left)
@@ -113,7 +120,8 @@ describe('the composer control row at every width of its own', () => {
     for (const width of WIDTHS) {
       await narrow(page, width)
       const wrong = await overlaps(page)
-      if (wrong.length || width === 700) await page.screenshot({ path: `${OUTPUT}/${name}-${width}.png`, animations: 'disabled' })
+      if (wrong.length || width === 320 || width === 408 || width === 480 || width === 700)
+        await page.screenshot({ path: `${OUTPUT}/${name}-${width}.png`, animations: 'disabled' })
       expect(wrong, `${name} at ${width}px`).toEqual([])
     }
   }
@@ -152,6 +160,41 @@ describe('the composer control row at every width of its own', () => {
     else await openSession(page, sessionId)
     await page.locator('.transcript').getByText('你好', { exact: true }).first().waitFor()
     await sweep(page, 'session')
+
+    const saved = await owner.confirmed('agents', {
+      method: 'POST',
+      body: {
+        name: LONG_HARNESS,
+        command: process.execPath,
+        args: [FAKE_ACP_AGENT],
+        env: {
+          FAKE_ACP_CONFIG: 'options',
+          FAKE_ACP_MODELS: LONG_MODEL,
+        },
+      },
+    })
+    expect(saved.status).toBe(201)
+    const { agent } = (await saved.json()) as { agent: AgentSettings }
+    const acp = await owner.json<{ sessionId: string }>('tasks', {
+      method: 'POST',
+      body: {
+        requestId: randomUUID(),
+        prompt: '你好',
+        harnessId: agent.id,
+        workspaceId: project.id,
+      },
+    })
+    await page.evaluate(() => document.getElementById('row-width')?.remove())
+    await openSession(page, acp.sessionId)
+    const docked = page.locator('.composer-dock .composer')
+    await expect.poll(() => docked.innerText()).toContain(LONG_HARNESS)
+    await expect.poll(() => docked.locator('.composer-permission[data-amber]').isVisible()).toBe(true)
+    await expect.poll(() => docked.locator('.composer-microphone').isVisible()).toBe(true)
+    await sweep(page, 'session-harness-amber')
+    await page.emulateMedia({ colorScheme: 'dark' })
+    await narrow(page, 408)
+    expect(await overlaps(page), 'session-harness-amber dark at 408px').toEqual([])
+    await page.screenshot({ path: `${OUTPUT}/session-harness-amber-408-dark.png`, animations: 'disabled' })
     await page.context().close()
   })
 
@@ -164,6 +207,7 @@ describe('the composer control row at every width of its own', () => {
       await page.locator('.phone-list-head').getByRole('button', { name: '新建会话', exact: true }).click()
       const chips = page.locator('.workbench-home .composer-toolbar')
       await chips.waitFor()
+      await expect.poll(() => chips.innerText()).not.toContain('正在读取')
       const wrong = await chips.evaluate(row => {
         const items = [...row.querySelectorAll<HTMLElement>('.composer-controls > *, .composer-end > *')]
           .filter(element => element.getClientRects().length > 0)
@@ -175,6 +219,11 @@ describe('the composer control row at every width of its own', () => {
           const next = items[index + 1]
           if (next && next.rect.left < item.rect.right - 0.5) found.push(`${item.name} × ${next.name}`)
           if (item.rect.width < 24) found.push(`${item.name} squeezed to ${item.rect.width}px`)
+        }
+        for (const button of row.querySelectorAll<HTMLElement>('[data-composer-control] button')) {
+          if (!button.getClientRects().length || button.closest('[popover], dialog')) continue
+          if (button.scrollWidth > button.clientWidth + 1)
+            found.push(`${button.className || button.tagName} overflows (${button.scrollWidth} > ${button.clientWidth})`)
         }
         return found
       })

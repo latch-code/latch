@@ -415,8 +415,7 @@
 /*
  * Value picker: a ghost control that shows the current value (13/18·400 in ink-2) and ends in chevrons-up-down, the
  * three 6 apart. Hover and an open menu lay the hover fill under it and turn the value to ink. One possible value is
- * plain text without an arrow. The value fades in over --m-micro when it changes (the component animates it);
- * 「等待验证…」 takes its place while a raise is verified, without moving the arrow.
+ * plain text without an arrow. 「等待验证…」 takes its place while a raise is verified, without moving the arrow.
  */
 .ui-value-picker {
   display: inline-flex;

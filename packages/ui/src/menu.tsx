@@ -25,7 +25,6 @@ import {
   LockGlyph,
   ShieldAlertGlyph,
 } from './glyphs/index.tsx'
-import { motionAllowed } from './changes.ts'
 import { MOTION, usePresence } from './motion.tsx'
 import { ChoiceList } from './choice.tsx'
 import { SearchField } from './field.tsx'
@@ -1138,8 +1137,8 @@ function isGlyph(value: unknown): value is IconComponent {
  * chevrons-up-down (never chevron-down, which belongs to action menus). A ghost 28px control: hover and an open menu
  * lay the hover fill under it and turn the value to ink. With a single possible value it is plain text without an arrow. Space,
  * Enter or ↓ open the menu on the current value; ↑/↓ move, Enter chooses, Escape closes and returns focus, typing
- * jumps to a value. A changed value cross-fades; nothing pops up to confirm it. On phones the menu is a single-choice
- * sheet.
+ * jumps to a value. A changed value shows at once without blanking the trigger; nothing pops up to confirm it. On
+ * phones the menu is a single-choice sheet.
  */
 export function ValuePicker<T extends string>({
   label,
@@ -1185,7 +1184,6 @@ export function ValuePicker<T extends string>({
   const phone = useMediaQuery(PHONE_QUERY)
   const sheet = phone || variant === 'row'
   const panel = useRef<HTMLDivElement>(null)
-  const text = useRef<HTMLSpanElement>(null)
   const {
     trigger: triggerRef,
     layer,
@@ -1222,15 +1220,6 @@ export function ValuePicker<T extends string>({
     trigger.focus({ preventScroll: true })
     setOpen(true)
   }, [openRequest, setOpen, triggerRef])
-
-  // The value fades in when it changes (120ms), not when the picker first appears.
-  const currentLabel = shownText ?? current?.label
-  const shownLabel = useRef(currentLabel)
-  useLayoutEffect(() => {
-    if (shownLabel.current === currentLabel) return
-    shownLabel.current = currentLabel
-    if (motionAllowed()) text.current?.animate([{ opacity: 0 }, { opacity: 1 }], { duration: 120, easing: 'cubic-bezier(0.2, 0, 0, 1)' })
-  }, [currentLabel])
 
   const showingForm = form !== undefined
   const lastMenuFocus = useRef<HTMLElement | null>(null)
@@ -1286,7 +1275,7 @@ export function ValuePicker<T extends string>({
   const reserving = reserve && variant === 'inline' && size === 'sm'
   const valueLayers = (
     <span className="ui-value-picker-value" data-reserve={reserving ? '' : undefined}>
-      <span ref={text} className="ui-value-picker-text" data-shown={!pending || undefined}>
+      <span className="ui-value-picker-text" data-shown={!pending || undefined}>
         {valueText}
       </span>
       <span className="ui-value-picker-text" data-pending="" data-shown={pending || undefined}>

@@ -1320,6 +1320,32 @@ export type SessionBoardProps = AgentConfigState & {
   accountBlocked?: string | undefined
 }
 
+const followsModelOption = (option: SessionConfigOption) => option.category === 'thought_level' || option.category === 'model_config'
+
+/**
+ * The options that follow `targetModel` on `harness` when the live session or its cached catalogue already knows them,
+ * carrying over the session's current level and speed where `targetModel` offers them too; `undefined` when nothing is
+ * known for `targetModel` yet so the live session's options stand in until the Host answers.
+ */
+function knownSessionFollows(
+  harness: HarnessInfo | undefined,
+  given: readonly SessionConfigOption[],
+  modelId: string,
+  targetModel: string,
+  extraPick?: { configId: string; value: string },
+): SessionConfigOption[] | undefined {
+  if (parseModelChoice(targetModel)) return undefined
+  if (given.find(item => item.category === 'model')?.currentValue === targetModel) {
+    const live = given.filter(followsModelOption)
+    return extraPick ? [...withPicked(live, extraPick, extraPick.configId)] : live
+  }
+  const carried = Object.fromEntries(given.filter(followsModelOption).map(item => [item.id, item.currentValue]))
+  if (extraPick) carried[extraPick.configId] = extraPick.value
+  const known = draftConfig(harness, { ...carried, [modelId]: targetModel })
+  if (!known || known.thinkingUnknown) return undefined
+  return known.config.filter(followsModelOption)
+}
+
 /**
  * The same panel in a session. The built-in Harness lists your services and a switch goes with the next message; a
  * Harness with its own models lists what it reported, and a change is written to it at once.
@@ -1352,22 +1378,36 @@ function useSessionBoard({
   const slow = useSlowWrite(busy !== null && writes.some(option => option.id === busy))
   // The panel's own pick, drawn as chosen while it is written; the Host's answer takes over once the write ends.
   const [pick, setPick] = useState<{ configId: string; value: string }>()
+  const [queuedLevel, setQueuedLevel] = useState<{ model: string; configId: string; value: string }>()
   const [pendingAccount, setPendingAccount] = useState<{ accountId: string; configId: string }>()
-  const shownConfig = withPicked(given, pick, busy)
+  const ownModels = route === undefined || route.bypassed === true
+  const givenModel = given.find(item => item.category === 'model')
+  const baseConfig = withPicked(given, pick, busy)
+  const switchingOwnModel =
+    ownModels && givenModel !== undefined && baseConfig !== given && pick?.configId === givenModel.id && busy === givenModel.id
+  const shownConfig = (() => {
+    if (!switchingOwnModel) return baseConfig
+    const levelForModel = queuedLevel?.model === pick.value ? queuedLevel : undefined
+    const follows = knownSessionFollows(harness, given, givenModel.id, pick.value, levelForModel)
+    if (follows !== undefined) return [...baseConfig.filter(item => !followsModelOption(item)), ...follows]
+    return levelForModel ? withPicked(baseConfig, levelForModel, levelForModel.configId) : baseConfig
+  })()
   const activeMove = busy !== null && pendingAccount?.configId === busy ? pendingAccount : undefined
   const targetAccount = activeMove ? accounts?.find(item => item.id === activeMove.accountId) : undefined
   // A deferred account move (target already has a cached catalogue, not leaving a gateway route) settles in milliseconds:
   // treat it as a calm write so rows do not flash grey, while a slower fallback still shows whose answer it waits for.
   const calmAccountMove = activeMove !== undefined && route === undefined && targetAccount?.catalogue !== undefined
-  const ownPick = shownConfig !== given || calmAccountMove
-  const write = (configId: string, value: string) => {
+  const ownPick = baseConfig !== given || calmAccountMove
+  const write = (configId: string, value: string, chainedLevel?: { model: string; configId: string; value: string }) => {
     setPendingAccount(undefined)
+    setQueuedLevel(chainedLevel)
     setPick({ configId, value })
     return onConfig(configId, value)
   }
   const moveAccount = onAccount
     ? (account: string, configId: string, value: string) => {
         setPick(undefined)
+        setQueuedLevel(undefined)
         setPendingAccount({ accountId: account, configId })
         return onAccount(account, configId, value)
       }
@@ -1429,8 +1469,8 @@ function useSessionBoard({
     }
   }
   const option = shownConfig.find(item => item.category === 'thought_level')
+  const givenThinking = given.find(item => item.category === 'thought_level')
   const modelId = shownConfig.find(item => item.category === 'model')?.id
-  const ownModels = route === undefined || route.bypassed === true
   // Only where 默认 sends no level: elsewhere the Harness's own default applies, as the note says.
   const routed = route !== undefined && !route.bypassed && harness?.capabilities.models.serviceThinking === true
   const name = harness ? harnessName(harness) : 'Harness'
@@ -1446,7 +1486,7 @@ function useSessionBoard({
     ownPick,
     ...(targetAccount ? { waitingName: harnessName(targetAccount) } : {}),
     onRefresh,
-    onConfig: write,
+    onConfig: (configId, value) => write(configId, value),
     manage,
     locked,
     service: { session: true, route },
@@ -1457,17 +1497,19 @@ function useSessionBoard({
       defaultHint:
         routed || harness?.capabilities.models.thinkingInModel
           ? undefined
-          : unreportedThinkingNote(name, true, config, harness?.capabilities.models.thinkingPerModel === true),
+          : unreportedThinkingNote(name, true, shownConfig, harness?.capabilities.models.thinkingPerModel === true),
       hint: routed && !option ? REASONING_COPY.serviceDefault : undefined,
       // Another of the Harness's own models: its levels as the Harness listed them, or, where it listed none, this
       // model's, which the same source offers alike as far as the page knows. A level picked there moves the session to
       // that model, then sets the level.
-      ...(ownModels && modelId && option
+      ...(ownModels && modelId
         ? {
-            of: (value: string) =>
-              draftConfig(harness, { [modelId]: value })?.config.find(item => item.category === 'thought_level') ?? option,
+            of: (value: string) => {
+              const known = knownSessionFollows(harness, given, modelId, value)
+              return known !== undefined ? known.find(item => item.category === 'thought_level') : (option ?? givenThinking)
+            },
             pickWith: (value: string, configId: string, level: string) => {
-              void Promise.resolve(write(modelId, value)).then(ok => {
+              void Promise.resolve(write(modelId, value, { model: value, configId, value: level })).then(ok => {
                 if (ok !== false) void write(configId, level)
               })
             },

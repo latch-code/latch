@@ -1,5 +1,6 @@
 .composer-stack {
   --stack-gap: var(--sp-8);
+  container: composer-stack / inline-size;
   position: relative;
   display: grid;
   /* One column no wider than the stack: an implicit auto track would take a long draft's unwrapped width. */
@@ -538,6 +539,7 @@
 }
 .composer-leading {
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   flex: 1 1 auto;
   min-width: 0;
 }
@@ -654,6 +656,7 @@
   max-width: 100%;
 }
 .composer-control .ui-value-picker-value {
+  grid-template-columns: minmax(0, auto);
   min-width: 0;
   overflow: hidden;
 }
@@ -819,12 +822,78 @@
 .composer-toolbar .composer-controls {
   flex-wrap: nowrap;
 }
-.composer-toolbar .composer-control:is([data-composer-control='harness'], [data-composer-control='model']) {
-  flex: 0 1 auto;
-}
 .composer-toolbar .composer-control[data-composer-control='harness'] {
-  flex-shrink: 0;
-  max-width: 40%;
+  flex: 0 1 auto;
+  min-width: 32px;
+  max-width: 32%;
+}
+.composer-toolbar .composer-control[data-composer-control='harness']:has(> .ui-value-picker),
+.composer-toolbar [data-composer-control='harness'] > .ui-value-picker {
+  min-width: min-content;
+}
+.composer-toolbar [data-composer-control='harness'] > .chip {
+  min-width: 32px;
+}
+.composer-toolbar .composer-control[data-composer-control='model'] {
+  flex: 0 1000 auto;
+  min-width: min-content;
+}
+.composer-toolbar [data-composer-control='model'] > .ui-value-picker {
+  min-width: min-content;
+}
+@container composer-stack (max-width: 449.98px) {
+  .composer-toolbar [data-composer-control='harness'] :is(.ui-value-picker-value, .chip-text, .ui-value-picker-chevron, .chip-chevron) {
+    display: none;
+  }
+  .composer-toolbar .composer-control[data-composer-control='harness'] {
+    max-width: none;
+  }
+  .composer-toolbar [data-composer-control='harness'] :is(.ui-value-picker, .chip) {
+    min-width: 28px;
+    padding-inline: var(--sp-6);
+  }
+}
+@container composer-stack (max-width: 359.98px) {
+  form.composer > .composer-toolbar {
+    gap: var(--sp-2);
+    padding-inline: var(--sp-4);
+  }
+  .composer-toolbar :is(.composer-controls, .composer-end) {
+    gap: var(--sp-2);
+  }
+  .composer-toolbar .composer-control[data-composer-control='harness'] {
+    margin-inline-end: 0;
+  }
+  .composer-toolbar [data-composer-control='harness'] :is(.ui-value-picker, .chip) {
+    min-width: 26px;
+    padding-inline: var(--sp-4);
+  }
+  .composer-toolbar .composer-permission {
+    padding-inline: var(--sp-4);
+  }
+  .composer-toolbar .entry-picker {
+    gap: var(--sp-4);
+    padding-inline: var(--sp-4);
+  }
+  .composer-toolbar .entry-picker > .ui-value-picker-lead,
+  .composer-toolbar .entry-picker:has(> .ui-value-picker-trail) > .ui-value-picker-value {
+    display: none;
+  }
+}
+@media (pointer: coarse) {
+  @container composer-stack (max-width: 359.98px) {
+    .composer-toolbar :is(.attachment-button, .composer-microphone:not([data-phase])) {
+      min-width: 32px;
+    }
+    .composer-toolbar .composer-microphone:not([data-phase])::after {
+      content: '';
+      position: absolute;
+      top: calc(50% - 22px);
+      left: calc(50% - 22px);
+      width: 44px;
+      height: 44px;
+    }
+  }
 }
 .composer-meta > * {
   flex-shrink: 0;

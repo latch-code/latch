@@ -374,7 +374,23 @@ describe('value picker', () => {
     const text = trigger.element().querySelector('.ui-value-picker-text[data-shown]')
     expect(text && getComputedStyle(text).color).toBe('rgb(86, 86, 95)')
   })
+
+  it('keeps its label at full opacity when the chosen value changes, never blanking the trigger', async () => {
+    const screen = await render(<ValueSwitcher />)
+    const trigger = screen.getByRole('button', { name: /^模型：/u })
+    await trigger.click()
+    await page.getByRole('menuitemradio', { name: /^beta/u }).click()
+    const text = trigger.element().querySelector<HTMLElement>('.ui-value-picker-text[data-shown]')!
+    expect(text.textContent).toBe('beta-mini')
+    expect(text.getAnimations()).toEqual([])
+    expect(getComputedStyle(text).opacity).toBe('1')
+  })
 })
+
+function ValueSwitcher() {
+  const [value, setValue] = useState('alpha')
+  return <ValuePicker label="模型" value={value} options={MODELS} onValueChange={setValue} />
+}
 
 type Level = 'L0' | 'L1' | 'L2' | 'L3'
 const LEVELS: Array<PermissionLevel<Level>> = [
