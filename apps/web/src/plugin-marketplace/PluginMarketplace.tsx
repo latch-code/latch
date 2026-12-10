@@ -22,8 +22,7 @@ import {
   usePresence,
 } from '@latch-code/ui'
 import { ArrowRight, LibraryBig, ListChecks, Package } from 'lucide-react'
-import type { CatalogEntry } from '../../../../examples/marketplace/bundles.ts'
-import { plugins as catalog } from '../../../../examples/latch.catalog.json'
+import { plugins as bundledCatalog } from '../../../../examples/latch.catalog.json'
 import releasePreview from '../../../../examples/marketplace/release-check-preview.webp?url'
 import { api, inlineError } from '../core/api.ts'
 import { defineCopy, formatNumber, plural, useLocale } from '../core/i18n.ts'
@@ -36,7 +35,7 @@ import { PluginAppliedResult, PluginRiskFacts, type AppliedPluginChange } from '
 import { canEditPluginPackages, needsPageBuild, pendingPluginChange } from '../settings/pluginAssets.ts'
 import { SHELL_COPY } from '../shell/copy.ts'
 import { BundledPluginPreview } from './BundledPluginPreview.tsx'
-import { InstalledPluginList } from './InstalledPluginList.tsx'
+import { InstalledPluginList, type OfficialCatalogListing } from './InstalledPluginList.tsx'
 import { useInstalledPluginSwitch } from './InstalledPluginSwitch.tsx'
 import type { MarketplaceTab } from './route.ts'
 import { PluginMarketIcon } from './PluginArtwork.tsx'
@@ -199,15 +198,15 @@ const FILTER_NAMES = defineCopy(
   { all: 'All', skill: 'Skills', panel: 'Session panels', app: 'App pages', tool: 'Tools' },
 )
 const FACETS = ['skill', 'panel', 'app', 'tool'] as const
-const catalogIds = catalog.map(entry => entry.id)
-const FILTERS = ['all', ...FACETS.filter(facet => catalog.some(entry => entry.facets.includes(facet)))] as const
-type Facet = (typeof FILTERS)[number]
+const catalogIds = bundledCatalog.map(entry => entry.id)
+const bundledById = new Map<string, OfficialCatalogListing>(bundledCatalog.map(entry => [entry.id, entry]))
+type Facet = 'all' | (typeof FACETS)[number]
 
-function pluginFacets(entry: CatalogEntry) {
+function pluginFacets(entry: OfficialCatalogListing) {
   return FACETS.filter(value => entry.facets.includes(value))
 }
 
-function PluginTags({ entry, review }: { entry: CatalogEntry; review?: PluginCatalogPreview['review'] | undefined }) {
+function PluginTags({ entry, review }: { entry: OfficialCatalogListing; review?: PluginCatalogPreview['review'] | undefined }) {
   const shown = review
     ? {
         skill: review.skills.length,
@@ -276,7 +275,7 @@ function CatalogOverview({
   installedView,
   children,
 }: {
-  entry: CatalogEntry
+  entry: OfficialCatalogListing
   record: PluginPackageSummary | undefined
   status: PluginCatalogUpdateStatus | undefined
   preview: PluginCatalogPreview | null
@@ -294,7 +293,8 @@ function CatalogOverview({
   const filesId = useId()
   const source = preview?.review.source
   const commit = source?.kind === 'catalog' ? source.commit : undefined
-  const updated = !!commit && preview?.bundle.manifest.version !== LATCH_CATALOG_MANIFESTS[entry.id]?.version
+  const bundledVersion = LATCH_CATALOG_MANIFESTS[entry.id]?.version
+  const updated = !entry.remoteListing && !!commit && bundledVersion !== undefined && preview?.bundle.manifest.version !== bundledVersion
   return (
     <div className="plugin-market-dialog-body">
       <div className="plugin-market-dialog-identity">
@@ -331,15 +331,21 @@ function CatalogOverview({
             <dl className="plugin-market-facts">
               <div>
                 <dt>{COPY.use}</dt>
-                <dd>{listing.use}</dd>
+                <dd>
+                  <VisibleText text={listing.use} />
+                </dd>
               </div>
               <div>
                 <dt>{COPY.agent}</dt>
-                <dd>{listing.agent}</dd>
+                <dd>
+                  <VisibleText text={listing.agent} />
+                </dd>
               </div>
               <div>
                 <dt>{COPY.access}</dt>
-                <dd>{listing.access}</dd>
+                <dd>
+                  <VisibleText text={listing.access} />
+                </dd>
               </div>
               {manifestName && (
                 <div>
@@ -402,17 +408,30 @@ export function PluginMarketplace({
   const showTabs = canEdit && showBundled
   const showInstalled = showTabs && source === 'installed'
   const showFeatured = showBundled && !showAdd && !showInstalled
-  const [selected, setSelected] = useState<CatalogEntry | null>(null)
+  const [selected, setSelected] = useState<OfficialCatalogListing | null>(null)
   // The saved draft the dialog reviews, then what was applied.
   const [review, setReview] = useState<{ id: string; revision?: string; done?: AppliedPluginChange } | null>(null)
   const [closingView, setClosingView] = useState<
-    { kind: 'overview'; entry: CatalogEntry; preview: PluginCatalogPreview | null } | { kind: 'done'; done: AppliedPluginChange } | null
+    | { kind: 'overview'; entry: OfficialCatalogListing; preview: PluginCatalogPreview | null }
+    | { kind: 'done'; done: AppliedPluginChange }
+    | null
   >(null)
   const [query, setQuery] = useState('')
   const [facet, setFacet] = useState<Facet>('all')
   const storageKey = JSON.stringify([snapshot.host?.hostId, snapshot.device.id])
   const official = useOfficialPluginCheck(open && showBundled && !showAdd && canEdit && connected, storageKey, catalogIds)
   const checkedCatalog = canEdit ? official.check?.result : undefined
+  const activeCatalog = useMemo<OfficialCatalogListing[]>(() => {
+    if (!checkedCatalog) return bundledCatalog
+    return checkedCatalog.plugins.map(plugin =>
+      plugin.listing ? { id: plugin.id, ...plugin.listing, remoteListing: true } : bundledById.get(plugin.id)!,
+    )
+  }, [checkedCatalog])
+  const filters = useMemo<Facet[]>(
+    () => ['all', ...FACETS.filter(value => activeCatalog.some(entry => entry.facets.includes(value)))],
+    [activeCatalog],
+  )
+  const activeFacet: Facet = filters.includes(facet) ? facet : 'all'
   const [installationList, setInstallationList] = useState<{
     scope: string
     catalog: PluginCatalogCheckResult | undefined
@@ -565,29 +584,38 @@ export function PluginMarketplace({
   )
 
   const search = query.trim().toLowerCase()
-  const filtered = facet !== 'all' || search !== ''
+  const filtered = activeFacet !== 'all' || search !== ''
   const matches = useMemo(
     () =>
-      catalog.filter(item => {
-        if (facet !== 'all' && !item.facets.includes(facet)) return false
+      activeCatalog.filter(item => {
+        if (activeFacet !== 'all' && !item.facets.includes(activeFacet)) return false
         const contributionNames = pluginFacets(item).flatMap(value => [FACET_NAMES[value], FILTER_NAMES[value]])
         return [item.id, ...Object.values(item[lang]), ...contributionNames].join(' ').toLowerCase().includes(search)
       }),
-    [facet, lang, search],
+    [activeCatalog, activeFacet, lang, search],
   )
+  const currentSelected = selected ? (activeCatalog.find(item => item.id === selected.id) ?? selected) : null
   const preparingReview =
     connected
     && canEdit
     && !installReview.locked
-    && selected !== null
+    && currentSelected !== null
     && review !== null
     && review.done === undefined
     && !installReview.loaded
-  const step = review ? (review.done ? 'done' : preparingReview ? 'overview' : 'review') : selected && selected[lang] ? 'overview' : null
+  const step = review
+    ? review.done
+      ? 'done'
+      : preparingReview
+        ? 'overview'
+        : 'review'
+    : currentSelected && currentSelected[lang]
+      ? 'overview'
+      : null
   const { leaving: dialogLeaving } = usePresence(open && (step === 'overview' || step === 'done'), MOTION.sheetExit)
-  if (step === 'overview' && selected) {
-    if (closingView?.kind !== 'overview' || closingView.entry !== selected || closingView.preview !== bundledView.preview) {
-      setClosingView({ kind: 'overview', entry: selected, preview: bundledView.preview })
+  if (step === 'overview' && currentSelected) {
+    if (closingView?.kind !== 'overview' || closingView.entry !== currentSelected || closingView.preview !== bundledView.preview) {
+      setClosingView({ kind: 'overview', entry: currentSelected, preview: bundledView.preview })
     }
   } else if (step === 'done' && review?.done) {
     if (closingView?.kind !== 'done' || closingView.done !== review.done) {
@@ -597,17 +625,21 @@ export function PluginMarketplace({
     setClosingView(null)
   }
   const shownStep = step ?? (dialogLeaving && closingView ? closingView.kind : null)
-  const shownSelected = selected ?? (shownStep === 'overview' && closingView?.kind === 'overview' ? closingView.entry : null)
+  const shownSelected = currentSelected ?? (shownStep === 'overview' && closingView?.kind === 'overview' ? closingView.entry : null)
   const shownDone = review?.done ?? (shownStep === 'done' && closingView?.kind === 'done' ? closingView.done : undefined)
   const shownLocal = records?.find(item => item.id === shownSelected?.id)
   const catalogPreview =
-    selected !== null ? bundledView.preview : shownStep === 'overview' && closingView?.kind === 'overview' ? closingView.preview : null
+    currentSelected !== null
+      ? bundledView.preview
+      : shownStep === 'overview' && closingView?.kind === 'overview'
+        ? closingView.preview
+        : null
   // After a stage, apply or removal, the package list has fresher installation status than the catalog check.
   const reread = records !== null && installationList?.catalog === checkedCatalog
   const releases = useMemo(() => {
     const recordById = new Map((records ?? []).map(item => [item.id, item]))
     const knownById = new Map((checkedCatalog?.plugins ?? []).map(item => [item.id, item]))
-    return catalog.map(entry => {
+    return activeCatalog.map(entry => {
       const { id } = entry
       const record = recordById.get(id)
       const known = knownById.get(id)
@@ -616,14 +648,15 @@ export function PluginMarketplace({
         entry,
         id,
         record,
-        version: known?.version ?? record?.catalogUpdate?.version ?? LATCH_CATALOG_MANIFESTS[id]!.version,
+        manifestName: known?.name ?? LATCH_CATALOG_MANIFESTS[id]?.name,
+        version: known?.version ?? record?.catalogUpdate?.version ?? LATCH_CATALOG_MANIFESTS[id]?.version ?? '',
         status: catalogStatus(
           record,
           reread && (!known || !record || latest?.version === known.version) ? latest?.status : known?.updateStatus,
         ),
       }
     })
-  }, [checkedCatalog, records, reread])
+  }, [activeCatalog, checkedCatalog, records, reread])
   const releaseById = useMemo(() => new Map(releases.map(entry => [entry.id, entry])), [releases])
   const selectedRelease = shownSelected ? releaseById.get(shownSelected.id) : undefined
   const selectedInstallId = catalogPreview?.installed?.id ?? shownLocal?.id
@@ -695,7 +728,7 @@ export function PluginMarketplace({
   const reviewName = installReview.name ?? reviewRecord?.name
   const dialogTitle =
     listing && (shownStep === 'overview' || review?.id === shownSelected?.id) ? (
-      listing.name
+      <VisibleText text={listing.name} />
     ) : shownDone ? (
       <VisibleText text={shownDone.name} />
     ) : reviewName ? (
@@ -803,7 +836,7 @@ export function PluginMarketplace({
           status={status}
           preview={catalogPreview}
           version={targetManifest?.version ?? selectedRelease?.version}
-          manifestName={targetManifest?.name ?? LATCH_CATALOG_MANIFESTS[shownSelected.id]?.name}
+          manifestName={targetManifest?.name ?? selectedRelease?.manifestName}
           installedView={showInstalled}
           checkControls={showInstalled ? null : checkControls}>
           {bundledView.previewError && (
@@ -905,12 +938,12 @@ export function PluginMarketplace({
                 }}
               />
               <div className="plugin-market-filters" role="group" aria-label={COPY.filter}>
-                {FILTERS.map(value => (
+                {filters.map(value => (
                   <button
                     type="button"
                     key={value}
                     className="plugin-market-filter"
-                    aria-pressed={facet === value}
+                    aria-pressed={activeFacet === value}
                     onClick={() => {
                       resetResults()
                       setFacet(value)
@@ -954,11 +987,15 @@ export function PluginMarketplace({
                                 setSelected(item)
                               }}>
                               <PluginMarketIcon id={item.id} size={20} bundled />
-                              <span>{item[lang].name}</span>
+                              <span>
+                                <VisibleText text={item[lang].name} />
+                              </span>
                               <Icon className="plugin-market-card-arrow" icon={ArrowRight} size={16} />
                             </button>
                           </h3>
-                          <p id={titleId + item.id + '-description'}>{item[lang].summary}</p>
+                          <p id={titleId + item.id + '-description'}>
+                            <VisibleText text={item[lang].summary} />
+                          </p>
                           <div className="plugin-market-card-meta" id={titleId + item.id + '-kind'}>
                             <PluginTags entry={item} />
                             <CatalogVersions record={release.record} version={release.version} status={release.status} />

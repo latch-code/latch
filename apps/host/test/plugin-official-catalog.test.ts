@@ -123,3 +123,59 @@ it('keeps a newer bundled release and rechecks permission even when serving a ca
   })
   await expect(catalog.checkAll(denied)).rejects.toThrow('Permission revoked')
 })
+
+it('includes non-bundled official plugins from plugin-market and requires their bilingual listing copy', async () => {
+  const github = officialCatalogFixture()
+  const catalog = createOfficialCatalog({ fetch: github.fetch, dataDir: '' })
+  const listing = {
+    facets: ['skill'] as const,
+    zh: {
+      name: '飞书协作',
+      kind: '技能',
+      summary: '在对话里使用官方协作技能。',
+      use: '在我的 Agent 中选用该技能。',
+      agent: '获得结构化协作说明。',
+      access: '只包含文本技能。',
+    },
+    en: {
+      name: 'Lark workflow',
+      kind: 'Skill',
+      summary: 'Use the official workflow skill in a conversation.',
+      use: 'Select the skill in a Personal Agent.',
+      agent: 'Receives structured workflow instructions.',
+      access: 'Text instructions only.',
+    },
+  }
+  const extraManifest = {
+    formatVersion: 1,
+    id: 'lark',
+    name: '飞书协作',
+    version: '1.3.1',
+    description: '官方扩展插件。',
+    skills: [{ id: 'lark', name: '飞书协作', description: '协作说明。', file: 'SKILL.md' }],
+  }
+  expect(catalog.get('lark')).toBeUndefined()
+  const commit = github.publishExtra({
+    id: 'lark',
+    manifest: extraManifest,
+    files: [{ path: 'SKILL.md', content: '# Lark\n\nFollow the workflow.\n' }],
+    listing: { ...listing, facets: [...listing.facets] },
+  })
+  const releases = await catalog.checkAll(authorize, true)
+  expect(releases).toHaveLength(5)
+  const lark = catalog.get('lark')!
+  expect(lark).toMatchObject({
+    commit,
+    listing: { facets: ['skill'], zh: { name: '飞书协作' }, en: { name: 'Lark workflow' } },
+    checked: { bundle: { manifest: { id: 'lark', version: '1.3.1' } } },
+  })
+  expect(catalog.at('lark', lark.checked.revision)).toEqual(lark)
+
+  github.publishExtra({
+    id: 'unlisted-plugin',
+    manifest: { ...extraManifest, id: 'unlisted-plugin' },
+    files: [{ path: 'SKILL.md', content: '# Unlisted\n' }],
+  })
+  await expect(catalog.checkAll(authorize, true)).rejects.toMatchObject({ code: 'plugin-external-content-invalid' })
+  expect(catalog.get('lark')).toEqual(lark)
+})

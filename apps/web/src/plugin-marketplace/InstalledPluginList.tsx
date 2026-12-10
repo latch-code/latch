@@ -1,7 +1,6 @@
 import { useMemo, useState, type ReactNode } from 'react'
-import type { PluginCatalogUpdateStatus, PluginPackageSummary } from '@latch-code/protocol'
+import type { PluginCatalogLocaleListing, PluginCatalogUpdateStatus, PluginPackageSummary } from '@latch-code/protocol'
 import { Button, EmptyState } from '@latch-code/ui'
-import type { CatalogEntry } from '../../../../examples/marketplace/bundles.ts'
 import { VisibleText } from '../components/VisibleText.tsx'
 import { defineCopy } from '../core/i18n.ts'
 import { pendingPluginChange } from '../settings/pluginAssets.ts'
@@ -38,8 +37,16 @@ const COPY = defineCopy(
   },
 )
 
+export interface OfficialCatalogListing {
+  id: string
+  facets: readonly string[]
+  zh: PluginCatalogLocaleListing
+  en: PluginCatalogLocaleListing
+  remoteListing?: boolean
+}
+
 interface OfficialRelease {
-  entry: CatalogEntry
+  entry: OfficialCatalogListing
   version: string
   status: PluginCatalogUpdateStatus | undefined
 }
@@ -85,7 +92,7 @@ export function InstalledPluginList({
   onCheck: () => void
   updateControl: (record: PluginPackageSummary, disabled: boolean, hasDraft: boolean) => InstalledPluginUpdateControl | null
   switchControl: (record: PluginPackageSummary, name: string) => ReactNode
-  onReviewUpdate: (entry: CatalogEntry) => void
+  onReviewUpdate: (entry: OfficialCatalogListing) => void
   onReviewDraft: (id: string) => void
   onManage: (id: string) => void
 }) {
@@ -96,18 +103,19 @@ export function InstalledPluginList({
   return (
     <ul className="plugin-installed-list" role="list" aria-label={COPY.installed}>
       {installed.map(record => {
-        const release = record.catalog ? releaseById.get(record.id) : undefined
+        const isOfficial = Boolean(record.catalog)
+        const release = isOfficial ? releaseById.get(record.id) : undefined
         const change = pendingPluginChange(record)
         const applied = record.appliedVersion ?? (change ? undefined : record.version)
         const name = release?.entry[lang].name ?? record.name
         const description = release?.entry[lang].summary ?? record.description
-        const extraUpdate = !release ? updateControl(record, locked, !!change) : null
-        const statusKind = release ? release.status : extraUpdate?.status
-        const statusVersion = release ? release.version : extraUpdate?.version
-        const statusChecked = release ? connected && officialStatus === 'checked' : extraUpdate?.status !== undefined
+        const extraUpdate = !isOfficial ? updateControl(record, locked, !!change) : null
+        const statusKind = isOfficial ? release?.status : extraUpdate?.status
+        const statusVersion = isOfficial ? release?.version : extraUpdate?.version
+        const statusChecked = isOfficial ? Boolean(release) && connected && officialStatus === 'checked' : extraUpdate?.status !== undefined
         const status = updateText(statusKind, statusVersion, statusChecked, !!change)
         const checking = officialStatus === 'checking' && connected
-        const failed = release
+        const failed = isOfficial
           ? checkId === record.id && officialStatus === 'failed' && connected
             ? failure
             : undefined
@@ -165,7 +173,7 @@ export function InstalledPluginList({
                     {change.review}
                   </Button>
                 )}
-                {release ? (
+                {isOfficial ? (
                   <>
                     <Button
                       disabled={!connected || checking || locked}
@@ -176,7 +184,7 @@ export function InstalledPluginList({
                       }}>
                       {COPY.check}
                     </Button>
-                    {release.status === 'available' && (
+                    {release?.status === 'available' && (
                       <Button
                         variant={change ? 'outline' : 'primary'}
                         disabled={!connected || checking || locked}

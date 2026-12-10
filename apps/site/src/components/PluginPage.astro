@@ -21,10 +21,11 @@ const copy = entry[lang]
 const others = downloads.filter((p) => p.entry.id !== id).slice(0, 3)
 const list = href(lang, '/plugins/')
 const dl = href(lang, '/download/')
-const source = `${LINKS.github}/tree/main/examples/${entry.folder}`
+const source = `${LINKS.pluginMarket}/tree/main/plugins/${entry.id}`
 // Search descriptions must stay inside the length the SEO check allows; the longer tail is dropped when it would not fit.
 const limit = lang === 'zh' ? 90 : 160
-const description = [...`${copy.summary} ${d.metaTail}`].length <= limit ? `${copy.summary} ${d.metaTail}` : `${copy.summary} ${d.metaShort}`
+const description =
+  [`${copy.summary} ${d.metaTail}`, `${copy.summary} ${d.metaShort}`, copy.summary].find((text) => [...text].length <= limit) ?? copy.summary
 const capability = (c: Capability) => {
   switch (c.kind) {
     case 'start':

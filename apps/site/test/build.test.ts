@@ -6,7 +6,7 @@ import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { promisify } from 'node:util'
 import { afterAll, beforeAll, expect, it } from 'vitest'
-import { catalogPackages } from '../../../examples/marketplace/build.ts'
+import { catalogPackages, marketCatalog, siteCatalog } from '../../../examples/marketplace/build.ts'
 import { checkSeo } from '../scripts/seo-check.ts'
 import { heroTimeline, parseFilms } from '../src/media.ts'
 
@@ -93,7 +93,7 @@ it('builds every page in both languages with no SEO or link problems', () => {
   const { pages, problems } = checkSeo(dist)
   expect(problems).toEqual([])
   // One page per plugin in the catalog, in both languages.
-  const ids = Object.keys(catalogPackages()).toSorted()
+  const ids = Object.keys(siteCatalog().packages).toSorted()
   const listed = (lang: string, prefix: string) => [
     [`${prefix}/`, lang],
     [`${prefix}/download/`, lang],
@@ -111,7 +111,7 @@ it('derives canonical links, the sitemap and robots.txt from SITE_URL', async ()
   expect(home).toContain(`<link rel="canonical" href="${ORIGIN}/zh/download/"`)
   const sitemap = await readFile(join(dist, 'sitemap.xml'), 'utf8')
   const listed = [...sitemap.matchAll(/<loc>([^<]+)<\/loc>/gu)].map(match => match[1])
-  const plugins = Object.keys(catalogPackages())
+  const plugins = Object.keys(siteCatalog().packages)
   expect(listed.toSorted()).toEqual(
     [
       `${ORIGIN}/`,
@@ -180,6 +180,47 @@ it.each([
   else if (replacement === 'hardlink') await link(original, path)
   else await mkdir(path)
   expect(() => catalogPackages(repository)).toThrow(/Invalid catalog source/u)
+})
+
+it('reads a plugin-market checkout and rejects linked files inside plugins/<id>', async () => {
+  const fixture = await mkdtemp(join(folder, 'market-'))
+  const market = join(fixture, 'plugin-market')
+  const manifest = { id: 'sample', version: '1.0.0' }
+  const content = '# Sample\n'
+  const listing = {
+    name: 'Sample',
+    kind: 'Skill',
+    summary: 'Sample summary.',
+    use: 'Sample use.',
+    agent: 'Sample agent.',
+    access: 'Sample access.',
+  }
+  await mkdir(join(market, 'plugins/sample'), { recursive: true })
+  await writeFile(
+    join(market, 'latch.catalog.json'),
+    JSON.stringify({
+      formatVersion: 1,
+      plugins: [
+        {
+          id: 'sample',
+          folder: 'plugins/sample',
+          manifest: 'latch-plugin.json',
+          files: ['SKILL.md'],
+          facets: ['skill'],
+          en: listing,
+          zh: listing,
+        },
+      ],
+    }),
+  )
+  await writeFile(join(market, 'plugins/sample/latch-plugin.json'), JSON.stringify(manifest))
+  await writeFile(join(market, 'plugins/sample/SKILL.md'), content)
+  expect(marketCatalog(market).packages).toEqual({ sample: { manifest, files: [{ path: 'SKILL.md', content }] } })
+
+  const outside = join(fixture, 'outside-skill.md')
+  await rename(join(market, 'plugins/sample/SKILL.md'), outside)
+  await symlink(outside, join(market, 'plugins/sample/SKILL.md'), 'file')
+  expect(() => marketCatalog(market)).toThrow(/Invalid catalog source/u)
 })
 
 it('renders the four featured cover samples in both languages', async () => {

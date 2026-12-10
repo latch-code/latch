@@ -917,3 +917,104 @@ it('checks installed external plugin updates in place without loading banners, d
   expect(dialog().getAttribute('data-secure')).toBe('')
   expect(buttons(dialog(), '确认更新')).toHaveLength(1)
 })
+
+it('lists and stages a non-bundled official plugin returned by the remote catalog check', async () => {
+  const larkRevision = 'c'.repeat(64)
+  const commit = 'd'.repeat(40)
+  const stage = vi.fn()
+  const remoteCatalog: PluginCatalogCheckResult = {
+    plugins: [
+      ...checkedCatalog('2.0.0').plugins,
+      {
+        id: 'lark',
+        name: '飞书 / Lark',
+        version: '1.3.1',
+        revision: larkRevision,
+        commit,
+        listing: {
+          facets: ['tool', 'skill'],
+          zh: {
+            name: '飞书 / Lark',
+            kind: '工具 · 技能',
+            summary: '连接飞书机器人和个人 Agent。',
+            use: '安装官方 lark-cli 后在插件设置中选择个人 Agent。',
+            agent: '将外部消息送入对应个人 Agent 的独立话题会话。',
+            access: '可信本机 Host 模块与回环桥接服务。',
+          },
+          en: {
+            name: 'Lark / Feishu',
+            kind: 'Tools · Skill',
+            summary: 'Connect a Lark or Feishu bot to a Personal Agent.',
+            use: 'Connect your bot with the official lark-cli and select a Personal Agent.',
+            agent: 'Routes external messages into dedicated threads.',
+            access: 'Trusted local Host module and loopback bridge service.',
+          },
+        },
+      },
+    ],
+  }
+  const larkBundle = {
+    manifest: {
+      formatVersion: 1 as const,
+      id: 'lark',
+      name: '飞书 / Lark',
+      version: '1.3.1',
+      description: '连接飞书机器人和个人 Agent。',
+      host: [],
+      config: {},
+      skills: [{ id: 'lark', name: '飞书协作', description: '协作说明。', file: 'SKILL.md' }],
+      panels: [],
+    },
+    files: [{ path: 'SKILL.md', content: '# Lark\n' }],
+  }
+  vi.stubGlobal('fetch', async (url: string, init?: RequestInit) => {
+    if (url.endsWith('/catalog/check')) return Response.json(remoteCatalog)
+    if (url.endsWith('/plugin-packages')) return Response.json({ packages: [] })
+    if (url.endsWith('/catalog/preview')) {
+      expect(JSON.parse(String(init?.body))).toEqual({ pluginId: 'lark' })
+      return Response.json({
+        bundle: larkBundle,
+        review: {
+          ...review,
+          revision: larkRevision,
+          version: '1.3.1',
+          source: { kind: 'catalog', version: '1.3.1', commit },
+        },
+      } satisfies PluginCatalogPreview)
+    }
+    if (url.endsWith('/catalog/stage')) {
+      stage(JSON.parse(String(init?.body)) as unknown)
+      return Response.json({
+        package: { ...summary, id: 'lark', name: '飞书 / Lark', version: '1.3.1', revision: larkRevision },
+      })
+    }
+    if (url.includes('/plugin-packages/lark/review')) {
+      return Response.json({
+        review: {
+          ...review,
+          revision: larkRevision,
+          version: '1.3.1',
+          source: { kind: 'catalog', version: '1.3.1', commit },
+        },
+      })
+    }
+    return new Response(null, { status: 404 })
+  })
+
+  await render(admin('official-extra'))
+  await settle()
+
+  const larkCard = card('飞书 / Lark')
+  expect(larkCard).toBeDefined()
+  expect(element.textContent).toContain('连接飞书机器人和个人 Agent。')
+  expect(element.textContent).toContain('v1.3.1')
+
+  await act(async () => larkCard.click())
+  await settle()
+  expect(dialog().textContent).toContain('安装官方 lark-cli 后在插件设置中选择个人 Agent。')
+  expect(dialog().querySelector('a[href*="/tree/"]')?.getAttribute('href')).toBe(
+    `https://github.com/latch-code/plugin-market/tree/${commit}/plugins/lark`,
+  )
+  await act(async () => buttons(dialog(), '审阅并安装')[0]!.click())
+  expect(stage).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ pluginId: 'lark', revision: larkRevision }))
+})

@@ -22,8 +22,16 @@ function catalog(): Map<string, CatalogBundle> {
 }
 let releases: Map<string, CatalogBundle> | undefined
 
+export function getBundledPlugin(id: string): CatalogBundle | undefined {
+  return (releases ??= catalog()).get(id)
+}
+
+export function bundledPluginIds(): string[] {
+  return Array.from((releases ??= catalog()).keys())
+}
+
 export function requireBundledPlugin(id: string): CatalogBundle {
-  const release = (releases ??= catalog()).get(id)
+  const release = getBundledPlugin(id)
   if (!release) throw new AppError(404, 'plugin-catalog-not-found', '随附目录没有这个插件。')
   return release
 }

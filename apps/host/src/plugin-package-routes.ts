@@ -615,15 +615,17 @@ export function createPluginPackageRoutes<Caller>(options: Options<Caller>) {
             actor.authorize()
             const installed = new Map(assets.descriptors().map(record => [record.id, record]))
             json(res, {
-              plugins: releases.map(({ checked, commit }) => {
-                const { id, version } = checked.bundle.manifest
+              plugins: releases.map(({ checked, commit, listing }) => {
+                const { id, name, version } = checked.bundle.manifest
                 const record = installed.get(id)
                 return {
                   id,
+                  name,
                   version,
                   revision: checked.revision,
                   ...(commit ? { commit } : {}),
                   ...(record ? { updateStatus: catalogUpdate(checked, record) } : {}),
+                  ...(listing ? { listing } : {}),
                 }
               }),
             } satisfies PluginCatalogCheckResult)

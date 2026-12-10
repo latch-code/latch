@@ -1,5 +1,12 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'react'
-import type { PluginCatalogCheckResult, PluginCatalogPreview, PluginCatalogStage, PluginPackageSummary } from '@latch-code/protocol'
+import type {
+  PluginCatalogCheckResult,
+  PluginCatalogListing,
+  PluginCatalogLocaleListing,
+  PluginCatalogPreview,
+  PluginCatalogStage,
+  PluginPackageSummary,
+} from '@latch-code/protocol'
 import { api, ApiError, ApiTimeoutError, inlineError, newRequestId, NoAnswerError } from '../core/api.ts'
 import { defineCopy } from '../core/i18n.ts'
 import { isPluginPackageReview } from '../settings/PluginMutationReview.tsx'
@@ -43,19 +50,56 @@ const catalogErrors = new Set([
   'rate-limited',
 ])
 
+const catalogFacets = new Set(['skill', 'panel', 'app', 'tool'])
+const localeFields = ['name', 'kind', 'summary', 'use', 'agent', 'access'] as const
+
+function validLocaleListing(value: unknown): value is PluginCatalogLocaleListing {
+  return (
+    dataObject(value)
+    && Object.keys(value).length === localeFields.length
+    && localeFields.every(field => typeof value[field] === 'string' && value[field].trim().length > 0)
+  )
+}
+
+function validCatalogListing(value: unknown): value is PluginCatalogListing {
+  return (
+    dataObject(value)
+    && Object.keys(value).length === 3
+    && Array.isArray(value.facets)
+    && value.facets.length > 0
+    && value.facets.length <= 4
+    && new Set(value.facets).size === value.facets.length
+    && value.facets.every(facet => typeof facet === 'string' && catalogFacets.has(facet))
+    && validLocaleListing(value.zh)
+    && validLocaleListing(value.en)
+  )
+}
+
 function completeCatalog(value: unknown, ids: readonly string[]): value is PluginCatalogCheckResult {
-  if (!dataObject(value) || !Array.isArray(value.plugins) || value.plugins.length !== ids.length) return false
+  if (!dataObject(value) || !Array.isArray(value.plugins) || value.plugins.length < ids.length || value.plugins.length > 64) return false
+  const required = new Set(ids)
   const unseen = new Set(ids)
-  return value.plugins.every(
-    entry =>
-      dataObject(entry)
-      && typeof entry.id === 'string'
-      && unseen.delete(entry.id)
-      && typeof entry.version === 'string'
-      && entry.version.length > 0
-      && digest(entry.revision)
-      && (entry.commit === undefined || (typeof entry.commit === 'string' && /^[a-f0-9]{40}$/u.test(entry.commit)))
-      && (entry.updateStatus === undefined || (typeof entry.updateStatus === 'string' && updateStatuses.includes(entry.updateStatus))),
+  const seen = new Set<string>()
+  return (
+    value.plugins.every(entry => {
+      if (
+        !dataObject(entry)
+        || typeof entry.id !== 'string'
+        || !/^[a-z0-9-]{1,64}$/u.test(entry.id)
+        || seen.has(entry.id)
+        || (entry.name !== undefined && (typeof entry.name !== 'string' || entry.name.trim().length === 0))
+        || typeof entry.version !== 'string'
+        || entry.version.length === 0
+        || !digest(entry.revision)
+        || (entry.commit !== undefined && (typeof entry.commit !== 'string' || !/^[a-f0-9]{40}$/u.test(entry.commit)))
+        || (entry.updateStatus !== undefined && (typeof entry.updateStatus !== 'string' || !updateStatuses.includes(entry.updateStatus)))
+        || (entry.listing === undefined ? !required.has(entry.id) : !validCatalogListing(entry.listing))
+      )
+        return false
+      seen.add(entry.id)
+      unseen.delete(entry.id)
+      return true
+    }) && unseen.size === 0
   )
 }
 

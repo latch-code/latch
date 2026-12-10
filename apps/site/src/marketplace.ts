@@ -1,5 +1,4 @@
-import catalog from '../../../examples/latch.catalog.json'
-import { loadCatalogBundle } from '../../../examples/marketplace/bundles.ts'
+import { loadCatalogBundle, loadCatalogPlugins } from '../../../examples/marketplace/bundles.ts'
 
 export type Facet = 'skill' | 'panel' | 'app' | 'tool'
 export const FACETS: Facet[] = ['skill', 'panel', 'app', 'tool']
@@ -52,7 +51,7 @@ function access(manifest: Manifest): { tier: Tier; confirm: boolean; capabilitie
 // The URL pins the actual bytes of the package. The index can change without changing existing download URLs.
 export function marketplaceDownloads() {
   return Promise.all(
-    catalog.plugins.map(async entry => {
+    loadCatalogPlugins().map(async entry => {
       const bundle = loadCatalogBundle(entry)
       const body = JSON.stringify(bundle)
       const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(body))

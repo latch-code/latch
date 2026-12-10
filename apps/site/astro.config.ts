@@ -1,6 +1,6 @@
 import { readFileSync } from 'node:fs'
 import { fileURLToPath } from 'node:url'
-import { catalogPackages } from '../../examples/marketplace/build.ts'
+import { siteCatalog } from '../../examples/marketplace/build.ts'
 import { defineConfig, passthroughImageService } from 'astro/config'
 import { heroTimeline, parseFilms } from './src/media.ts'
 
@@ -13,12 +13,14 @@ const site = process.env.SITE_URL || 'https://latch.codes'
 const readJson = (path: string) => JSON.parse(readFileSync(path, 'utf8')) as unknown
 const hero = readJson(process.env.SITE_HERO || fileURLToPath(new URL('./src/hero.json', import.meta.url)))
 const films = parseFilms(readJson(process.env.SITE_FILMS || fileURLToPath(new URL('./src/films.json', import.meta.url))))
+const catalog = siteCatalog()
 
 export default defineConfig({
   site,
   vite: {
     define: {
-      __LATCH_CATALOG_PACKAGES__: JSON.stringify(catalogPackages()),
+      __LATCH_CATALOG_PLUGINS__: JSON.stringify(catalog.plugins),
+      __LATCH_CATALOG_PACKAGES__: JSON.stringify(catalog.packages),
       __LATCH_HERO__: JSON.stringify({ media: hero, timeline: heroTimeline(hero) }),
       __LATCH_FILMS__: JSON.stringify(films),
     },
