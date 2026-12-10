@@ -431,6 +431,63 @@ describe('the sidebar foot and the computer name', () => {
     expect(local.indexOf('添加项目')).toBeLessThan(local.indexOf('设置'))
   })
 
+  it('cuts a shelf to its first five sessions with 展开显示, in the wide window’s list only', () => {
+    const base = snapshotOf('unix')
+    const snapshot: AppSnapshot = {
+      ...base,
+      catalog: { ...base.catalog!, workspaces: [{ id: 'agent', name: 'agent', path: '/Users/me/agent' }] },
+      tasks: Array.from({ length: 7 }, (_, index) =>
+        session({
+          id: `s${index + 1}`,
+          title: `会话 ${index + 1}`,
+          workspaceId: 'agent',
+          updatedAt: `2026-10-${20 - index}T12:00:00.000Z`,
+        }),
+      ),
+    }
+    const tree = (selectedId: string | null = null) =>
+      renderToStaticMarkup(
+        createElement(Sidebar, {
+          snapshot,
+          selectedId,
+          isUnread: () => false,
+          cancelling: new Set<string>(),
+          filter: 'all',
+          onFilter: noop,
+          onSelect: noop,
+          onNew: noop,
+          onSearch: noop,
+          drawer: false,
+          onClose: noop,
+          connection: 'connected',
+          onRefresh: noop,
+          sessionMenu: () => [],
+          now: 0,
+          hostProblem: null,
+          projectTree: true,
+        }),
+      )
+    const rows = (html: string) => [...new Set(html.match(/data-task-id="s\d"/gu))].map(row => row.slice(14, -1))
+    const cut = tree()
+    expect(rows(cut)).toEqual(['s1', 's2', 's3', 's4', 's5'])
+    expect(cut).toMatch(/<button[^>]*class="session-more"[^>]*aria-expanded="false"[^>]*><span>展开显示<\/span><\/button>/u)
+    expect(cut).toContain('aria-label="整理与排序"')
+    // The open session stays in view after the first five; a list that is not the wide window's tree is whole.
+    expect(rows(tree('s7'))).toEqual(['s1', 's2', 's3', 's4', 's5', 's7'])
+    expect(rows(sidebar(snapshot))).toHaveLength(7)
+    expect(sidebar(snapshot)).not.toContain('session-more')
+
+    const stored = new Map<string, string>([[`latch.shelves.http://127.0.0.1:4317.${snapshot.device.id}`, '["more:project:agent"]']])
+    vi.stubGlobal('localStorage', {
+      getItem: (key: string) => stored.get(key) ?? null,
+      setItem: (key: string, value: string) => stored.set(key, value),
+      removeItem: (key: string) => stored.delete(key),
+    })
+    const whole = tree()
+    expect(rows(whole)).toEqual(['s1', 's2', 's3', 's4', 's5', 's6', 's7'])
+    expect(whole).toMatch(/class="session-more"[^>]*aria-expanded="true"[^>]*><span>收起<\/span>/u)
+  })
+
   it('draws a pinned session in the 置顶 shelf above 项目 and at the head of its project shelf', () => {
     const base = snapshotOf('unix')
     const html = sidebar({

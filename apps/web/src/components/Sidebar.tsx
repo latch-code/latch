@@ -1,13 +1,22 @@
 import { sessionsAwaitingReturn } from '../handoffs/model.ts'
 import { isPersonalChat } from '../agents/chat.ts'
-import { foldSummary, ProjectGroupHeading, ShelfHead, type FoldSummary, type ProjectNavigationActions } from './ProjectNavigation.tsx'
-import { Fragment, memo, useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
-import { Coffee, FolderGit2 } from 'lucide-react'
+import {
+  FoldMark,
+  foldSummary,
+  ProjectGroupHeading,
+  ShelfHead,
+  type FoldSummary,
+  type ProjectNavigationActions,
+} from './ProjectNavigation.tsx'
+import { Fragment, memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react'
+import { Coffee, FolderGit2, ListFilter } from 'lucide-react'
 import { escapeSecurityText, type AppSnapshot, type HarnessInfo, type TaskSummary } from '@latch-code/protocol'
 import { HARNESS_MARKS, harnessArt, presetOf } from '../brands.ts'
 import { harnessName, sessionHarness } from '../composerChoice.ts'
 import { defineCopy, useLocale } from '../core/i18n.ts'
 import { hostView } from '../core/permissions.ts'
+import { computerName } from '../core/securityCopy.ts'
+import { setPreference, usePreferences, type SessionLayout, type SessionSort } from '../preferences.ts'
 import { otherComputerLists, otherWaiting, useComputers, type OtherWaiting } from '../core/computers.ts'
 import { OtherComputersSessions, OtherComputersWaiting } from './Computers.tsx'
 import { middleEllipsis, relativeTime } from '../format.ts'
@@ -28,6 +37,9 @@ import {
   waitsOnYou,
   foldMembers,
   teamFoldKey,
+  cutShelf,
+  cutsShelf,
+  shelfMoreKey,
   type SessionFilter,
   type SessionGroup,
   type Space,
@@ -48,6 +60,7 @@ import {
   Tooltip,
   ArchiveGlyph,
   ChevronLeftGlyph,
+  LaptopGlyph,
   MoreGlyph,
   PinGlyph,
   PlusGlyph,
@@ -455,6 +468,8 @@ const SessionItem = memo(function SessionItem({
   )
 })
 
+const NO_ROWS: readonly TaskSummary[] = []
+
 const SessionGroupView = memo(function SessionGroupView({
   group,
   snapshot,
@@ -480,9 +495,17 @@ const SessionGroupView = memo(function SessionGroupView({
   onRename,
   clearing,
   others = [],
+  limited = false,
+  whole = false,
+  onMore,
 }: ProjectNavigationActions & {
   /** 等你处理 only: what waits on other computers, after this computer's own rows. */
   others?: readonly OtherWaiting[]
+  /** The shelf lists its first sessions (`cutShelf`) and offers 展开显示 for the rest. */
+  limited?: boolean
+  /** The person opened the shelf up: every session shows, and 收起 cuts it again. */
+  whole?: boolean
+  onMore?: (() => void) | undefined
   group: SessionGroup
   snapshot: AppSnapshot
   awaiting: ReadonlySet<string>
@@ -510,7 +533,39 @@ const SessionGroupView = memo(function SessionGroupView({
   clearing?: boolean | undefined
 }) {
   const shown = useMemo(() => foldMembers(group.tasks, group.members, foldedSet), [group.tasks, group.members, foldedSet])
-  const rows = usePresence(shown.tasks, task => task.id, context, settled)
+  // Cut, the open session stays in view after the first rows; shown whole, every row is in its own place.
+  const cut = useMemo(
+    () => (limited ? cutShelf(shown.tasks, group.members, whole ? null : selectedId) : { head: shown.tasks, rest: NO_ROWS }),
+    [limited, shown.tasks, group.members, whole, selectedId],
+  )
+  // Opening the shelf up or cutting it moves rows between the two lists at once: the fold is the motion, not each row.
+  const presence = `${context}:${whole ? 'whole' : 'cut'}`
+  const rows = usePresence(cut.head, task => task.id, presence, settled)
+  const restRows = usePresence(cut.rest, task => task.id, presence, settled)
+  const more = cut.rest.length > 0
+  const moreButton = useRef<HTMLButtonElement>(null)
+  // 收起 pressed with the start of the rest scrolled out of view: the fold would carry the button away from the pointer,
+  // so the shelf shuts at once and the list scrolls to keep the button where it was pressed.
+  const [snap, setSnap] = useState(false)
+  const pressedAt = useRef<number | null>(null)
+  const toggleMore = () => {
+    const button = moreButton.current
+    const scroller = button?.closest<HTMLElement>('.session-list')
+    const rest = button?.previousElementSibling
+    const far = whole && button && scroller && rest ? rest.getBoundingClientRect().top < scroller.getBoundingClientRect().top : false
+    pressedAt.current = far && button ? button.getBoundingClientRect().top : null
+    setSnap(far)
+    onMore?.()
+  }
+  useLayoutEffect(() => {
+    const before = pressedAt.current
+    pressedAt.current = null
+    const button = moreButton.current
+    const scroller = button?.closest<HTMLElement>('.session-list')
+    if (before === null || !button || !scroller) return
+    scroller.scrollTop += button.getBoundingClientRect().top - before
+    settled()
+  }, [whole, settled])
   const workspaceId = group.workspaceId
   const waiting = group.id === 'waiting'
   const pinned = group.id === 'pinned'
@@ -521,6 +576,15 @@ const SessionGroupView = memo(function SessionGroupView({
     rowStatus(task, { unread: task.id !== selectedId && isUnread(task), stopping: cancelling.has(task.id), frozen: frozen !== null })
   // Folded, the header says what its rows' marks would: what waits, failed, runs or is new in there.
   const hidden = folded ? foldSummary(group.tasks.map(statusOf)) : undefined
+  // And 展开显示 says the same of the sessions past the cut, with the members under them.
+  const moreHidden =
+    more && !whole && !folded
+      ? foldSummary(
+          cut.rest
+            .flatMap(task => (group.members?.has(task.id) ? [] : [task, ...membersOf(group.tasks, group.members, task.id)]))
+            .map(statusOf),
+        )
+      : undefined
   // And a session whose members are folded away says the same of them (memoized so SessionItem keeps shallow equality).
   const membersHiddenByLead = useMemo(() => {
     const map = new Map<string, ReturnType<typeof foldSummary>>()
@@ -543,6 +607,42 @@ const SessionGroupView = memo(function SessionGroupView({
     }
     return map
   }, [group.tasks, group.members, shown.counts, foldedSet, selectedId, isUnread, cancelling, frozen])
+  const row = ({ item: task, leaving }: { item: TaskSummary; leaving: boolean }) => {
+    const project = (waiting || pinned) && workspaces ? projectOf(task, workspaces) : undefined
+    const harness = taskHarness(snapshot, task)
+    const memberCount = shown.counts.get(task.id)
+    const selected = !leaving && task.id === selectedId
+    return (
+      <SessionItem
+        member={group.members?.has(task.id) === true}
+        memberCount={memberCount}
+        membersFolded={memberCount !== undefined ? foldedSet.has(teamFoldKey(task.id)) : false}
+        membersHidden={memberCount !== undefined ? membersHiddenByLead.get(task.id) : undefined}
+        onFoldMembers={memberCount !== undefined ? onFoldMembers : undefined}
+        handoffWaits={awaiting.has(task.id)}
+        from={originTitle(task, snapshot)}
+        key={task.id}
+        task={task}
+        harnessLabel={harness.label}
+        harnessMark={harness.mark}
+        project={project && projectName(project)}
+        inWaitingShelf={waiting}
+        inPinnedShelf={pinned}
+        selected={selected}
+        unread={task.id !== selectedId && isUnread(task)}
+        stopping={cancelling.has(task.id)}
+        frozen={frozen}
+        leaving={leaving}
+        now={now}
+        onSelect={onSelect}
+        menu={menu}
+        onPin={manageable ? onPin : undefined}
+        onArchive={manageable && !isPersonalChat(snapshot, task) ? onArchive : undefined}
+        onRename={manageable ? onRename : undefined}
+        clearing={selected ? clearing : undefined}
+      />
+    )
+  }
   return (
     <section className="session-group" aria-label={group.label} data-shelf={group.id} data-flip-id={`group:${group.id}`} data-flip-scope="">
       {group.project ? (
@@ -557,6 +657,11 @@ const SessionGroupView = memo(function SessionGroupView({
         />
       ) : (
         <ShelfHead
+          lead={
+            group.id === 'here' ? (
+              <LaptopGlyph className="other-computer-glyph" size={14} nonScalingStroke strokeWidth={ICON_STROKE[14]} aria-hidden="true" />
+            ) : undefined
+          }
           label={group.label}
           folded={folded}
           onFold={onFold}
@@ -571,44 +676,20 @@ const SessionGroupView = memo(function SessionGroupView({
         />
       )}
       <Collapse open={!folded}>
-        <ul>
-          {rows.map(({ item: task, leaving }) => {
-            const project = (waiting || pinned) && workspaces ? projectOf(task, workspaces) : undefined
-            const harness = taskHarness(snapshot, task)
-            const memberCount = shown.counts.get(task.id)
-            const selected = !leaving && task.id === selectedId
-            return (
-              <SessionItem
-                member={group.members?.has(task.id) === true}
-                memberCount={memberCount}
-                membersFolded={memberCount !== undefined ? foldedSet.has(teamFoldKey(task.id)) : false}
-                membersHidden={memberCount !== undefined ? membersHiddenByLead.get(task.id) : undefined}
-                onFoldMembers={memberCount !== undefined ? onFoldMembers : undefined}
-                handoffWaits={awaiting.has(task.id)}
-                from={originTitle(task, snapshot)}
-                key={task.id}
-                task={task}
-                harnessLabel={harness.label}
-                harnessMark={harness.mark}
-                project={project && projectName(project)}
-                inWaitingShelf={waiting}
-                inPinnedShelf={pinned}
-                selected={selected}
-                unread={task.id !== selectedId && isUnread(task)}
-                stopping={cancelling.has(task.id)}
-                frozen={frozen}
-                leaving={leaving}
-                now={now}
-                onSelect={onSelect}
-                menu={menu}
-                onPin={manageable ? onPin : undefined}
-                onArchive={manageable && !isPersonalChat(snapshot, task) ? onArchive : undefined}
-                onRename={manageable ? onRename : undefined}
-                clearing={selected ? clearing : undefined}
-              />
-            )
-          })}
-        </ul>
+        <ul>{rows.map(row)}</ul>
+        {more && (
+          <>
+            <Collapse className="session-rest" open={whole} lazy immediate={snap}>
+              <ul>{restRows.map(row)}</ul>
+            </Collapse>
+            <Tooltip content={moreHidden?.words}>
+              <button ref={moreButton} type="button" className="session-more" aria-expanded={whole} onClick={toggleMore}>
+                <span>{whole ? COPY.showLess : COPY.showMore}</span>
+                {moreHidden && <FoldMark mark={moreHidden.mark} />}
+              </button>
+            </Tooltip>
+          </>
+        )}
         {waiting && <OtherComputersWaiting others={others} now={now} />}
       </Collapse>
     </section>
@@ -805,8 +886,8 @@ const reachable = (element: Element) =>
 const reachableRows = (list: Element): HTMLElement[] =>
   [...list.querySelectorAll<HTMLElement>('.session-item-main[data-task-id]')].filter(reachable)
 
-/** What the arrow keys move between: each shelf's name and the rows a person can reach, in screen order. */
-const STOP = 'button.shelf-toggle, button.session-item-main'
+/** What the arrow keys move between: each shelf's name, the rows a person can reach and 展开显示, in screen order. */
+const STOP = 'button.shelf-toggle, button.session-item-main, button.session-more'
 const VERTICAL_KEYS = new Set(['ArrowUp', 'ArrowDown', 'Home', 'End'])
 export const listStops = (list: Element): HTMLElement[] => [...list.querySelectorAll<HTMLElement>(STOP)].filter(reachable)
 
@@ -892,9 +973,57 @@ const revealBox = (element: HTMLElement) => {
   return { top, bottom, inset: Number.parseFloat(getComputedStyle(element).scrollMarginTop) || 0 }
 }
 
-const SHELF_BODY = '.session-group > .ui-collapse'
+/** What changes a shelf's height as it folds: its body, and the sessions past its cut. */
+const SHELF_BODY = ':is(.session-group > .ui-collapse, .session-rest)'
 const shelfLayoutMoving = (list: HTMLElement) =>
   list.querySelector(`${SHELF_BODY}:is([data-state='closing'], [data-state='open']:not([data-settled]))`) !== null
+
+/**
+ * The menu beside 「项目」: 整理侧边栏 and 会话排序方式, each a single choice kept on this device. Choosing one redraws the
+ * list; nothing is sent to the Host.
+ */
+function organizeSections(layout: SessionLayout, sort: SessionSort): MenuSection[] {
+  const layouts: ReadonlyArray<[SessionLayout, string]> = [
+    ['project', COPY.byProject],
+    ['computer', COPY.byComputer],
+    ['merged', COPY.merged],
+  ]
+  const sorts: ReadonlyArray<[SessionSort, string]> = [
+    ['updated', COPY.sortUpdated],
+    ['created', COPY.sortCreated],
+  ]
+  return [
+    {
+      id: 'organize',
+      items: [
+        {
+          id: 'layout',
+          label: COPY.organizeSidebar,
+          choices: layouts.map(([value, label]) => ({
+            id: `layout-${value}`,
+            label,
+            checked: layout === value,
+            onSelect: () => {
+              setPreference('sessionLayout', value)
+            },
+          })),
+        },
+        {
+          id: 'sort',
+          label: COPY.sortSessions,
+          choices: sorts.map(([value, label]) => ({
+            id: `sort-${value}`,
+            label,
+            checked: sort === value,
+            onSelect: () => {
+              setPreference('sessionSort', value)
+            },
+          })),
+        },
+      ],
+    },
+  ]
+}
 
 /** Code's list: its shelves, without the sessions delegated to an Agent where the Host has 我的 Agent. */
 const CodeList = memo(function CodeList({
@@ -975,6 +1104,10 @@ const CodeList = memo(function CodeList({
     }
   }, [selectedId])
   const [folded, toggleShelf] = useFoldedShelves(shelvesKey(snapshot.device.id))
+  const preferences = usePreferences()
+  // Only the wide window's project tree is arranged and cut; the keys step through the same rows (`listedSessions`).
+  const layout: SessionLayout = projectTree ? preferences.sessionLayout : 'project'
+  const sort: SessionSort = projectTree ? preferences.sessionSort : 'updated'
   const foldTeamMembers = useCallback(
     (leadId: string) => {
       toggleShelf(teamFoldKey(leadId))
@@ -1003,8 +1136,23 @@ const CodeList = memo(function CodeList({
         teams: snapshot.teams,
         ...(archived ? {} : { pinnedShelf: true }),
         ...(archived || projectTree ? {} : { waitingFrom: own }),
+        layout,
+        sort,
+        computer: computerName(snapshot.hostName),
       }),
-    [visible, snapshot.catalog?.workspaces, projectSections, snapshot.teams, archived, projectTree, own, locale],
+    [
+      visible,
+      snapshot.catalog?.workspaces,
+      projectSections,
+      snapshot.teams,
+      archived,
+      projectTree,
+      own,
+      locale,
+      layout,
+      sort,
+      snapshot.hostName,
+    ],
   )
   const groups: SessionGroup[] =
     others.length > 0 && grouped[0]?.id !== 'waiting' ? [{ id: 'waiting', label: COPY.waiting, tasks: [] }, ...grouped] : grouped
@@ -1034,9 +1182,20 @@ const CodeList = memo(function CodeList({
       ) : (
         <span>{COPY.projects}</span>
       )}
-      {onCreateProject && (
-        <IconButton size="xs" label={COPY.addProject} tooltip={COPY.addProject} icon={PlusGlyph} onClick={onCreateProject} />
-      )}
+      <span className="sidebar-group-actions">
+        {projectTree && (
+          <Menu
+            label={COPY.organize}
+            placement="bottom-end"
+            sections={() => organizeSections(layout, sort)}
+            frosted
+            trigger={props => <IconButton {...props} size="xs" label={COPY.organize} tooltip={COPY.organize} icon={ListFilter} />}
+          />
+        )}
+        {onCreateProject && (
+          <IconButton size="xs" label={COPY.addProject} tooltip={COPY.addProject} icon={PlusGlyph} onClick={onCreateProject} />
+        )}
+      </span>
     </div>
   )
   return (
@@ -1112,6 +1271,11 @@ const CodeList = memo(function CodeList({
               }}
               foldedSet={folded}
               onFoldMembers={foldTeamMembers}
+              limited={projectTree && !archived && cutsShelf(group.id)}
+              whole={folded.has(shelfMoreKey(group.id))}
+              onMore={() => {
+                toggleShelf(shelfMoreKey(group.id))
+              }}
               now={now}
               onSelect={pick}
               onNewIn={onNewIn}

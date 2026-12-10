@@ -36,6 +36,13 @@ export type BackdropStyle = 'field' | 'digits'
 export type MotionPreference = 'system' | 'reduce'
 /** 密度: 标准 or 紧凑. */
 export type DensityPreference = 'standard' | 'compact'
+/**
+ * 整理侧边栏: this computer's sessions each under its project, all on one shelf named for the computer (beside the
+ * shelves of the other computers), or as one list.
+ */
+export type SessionLayout = 'project' | 'computer' | 'merged'
+/** 聊天排序方式: what orders a shelf's sessions after the pinned ones, the latest change or when each was started. */
+export type SessionSort = 'updated' | 'created'
 const APPEARANCE_COPY = defineCopy(
   {
     mono: '黑白',
@@ -138,6 +145,10 @@ export interface Preferences {
   dockOpen: boolean
   /** Shelves of the session list the person folded, by ID. */
   foldedShelves: string[]
+  /** 整理侧边栏: how the sidebar arranges this computer's sessions, on this device. */
+  sessionLayout: SessionLayout
+  /** 聊天排序方式: what orders the sidebar's sessions after the pinned ones, on this device. */
+  sessionSort: SessionSort
 }
 
 const KEY = 'latch.preferences'
@@ -164,6 +175,8 @@ const defaults: Preferences = {
   sidebar: { collapsed: false },
   dockOpen: false,
   foldedShelves: [],
+  sessionLayout: 'project',
+  sessionSort: 'updated',
 }
 
 /** Reads `key`, first moving a value saved under its name from before the rename (`readStorage`). */
@@ -228,6 +241,8 @@ export function parsePreferences(raw: string | null): Preferences {
       foldedShelves: Array.isArray(item.foldedShelves)
         ? [...new Set(item.foldedShelves.filter((shelf): shelf is string => typeof shelf === 'string'))].slice(0, 256)
         : [],
+      sessionLayout: item.sessionLayout === 'computer' || item.sessionLayout === 'merged' ? item.sessionLayout : 'project',
+      sessionSort: item.sessionSort === 'created' ? 'created' : 'updated',
     }
   } catch {
     return { ...defaults }

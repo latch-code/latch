@@ -3,9 +3,13 @@ import type { AppSnapshot, RunLive, TaskSummary, WorkspaceInfo } from '@latch-co
 import {
   emptySeen,
   filterSessions,
+  cutShelf,
+  cutsShelf,
   groupSessions,
   projectOf,
   readFolded,
+  shelfMoreKey,
+  SHELF_LIMIT,
   recentProjectSessions,
   isUnread,
   markSeen,
@@ -504,6 +508,111 @@ describe('stepping through the list', () => {
     expect(steppedSession(rows, 'gone', 1)?.id).toBe('site')
     expect(steppedSession(rows, null, -1)?.id).toBe('chat')
     expect(steppedSession([], 'gone', 1)).toBeUndefined()
+  })
+})
+
+describe('arranging and ordering the sidebar', () => {
+  const workspaces: WorkspaceInfo[] = [
+    { id: 'site', name: 'site', path: '/code/site' },
+    { id: 'docs', name: 'docs', path: '/code/docs' },
+  ]
+  const started = (day: number) => at(day).toISOString()
+  const tasks = [
+    task('site-old', at(10), { cwd: '/code/site', createdAt: started(9) }),
+    task('site-new', at(20), { cwd: '/code/site', createdAt: started(2) }),
+    task('docs', at(18), { cwd: '/code/docs', createdAt: started(11) }),
+    task('chat', at(15), { createdAt: started(14) }),
+    task('pinned', at(1), { pinned: true, createdAt: started(1) }),
+    // From before the Host recorded when a session started: placed by its latest change.
+    task('legacy', at(12)),
+  ]
+  const shelves = (options: Parameters<typeof groupSessions>[2]) =>
+    groupSessions(tasks, workspaces, { pinnedShelf: true, ...options }).map(group => [group.id, ...group.tasks.map(item => item.id)])
+
+  it('orders every shelf by the latest change, or by when each session started, with the pinned ones first either way', () => {
+    expect(shelves({})).toEqual([
+      ['pinned', 'pinned'],
+      ['project:site', 'site-new', 'site-old'],
+      ['project:docs', 'docs'],
+      ['other', 'pinned', 'chat', 'legacy'],
+    ])
+    // The projects follow the same order: the one whose session started last comes first.
+    expect(shelves({ sort: 'created' })).toEqual([
+      ['pinned', 'pinned'],
+      ['project:docs', 'docs'],
+      ['project:site', 'site-old', 'site-new'],
+      ['other', 'pinned', 'chat', 'legacy'],
+    ])
+  })
+
+  it('puts this computer’s sessions on one shelf named for it, or in one list, without a 置顶 shelf beside the pinned rows', () => {
+    expect(shelves({ layout: 'computer', computer: '工作室' })).toEqual([
+      ['here', 'pinned', 'site-new', 'docs', 'chat', 'legacy', 'site-old'],
+    ])
+    expect(groupSessions(tasks, workspaces, { layout: 'computer', computer: '工作室' })[0]?.label).toBe('工作室')
+    expect(shelves({ layout: 'merged', sort: 'created' })).toEqual([['all', 'pinned', 'chat', 'legacy', 'docs', 'site-old', 'site-new']])
+    expect(groupSessions([], workspaces, { layout: 'merged', includeEmpty: true })).toEqual([])
+  })
+
+  it('keeps 等你处理 above the one shelf and a team’s members under the session that started it', () => {
+    const lead = task('lead', at(5))
+    const member = task('member', at(25), { teamOf: { teamId: 'team', leadSessionId: 'lead' } })
+    const asks = task('asks', at(3), { status: 'waiting-approval', board: { group: 'attention', reason: 'approval' } })
+    const groups = groupSessions([lead, member, asks], workspaces, { layout: 'merged', waitingFrom: [asks] })
+    expect(groups.map(group => [group.id, ...group.tasks.map(item => item.id)])).toEqual([
+      ['waiting', 'asks'],
+      ['all', 'lead', 'member'],
+    ])
+    expect([...(groups[1]?.members ?? [])]).toEqual(['member'])
+  })
+})
+
+describe('a shelf cut to its first sessions', () => {
+  const rows = (count: number) => Array.from({ length: count }, (_, index) => task(`s${index + 1}`, at(28 - index)))
+  const ids = (list: readonly TaskSummary[]) => list.map(item => item.id)
+
+  it('cuts each project, 无项目 and this computer’s shelf, never 等你处理, 置顶 or the one merged list', () => {
+    expect(['project:site', 'dir:/code/site', 'other', 'here'].map(cutsShelf)).toEqual([true, true, true, true])
+    expect(['waiting', 'pinned', 'all'].map(cutsShelf)).toEqual([false, false, false])
+    expect(shelfMoreKey('project:site')).toBe('more:project:site')
+  })
+
+  it('lists the first five and holds the rest back; five or fewer are the same rows', () => {
+    const five = rows(SHELF_LIMIT)
+    expect(cutShelf(five, undefined).head).toBe(five)
+    expect(cutShelf(five, undefined).rest).toEqual([])
+    const cut = cutShelf(rows(8), undefined)
+    expect(ids(cut.head)).toEqual(['s1', 's2', 's3', 's4', 's5'])
+    expect(ids(cut.rest)).toEqual(['s6', 's7', 's8'])
+  })
+
+  it('counts sessions, not the members under them, and never parts a session from its members', () => {
+    const list = rows(7)
+    const withMembers = [list[0]!, task('m1', at(1)), task('m2', at(1)), ...list.slice(1, 6), task('m3', at(1)), list[6]!]
+    const members = new Set(['m1', 'm2', 'm3'])
+    const cut = cutShelf(withMembers, members)
+    expect(ids(cut.head)).toEqual(['s1', 'm1', 'm2', 's2', 's3', 's4', 's5'])
+    expect(ids(cut.rest)).toEqual(['s6', 'm3', 's7'])
+    // The open session past the cut stays in view after the head, with the session it is under and that session's members.
+    expect(ids(cutShelf(withMembers, members, 'm3').head)).toEqual(['s1', 'm1', 'm2', 's2', 's3', 's4', 's5', 's6', 'm3'])
+    expect(ids(cutShelf(withMembers, members, 's7').rest)).toEqual(['s6', 'm3'])
+    expect(ids(cutShelf(withMembers, members, 's2').rest)).toEqual(['s6', 'm3', 's7'])
+  })
+
+  it('steps through the cut rows only, the open session among them, until the shelf is shown whole', () => {
+    const workspaces: WorkspaceInfo[] = [{ id: 'site', name: 'site', path: '/code/site' }]
+    const tasks = [...rows(7).map(item => ({ ...item, cwd: '/code/site' })), task('chat', at(1))]
+    const listed = (extra: Partial<Parameters<typeof listedSessions>[2]> = {}) =>
+      ids(listedSessions(tasks, workspaces, { filter: 'all', search: '', folded: new Set(), projectTree: true, ...extra }))
+    expect(listed()).toEqual(['s1', 's2', 's3', 's4', 's5', 'chat'])
+    expect(listed({ selectedId: 's7' })).toEqual(['s1', 's2', 's3', 's4', 's5', 's7', 'chat'])
+    expect(listed({ folded: new Set([shelfMoreKey('project:site')]) })).toEqual(['s1', 's2', 's3', 's4', 's5', 's6', 's7', 'chat'])
+    // One merged list is never cut; the archive and a phone's list are not either.
+    expect(listed({ layout: 'merged' })).toHaveLength(8)
+    expect(listed({ layout: 'computer' })).toEqual(['s1', 's2', 's3', 's4', 's5'])
+    expect(listed({ projectTree: false })).toHaveLength(8)
+    const archived = tasks.map(item => ({ ...item, archived: true }))
+    expect(listedSessions(archived, workspaces, { filter: 'archived', search: '', folded: new Set(), projectTree: true })).toHaveLength(8)
   })
 })
 

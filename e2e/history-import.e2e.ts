@@ -8,7 +8,7 @@ import type { AppSnapshot, HistoryImportResult, HistoryList } from '@latch-code/
 import { FAKE_ACP_AGENT, FAKE_HISTORY_SECRETS, fakeConversation, writeFakeHistory, type TestDevice } from '@latch-code/testkit'
 import { browserLaunchOptions, connected, enrollBrowser } from './helpers/browser.ts'
 import { startTestHost, type TestHost } from './helpers/host.ts'
-import { noHorizontalOverflow, tooltipText } from './helpers/layout.ts'
+import { noHorizontalOverflow, showShelvesWhole, tooltipText } from './helpers/layout.ts'
 
 const OUTPUT = 'test-results/history-import'
 const CODEX_ENV = {
@@ -363,7 +363,8 @@ describe('接入已有会话 from the home', () => {
     expect(await prompts()).toBe(before)
     await shot(page, 'lost-rebuilt-1440-light')
 
-    // The original stays to read, with the way to the new one.
+    // The original stays to read, with the way to the new one. Past its shelf's first five it is behind 展开显示.
+    await showShelvesWhole(page)
     await page.locator(`.sidebar [data-task-id="${lost.taskId}"]`).click()
     await shot(page, 'lost-original-1440-light')
     const link = page.locator('.history-rebuilt')

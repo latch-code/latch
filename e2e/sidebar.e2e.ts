@@ -7,7 +7,7 @@ import type { HarnessPlugin } from '@latch-code/sdk'
 import { latchEnv } from '@latch-code/host/env'
 import { browserLaunchOptions, connected, enrollBrowser } from './helpers/browser.ts'
 import { startTestHost, type TestHost } from './helpers/host.ts'
-import { backToPhoneSessions, tooltipText } from './helpers/layout.ts'
+import { backToPhoneSessions, showShelvesWhole, tooltipText } from './helpers/layout.ts'
 
 const OUT = 'test-results/sidebar'
 
@@ -276,6 +276,8 @@ describe('resizable sidebar', () => {
     const first = page.locator('.session-group[data-shelf="project:first"]')
     const next = page.locator('.session-group[data-shelf="project:next"]')
     await next.getByRole('button', { name: '项目二', exact: true }).waitFor()
+    // Ten sessions: shown whole, so the fold travels the full height.
+    await showShelvesWhole(page)
     const toggle = first.getByRole('button', { name: '项目一', exact: true })
 
     // Closing again after reopening caught the move back toward a position from before the last transition.
@@ -312,6 +314,62 @@ describe('resizable sidebar', () => {
         )
         .toEqual([])
     }
+  })
+
+  it('lists a project’s first five sessions, opens the rest from 展开显示 with the fold’s motion, and remembers it', async () => {
+    const first = page.locator('.session-group[data-shelf="project:first"]')
+    const toggle = first.getByRole('button', { name: '项目一', exact: true })
+    if ((await toggle.getAttribute('aria-expanded')) === 'false') await toggle.click()
+    const more = first.locator('button.session-more')
+    const shown = () => first.locator('.session-item-main').filter({ visible: true }).count()
+    /** The height of the held-back rows on every frame of one press, and how far the next project stands below. */
+    const press = () =>
+      more.evaluate(async button => {
+        if (!(button instanceof HTMLButtonElement)) throw new Error('Expected the shelf’s 展开显示')
+        const group = button.closest('.session-group')!
+        const following = group.nextElementSibling!
+        const rest = group.querySelector('.session-rest')!
+        const frame = () => ({
+          gap: following.getBoundingClientRect().top - group.getBoundingClientRect().bottom,
+          height: rest.getBoundingClientRect().height,
+        })
+        const samples = [frame()]
+        const end = performance.now() + 450
+        button.click()
+        while (performance.now() < end) {
+          await new Promise(requestAnimationFrame)
+          samples.push(frame())
+        }
+        return samples
+      })
+    // The case above showed the shelf whole: all ten rows, and 收起 below them.
+    await expect.poll(() => more.getAttribute('aria-expanded')).toBe('true')
+    await expect.poll(shown).toBe(10)
+    expect(await more.locator('span').first().textContent()).toBe('收起')
+
+    const closing = await press()
+    expect(await more.getAttribute('aria-expanded')).toBe('false')
+    expect(await more.locator('span').first().textContent()).toBe('展开显示')
+    expect(closing[0]!.height).toBeGreaterThan(150)
+    expect(closing.at(-1)!.height).toBe(0)
+    expect(closing.some(({ height }) => height > 0 && height < closing[0]!.height - 1)).toBe(true)
+    // Newest first: the five kept are the five latest, and the next project follows the shelf all the way.
+    await expect.poll(shown).toBe(5)
+    expect(await first.locator('.session-item-main').filter({ visible: true }).last().getAttribute('data-task-id')).toBe('folding-4')
+    expect(closing.filter(({ gap }) => Math.abs(gap - closing[0]!.gap) > 1)).toEqual([])
+
+    const opening = await press()
+    expect(await more.getAttribute('aria-expanded')).toBe('true')
+    expect(opening[0]!.height).toBe(0)
+    expect(opening.at(-1)!.height).toBeGreaterThan(150)
+    expect(opening.some(({ height }) => height > 0 && height < opening.at(-1)!.height - 1)).toBe(true)
+    expect(opening.filter(({ gap }) => Math.abs(gap - opening[0]!.gap) > 1)).toEqual([])
+    await expect.poll(shown).toBe(10)
+
+    // The device remembers a shelf shown whole.
+    await page.reload()
+    await first.locator('[data-task-id="folding-9"]').waitFor()
+    expect(await first.locator('button.session-more').getAttribute('aria-expanded')).toBe('true')
   })
 })
 
@@ -401,6 +459,11 @@ describe('session panel', () => {
     })
     await enrollBrowser(page, testHost, { name: '会话面板验收' })
     await page.locator('[data-task-id="read"]').waitFor()
+    // Eight sessions on one shelf: it opens cut to five. The cases below read every row, so they run with it shown whole;
+    // the cut has its own case at the end.
+    expect(await page.locator('.session-group[data-shelf="other"] [data-task-id]').count()).toBe(5)
+    await showShelvesWhole(page)
+    await page.locator('[data-task-id="waiting"]').waitFor()
   })
 
   afterAll(async () => {
@@ -548,6 +611,7 @@ describe('session panel', () => {
     const focused = () =>
       page.evaluate(() => {
         const element = document.activeElement as HTMLElement | null
+        if (element?.classList.contains('session-more')) return 'more'
         return element?.dataset.taskId ?? (element?.classList.contains('shelf-toggle') ? 'shelf' : (element?.className ?? null))
       })
     const first = await shelf.locator('.session-item-main').first().getAttribute('data-task-id')
@@ -561,7 +625,10 @@ describe('session panel', () => {
       return { style: style.outlineStyle, width: style.outlineWidth, offset: style.outlineOffset }
     })
     expect(ring).toEqual({ style: 'solid', width: '2px', offset: '-2px' })
+    // Shown whole, the shelf ends in 收起: a stop of its own, below the last row.
     await page.keyboard.press('End')
+    expect(await focused()).toBe('more')
+    await page.keyboard.press('ArrowUp')
     expect(await focused()).toBe(last)
     await page.keyboard.press('Home')
     expect(await focused()).toBe('shelf')

@@ -9,6 +9,16 @@ it('restores only a valid dock height and an explicit open flag', () => {
   expect(parsePreferences('{"dockOpen":"true","dockHeight":680.5}').dockOpen).toBe(false)
   expect(parsePreferences('{"dockOpen":true,"dockHeight":139}').dockHeight).toBeUndefined()
 })
+
+it('arranges the sidebar by project and orders it by the latest change until the device says otherwise', () => {
+  for (const raw of [null, '{}', '{"sessionLayout":"host","sessionSort":"title"}', '{"sessionLayout":null,"sessionSort":1}'])
+    expect(parsePreferences(raw)).toMatchObject({ sessionLayout: 'project', sessionSort: 'updated' })
+  expect(parsePreferences('{"sessionLayout":"computer","sessionSort":"created"}')).toMatchObject({
+    sessionLayout: 'computer',
+    sessionSort: 'created',
+  })
+  expect(parsePreferences('{"sessionLayout":"merged"}').sessionLayout).toBe('merged')
+})
 import {
   AccentTiles,
   BackdropStyleTiles,

@@ -1271,6 +1271,9 @@ export function useShellLayout({ harness, snapshot }: { harness: Harness; snapsh
       folded: readFolded(shelvesKey(snapshot.device.id)),
       projectTree: !phone,
       teams: snapshot.teams,
+      layout: readPreferences().sessionLayout,
+      sort: readPreferences().sessionSort,
+      selectedId,
       ...listSpace,
     })
   }
