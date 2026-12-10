@@ -52,6 +52,7 @@ export function replySourceIdentity({ receivedAt: _receivedAt, chat: _chat, ...i
 }
 
 const text = z.string().min(1).max(4_000).refine(visible)
+const replyFormat = z.enum(['text', 'markdown'])
 export function validPluginReplyText(value: string): boolean {
   return text.safeParse(value).success && safeText(value)
 }
@@ -80,6 +81,7 @@ const rowSchema = z.strictObject({
   operationId: uuid.optional(),
   automatic: z.literal(true).optional(),
   receipt: line.optional(),
+  format: replyFormat.optional(),
   requests: z.record(uuid, requestHash),
 })
 type Row = z.infer<typeof rowSchema>
@@ -518,6 +520,7 @@ export class PluginReplies {
         : {}),
       ...(row.text !== undefined ? { text: redactKnownSecrets(row.text) } : {}),
       ...(row.receipt !== undefined ? { receipt: redactKnownSecrets(row.receipt) } : {}),
+      ...(row.status === 'sent' && row.receipt && row.format ? { format: row.format } : {}),
     }
   }
 
@@ -822,16 +825,18 @@ export class PluginReplies {
       const receipt =
         result?.status === 'sent' && line.safeParse(result.receipt).success && safeText(result.receipt) ? result.receipt : undefined
       const status = receipt ? 'sent' : result?.status === 'unavailable' ? 'unavailable' : 'unknown'
+      const format = receipt && result.status === 'sent' ? replyFormat.safeParse(result.format).data : undefined
       if (this.closing) return
       await this.journal.recover()
       if (this.closing) return
-      await this.journal.change(`result:${binding.operationId}`, digest([status, receipt ?? null]), state => {
+      await this.journal.change(`result:${binding.operationId}`, digest([status, receipt ?? null, format ?? null]), state => {
         const row = state.rows.find(item => item.id === binding.id && item.operationId === binding.operationId)
         // Deleting a session during a send removes its private copy. A late answer cannot recreate it.
         if (!row || row.status !== 'sending') return { value: undefined, changed: false }
         row.status = direct && status === 'unavailable' && !this.directDevice(binding.sessionId, row.id) ? 'draft' : status
         if (row.status === 'draft') delete row.automatic
         if (receipt) row.receipt = receipt
+        if (format) row.format = format
         row.revision++
         return { value: undefined, afterPublish: this.changed }
       })

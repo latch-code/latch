@@ -81,11 +81,11 @@ it('offers only a final Codex answer for automatic delivery and requires review 
       id => id === 'custom-codex',
       offer,
     )
-  const append = (phase: Message['codexPhase']) => {
+  const append = (phase: Message['codexPhase'], text = ['```latch-reply', phase ?? 'Other harness', '```'].join('\n')) => {
     detail.messages.push({
       id: String(detail.messages.length),
       role: 'assistant',
-      text: ['```latch-reply', phase ?? 'Other harness', '```'].join('\n'),
+      text,
       ...(phase ? { codexPhase: phase } : {}),
     })
   }
@@ -100,6 +100,22 @@ it('offers only a final Codex answer for automatic delivery and requires review 
   append('final_answer')
   await collect()
   expect(offer).toHaveBeenLastCalledWith(expect.objectContaining({ text: 'final_answer' }), false)
+  const code = ['示例', '```ts', 'const total = 3', '```'].join('\n')
+  append('final_answer', ['````latch-reply', code, '````'].join('\n').replaceAll('\n', '\r\n'))
+  await collect()
+  expect(offer).toHaveBeenLastCalledWith(expect.objectContaining({ text: code }), false)
+  offer.mockClear()
+  for (const incomplete of [
+    ['````latch-reply', code, '```'],
+    ['````latch-reply', '```ts', 'unfinished code', '````'],
+    ['```latch-reply', 'first', '```', 'private note', '```latch-reply', 'second', '```'],
+    ['````latch-reply', 'first', '   ````', 'private note', '````latch-reply', 'second', '````'],
+    ['````latch-reply', 'first', '````', 'private note'],
+  ]) {
+    append('final_answer', incomplete.join('\n'))
+    await collect()
+    expect(offer).not.toHaveBeenCalled()
+  }
   append(undefined)
   await collect()
   expect(offer).toHaveBeenLastCalledWith(expect.anything(), true)
@@ -183,6 +199,29 @@ it('projects the latest visible Lark turn and its confirmed reply without exposi
   expect(store.summaries(session).find(item => item.id === row.id)).not.toHaveProperty('chat')
   await store.deleteSession(session)
   expect(store.conversations(latest, visible)).toEqual([])
+})
+
+it('records the format with a confirmed receipt and retains literal display for older senders', async () => {
+  const { store, dataDir } = await open()
+  const cases: { result: PluginReplyResult; status: PluginReplyView['status']; format?: 'text' | 'markdown' }[] = [
+    { result: { status: 'sent', receipt: 'rich', format: 'markdown' }, status: 'sent', format: 'markdown' },
+    { result: { status: 'sent', receipt: 'literal', format: 'text' }, status: 'sent', format: 'text' },
+    { result: { status: 'sent', receipt: 'legacy' }, status: 'sent' },
+    { result: { status: 'sent', receipt: '', format: 'markdown' }, status: 'unknown' },
+  ]
+  for (const { result, status, format } of cases) {
+    const row = await attached(store)
+    const draft = await store.saveDraft({ ...mutation(row), text: '**确认**' }, noop)
+    expect(draft).not.toHaveProperty('format')
+    const decision = { ...mutation(draft), decision: 'allow' as const }
+    const work = effects(async () => result)
+    const sent = await store.decide(decision, work)
+    expect(sent.status).toBe(status)
+    expect(sent.format).toBe(format)
+    expect(await store.decide(decision, work)).toEqual(sent)
+    expect(work.send).toHaveBeenCalledTimes(1)
+  }
+  expect((await open(dataDir)).store.list(session)).toEqual(store.list(session))
 })
 
 it('persists the send intent first, refuses another decision, and never dispatches an indeterminate operation again', async () => {

@@ -6,6 +6,7 @@ import UIKit
 struct TurnView: View, Equatable {
     @Environment(\.phoneContentWindow) private var window
     @Environment(\.phoneModel) private var phone
+    @Environment(\.larkReplyTurns) private var larkReplyTurns
     @Environment(\.codeSideQuestions) private var side
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     let session: String
@@ -55,6 +56,12 @@ struct TurnView: View, Equatable {
         let _ = WindowProbe.turn(open: window.open)
         #endif
         let blocks = PhoneConversation.blocks(turn, settled: !running)
+        let external = turn.user?["requestId"].string.flatMap { larkReplyTurns[$0] }
+        let delivered = external?.deliveredToLark == true ? external?.target : nil
+        let deliveredAnchor = delivered == nil ? nil : blocks.compactMap { block -> String? in
+            if case let .prose(message) = block { return message["id"].string }
+            return nil
+        }.last
         let folds = !running && PhoneConversation.workFolds(turn, outcome: outcome)
         VStack(alignment: .leading, spacing: 12) {
             if let words = PhoneConversation.divider(turn) { TimelineDivider(words: words, symbol: "eraser") }
@@ -64,13 +71,14 @@ struct TurnView: View, Equatable {
             }
             if let user = turn.user {
                 if let teamCard { TeamResultsView(message: user, card: teamCard) }
+                else if external != nil { LarkIncomingBubble(message: user) }
                 else {
                     UserBubble(message: user, delivery: delivery, open: open)
                         .environment(\.codeSideTextSelection, messageSelection(user))
                 }
                 messageCards(user)
             }
-            if !turn.replies.isEmpty || running {
+            if !turn.replies.isEmpty || running || delivered != nil {
                 let author = AuthorLine(mark: mark, engine: engine, model: PhoneConversation.turnModel(turn), helper: helper)
                 if !latest && !actions.isEmpty {
                     Button { withAnimation(PhoneMotion.moving(.micro, reduce: reduceMotion)) { tapped.toggle() } } label: {
@@ -112,7 +120,9 @@ struct TurnView: View, Equatable {
                     }
                 case let .prose(message):
                     VStack(alignment: .leading, spacing: 10) {
-                        if running && message["state"].string == "streaming" {
+                        if let delivered, message["id"].string == deliveredAnchor {
+                            DeliveredLarkReply(target: delivered, original: message["text"].string).id(delivered)
+                        } else if running && message["state"].string == "streaming" {
                             LiveProseMarkdown(session: session, messageId: message["id"].string,
                                 initialText: message["text"].string ?? "", open: open)
                                 .environment(\.replyCitation, citation(for: message))
@@ -143,8 +153,11 @@ struct TurnView: View, Equatable {
                     }
                 }
             }
-            if !running { footer }
-        }
+            if let delivered, deliveredAnchor == nil {
+                DeliveredLarkReply(target: delivered, original: nil).id(delivered)
+            }
+            if !running { footer(copyInActionBar: delivered == nil) }
+        }.modifier(LarkTurnReceipt(row: external))
     }
     private func messageSelection(_ message: NativeJSON) -> CodeSideTextSelection? {
         guard let side, side.session == session, side.canAsk, !side.targets.isEmpty,
@@ -176,7 +189,7 @@ struct TurnView: View, Equatable {
             model.addToDraft(text + "\n\n", session: session)
         }
     }
-    @ViewBuilder private var footer: some View {
+    @ViewBuilder private func footer(copyInActionBar: Bool) -> some View {
         let outputs = turn.replies.flatMap { $0["outputs"].array }
         let summary = PhoneConversation.summary(turn, outputs: outputs, scope: fileScope)
         if !summary.files.isEmpty {
@@ -192,7 +205,7 @@ struct TurnView: View, Equatable {
         default: EmptyView()
         }
         if !actions.isEmpty && (latest || tapped) {
-            TurnActionBar(actions: actions, index: index, turn: turn)
+            TurnActionBar(actions: actions, index: index, turn: turn, showsCopy: copyInActionBar)
                 .disabled(actionsDisabled)
                 .opacity(actionsDisabled ? 0.5 : 1)
                 .padding(.leading, -8)

@@ -21,11 +21,16 @@ func phoneAgentsFixture(_ input: [String: Any]) throws -> [String: Any] {
         let indexPath = PhoneSourceReply.listPath(row.target.session)!
         var summary = value["sourceReply"].object
         for key in ["account", "message", "text"] { summary[key] = nil }
+        let deliveredFormats = value["deliveries"].array.map { item in
+            [PhoneSourceReply.Summary(item, session: row.target.session)?.deliveredToLark ?? false,
+             PhoneSourceReply(item, session: row.target.session)?.deliveredMarkdown ?? false]
+        }
+        let originals = value["draftTexts"].array.map { row.differingDraft($0.string) ?? "" }
         let revoke = try row.requireReview()
         let revokeRoute = PhoneSourceReply.Write(revoke)!
         var after = acknowledged
         after["policy"] = .object(["mode": .string("review"), "revision": .number(2), "audience": .string("private")])
-        return ["conversations": PhoneSourceReply.conversations(value["inbox"], snapshot: snapshot).map { [$0.id, $0.title, $0.preview] },
+        return ["draftTexts": originals, "deliveredFormats": deliveredFormats, "conversations": PhoneSourceReply.conversations(value["inbox"], snapshot: snapshot).map { [$0.id, $0.title, $0.preview] },
             "revokeAllowed": revokeRoute.permitted(revoke, in: snapshot),
             "viewerRevoke": revokeRoute.permitted(revoke, in: value["viewer"]),
             "revokeConfirmed": revokeRoute.confirms(receipt(revoke.requestId, after), request: revoke),

@@ -3055,6 +3055,15 @@ describe.skipIf(process.platform !== 'darwin')('Swift native core interoperabili
       await invoke({
         operation: 'phoneAgents',
         sourceReply,
+        draftTexts: ['```latch-reply\n草稿\n```', '````latch-reply\n旧版本\n````', '工作说明'],
+        deliveries: [
+          { status: 'sent', format: 'markdown' },
+          { status: 'sent', format: 'text' },
+          { status: 'sent' },
+          { status: 'draft', format: 'markdown' },
+          { status: 'unknown', format: 'markdown' },
+          { status: 'sent', pluginId: 'other', format: 'markdown' },
+        ].map(record => ({ ...sourceReply, pluginId: 'lark', receipt: 'fixture-receipt', ...record })),
         inbox: {
           conversations: ['topic', 'removed'].map(sessionId => ({
             sessionId,
@@ -3070,6 +3079,15 @@ describe.skipIf(process.platform !== 'darwin')('Swift native core interoperabili
         viewer: { ...snapshot, device: { ...snapshot.device, scopes: ['view'] } },
       }),
     ).toEqual({
+      draftTexts: ['', '旧版本', '工作说明'],
+      deliveredFormats: [
+        [true, true],
+        [true, false],
+        [true, false],
+        [false, false],
+        [false, false],
+        [false, false],
+      ],
       conversations: [['topic', '值班同事', '回复 · 交接已完成']],
       revokeAllowed: true,
       viewerRevoke: false,

@@ -54,7 +54,7 @@ import {
 } from '../conversation.ts'
 import { useTranscriptProjection } from '../conversation/useTranscriptProjection.ts'
 import { CodeSideAnswers } from '../conversation/CodeSideQuestions.tsx'
-import { ReplyViewport, TurnPictured } from '../MessageContent.tsx'
+import { DeliveredMarkdown, ReplyViewport, TurnPictured } from '../MessageContent.tsx'
 import { PictureGroup } from './PictureViewer.tsx'
 import type { LoginSurface } from '../panel/terminal/loginRuns.ts'
 import { TurnCards } from '../conversation/TurnCards.tsx'
@@ -1008,7 +1008,7 @@ const TurnView = memo(function TurnView({
           )}
           {source && outbound !== undefined && (
             <div className="source-chat-outgoing" data-message-id={!presented?.attachments?.length ? presented?.id : undefined}>
-              <VisibleText text={outbound} />
+              {source.markdown ? <DeliveredMarkdown text={outbound} /> : <VisibleText text={outbound} />}
             </div>
           )}
           {source?.delivery}

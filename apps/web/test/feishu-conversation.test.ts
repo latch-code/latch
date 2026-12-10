@@ -76,6 +76,60 @@ describe('Feishu messages in an agent conversation', () => {
     expect(html).not.toContain('fixture destination')
   })
 
+  it('renders the confirmed Markdown, and replaces a fenced-code proposal when the draft was edited', () => {
+    const row: PluginReplyView = { ...source, format: 'markdown', receipt: 'receipt', text: '1. **Edited answer**\n2. Next item' }
+    const answer: Message = { ...proposal, text: ['````latch-reply', '```ts', 'const hidden = 1', '```', '````'].join('\n') }
+    const html = transcript(row, { state: 'ready', value: { reply: row } }, answer)
+    expect(html).toContain('<ol>')
+    expect(html.match(/<strong>Edited answer<\/strong>/gu)).toHaveLength(1)
+    expect(html).not.toContain('**Edited answer**')
+    expect(html).not.toContain('const hidden')
+    expect(html).not.toContain('latch-reply')
+  })
+
+  it.each(['old', 'text', 'draft', 'unknown', 'missing receipt'] as const)('keeps %s delivery text literal', kind => {
+    const row: PluginReplyView = {
+      ...source,
+      text: '**literal**',
+      ...(kind !== 'missing receipt' ? { receipt: 'receipt' } : {}),
+      ...(kind !== 'old' ? { format: kind === 'text' ? 'text' : 'markdown' } : {}),
+      status: kind === 'draft' || kind === 'unknown' ? kind : 'sent',
+    }
+    const html = transcript(row, { state: 'ready', value: { reply: row } })
+    expect(html).toContain('**literal**')
+    expect(html).not.toContain('<strong>literal</strong>')
+  })
+
+  it('draws received Markdown as passive text, code and ordinary web links', () => {
+    const text = [
+      '**Format** [Docs](https://example.test/guide) [Local](./notes.md) [Scheme](javascript:alert) [Credentials](https://user@example.test/private)',
+      '![Private image](project.png) ![External image](https://example.test/secret.png)',
+      '<iframe src="https://example.test/frame"></iframe>',
+      '```bash',
+      'echo hello',
+      '```',
+    ].join('\n\n')
+    const row: PluginReplyView = { ...source, format: 'markdown', receipt: 'receipt', text }
+    const html = transcript(row, { state: 'ready', value: { reply: row } })
+    const body = html.slice(html.indexOf('class="source-chat-outgoing"'), html.indexOf('class="source-chat-delivery"'))
+    expect(body).toContain('<strong>Format</strong>')
+    expect(body).toContain('href="https://example.test/guide"')
+    expect(body).toContain('noopener noreferrer')
+    expect(body).not.toContain('user@example.test')
+    expect(body).toContain('Private image')
+    expect(body).toContain('External image')
+    expect(body).toContain('echo hello')
+    expect(body).not.toMatch(/<img|<iframe|<button|href="(?:javascript:|\.\/)|file-chip|type="submit"/u)
+  })
+
+  it('keeps character references visible when Markdown decoding would hide or reorder words', () => {
+    const text = '**chapter&#x202e;123**'
+    const row: PluginReplyView = { ...source, format: 'markdown', receipt: 'receipt', text }
+    const html = transcript(row, { state: 'ready', value: { reply: row } })
+    expect(html).toContain('**chapter&amp;#x202e;123**')
+    expect(html).not.toContain('\u202e')
+  })
+
   it('shows the sender’s own words even when they start with a Latch change-note prefix', () => {
     const chat = { ...source.chat!, body: '[Latch] Book club update' }
     const row = { ...source, chat }

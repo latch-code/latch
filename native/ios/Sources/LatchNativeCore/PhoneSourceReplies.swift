@@ -36,10 +36,16 @@ public struct PhoneSourceReply: Identifiable, Equatable, Sendable {
         public let destination: String
         public let status: Status
         public let statusText: String
+        public let lark: Bool
+        public let revision: Int
+        public var deliveredToLark: Bool { lark && status == .sent }
         public init?(_ value: NativeJSON, session: String) {
             guard let target = Target(value), target.session == session, let destination = value["destination"].string, !destination.isEmpty,
-                  let raw = value["status"].string, let status = Status(rawValue: raw) else { return nil }
+                  let raw = value["status"].string, let status = Status(rawValue: raw),
+                  let revision = Int(exactly: value["revision"].integer ?? 0) else { return nil }
             self.target = target; self.destination = destination; self.status = status
+            self.lark = value["pluginId"].string == "lark"
+            self.revision = revision
             self.statusText = status == .sent && value["automatic"].bool ? "已直接回复" : status.words
         }
     }
@@ -93,8 +99,10 @@ public struct PhoneSourceReply: Identifiable, Equatable, Sendable {
     }
     public let policy: Policy?
     public let lark: Bool
+    public let deliveredMarkdown: Bool
     public let chatBody: String?
     public let chatName: String?
+    public let chatByline: String
     public let chatTruncated: Bool
     public let account: String
     public let destination: String
@@ -115,12 +123,28 @@ public struct PhoneSourceReply: Identifiable, Equatable, Sendable {
         self.statusText = status == .sent && value["automatic"].bool ? "已直接回复" : status.words
         self.policy = Policy(value["policy"])
         self.lark = value["pluginId"].string == "lark"
+        self.deliveredMarkdown = self.lark && status == .sent && value["format"].string == "markdown"
         let chat = value["chat"]
         self.chatBody = chat["body"].string
-        self.chatName = chat["sender"].string ?? chat["title"].string
+        let title = chat["title"].string, sender = chat["sender"].string
+        self.chatName = sender ?? title
+        let kind = chat["kind"].string
+        let channel = kind == "group" ? "飞书群聊" : kind == "private" ? "飞书私聊" : "飞书来信"
+        self.chatByline = [channel, title, sender == title ? nil : sender].compactMap { $0 }.joined(separator: " · ")
         self.chatTruncated = chat["truncated"].bool
         self.target = target; self.account = account; self.destination = destination; self.message = message
         self.text = text; self.receipt = receipt; self.status = status; self.revision = rev
+    }
+    /** Show what the assistant wrote only when the delivered answer differs. This never selects text to send. */
+    public func differingDraft(_ original: String?) -> String? {
+        guard let original, !original.isEmpty, original != text else { return nil }
+        let trimmed = original.trimmingCharacters(in: .whitespacesAndNewlines)
+        if trimmed.hasPrefix("```"), let blocks = PhoneRichText.blocks(trimmed), blocks.count == 1,
+           case let .code(language, body, false, 0, 0) = blocks[0], language == "latch-reply" {
+            let draft = body.trimmingCharacters(in: .whitespacesAndNewlines)
+            return draft == text ? nil : draft
+        }
+        return original
     }
     public static func visibleSession(_ snapshot: NativeJSON, session: String) -> Bool {
         guard snapshot["catalog"]["features"]["sourceReplies"].bool, PhoneAgents.access(snapshot) == .ready,

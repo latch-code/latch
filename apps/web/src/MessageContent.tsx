@@ -812,7 +812,7 @@ function Paragraph({ node, children, ...props }: ComponentProps<'p'> & { node?: 
 
 // Component identities stay stable as tokens arrive, preserving code-block focus,
 // expanded state, and the reader's scroll position.
-const components: Components = {
+const components = {
   p: Paragraph,
   li({ node, children, ...props }) {
     return <li {...props}>{mediaFlowChildren(node as HastNode | undefined, children)}</li>
@@ -873,7 +873,7 @@ const components: Components = {
       </div>
     )
   },
-}
+} satisfies Components
 
 /**
  * The reply's element overrides. Only web and mail addresses are links, and footnotes of this reply; a file reference is
@@ -1084,6 +1084,55 @@ export const MessageContent = memo(function MessageContent({
   )
   // A file's preview is a document, not a reply: its code blocks are never typed into a terminal.
   return path === undefined ? content : <FillPlace.Provider value={undefined}>{content}</FillPlace.Provider>
+})
+
+/** Only explicit web links are actionable in a delivered message. */
+const deliveredUrl: UrlTransform = (value, key, node) => {
+  if (key !== 'href' || !/^https?:\/\//iu.test(value) || hasHiddenCharacters(value)) return undefined
+  const href = safeUrl(value, key, node)
+  if (!href) return undefined
+  const url = new URL(href)
+  return url.username || url.password ? undefined : href
+}
+
+// Keep code, images and file references inert on the recipient's copy of a message.
+const deliveredComponents: Components = {
+  table: components.table,
+  pre: ({ children }) => (
+    <div className="message-code">
+      <pre>{children}</pre>
+    </div>
+  ),
+  img: ({ alt }) => <>{alt || COPY.image}</>,
+  a: ({ href, children }) =>
+    href ? (
+      <a href={href} target="_blank" rel="noopener noreferrer">
+        {children}
+      </a>
+    ) : (
+      <>{children}</>
+    ),
+}
+
+export const DeliveredMarkdown = memo(function DeliveredMarkdown({ text }: { text: string }) {
+  const content = useMemo(
+    () =>
+      hasHiddenCharacters(text)
+        ? null
+        : renderMarkdown({
+            children: text,
+            remarkPlugins: [remarkGfm, limitDepth],
+            urlTransform: deliveredUrl,
+            components: deliveredComponents,
+            allowElement: node => {
+              // Markdown character references can introduce hidden characters that were absent from the source.
+              if (node.children.some(child => child.type === 'text' && hasHiddenCharacters(child.value))) throw new Error('Hidden text')
+              return true
+            },
+          }),
+    [text],
+  )
+  return content === null ? <VisibleText text={text} /> : <div className="message-content">{content}</div>
 })
 
 const reasoningComponents: Components = { pre: components.pre }

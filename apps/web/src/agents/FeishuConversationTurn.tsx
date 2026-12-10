@@ -1,5 +1,5 @@
 import { createContext, useContext, useEffect, useRef, useState, type ReactNode } from 'react'
-import type { AppSnapshot, Message, PluginReplySummary, PluginReplyView } from '@latch-code/protocol'
+import { parsePluginReplyFence, type AppSnapshot, type Message, type PluginReplySummary, type PluginReplyView } from '@latch-code/protocol'
 import { Button, ChevronRightGlyph, StatusWord } from '@latch-code/ui'
 import { VisibleText } from '../components/VisibleText.tsx'
 import { defineCopy } from '../core/i18n.ts'
@@ -61,6 +61,7 @@ interface FeishuTurn {
   byline: ReactNode
   original: boolean
   outgoing?: string | undefined
+  markdown: boolean
   delivery: ReactNode
 }
 const FeishuTurnContext = createContext<FeishuTurn | undefined>(undefined)
@@ -68,8 +69,7 @@ export const useFeishuTurn = () => useContext(FeishuTurnContext)
 
 /** Only used to remove the transport wrapper in a private transcript. Delivery always uses the Host's recorded text. */
 export function feishuDraftText(text: string): string {
-  const fenced = /^```latch-reply\r?\n([\s\S]+?)\r?\n```$/u.exec(text.trim())
-  return fenced && !/^```/mu.test(fenced[1]!) ? fenced[1]!.trim() : text
+  return parsePluginReplyFence(text) ?? text
 }
 
 /** The final model message may be an earlier version of the draft a person edited before it was sent. */
@@ -231,6 +231,7 @@ export function FeishuConversationTurn({
         byline,
         original: reply ? !chat || !!chat.truncated : read.state !== 'loading',
         outgoing: current?.text,
+        markdown: status === 'sent' && current?.status === 'sent' && !!current.receipt && current.format === 'markdown',
         delivery,
       }}>
       {children}

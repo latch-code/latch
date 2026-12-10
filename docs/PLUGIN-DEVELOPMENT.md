@@ -624,7 +624,7 @@ interface ModelServiceOffer {
 
 **可选的原消息回复。** 插件在激活时检查 `context.agents?.registerReplyHandler`。支持时调用 `registerReplyHandler(handler, { outboundTools })`，其中列出本插件在原消息回复轮次应收起的常规外发工具。Standard 对这些工具同时限制展示和执行，其余轮次沿用原有设置。外部 Harness 的本机命令仍按它自己的权限运行。
 
-接收事件后给 `trigger` 增加 `reply: { account, destination, message, target }`。前三项是实际账号、收件会话和原消息的可读说明；`target` 是插件从已核验事件取出的有界字符串映射，仅保存在 Host。字段中不得携带凭据。需要起草时，提示助手把**仅供对方看到的正文**作为最后一条助手消息，用语言标记为 `latch-reply` 的单个 Markdown 围栏包住。普通文字留在 Latch；各 Harness 均可由人从原话题手写草稿。回复正文最多 4,000 个字符。
+接收事件后给 `trigger` 增加 `reply: { account, destination, message, target }`。前三项是实际账号、收件会话和原消息的可读说明；`target` 是插件从已核验事件取出的有界字符串映射，仅保存在 Host。字段中不得携带凭据。需要起草时，提示助手把**仅供对方看到的正文**作为最后一条助手消息，用语言标记为 `latch-reply` 的单个 Markdown 围栏包住。普通答复使用三个反引号。正文含代码块时，新版 Host 支持更长的外层反引号围栏，首尾长度须相同，且比正文中的反引号围栏长。普通文字留在 Latch；各 Harness 均可由人从原话题手写草稿。回复正文最多 4,000 个字符。
 
 只有 `context.agents.conversationReplies === true` 时，插件才可在 `reply` 中附带 `conversation: { key, kind }`，使人能在该会话的回复详情改变后续回复方式。key 是从实际路由、平台账号和会话身份导出的 SHA-256 小写十六进制摘要，私聊还需包含发送者。它在同一会话中稳定，各条消息各有自己的 `target`。kind 可为 `private` 或 `group-mention`。后者需要平台结构化提及与当前机器人的身份匹配。身份不能核实时只提供单条草稿。外部正文和模型都不能选择会话权限。
 
@@ -632,7 +632,7 @@ Host 报告 `conversationReplyTiming: true` 时，连接器可以在 `reply.rece
 
 支持 `context.agents.larkConversationDefaults` 的 Host 接受官方飞书连接器随 `reply.chat` 提交的显示内容。字段包括 `kind`（`private` 或 `group`）、`body`（最多 2,000 个 UTF-16 单元），可附 `title`、`sender` 及 `truncated: true`。名称来自平台或已配置的对话，缺失时可以省略。这些字段只供展示。自动回复资格由 Host 核验安装身份、授权设备和外部入站，发送目标始终取原绑定。
 
-用户批准单条草稿或该轮具备有效的会话授权后，Host 调用 `handler({ target, text, operationId, signal, authorize })`。插件必须核对原路由仍启用及实际发送账号，在完成异步检查后、向平台写入之前调用 `authorize()`。使用 `operationId` 作为平台支持的幂等标识。获得具体平台回执返回 `{ status: 'sent', receipt }`，确认从未提交返回 `{ status: 'unavailable' }`，可能已提交但没有确证返回 `{ status: 'unknown' }`。处理器不自行重发。旧 Host 没有该注册方法，插件应保留常规路由，对显式选择原消息回复的路由显示需要更新 Host。
+用户批准单条草稿或该轮具备有效的会话授权后，Host 调用 `handler({ target, text, operationId, signal, authorize })`。插件必须核对原路由仍启用及实际发送账号，在完成异步检查后、向平台写入之前调用 `authorize()`。使用 `operationId` 作为平台支持的幂等标识。获得具体平台回执返回 `{ status: 'sent', receipt }`，可附 `format: 'text' | 'markdown'` 指明实际采用的正文格式。旧回执缺少这个字段时按原文显示。确认从未提交返回 `{ status: 'unavailable' }`，可能已提交但没有确证返回 `{ status: 'unknown' }`。处理器不自行重发。旧 Host 没有该注册方法，插件应保留常规路由，对显式选择原消息回复的路由显示需要更新 Host。
 
 
 - **`context.service(id)`**：只返回**同一插件包当前已发布且启用代**的托管服务本机回环连接 `{ state, baseURL?, token? }`（未声明服务返回 `undefined`，未就绪时无 `baseURL`，未使用 `{tokenFile}` 时无 `token`）。供同一包的 Host 模块拉取本包服务队列或转发内部调用，不跨插件共享，也不把端口与 `lst1.` 令牌交给客户端页面。

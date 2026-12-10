@@ -1,45 +1,186 @@
 import LatchNativeCore
 import SwiftUI
 
+extension EnvironmentValues {
+    @Entry var larkReplyTurns: [String: PhoneSourceReply.Summary] = [:]
+}
+
+private struct LarkTurnRead {
+    var reply: PhoneSourceReply?
+    var failed = false
+    var reload: () -> Void = {}
+}
+
+private extension EnvironmentValues {
+    @Entry var larkTurnRead = LarkTurnRead()
+}
+
 /** At the original topic, read only its own reply records. All entry points select a single bound turn. */
-struct SourceReplyTopicEntry: View {
+struct SourceReplyTopicEntry: ViewModifier {
     @EnvironmentObject private var model: PhoneModel
     let session: String
-    @State private var rows: [PhoneSourceReply.Summary] = []
+    private struct Index {
+        let session: String
+        let host: UUID
+        let window: UUID
+        let rows: [PhoneSourceReply.Summary]
+        let larkTurns: [String: PhoneSourceReply.Summary]
+    }
+    @State private var index: Index?
     @State private var target: PhoneSourceReply.Target?
     private var visible: Bool {
-        model.agentAccess == .ready && model.connected && model.hasContentWindow && model.sessionId == session
+        model.tab == .agents && model.agentAccess == .ready && model.connected && model.hasContentWindow && model.sessionId == session
             && PhoneSourceReply.visibleSession(model.snapshot, session: session)
     }
     private var signature: String {
         model.snapshot["sourceReplyAttention"].array.filter { $0["sessionId"].string == session }
             .map { "\($0.id):\($0["revision"].integer ?? 0)" }.joined(separator: "|")
     }
-    var body: some View {
-        Group {
-            if visible, !rows.isEmpty {
-                Menu {
-                    ForEach(rows) { row in
-                        Button { target = row.target } label: {
-                            Text(verbatim: PhoneConversation.visible(row.destination) + " · " + row.statusText)
+    func body(content: Content) -> some View {
+        let current = visible && index?.host == model.generation && index?.window == model.privateSnapshot.epoch && index?.session == session ? index : nil
+        content
+            .environment(\.larkReplyTurns, current?.larkTurns ?? [:])
+            .safeAreaInset(edge: .top, spacing: 0) {
+                if let rows = current?.rows, !rows.isEmpty {
+                    Menu {
+                        ForEach(rows) { row in
+                            Button { target = row.target } label: {
+                                Text(verbatim: PhoneConversation.visible(row.destination) + " · " + row.statusText)
+                            }
                         }
-                    }
-                } label: { Label("回复原消息", systemImage: "arrowshape.turn.up.left") }
-                    .font(.subheadline).padding(.horizontal, 16).frame(minHeight: 44)
+                    } label: { Label("回复原消息", systemImage: "arrowshape.turn.up.left") }
+                        .font(.subheadline).padding(.horizontal, 16).frame(minHeight: 44)
+                }
+            }
+            .task(id: [session, String(visible), model.generation.uuidString, model.privateSnapshot.epoch.uuidString, signature, model.snapshot["sourceReplyRevision"].string ?? "", model.currentSummary["status"].string ?? ""]) {
+                guard visible, let path = PhoneSourceReply.listPath(session) else { index = nil; return }
+                let host = model.generation, window = model.privateSnapshot.epoch
+                let next = await model.readAgentPart(path)
+                guard !Task.isCancelled, host == model.generation, model.privateSnapshot.accepts(window), visible else { return }
+                guard case let .ready(value) = next else { index = nil; return }
+                let rows = value["replies"].array.compactMap { PhoneSourceReply.Summary($0, session: session) }
+                let larkTurns = rows.reduce(into: [String: PhoneSourceReply.Summary]()) { turns, row in
+                    if row.lark { turns[row.target.turn] = row }
+                }
+                index = Index(session: session, host: host, window: window, rows: rows, larkTurns: larkTurns)
+            }
+            .sheet(item: $target) { SourceReplySheet(target: $0) }
+            .onChange(of: model.privateSnapshot.epoch) { _, _ in index = nil; target = nil }
+            .onChange(of: session) { _, _ in index = nil; target = nil }
+            .onChange(of: visible) { _, ready in if !ready { index = nil; target = nil } }
+    }
+}
+
+/** The same verified body appears in the conversation and its receipt. Rendering never opens a project file. */
+private struct SourceReplyBody: View {
+    let reply: PhoneSourceReply
+    var body: some View {
+        let text = PhoneConversation.visible(reply.text)
+        if reply.deliveredMarkdown {
+            MarkdownView(text: text, inert: true, cacheParsedText: false)
+        } else {
+            Text(verbatim: text).fixedSize(horizontal: false, vertical: true)
+        }
+    }
+}
+
+/** Only mounted Lark turns read details. The incoming bubble and the delivered answer share that read. */
+struct LarkTurnReceipt: ViewModifier {
+    let row: PhoneSourceReply.Summary?
+
+    func body(content: Content) -> some View {
+        if let row { content.modifier(LarkTurnReceiptReader(row: row)) }
+        else { content }
+    }
+}
+
+private struct LarkTurnReceiptReader: ViewModifier {
+    @Environment(\.phoneContentWindow) private var window
+    @Environment(\.phoneModel) private var phone
+    let row: PhoneSourceReply.Summary
+    @State private var reply: PhoneSourceReply?
+    @State private var loadedWindow: UUID?
+    @State private var failed = false
+    @State private var attempt = 0
+
+    func body(content: Content) -> some View {
+        let target = row.target
+        let current = window.open && window.epoch == loadedWindow && reply?.target == target && (reply?.revision ?? 0) >= row.revision
+        content
+            .environment(\.larkTurnRead, LarkTurnRead(reply: current ? reply : nil, failed: window.open && failed, reload: { attempt += 1 }))
+            .task(id: [target.id, row.status.rawValue, String(row.revision), window.epoch?.uuidString ?? "", String(window.open), String(attempt)]) {
+                failed = false
+                guard window.open, window.session == target.session, let model = phone.model, let epoch = window.epoch,
+                      model.tab == .agents, model.generation == window.host, model.privateSnapshot.accepts(epoch),
+                      PhoneSourceReply.visibleSession(model.snapshot, session: target.session) else { reply = nil; return }
+                let next = await model.readAgentPart(target.path)
+                guard !Task.isCancelled, model.privateSnapshot.accepts(epoch), model.sessionId == target.session else { return }
+                if case let .ready(value) = next, let received = PhoneSourceReply(value["reply"], session: target.session),
+                   received.lark, received.target == target, received.revision >= row.revision {
+                    loadedWindow = epoch; reply = received
+                } else { reply = nil; failed = true }
+            }
+            .onChange(of: window.epoch) { _, _ in reply = nil; loadedWindow = nil; failed = false }
+    }
+}
+
+struct LarkIncomingBubble: View {
+    @Environment(\.larkTurnRead) private var read
+    let message: NativeJSON
+
+    var body: some View {
+        VStack(alignment: .trailing, spacing: 4) {
+            if let reply = read.reply {
+                Text(verbatim: PhoneConversation.visible(reply.chatByline)).font(PhoneTheme.caption).foregroundStyle(PhoneTheme.muted)
+                ConversationText(text: PhoneConversation.visible(reply.chatBody ?? reply.message))
+                    .padding(.horizontal, 14).padding(.vertical, 9)
+                    .background(PhoneTheme.bubble, in: RoundedRectangle(cornerRadius: 18))
+                if reply.chatTruncated || reply.chatBody == nil {
+                    DisclosureGroup("查看原始输入") { Text(verbatim: PhoneConversation.visible(message["text"].string ?? "")) }.font(PhoneTheme.caption)
+                }
+            } else if read.failed {
+                Button("重新读取飞书来信", action: read.reload).font(PhoneTheme.caption)
+                DisclosureGroup("查看原始输入") { Text(verbatim: PhoneConversation.visible(message["text"].string ?? "")) }.font(PhoneTheme.caption)
+            } else {
+                Text("正在读取飞书来信…").font(PhoneTheme.caption).foregroundStyle(PhoneTheme.muted)
             }
         }
-        .task(id: [session, String(visible), model.generation.uuidString, model.privateSnapshot.epoch.uuidString, signature, model.snapshot["sourceReplyRevision"].string ?? "", model.currentSummary["status"].string ?? ""]) {
-            guard visible, let path = PhoneSourceReply.listPath(session) else { rows = []; return }
-            let host = model.generation, window = model.privateSnapshot.epoch
-            let next = await model.readAgentPart(path)
-            guard !Task.isCancelled, host == model.generation, model.privateSnapshot.accepts(window), visible else { return }
-            if case let .ready(value) = next { rows = value["replies"].array.compactMap { PhoneSourceReply.Summary($0, session: session) } }
-            else { rows = [] }
+        .containerRelativeFrame(.horizontal, alignment: .trailing) { width, _ in width * 0.86 }
+        .frame(maxWidth: .infinity, alignment: .trailing)
+    }
+}
+
+struct DeliveredLarkReply: View {
+    @Environment(\.larkTurnRead) private var read
+    @Environment(\.phoneContentWindow) private var window
+    @Environment(\.phoneModel) private var phone
+    let target: PhoneSourceReply.Target
+    let original: String?
+    @State private var details = false
+    @State private var copied = false
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            if let reply = read.reply, reply.status == .sent {
+                SourceReplyBody(reply: reply)
+                HStack(spacing: 12) {
+                    Button { details = true } label: { Label("已发送到飞书", systemImage: "checkmark") }
+                    Button {
+                        guard let epoch = window.epoch, let model = phone.model, model.connected, model.sessionId == target.session,
+                              model.privateSnapshot.accepts(epoch) else { return }
+                        LocalClipboard.copy(reply.text); copied = true
+                        Task { try? await Task.sleep(for: .seconds(1.5)); copied = false }
+                    } label: {
+                        Label(copied ? "已复制" : "复制已发送的回复", systemImage: copied ? "checkmark" : "doc.on.doc").labelStyle(.iconOnly)
+                    }
+                }.font(PhoneTheme.caption).foregroundStyle(PhoneTheme.muted)
+            } else if read.failed {
+                Button("重新读取已发送回复", action: read.reload).font(PhoneTheme.caption)
+            } else if window.open {
+                Text("正在读取已发送回复…").font(PhoneTheme.caption).foregroundStyle(PhoneTheme.muted)
+            }
         }
-        .sheet(item: $target) { SourceReplySheet(target: $0) }
-        .onChange(of: model.privateSnapshot.epoch) { _, _ in rows = []; target = nil }
-        .onChange(of: session) { _, _ in rows = []; target = nil }
-        .onChange(of: visible) { _, ready in if !ready { rows = []; target = nil } }
+        .sheet(isPresented: $details) { SourceReplySheet(target: target, agentOriginal: original) }
     }
 }
 
@@ -47,6 +188,7 @@ struct SourceReplySheet: View {
     @EnvironmentObject private var model: PhoneModel
     @Environment(\.dismiss) private var dismiss
     let target: PhoneSourceReply.Target
+    var agentOriginal: String? = nil
     @State private var reply: PhoneSourceReply?
     @State private var read = PhoneAgentRead.loading
     @State private var refreshId = 0
@@ -103,7 +245,12 @@ struct SourceReplySheet: View {
                                 }
                                 Button("取消编辑") { edit = nil; editRevision = nil }.buttonStyle(PhoneActionStyle(.quiet)).disabled(working)
                             } else {
-                                if !reply.text.isEmpty { field("完整回复正文", reply.text) }
+                                if reply.deliveredMarkdown {
+                                    VStack(alignment: .leading, spacing: 4) {
+                                        Text("回复正文").font(.subheadline.weight(.semibold)).foregroundStyle(PhoneTheme.muted)
+                                        SourceReplyBody(reply: reply)
+                                    }
+                                } else if !reply.text.isEmpty { field("完整回复正文", reply.text) }
                                 if reply.status.editable {
                                     if model.canRun {
                                         Button(reply.status == .available ? "起草回复" : "编辑草稿") { edit = reply.text; editRevision = reply.revision }
@@ -143,6 +290,7 @@ struct SourceReplySheet: View {
                                         field("发送账号", reply.account)
                                         field("回复到", reply.destination)
                                         if let receipt = reply.receipt { field("送达回执", receipt) }
+                                        if let draft = reply.differingDraft(agentOriginal) { field("助手原文", draft) }
                                     }.frame(maxWidth: .infinity, alignment: .leading)
                                 }
                             } else if let receipt = reply.receipt { field("送达回执", receipt) }

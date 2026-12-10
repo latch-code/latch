@@ -574,7 +574,7 @@ import UIKit
         case "agents", "agents-locked", "agent-create": model.tab = .agents
         case let name where name.hasPrefix("agent-project"):
             stageProjectActivity(model, name: name)
-        case "agent-source-reply":
+        case "agent-source-reply", "agent-lark-markdown":
             model.tab = .agents
             model.snapshot = patched(model.snapshot) { root in
                 var catalog = root["catalog"]!.object, features = catalog["features"]!.object
@@ -583,9 +583,17 @@ import UIKit
                 let topic = patched(model.snapshot["tasks"].array[0]) { record in
                     record["id"] = .string("reply-topic"); record["agent"] = .object(["customAgentId": .string(review)])
                     record["automationId"] = nil
+                    if name == "agent-lark-markdown" {
+                        record["title"] = .string("编辑组交接"); record["status"] = .string("idle"); record["branch"] = nil
+                    }
                 }
                 root["tasks"] = .array((root["tasks"]?.array ?? []) + [topic])
-                root["sourceReplyAttention"] = .array([patched(sourceReply) { $0["agentId"] = .string(review) }])
+                if name == "agent-source-reply" {
+                    root["sourceReplyAttention"] = .array([patched(sourceReply) { $0["agentId"] = .string(review) }])
+                }
+            }
+            if name == "agent-lark-markdown" {
+                model.agentPath = [review]; model.agentTopicToOpen = "reply-topic"
             }
         case "agent-delegated", "agent-delegated-chat", "agent-delegated-open":
             stageDelegatedTask(model, name: name)
@@ -851,9 +859,17 @@ import UIKit
     }
     static func read(_ path: String) -> PhoneAgentRead {
         if locked { return .locked }
-        if scene == "agent-source-reply" {
-            if path == PhoneSourceReply.Target(sourceReply)?.path { return .ready(.object(["reply": sourceReply])) }
-            if path == PhoneSourceReply.listPath("reply-topic") { return .ready(.object(["replies": .array([sourceReply])])) }
+        if scene == "agent-source-reply" || scene == "agent-lark-markdown" {
+            let row = scene == "agent-source-reply" ? sourceReply : patched(sourceReply) {
+                $0["pluginId"] = .string("lark"); $0["status"] = .string("sent")
+                $0["receipt"] = .string("fixture-delivered"); $0["format"] = .string("markdown")
+                $0["message"] = .string("请确认交接时间。")
+                $0["chat"] = .object(["kind": .string("group"), "title": .string("编辑组交接"),
+                                     "sender": .string("值班编辑"), "body": .string("请确认交接时间。")])
+                $0["text"] = .string("交接已确认。\n\n1. **编辑组**整理反馈。\n2. **值班组**复核待办。\n\n```text\nHANDOVER = 09:00\n```")
+            }
+            if path == PhoneSourceReply.Target(row)?.path { return .ready(.object(["reply": row])) }
+            if path == PhoneSourceReply.listPath("reply-topic") { return .ready(.object(["replies": .array([row])])) }
         }
         if scene.hasPrefix("code-side-question"),
            path == PhoneSideQuestions.path(scene.contains("-diff") ? "ses_actions" : "ses_side_question") {
@@ -1096,6 +1112,19 @@ import UIKit
                 guard let task = model.delegatedAttention().first else { return }
                 await model.openDelegatedTask(task)
             }
+        }
+    }
+
+    static func openLarkTopic(_ session: String, model: PhoneModel) {
+        guard session == "reply-topic", let topic = model.snapshot["tasks"].array.first(where: { $0["id"].string == session }) else { return }
+        model.detail = patched(conversation()) { detail in
+            detail["summary"] = topic
+            detail["messages"] = .array([
+                .object(["id": .string("incoming"), "role": .string("user"), "requestId": sourceReply["turnRequestId"],
+                         "text": .string("[来自插件的外部事件]\n内部路由字段\n消息正文：请确认交接时间。")]),
+                .object(["id": .string("proposal"), "role": .string("assistant"),
+                         "text": .string("```latch-reply\n原拟草稿稍后确认。\n```"), "state": .string("completed")])
+            ])
         }
     }
 
@@ -1634,6 +1663,7 @@ import UIKit
                         case let name where name.hasPrefix("agent-project"):
                             ScreensStage.openProjectExample(session, model: model)
                         case "code-side-question-handoff": ScreensStage.openSideHandoffExample(session, model: model)
+                        case "agent-lark-markdown": ScreensStage.openLarkTopic(session, model: model)
                         case "agent-delegated", "agent-delegated-chat", "agent-delegated-open":
                             ScreensStage.openDelegatedExample(session, model: model)
                         default: break

@@ -134,6 +134,7 @@ struct TurnActionBar: View {
     let actions: PhoneTurnActions
     let index: Int
     let turn: PhoneTurn
+    var showsCopy = true
     @State private var confirming = false
     @State private var copied = false
     /** Where 复制到这里为止的记录 ends; none while only a long session's newest messages are here to copy. */
@@ -150,7 +151,7 @@ struct TurnActionBar: View {
         let _ = RenderProbe.note("actions")
         #endif
         HStack(spacing: 0) {
-            if let text = actions.copy {
+            if showsCopy, let text = actions.copy {
                 icon(copied ? "checkmark" : "doc.on.doc", label: copied ? "已复制回复" : "复制回复") {
                     LocalClipboard.copy(text); copied = true
                     Task { try? await Task.sleep(for: .seconds(1.5)); copied = false }

@@ -6,6 +6,7 @@ import type {
   ModelCapabilities,
   PluginChatMessage,
   PluginHarnessOffer,
+  PluginReplyFormat,
   PluginSettingField,
   PluginSettingValue,
   ProviderKind,
@@ -245,7 +246,7 @@ export interface PluginReplySource {
   /** Stable identity of an eligible conversation, derived from verified event metadata, never the message body. */
   conversation?: { key: string; kind: 'private' | 'group-mention' }
 }
-export type PluginReplyResult = { status: 'sent'; receipt: string } | { status: 'unavailable' | 'unknown' }
+export type PluginReplyResult = { status: 'sent'; receipt: string; format?: PluginReplyFormat } | { status: 'unavailable' | 'unknown' }
 export interface PluginReplyDispatch {
   target: Readonly<Record<string, string>>
   text: string

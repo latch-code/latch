@@ -207,6 +207,7 @@ const SCENES = [
   'agent-consultation-approval',
   'agent-consultation-failed',
   'agent-source-reply',
+  'agent-lark-markdown',
   'agent-delegated',
   'agent-delegated-chat',
   'agent-delegated-open',
@@ -702,6 +703,22 @@ it.skipIf(process.platform !== 'darwin' || process.env.LATCH_IOS_SCREENS !== '1'
                       : ['不应出现在项目列表', '检查官网页脚', '未经核实的标题']
                   if (scene === 'agent-project-marked') hidden.push('版本变更', '旧版附件')
                   if (scene === 'agent-project-agents-home') hidden.push('项目会话')
+                  const positions = JSON.parse((await run(textReader, [candidate, ...visible, ...hidden])).stdout) as Record<
+                    string,
+                    number[]
+                  >
+                  for (const word of visible) expect(positions[word], word).not.toHaveLength(0)
+                  for (const word of hidden) expect(positions[word], word).toHaveLength(0)
+                },
+                { timeout: 20_000, interval: 500 },
+              )
+              await copyFile(candidate, shot)
+            } else if (scene === 'agent-lark-markdown') {
+              await vi.waitFor(
+                async () => {
+                  await captureReadableFrame(udid, scene, theme)
+                  const visible = ['请确认交接时间', '编辑组', '值班组', 'HANDOVER', '已发送到飞书', '在飞书的原对话中继续聊天']
+                  const hidden = ['内部路由字段', '原拟草稿', 'latch-reply']
                   const positions = JSON.parse((await run(textReader, [candidate, ...visible, ...hidden])).stdout) as Record<
                     string,
                     number[]

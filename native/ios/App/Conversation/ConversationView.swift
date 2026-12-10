@@ -4,6 +4,7 @@ import UIKit
 
 struct ConversationView: View {
     @EnvironmentObject private var model: PhoneModel
+    @Environment(\.larkReplyTurns) private var larkReplyTurns
     @Environment(\.codeSideQuestions) private var side
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     let id: String
@@ -47,6 +48,7 @@ struct ConversationView: View {
         if let reason = model.agentDestination(PhoneAgentChat.owner(summary)).localBlocker { return reason }
         if let reason = PhoneConversation.inputGate(summary: summary, permission: model.detail["permission"], canRun: model.canRun, connected: model.connected) { return reason }
         if PhoneAgentChat.owner(summary) != nil, !PhoneAgentChat.isCurrent(model.snapshot, task: summary) {
+            if !larkReplyTurns.isEmpty { return "在飞书的原对话中继续聊天" }
             return "聊天记录 · 请在这个 Agent 的当前聊天发送"
         }
         if frame != nil, hasContent, PhoneHelperSpeech.permission(model.detail, harness: model.engineInfo(summary["harnessId"].string))?.blocked == true { return "权限没确认，暂不能发送" }

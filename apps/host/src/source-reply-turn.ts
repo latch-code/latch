@@ -1,5 +1,5 @@
 import { z } from 'zod'
-import type { TaskDetail } from '@latch-code/protocol'
+import { parsePluginReplyFence, type TaskDetail } from '@latch-code/protocol'
 import { AppError } from '@latch-code/sdk'
 import { sha256Hex } from '@latch-code/core/node-kit'
 import { workPostTurn } from './work-threads.ts'
@@ -39,10 +39,8 @@ export async function collectSourceReplyDrafts(
     const answer = turn.rows.findLast(row => row.role === 'assistant')
     if (!answer || answer.imported || answer.clipped?.includes('text') || (answer.state && answer.state !== 'completed')) continue
     if (answer.codexPhase === 'commentary' || answer.codexPhase === 'partial_answer' || answer.codexPhase === 'unconfirmed') continue
-    const fenced = /^```latch-reply\r?\n([\s\S]+?)\r?\n```$/u.exec(answer.text.trim())
-    if (!fenced) continue
-    const text = fenced[1]!.trim()
-    if (!validPluginReplyText(text) || /^```/mu.test(text)) continue
+    const text = parsePluginReplyFence(answer.text)
+    if (!text || !validPluginReplyText(text)) continue
     try {
       await offer(
         { id: reply.id, sessionId, requestId: reply.turnRequestId, baseRevision: reply.revision, text },

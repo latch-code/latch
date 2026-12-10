@@ -5,6 +5,7 @@ import { expect, it } from 'vitest'
 import type { CustomAgent, PluginReplySummary } from '@latch-code/protocol'
 import type { PluginAgentBridge } from '@latch-code/sdk'
 import { browserLaunchOptions, connected, enrollBrowser } from './helpers/browser.ts'
+import { recordClipboardWrites } from './helpers/clipboard.ts'
 import { startTestHost } from './helpers/host.ts'
 import { noHorizontalOverflow, reachable } from './helpers/layout.ts'
 import { stillMotion, VISUAL_VIEWPORTS } from './helpers/visual.ts'
@@ -75,7 +76,16 @@ it('shows a receive-only external conversation on the Agents overview as soon as
 it('opens a Lark inbox preview into the original exchange and shows the edited text actually delivered', async () => {
   let bridge: PluginAgentBridge | undefined
   const draft = '已经记下本次交接。'
-  const answer = '交接已确认，明早九点见。'
+  const answer = [
+    '交接已确认，明早九点见。',
+    '',
+    '1. **编辑组**负责整理本周的反馈。',
+    '2. **值班组**复核两项待办。',
+    '',
+    '```text',
+    '交接时间 = 09:00',
+    '```',
+  ].join('\n')
   const incoming = '请确认交接时间。'
   const sent: string[] = []
   const host = await startTestHost({
@@ -92,7 +102,7 @@ it('opens a Lark inbox preview into the original exchange and shows the edited t
             async call => {
               call.authorize()
               sent.push(call.text)
-              return { status: 'sent', receipt: 'fixture-confirmed' }
+              return { status: 'sent', receipt: 'fixture-confirmed', format: 'markdown' }
             },
             { outboundTools: [] },
           )
@@ -159,7 +169,7 @@ it('opens a Lark inbox preview into the original exchange and shows the edited t
     await connected(page)
     await page.getByRole('radio', { name: '我的 Agent', exact: true }).filter({ visible: true }).first().click()
     const topic = page.getByRole('region', { name: '飞书对话', exact: true }).getByRole('button', { name: /编辑组/u })
-    await topic.getByText('回复 · ' + answer, { exact: true }).waitFor()
+    await topic.getByText(/^回复 · 交接已确认/u).waitFor()
     const shots = 'test-results/plugin-topics'
     await mkdir(shots, { recursive: true })
     await page.emulateMedia({ colorScheme: 'dark' })
@@ -177,7 +187,10 @@ it('opens a Lark inbox preview into the original exchange and shows the edited t
     const transcript = page.getByLabel('会话记录', { exact: true })
     const delivery = transcript.locator('.source-chat-delivery')
     await transcript.locator('.source-chat-incoming').getByText(incoming, { exact: true }).waitFor()
-    await transcript.getByText(answer, { exact: true }).filter({ visible: true }).waitFor()
+    const outgoing = transcript.locator('.source-chat-outgoing')
+    await outgoing.getByText('交接已确认，明早九点见。', { exact: true }).waitFor()
+    expect(await outgoing.locator('ol > li strong').allTextContents()).toEqual(['编辑组', '值班组'])
+    expect(await outgoing.locator('pre code').innerText()).toContain('交接时间 = 09:00')
     await delivery.getByText('已发送到飞书', { exact: true }).waitFor()
     expect(
       await transcript
@@ -195,8 +208,12 @@ it('opens a Lark inbox preview into the original exchange and shows the edited t
         await page.screenshot({ path: `${shots}/lark--${viewport.name}--${scheme}.png`, animations: 'disabled' })
       }
     }
+    const copied = await recordClipboardWrites(page)
+    await transcript.locator('.turn-footer').getByRole('button', { name: '复制', exact: true }).click()
+    await expect.poll(copied).toEqual([answer])
     await delivery.getByRole('button', { name: /发送详情/u }).click()
     const detail = page.getByRole('dialog', { name: '发送详情' })
+    expect(await detail.locator('.source-reply-content p').textContent()).toBe(answer)
     await detail.getByText('发送账号与回执', { exact: true }).click()
     await detail.getByText(/fixture-confirmed/u).waitFor()
   } finally {

@@ -141,6 +141,7 @@ export function installIdOf(record: Pick<PluginAssetRecord, 'id' | 'installId'>)
 }
 // Canonical applied revisions of release bundles also distributed as local files.
 const larkReleaseRevisions = new Set([
+  '3579547b5f0df64142ef93d4a18436842785d945f875dc7c900ab6f7d230f95a', // 1.3.1
   '36549a2a26d7b944a406367c7949f4b4939cf0be16af700e8aa47a43800cf92b', // 1.3.0
 ])
 

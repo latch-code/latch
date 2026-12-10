@@ -2587,6 +2587,9 @@ body:not(:has(dialog:modal:not(.reference-dialog))) .reference-dialog[data-stack
   font-size: var(--fs-prose);
   line-height: var(--lh-prose);
 }
+.source-chat-outgoing .message-code pre {
+  padding-block: var(--sp-12);
+}
 .source-chat-delivery {
   margin-top: var(--sp-4);
 }
