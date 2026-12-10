@@ -28,9 +28,10 @@ vi.mock('@latch-code/core/node-kit', async original => {
   return {
     ...actual,
     async writeFileAtomic(...args: Parameters<typeof actual.writeFileAtomic>) {
+      const retiring =
+        storage.fail === 'retire' && (typeof args[1] === 'string' ? args[1] : new TextDecoder().decode(args[1])).includes('"records":[]')
       if (
-        (args[0].endsWith('/agents/side-questions.json')
-          && (storage.fail === 'all' || (storage.fail === 'retire' && args[1].includes('"records":[]'))))
+        (args[0].endsWith('/agents/side-questions.json') && (storage.fail === 'all' || retiring))
         || (storage.fail === 'definition' && args[0].endsWith('/agents/custom.json'))
       )
         throw new Error('fixture storage unavailable')
