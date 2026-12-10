@@ -4,6 +4,7 @@ import type { AgentProposalState, CustomAgentSummary, GeneralAgentSummary, HostC
 import type { AgentResultState, AutomationSummary } from './automations.ts'
 import type { HandoffSummary } from './handoffs.ts'
 import type { TeamSummary } from './teams.ts'
+import type { TeamPreset } from './team-presets.ts'
 import type { AppSummary } from './apps.ts'
 import type { ReviewNoteCounts } from './review-notes.ts'
 import type { Approval, RunLive, TaskDetail, TaskSummary } from './sessions.ts'
@@ -130,6 +131,8 @@ export interface AppSnapshot {
   workProposals?: WorkProposalSummary[]
   /** Teams whose lead the reader can see: running ones, and the last ended ones. */
   teams?: TeamSummary[]
+  /** Saved Team Presets (`设置 › 团队编制`), for devices that may read sessions. */
+  teamPresets?: TeamPreset[]
   /** Line feedback counts of sessions among `tasks` that have any; the notes themselves need data scope `all`. */
   reviewNotes?: ReviewNoteCounts[]
   /** Host-derived notification feed filtered to what this caller may read; absent on older Hosts. */

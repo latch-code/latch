@@ -127,6 +127,8 @@ export interface HostFeatures {
   workProposals?: true
   /** `POST /tasks/:id/team`, `GET /teams/:id`, `POST /teams/:id/stop`, `AppSnapshot.teams` and `TaskSummary.teamOf`. */
   teams?: true
+  /** `/team-presets` and `AppSnapshot.teamPresets`: reusable public team role rosters and compute profiles. */
+  teamPresets?: true
   /** Direct user input can authorize automatic team creation for that turn. */
   autoTeam?: true
   /** A direct automatic team request can authorize routine project file edits for its own members. */

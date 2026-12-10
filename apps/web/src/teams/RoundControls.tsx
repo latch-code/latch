@@ -154,15 +154,17 @@ export function HoldResumeButton({
   return null
 }
 
-/** Card head `⋯` menu (`十一.3`): `验收要求` and `结束团队` while the team is open. */
+/** Card head `⋯` menu (`十一.3`): `验收要求`, `互通说明`, `存为团队编制…`, and `结束团队`. */
 export function TeamHeadMenu({
   team,
   page,
   onEditAcceptance,
+  onSavePreset,
 }: {
   team: TeamSummary
   page: TeamPage
   onEditAcceptance: () => void
+  onSavePreset?: (() => void) | undefined
 }): ReactNode {
   const { status, stop } = useTeamStop(team.id, page.refresh)
   const notes = useNotesSwitch(team.id, page.refresh)
@@ -199,6 +201,15 @@ export function TeamHeadMenu({
                 })
               },
             },
+            ...(onSavePreset
+              ? [
+                  {
+                    id: 'save-preset',
+                    label: TEAM_COPY.saveAsPreset,
+                    onSelect: onSavePreset,
+                  },
+                ]
+              : []),
             ...(open
               ? [
                   {

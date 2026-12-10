@@ -22,6 +22,8 @@ import { formatNumber, useLocale } from '../core/i18n.ts'
 import type { ApprovalGate, DeviceAccess } from '../core/permissions.ts'
 import { TEAM_COPY, endWords, keptWords, memberWords } from './copy.ts'
 import { MEMBER_TONE, endMark, memberAtWork, memberEnded } from './model.ts'
+import { teamSummaryToPresetInput } from './presets.ts'
+import { SaveTeamPresetDialog } from './TeamPresetBar.tsx'
 import {
   AddMembersBox,
   AgainButton,
@@ -599,6 +601,7 @@ export function TeamGraph({ team, lead }: { team: TeamSummary; lead: { name: str
   const { busyKey, act } = useTeamMemberOp(team.id, page?.refresh ?? (() => Promise.resolve()))
   const [drawer, setDrawer] = useState<DrawerState>()
   const [continueDraft, setContinueDraft] = useState<{ itemId: string; prompt: string }>()
+  const [savingPreset, setSavingPreset] = useState(false)
   if (!page) return null
 
   const activeTeam = takesWork(team, page, rounds)
@@ -749,6 +752,11 @@ export function TeamGraph({ team, lead }: { team: TeamSummary; lead: { name: str
       <header className="team-head">
         <span className="team-goal">{team.goal ? <VisibleText text={team.goal} /> : TEAM_COPY.team}</span>
         <span className="team-count">{TEAM_COPY.memberCount(team.members.length)}</span>
+        {team.presetName && (
+          <span className="team-preset-tag">
+            <VisibleText text={TEAM_COPY.presetSavedBadge(team.presetName)} />
+          </span>
+        )}
         <RoundMark team={team} />
         <div className="team-head-controls">
           <DispatchSwitch team={team} page={page} />
@@ -763,7 +771,12 @@ export function TeamGraph({ team, lead }: { team: TeamSummary; lead: { name: str
                   if (drawer?.kind === 'continue') setDrawer(undefined)
                 }}
               />
-              <TeamHeadMenu team={team} page={page} onEditAcceptance={() => setDrawer({ kind: 'acceptance' })} />
+              <TeamHeadMenu
+                team={team}
+                page={page}
+                onEditAcceptance={() => setDrawer({ kind: 'acceptance' })}
+                onSavePreset={page.catalog?.features?.teamPresets && team.members.length > 0 ? () => setSavingPreset(true) : undefined}
+              />
             </>
           )}
         </div>
@@ -848,6 +861,16 @@ export function TeamGraph({ team, lead }: { team: TeamSummary; lead: { name: str
               : undefined
           }
           onClose={() => setDrawer(undefined)}
+        />
+      )}
+      {savingPreset && (
+        <SaveTeamPresetDialog
+          open={savingPreset}
+          onClose={() => setSavingPreset(false)}
+          initialName={team.presetName ?? ''}
+          initialDescription={team.goal ?? ''}
+          buildInput={(name, description) => teamSummaryToPresetInput(team, name, description, page.leadHarnessId)}
+          refresh={page.refresh}
         />
       )}
     </section>

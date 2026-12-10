@@ -1284,3 +1284,436 @@ button.team-result-head:hover {
   height: 36px;
   padding-inline: var(--sp-10);
 }
+
+/* ---- Team presets, role handles & settings management ------------------------------------------------------------- */
+.team-preset-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--sp-6);
+  min-width: 0;
+}
+.team-start-head > .team-preset-bar {
+  padding-block-end: var(--sp-6);
+  border-block-end: 1px solid var(--line);
+}
+.team-preset-pills {
+  display: flex;
+  flex: 1 1 auto;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--sp-4);
+  min-width: 0;
+}
+.team-preset-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--sp-4);
+  min-width: 0;
+  max-width: 200px;
+  min-height: 26px;
+  padding: var(--sp-2) var(--sp-10);
+  border: 1px solid var(--line);
+  border-radius: var(--r-full);
+  background: transparent;
+  color: var(--ink-2);
+  font: inherit;
+  font-size: var(--fs-caption);
+  line-height: var(--lh-caption);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  cursor: pointer;
+  transition:
+    background-color var(--m-micro) var(--e-micro),
+    border-color var(--m-micro) var(--e-micro),
+    color var(--m-micro) var(--e-micro);
+}
+.team-preset-pill:hover:not(:disabled) {
+  background: var(--hover);
+  color: var(--ink);
+}
+.team-preset-pill[aria-pressed='true'] {
+  border-color: var(--line-strong);
+  background: var(--selected);
+  box-shadow: var(--selected-ring);
+  color: var(--ink);
+  font-weight: 500;
+}
+.team-preset-pill:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+.team-preset-pill:focus-visible,
+.team-role-chip:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: -2px;
+}
+.team-preset-template-btn.ui-button[data-active] {
+  border: 1px solid var(--line-strong);
+  background: var(--selected);
+  color: var(--ink);
+  font-weight: 500;
+}
+.team-preset-actions {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--sp-4);
+  margin-inline-start: auto;
+}
+.team-preset-tag {
+  flex: none;
+  max-width: 200px;
+  overflow: hidden;
+  padding: var(--sp-2) var(--sp-8);
+  border: 1px solid var(--line);
+  border-radius: var(--r-full);
+  background: var(--surface);
+  color: var(--ink-2);
+  font-size: var(--fs-meta);
+  line-height: var(--lh-meta);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.team-role-mentions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--sp-4);
+  min-width: 0;
+}
+.team-start-main > .team-role-mentions {
+  padding: var(--sp-2) var(--sp-12) var(--sp-4);
+}
+.team-role-mentions-label {
+  flex: none;
+  color: var(--muted);
+  font-size: var(--fs-meta);
+  line-height: var(--lh-meta);
+}
+.team-role-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--sp-4);
+  min-width: 0;
+  max-width: 220px;
+  min-height: 24px;
+  padding: var(--sp-2) var(--sp-8);
+  border: 1px solid var(--line);
+  border-radius: var(--r-full);
+  background: var(--surface);
+  color: var(--ink);
+  font: inherit;
+  font-size: var(--fs-caption);
+  line-height: var(--lh-caption);
+  cursor: pointer;
+  transition:
+    background-color var(--m-micro) var(--e-micro),
+    border-color var(--m-micro) var(--e-micro);
+}
+.team-role-chip:hover:not(:disabled) {
+  border-color: var(--line-strong);
+  background: var(--hover);
+}
+.team-role-chip:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+.team-role-at {
+  flex: none;
+  color: var(--muted);
+  font-weight: 500;
+}
+.team-role-meta {
+  flex: none;
+  padding: 0 var(--sp-4);
+  border-radius: var(--r-4);
+  background: var(--sunken);
+  color: var(--muted);
+  font-size: var(--fs-meta);
+  line-height: var(--lh-meta);
+  white-space: nowrap;
+}
+
+.team-role-handle-box {
+  display: inline-flex;
+  flex: 0 1 132px;
+  align-items: center;
+  gap: var(--sp-4);
+  min-width: 68px;
+  height: 24px;
+  padding-inline: var(--sp-6);
+  border: 1px solid var(--line);
+  border-radius: var(--r-6);
+  background: var(--surface);
+  transition: border-color var(--m-micro) var(--e-micro);
+}
+.team-role-handle-box.is-compact {
+  flex: none;
+  width: 88px;
+}
+.team-role-handle-box:focus-within {
+  border-color: var(--line-strong);
+}
+.team-role-handle-input {
+  width: 100%;
+  min-width: 0;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--ink);
+  font: inherit;
+  font-size: var(--fs-caption);
+  font-weight: 500;
+  line-height: var(--lh-caption);
+}
+.team-role-handle-input::placeholder {
+  color: var(--muted);
+  font-weight: 400;
+}
+.team-role-handle-input:focus-visible {
+  outline: none;
+}
+
+.team-role-skip-btn.ui-button {
+  color: var(--ink-2);
+}
+.team-role-skip-btn.ui-button[aria-pressed='false'] {
+  color: var(--muted);
+}
+.team-task[data-skipped] {
+  border-style: dashed;
+  background: var(--surface);
+}
+.team-task[data-skipped] .team-prompt-box,
+.team-task[data-skipped] .team-task-foot {
+  opacity: 0.45;
+}
+
+.team-preset-dialog-form {
+  display: grid;
+  gap: var(--sp-12);
+  min-width: 0;
+}
+.team-preset-dialog-foot {
+  display: flex;
+  justify-content: flex-end;
+  gap: var(--sp-8);
+}
+
+/* ---- Settings › 团队编制 ---- */
+.team-presets-page {
+  display: grid;
+  gap: var(--sp-20);
+  min-width: 0;
+}
+.team-presets-intro {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: var(--sp-12);
+  min-width: 0;
+}
+.team-presets-lead {
+  flex: 1 1 240px;
+  margin: 0;
+  color: var(--muted);
+  font-size: var(--fs-ui);
+  line-height: var(--lh-ui-para);
+}
+.team-preset-empty {
+  padding: var(--sp-16);
+  border: 1px dashed var(--line-strong);
+  border-radius: var(--r-12);
+  background: var(--surface);
+  color: var(--muted);
+  font-size: var(--fs-caption);
+  line-height: var(--lh-caption-para);
+}
+.team-preset-cards {
+  display: grid;
+  gap: var(--sp-10);
+  min-width: 0;
+}
+.team-preset-card {
+  display: grid;
+  gap: var(--sp-8);
+  min-width: 0;
+  padding: var(--sp-12) var(--sp-16);
+  border: 1px solid var(--line);
+  border-radius: var(--r-12);
+  background: var(--card);
+}
+.team-preset-card.is-template {
+  background: var(--surface);
+}
+.team-preset-card-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--sp-8);
+  min-width: 0;
+}
+.team-preset-card-title-row {
+  display: flex;
+  flex: 1 1 180px;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--sp-6);
+  min-width: 0;
+}
+.team-preset-card-title {
+  margin: 0;
+  min-width: 0;
+  overflow: hidden;
+  color: var(--ink);
+  font-size: var(--fs-ui);
+  font-weight: 600;
+  line-height: var(--lh-ui);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.team-preset-badge {
+  flex: none;
+  padding: var(--sp-2) var(--sp-6);
+  border: 1px solid var(--line);
+  border-radius: var(--r-6);
+  background: var(--sunken);
+  color: var(--muted);
+  font-size: var(--fs-meta);
+  line-height: var(--lh-meta);
+}
+.team-preset-card-actions {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--sp-4);
+}
+.team-preset-card-desc {
+  margin: 0;
+  color: var(--ink-2);
+  font-size: var(--fs-caption);
+  line-height: var(--lh-caption-para);
+}
+.team-preset-card-roles {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--sp-6);
+  min-width: 0;
+}
+.team-preset-role-pill {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--sp-4);
+  min-width: 0;
+  max-width: 100%;
+  padding: var(--sp-2) var(--sp-8);
+  border: 1px solid var(--line);
+  border-radius: var(--r-8);
+  background: var(--surface);
+  color: var(--ink-2);
+  font-size: var(--fs-caption);
+  line-height: var(--lh-caption);
+}
+.team-preset-role-name {
+  color: var(--ink);
+  font-weight: 500;
+}
+
+.team-preset-editor {
+  display: grid;
+  gap: var(--sp-16);
+  min-width: 0;
+}
+.team-preset-editor-card {
+  display: grid;
+  gap: var(--sp-12);
+  min-width: 0;
+  padding: var(--sp-12) var(--sp-16);
+  border: 1px solid var(--line);
+  border-radius: var(--r-12);
+  background: var(--card);
+}
+.team-preset-way-row,
+.team-preset-switch-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--sp-8);
+  min-width: 0;
+}
+.team-preset-field-label {
+  color: var(--ink);
+  font-size: var(--fs-ui);
+  font-weight: 500;
+  line-height: var(--lh-ui);
+}
+.team-preset-field-hint {
+  margin: var(--sp-2) 0 0;
+  color: var(--muted);
+  font-size: var(--fs-caption);
+  line-height: var(--lh-caption-para);
+}
+.team-preset-roles-stack {
+  display: grid;
+  gap: var(--sp-10);
+  min-width: 0;
+}
+.team-preset-role-card {
+  display: grid;
+  gap: var(--sp-10);
+  min-width: 0;
+  padding: var(--sp-12);
+  border: 1px solid var(--line);
+  border-radius: var(--r-12);
+  background: var(--card);
+}
+.team-preset-role-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--sp-6);
+  min-width: 0;
+}
+.team-preset-role-head .team-task-wait.ui-button:not([data-set], [aria-expanded='true']) {
+  opacity: 1;
+}
+.team-role-compute-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--sp-6);
+  min-width: 0;
+}
+.team-role-bind-btn.ui-button {
+  max-width: 100%;
+}
+.team-preset-editor-actions {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: var(--sp-8);
+  padding-block-start: var(--sp-8);
+  border-block-start: 1px solid var(--line);
+}
+
+@media (max-width: 767px) {
+  .team-preset-pill,
+  .team-role-chip {
+    min-height: 32px;
+  }
+  .team-role-handle-box {
+    min-height: 32px;
+  }
+  .team-role-handle-box.is-compact {
+    width: 76px;
+  }
+}

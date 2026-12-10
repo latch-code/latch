@@ -618,7 +618,7 @@ export function useSubmission({
     attachmentIds?: string[],
     fileRefs?: FileMention[],
     pluginCreation = false,
-    teamSplit?: Pick<PendingSubmission, 'acceptance' | 'autoTeam' | 'autoTeamAgents' | 'autoTeamEdits'>,
+    teamSplit?: Pick<PendingSubmission, 'acceptance' | 'teamPresetId' | 'autoTeam' | 'autoTeamAgents' | 'autoTeamEdits'>,
     originTarget?: SubmitOriginTarget,
   ): Promise<boolean> => {
     const targetSessionId = retry ? (retry.sessionId ?? null) : (originTarget?.selectedId ?? selectedId)
@@ -687,6 +687,7 @@ export function useSubmission({
               ? {
                   ...(teamSplit.autoTeam ? { autoTeam: true as const } : { teamSplit: true as const }),
                   ...(teamSplit.acceptance ? { acceptance: teamSplit.acceptance } : {}),
+                  ...(!teamSplit.autoTeam && teamSplit.teamPresetId ? { teamPresetId: teamSplit.teamPresetId } : {}),
                   ...(teamSplit.autoTeamAgents?.length ? { autoTeamAgents: teamSplit.autoTeamAgents } : {}),
                   ...(teamSplit.autoTeam && teamSplit.autoTeamEdits ? { autoTeamEdits: true as const } : {}),
                 }

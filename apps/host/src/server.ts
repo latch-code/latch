@@ -87,6 +87,7 @@ import {
   BUILTIN_DEFAULT_MODE,
   LADDER_MODE,
   TEAM_LIMITS,
+  TEAM_PRESET_ID,
   teamSplitGuide,
   builtinMode,
   modeScopes,
@@ -547,6 +548,7 @@ import {
 } from './work-items.ts'
 import { WorkThreadStore } from './work-threads.ts'
 import { TeamStore, type TeamRecord } from './teams.ts'
+import { TeamPresetStore } from './team-presets.ts'
 import {
   prepareTeamSpecialists,
   teamSpecialistGuide,
@@ -745,6 +747,7 @@ const autoTeamAgentsSchema = z.array(z.string().min(1).max(128)).min(1).max(TEAM
 const queuedPromptSchema = promptSchema.extend({
   teamRequest: z.literal(true).optional(),
   teamSplit: z.literal(true).optional(),
+  teamPresetId: z.string().regex(TEAM_PRESET_ID).optional(),
   autoTeam: z.literal(true).optional(),
   autoTeamEdits: z.literal(true).optional(),
   autoTeamAgents: autoTeamAgentsSchema,
@@ -3591,6 +3594,8 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
     startupCleanup.push(() => workItems.flush())
     const teams = await TeamStore.open(dataDir, { now })
     startupCleanup.push(() => teams.flush())
+    const teamPresets = await TeamPresetStore.open(dataDir, { now })
+    startupCleanup.push(() => teamPresets.flush())
     const workThreads = await WorkThreadStore.open(dataDir, { now })
     // Only against a 待办 file read whole: a missing one (moved away after a refusal to start) says nothing of which
     // threads lost their 待办, and pruning then would delete every thread.
@@ -4572,10 +4577,13 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
     const turnReceipts = new TurnReceipts()
     const pendingTurns = new Map<string, { steer: boolean; autoTeam?: true; hash: string; result: Promise<PromptOutcome> }>()
     /** Explicit 「让带队 Agent 拆」 turns by `requestId`, so `propose_todos` made in that turn carries `teamSplit` and `acceptance`. */
-    const splitTurns = new Map<string, { acceptance?: string }>()
-    function noteSplitTurn(requestId: string, acceptance?: string): void {
+    const splitTurns = new Map<string, { acceptance?: string; teamPresetId?: string }>()
+    function noteSplitTurn(requestId: string, acceptance?: string, teamPresetId?: string): void {
       splitTurns.delete(requestId)
-      splitTurns.set(requestId, { ...(acceptance ? { acceptance } : {}) })
+      splitTurns.set(requestId, {
+        ...(acceptance ? { acceptance } : {}),
+        ...(teamPresetId ? { teamPresetId } : {}),
+      })
       while (splitTurns.size > 256) splitTurns.delete(splitTurns.keys().next().value!)
     }
     /** What a turn's retry must repeat to be the same request. */
@@ -4589,6 +4597,7 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
           ...(input.freshContext ? { freshContext: true } : {}),
           ...(input.teamRequest ? { teamRequest: true } : {}),
           ...(input.teamSplit ? { teamSplit: true } : {}),
+          ...(input.teamPresetId ? { teamPresetId: input.teamPresetId } : {}),
           ...(input.autoTeam ? { autoTeam: true } : {}),
           ...(input.autoTeamEdits ? { autoTeamEdits: true } : {}),
           ...(input.autoTeamAgents ? { autoTeamAgents: input.autoTeamAgents } : {}),
@@ -4926,6 +4935,7 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
       teams: {
         store: teams,
         items: workItems,
+        preset: id => teamPresets.get(id),
         // Only a folder that is no repository (or a Mac without Git) takes none. Any other refusal a start with
         // `worktree: true` would give is given to each member, which then does not start: never the shared folder instead.
         worktrees: projectWorktreeSupported,
@@ -5057,6 +5067,10 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
           if (!record || record.folders.length !== 1) return { skipped: 'not-repository' }
           return worktrees.conflicts(record.folders[0].path, branches)
         },
+      },
+      teamPresets: {
+        store: () => teamPresets,
+        changed: () => refresh(),
       },
       workThreads: {
         threads: workThreads,
@@ -6018,7 +6032,13 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
           external,
           private: hub!.agentPrivate(input.sessionId),
           ...(hub!.projectOf(input.sessionId) ? { projectId: hub!.projectOf(input.sessionId)! } : {}),
-          ...(split ? { teamSplit: true as const, ...(split.acceptance ? { acceptance: split.acceptance } : {}) } : {}),
+          ...(split
+            ? {
+                teamSplit: true as const,
+                ...(split.acceptance ? { acceptance: split.acceptance } : {}),
+                ...(split.teamPresetId ? { teamPresetId: split.teamPresetId } : {}),
+              }
+            : {}),
         },
         { key: input.key, ...(input.todo ? { todo: input.todo } : {}), ...(input.card ? { card: input.card } : {}) },
       )
@@ -16587,8 +16607,10 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
             `${harness?.capabilities.display.label ?? '这个 Harness'} 不支持提出分工方案，请改用「我来分」。`,
           )
         const acceptance = checkedAcceptance(input.acceptance)
-        noteSplitTurn(input.requestId, acceptance)
-        splitGuide = teamSplitGuide(acceptance)
+        const splitPreset = input.teamPresetId ? teamPresets.get(input.teamPresetId) : undefined
+        if (input.teamPresetId && !splitPreset) throw new AppError(404, 'team-preset-not-found', '找不到这套团队编制。')
+        noteSplitTurn(input.requestId, acceptance, splitPreset?.id)
+        splitGuide = teamSplitGuide(acceptance, false, splitPreset)
       }
       if (!input.queue && !input.steer) await healAgentHome(caller, id, input)
       await assertSessionWorkspace(id)
@@ -19913,6 +19935,8 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
         if (proposals.length) snapshot.workProposals = proposals
         const teamSummaries = hasBodyWindow() && !attentionOnly ? teamRoutes.summaries(scope) : []
         if (teamSummaries.length) snapshot.teams = teamSummaries
+        const savedTeamPresets = hasBodyWindow() && !attentionOnly ? teamPresets.list() : []
+        if (savedTeamPresets.length) snapshot.teamPresets = savedTeamPresets
         if (!hasBodyWindow()) snapshot.tasks = snapshot.tasks.map(({ teamOf: _team, ...task }) => task)
         if (await reconcileNotifications(listing.tasks.map(questionSummary))) nativePush?.schedule()
         recheck(caller, 'view')

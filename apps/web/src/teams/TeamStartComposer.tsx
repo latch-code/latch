@@ -6,8 +6,10 @@ import {
   type PromptTemplate,
   type SessionCommand,
   type SessionSkill,
+  type TeamPreset,
 } from '@latch-code/protocol'
 import { Button, Collapse, ICON_STROKE, InlineNotice, SegmentedControl, SendGlyph, Spinner, Swap, Tooltip } from '@latch-code/ui'
+import { listedAgents } from '../agents/model.ts'
 import { AttachmentButton, AttachmentDrafts, dropAttachments, pasteAttachments } from '../composer/AttachmentDrafts.tsx'
 import { ComposerControl } from '../composer/ComposerControl.tsx'
 import { ComposerPermission } from '../composer/ComposerPermission.tsx'
@@ -45,12 +47,21 @@ import {
   nextHarness,
   supportsAutoTeam,
   supportsAutoTeamEdits,
-  tasksOf,
-  type TeamRow,
   type TeamSplitWay,
 } from './model.ts'
+import {
+  blueprintToPresetInput,
+  configRecordOf,
+  presetToTeamRows,
+  resolveRolePick,
+  resolveTeamTasks,
+  rowsToPresetInput,
+  useRememberedTeamPreset,
+  type TeamStarterBlueprint,
+} from './presets.ts'
 import { draftKey, useRememberedLeadHarness, useTeamAcceptanceDraft, useTeamCreate, useTeamDraft, useTeamSplitWay } from './start.ts'
 import { AcceptanceField, makeTeamRow, TeamMemberList } from './TeamMemberList.tsx'
+import { RoleMentionChips, SaveTeamPresetDialog, TeamPresetBar } from './TeamPresetBar.tsx'
 
 export function TeamStartComposer({
   shell,
@@ -151,15 +162,87 @@ export function TeamStartComposer({
   })
   const { status, create, forget } = useTeamCreate(key, refresh)
   const [maxRunning, setMaxRunning] = useState<number>()
+  const [notesShared, setNotesShared] = useState<boolean>()
+  const [activeBlueprintId, setActiveBlueprintId] = useState<string>()
+  const [savingPreset, setSavingPreset] = useState(false)
+  const [selectedPresetId, choosePresetId] = useRememberedTeamPreset(deviceId, shell.snapshot.teamPresets)
+  const activePreset = useMemo(
+    () => (selectedPresetId ? shell.snapshot.teamPresets?.find(item => item.id === selectedPresetId) : undefined),
+    [selectedPresetId, shell.snapshot.teamPresets],
+  )
+  const presetMode = Boolean(activePreset || activeBlueprintId)
+  const personalAgents = useMemo(() => listedAgents(shell.snapshot), [shell.snapshot])
 
   const place = { projectId: choice.workspaceId, access }
+
+  const applyPresetObject = (
+    source: Pick<TeamPreset, 'splitWay' | 'lead' | 'roles' | 'maxRunning' | 'acceptance' | 'notesShared'>,
+    nextPresetId: string | undefined,
+    blueprintId?: string,
+  ) => {
+    choosePresetId(nextPresetId)
+    setActiveBlueprintId(blueprintId)
+    if (source.lead?.harnessId && findHarness(catalog, source.lead.harnessId)?.status === 'ready') {
+      rememberLeadId(source.lead.harnessId)
+      const resolvedLead = resolveRolePick(catalog, rememberedChoice, source.lead, place, access.scopes)
+      setLeadPatch({
+        ...(resolvedLead.pick?.model ? { model: resolvedLead.pick.model } : {}),
+        ...(resolvedLead.pick?.config
+          ? { config: resolvedLead.pick.config }
+          : source.lead.config
+            ? { config: configRecordOf(source.lead.config) }
+            : {}),
+      })
+    }
+    setWay(source.splitWay)
+    setAcceptance(source.acceptance ?? '')
+    setMaxRunning(source.maxRunning)
+    setNotesShared(source.notesShared)
+    setRows(presetToTeamRows(source, catalog, rememberedChoice, place, access.scopes))
+  }
+
+  const selectSavedPreset = (preset: TeamPreset | undefined) => {
+    if (!preset) {
+      choosePresetId(undefined)
+      setActiveBlueprintId(undefined)
+      setNotesShared(undefined)
+      setMaxRunning(undefined)
+      setRows(undefined)
+      return
+    }
+    applyPresetObject(preset, preset.id, undefined)
+  }
+
+  const selectBlueprint = (bp: TeamStarterBlueprint) => {
+    const built = blueprintToPresetInput(bp, catalog, validLeadId)
+    applyPresetObject(
+      {
+        splitWay: built.splitWay,
+        ...(built.lead ? { lead: built.lead } : {}),
+        roles: built.roles.map((r, idx) => ({ ...r, id: r.id ?? `rol_bp_${idx}` })),
+        ...(built.maxRunning ? { maxRunning: built.maxRunning } : {}),
+        ...(built.acceptance ? { acceptance: built.acceptance } : {}),
+        ...(built.notesShared ? { notesShared: true } : {}),
+      },
+      undefined,
+      bp.id,
+    )
+  }
+
+  const promptText = draftText.trim()
   const memberTasks = useMemo(
     () =>
-      tasksOf(rows, row => {
-        const base = row.harnessId ? memberChoice(catalog, rememberedChoice, row.harnessId, place) : undefined
-        return memberStart(catalog, base && withPick(catalog, base, row.pick))
-      }),
-    [rows, catalog, rememberedChoice, choice.workspaceId, access],
+      resolveTeamTasks(
+        rows,
+        promptText,
+        row => {
+          const base = row.harnessId ? memberChoice(catalog, rememberedChoice, row.harnessId, place) : undefined
+          return memberStart(catalog, base && withPick(catalog, base, row.pick))
+        },
+        [],
+        presetMode,
+      ),
+    [rows, promptText, catalog, rememberedChoice, choice.workspaceId, access, presetMode],
   )
 
   const draftReading = useReading(leadHarness)
@@ -181,7 +264,6 @@ export function TeamStartComposer({
   const sending = status.state === 'sending'
   const unknown = status.state === 'unknown'
   const locked = sending || unknown || newChoicesLocked || attachmentDraft?.preparing === true
-  const promptText = draftText.trim()
   const lengthError = autoTeam && autoTeamTooLong(promptText) ? TEAM_COPY.tooLong : promptLengthError(draftText)
   const acceptOver = acceptanceTooLong(acceptance)
   const autoProjectReady = canHostAutoTeam(catalog, choice.workspaceId ?? catalog.defaults.workspaceId)
@@ -234,13 +316,24 @@ export function TeamStartComposer({
       },
       ...(acceptance.trim() ? { acceptance: acceptance.trim() } : {}),
       ...(!autoTeam && promptText ? { goal: promptText } : {}),
+      ...(!autoTeam && activePreset ? { presetId: activePreset.id } : {}),
       ...(autoTeam ? { autoTeam: true, ...(editsOffered && edits ? { autoTeamEdits: true } : {}) } : {}),
-      ...(splitWay === 'manual' && memberTasks ? { tasks: memberTasks, ...(maxRunning ? { maxRunning } : {}) } : {}),
+      ...(splitWay === 'manual' && memberTasks
+        ? {
+            tasks: memberTasks,
+            ...(maxRunning ? { maxRunning } : {}),
+            ...(notesShared ? { notesShared: true } : {}),
+          }
+        : {}),
     })
     if (!answer) return
     attachmentDraft?.clear()
-    setAcceptance(undefined)
-    if (splitWay === 'manual') setRows(undefined)
+    if (!activePreset) {
+      setAcceptance(undefined)
+      if (splitWay === 'manual') setRows(undefined)
+    } else if (splitWay === 'manual') {
+      setRows(rows.map(row => ({ ...row, text: '', skipped: undefined })))
+    }
     if (autoTeam) discardAuto()
     setEdits(false)
     shell.chooseTeamMode(false)
@@ -315,6 +408,19 @@ export function TeamStartComposer({
           if (attachmentDraft) dropAttachments(event, attachmentDraft)
         }}>
         <div className="team-start-head">
+          {catalog.features?.teamPresets && (
+            <TeamPresetBar
+              presets={shell.snapshot.teamPresets}
+              selectedId={activePreset?.id}
+              activeBlueprintId={activeBlueprintId}
+              locked={locked}
+              canSave={rows.length > 0 && access.scopes.has('run')}
+              onSelectPreset={selectSavedPreset}
+              onSelectBlueprint={selectBlueprint}
+              onSaveCurrent={() => setSavingPreset(true)}
+              onManage={() => shell.openSettings('teams')}
+            />
+          )}
           <div className="team-start-lead-row">
             <span className="team-start-lead-label">{TEAM_COPY.lead}</span>
             <ComposerControl name="harness">
@@ -439,6 +545,19 @@ export function TeamStartComposer({
               {autoBlock && autoBlock !== TEAM_COPY.writeLeadFirst && <InlineNotice tone="neutral">{autoBlock}</InlineNotice>}
             </div>
           )}
+          {splitWay === 'manual' && (
+            <RoleMentionChips
+              rows={rows}
+              catalog={catalog}
+              disabled={locked}
+              onMention={handle => {
+                const token = `${draftText && !/\s$/u.test(draftText) ? ' ' : ''}@${handle} `
+                const next = `${draftText}${token}`
+                editMainDraft(next, { start: next.length, end: next.length })
+                mainInputRef.current?.focus({ preventScroll: true })
+              }}
+            />
+          )}
           <div className="composer-toolbar team-start-toolbar">
             <div className="composer-toolbar-start">
               {attachmentDraft && <AttachmentButton controller={attachmentDraft} disabled={locked} />}
@@ -523,6 +642,8 @@ export function TeamStartComposer({
               completion={completionScope}
               onSubmitKey={() => void submit()}
               maxRunning={{ value: maxRunning, onChange: setMaxRunning }}
+              presetMode={presetMode}
+              personalAgents={personalAgents}
             />
           </div>
         </Collapse>
@@ -551,6 +672,28 @@ export function TeamStartComposer({
           </div>
         )}
       </form>
+      {savingPreset && (
+        <SaveTeamPresetDialog
+          open={savingPreset}
+          onClose={() => setSavingPreset(false)}
+          buildInput={(name, description) =>
+            rowsToPresetInput(rows, catalog, rememberedChoice, place, {
+              name,
+              description,
+              splitWay: splitWay === 'manual' ? 'manual' : 'agent',
+              leadHarnessId: validLeadId,
+              acceptance,
+              maxRunning,
+              notesShared,
+            })
+          }
+          refresh={refresh}
+          onSaved={saved => {
+            choosePresetId(saved.id)
+            setActiveBlueprintId(undefined)
+          }}
+        />
+      )}
       {below}
     </div>
   )

@@ -43,6 +43,7 @@ function AgentsNav({ shell }: { shell: ShellState }) {
         primary={<ShellNewAgent shell={shell} />}
         onSearch={shell.openSearch}
         {...(shell.catalog?.features?.automations ? { onSchedules: shell.openAgentSchedules } : {})}
+        {...(shell.catalog?.features?.teamPresets ? { onTeamPresets: () => shell.openSettings('teams') } : {})}
         onMarketplace={shell.canBrowseMarketplace ? shell.openMarketplace : undefined}
         drawer={false}
         computerAtFoot

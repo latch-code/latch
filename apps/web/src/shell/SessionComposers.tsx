@@ -1454,6 +1454,13 @@ export function SessionComposer({
               templates={templates}
               refresh={shell.refresh}
               onManageModels={manageProviders}
+              onManagePresets={() => shell.openSettings('teams')}
+              teamPresets={shell.snapshot.teamPresets}
+              personalAgents={
+                shell.snapshot.device.dataScope === 'all'
+                  ? [...(shell.snapshot.customAgents ?? []), ...(shell.snapshot.generalAgent ? [shell.snapshot.generalAgent] : [])]
+                  : undefined
+              }
               computer={computer}
               specialists={
                 current.summary.agentPrivate && shell.snapshot.device.dataScope === 'all'
@@ -1465,6 +1472,10 @@ export function SessionComposer({
                 hasAttachments: (attachmentDraft?.items.length ?? 0) > 0,
                 hasFileRefs: mentionChoice.refs.length > 0,
                 open: teamSend && teamPrepare,
+                insertDraft: snippet => {
+                  const prefix = draftText && !/\s$/u.test(draftText) ? ' ' : ''
+                  setSubmissionDraft(`${draftText}${prefix}${snippet}`)
+                },
                 sendSplit: sendSplitDraft,
               }}
             />

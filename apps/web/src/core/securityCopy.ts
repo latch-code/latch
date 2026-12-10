@@ -2275,6 +2275,7 @@ const HOST_REFUSALS: Readonly<Record<string, string>> = defineCopy<Record<string
     'side-question-secret': '问题或选中的来源可能含有凭据，尚未发送。请移除凭据，或重新选择不含凭据的内容。',
     'code-context-secret': '问题或引用可能包含凭据，尚未发送。请移除后重试。',
     'tag-secret': '标签像密钥，没有保存。',
+    'team-preset-secret': '团队编制里像含有密钥，没有保存。',
     // Daily refusals.
     'workspace-permission': '没有权限访问这个文件夹。请在 系统设置 › 隐私与安全性 里允许 Latch 访问。',
     'workspace-folder-chars': '路径含逗号、* 或 ? 的文件夹只能作为主文件夹。',
@@ -2375,6 +2376,7 @@ const HOST_REFUSALS: Readonly<Record<string, string>> = defineCopy<Record<string
     'side-question-secret':
       'The question or selected source may contain credentials. Nothing was sent. Remove the credentials or choose a source without them.',
     'tag-secret': 'A tag looks like a key, so it was not saved.',
+    'team-preset-secret': 'The team preset looks like it contains a key, so it was not saved.',
     'workspace-permission': 'Latch has no access to this folder. Allow it in System Settings › Privacy & Security.',
     'workspace-folder-chars': 'A folder whose path contains a comma, * or ? can only be the main folder.',
     'post-target-busy': 'It is running. Send when this turn ends.',

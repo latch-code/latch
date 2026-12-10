@@ -471,6 +471,7 @@ describe('the shell', () => {
       '快捷键',
       '模型服务',
       'Harness',
+      '团队编制',
       'MCP',
       '扩展',
       '插件',
@@ -482,7 +483,7 @@ describe('the shell', () => {
     ])
     await owner.context().close()
     const guest = await open(1440, 900, '壳层分区只读')
-    expect(await tabsOf(guest)).toEqual(['通用', '外观', '快捷键', '设备', '关于'])
+    expect(await tabsOf(guest)).toEqual(['通用', '外观', '快捷键', '团队编制', '设备', '关于'])
     await guest.context().close()
   })
 

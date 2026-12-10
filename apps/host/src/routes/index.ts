@@ -26,6 +26,7 @@ import type { SimulatorLive } from '../simulator-live.ts'
 import { createWorkItemRoutes, type WorkItemRouteDeps } from './work-items.ts'
 import { createWorkThreadRoutes, type WorkThreadRouteDeps, type WorkThreadRoutes } from './work-threads.ts'
 import { createWorkProposalRoutes, type WorkProposalRouteDeps, type WorkProposalRoutes } from './work-proposals.ts'
+import { createTeamPresetRoutes, type TeamPresetRouteDeps } from './team-presets.ts'
 import { createTeamRoutes, type TeamRouteDeps, type TeamRoutes } from './teams.ts'
 import { createTerminalRoutes, type TerminalRoutes, type TerminalWorkspaceOperation } from './terminal.ts'
 import type { TerminalService } from '../terminal/service.ts'
@@ -44,6 +45,7 @@ export interface RouteDeps {
   workThreads: WorkThreadRouteDeps
   workProposals: WorkProposalRouteDeps
   teams: TeamRouteDeps
+  teamPresets: TeamPresetRouteDeps
   history: HistoryRouteDeps
   reviewNotes: ReviewNoteRouteDeps
   git?: GitRouteOptions
@@ -167,6 +169,7 @@ export function createRoutes(
       workProposals.module,
       // `POST /tasks/:id/team` is answered here, before the Host's own session routes.
       teams.module,
+      createTeamPresetRoutes(context, deps.teamPresets),
       createHistoryRoutes(context, deps.history),
       customization,
       createShortcutRoutes(context, deps.shortcuts),

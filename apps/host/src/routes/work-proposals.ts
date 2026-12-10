@@ -48,8 +48,9 @@ export interface ProposingSession {
   private: boolean
   /** The project the session runs in; a proposed 待办 that names none suggests it. */
   projectId?: string
-  /** Proposed from an explicit 「让带队 Agent 拆」 turn, with optional acceptance criteria. */
+  /** Proposed from an explicit 「让带队 Agent 拆」 turn, with optional acceptance criteria and Team Preset ID. */
   teamSplit?: true
+  teamPresetId?: string
   acceptance?: string
 }
 
@@ -175,6 +176,7 @@ function full(row: WorkProposalRecord, isPrivate: boolean): WorkProposal {
     ...(row.external ? { external: true as const } : {}),
     ...(isPrivate ? { private: true as const } : {}),
     ...(row.teamSplit ? { teamSplit: true as const } : {}),
+    ...(row.teamPresetId ? { teamPresetId: row.teamPresetId } : {}),
     ...(row.acceptance ? { acceptance: row.acceptance } : {}),
     ...(row.goal ? { goal: row.goal } : {}),
     ...(row.entries
@@ -428,6 +430,7 @@ export function createWorkProposalRoutes(context: RouteContext, deps: WorkPropos
         external: session.external,
         ...(session.private || (change !== undefined && targetPrivate({ change })) ? { private: true as const } : {}),
         ...(entry && session.teamSplit ? { teamSplit: true as const } : {}),
+        ...(entry && session.teamPresetId ? { teamPresetId: session.teamPresetId } : {}),
         ...(entry && session.acceptance ? { acceptance: session.acceptance } : {}),
         ...(goal ? { goal } : {}),
         ...(entry ? { entries: [{ key, state: 'pending' as const, ...entry }] } : {}),

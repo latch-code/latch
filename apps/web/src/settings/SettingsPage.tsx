@@ -1,5 +1,6 @@
 import { Fragment, useCallback, useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent } from 'react'
 import { canDelegate } from '../agents/model.ts'
+import { AgentsGlyph } from '../agents/AgentAvatar.tsx'
 import { Radio, Blocks, Cable, Database, Palette } from 'lucide-react'
 import type { AppSnapshot, PluginPackageBundle } from '@latch-code/protocol'
 import { useViewport } from '../breakpoints.ts'
@@ -46,6 +47,7 @@ const SECTION_LABELS = defineCopy<Record<SettingsSection, string>>(
     appearance: '外观',
     providers: '模型服务',
     engines: 'Harness',
+    teams: '团队编制',
     mcp: 'MCP',
     extensions: '扩展',
     workspaces: '项目',
@@ -62,6 +64,7 @@ const SECTION_LABELS = defineCopy<Record<SettingsSection, string>>(
     appearance: 'Appearance',
     providers: 'Model services',
     engines: 'Harness',
+    teams: 'Team presets',
     mcp: 'MCP',
     extensions: 'Extensions',
     workspaces: 'Projects',
@@ -119,6 +122,10 @@ const AgentsSettings = deferredComponent(
   async () => ({ default: (await import('./AgentsSettings.tsx')).AgentsSettings }),
   () => COPY.settings,
 )
+const TeamPresetsSettings = deferredComponent(
+  async () => ({ default: (await import('./TeamPresetsSettings.tsx')).TeamPresetsSettings }),
+  () => SECTION_LABELS.teams,
+)
 const PhoneDevicesPage = deferredComponent(
   async () => ({ default: (await import('./devices/PhoneDevicesPage.tsx')).PhoneDevicesPage }),
   () => SECTION_LABELS.devices,
@@ -168,6 +175,7 @@ const WorkspacesSettings = deferredComponent(
 const SECTION_CODE: Partial<Record<SettingsSection, { preload: () => void }>> = {
   about: AboutSettings,
   engines: AgentsSettings,
+  teams: TeamPresetsSettings,
   devices: PhoneDevicesPage,
   computers: ComputersSettings,
   general: GeneralSettings,
@@ -199,7 +207,7 @@ const sections: Array<{
   secured?: boolean
   shell?: boolean
   /** A Host feature the section's routes need. */
-  feature?: 'mcp' | 'extensions' | 'data'
+  feature?: 'mcp' | 'extensions' | 'data' | 'teamPresets'
   /** Needs data scope `all`: it spans every session and device, private ones included. */
   allData?: boolean
 }> = [
@@ -207,6 +215,7 @@ const sections: Array<{
   { id: 'appearance', icon: Palette, admin: false },
   { id: 'providers', icon: ModelGlyph, admin: true, catalog: true },
   { id: 'engines', icon: HarnessGlyph, admin: true, catalog: true },
+  { id: 'teams', icon: AgentsGlyph, admin: false, catalog: true, feature: 'teamPresets' },
   { id: 'mcp', icon: Cable, admin: true, catalog: true, feature: 'mcp' },
   { id: 'extensions', icon: Blocks, admin: true, catalog: true, feature: 'extensions' },
   { id: 'workspaces', icon: FolderGlyph, admin: true, catalog: true },
@@ -611,6 +620,14 @@ export function SettingsPage({
                         <ProvidersSection key={reads.audience} snapshot={snapshot} access={access} reads={reads} onChanged={changed} />
                       )}
                       {panel === 'engines' && <AgentsSettings snapshot={snapshot} onChanged={onChanged} initialPage={initialAgent} />}
+                      {panel === 'teams' && (
+                        <TeamPresetsSettings
+                          snapshot={snapshot}
+                          access={access}
+                          onChanged={changed}
+                          {...(access.admin ? { onManageModels: () => onSection('providers') } : {})}
+                        />
+                      )}
                       {panel === 'mcp' && <McpSettings snapshot={snapshot} />}
                       {panel === 'extensions' && (
                         <ExtensionsSettings

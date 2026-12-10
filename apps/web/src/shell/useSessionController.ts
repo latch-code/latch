@@ -1035,6 +1035,7 @@ export function useSessionController({
   const sendSplitDraft = async (
     acceptance?: string,
     autoTeam?: { autoTeam: true; autoTeamAgents?: string[]; autoTeamEdits?: true },
+    teamPresetId?: string,
   ): Promise<boolean> => {
     const sendInputId = inputId
     const sendTarget = targetKeyFor(sendInputId, false)
@@ -1069,6 +1070,7 @@ export function useSessionController({
       {
         ...autoTeam,
         ...(acceptance ? { acceptance } : {}),
+        ...(!autoTeam && teamPresetId ? { teamPresetId } : {}),
       },
       { selectedId: sendInputId, prompt: sendDraftText },
     )

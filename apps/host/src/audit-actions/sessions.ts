@@ -145,6 +145,7 @@ export const SESSION_ACTIONS = {
     members: count,
     harnessIds: z.array(opaqueId).max(8),
     proposalId: prefixed('wpp').optional(),
+    presetId: prefixed('tpr').optional(),
     automatic: z.literal(true).optional(),
     automaticEdits: z.literal(true).optional(),
   }),
@@ -192,6 +193,8 @@ export const SESSION_ACTIONS = {
   /** A queued member started: by the Host once those it waited for were done (`dependency`), or by a person's 「现在开始」. */
   'team.member.started': z.strictObject({ teamId: prefixed('tem'), itemId: prefixed('itm'), by: z.enum(['dependency', 'person']) }),
   'team.acceptance.changed': z.strictObject({ teamId: prefixed('tem'), cleared: z.boolean() }),
+  'team.preset.saved': z.strictObject({ presetId: prefixed('tpr'), roles: count, created: z.boolean() }),
+  'team.preset.deleted': z.strictObject({ presetId: prefixed('tpr') }),
   /** A person marked the 待办 done (`closed`) or reopened it. */
   'work.item.closed': z.strictObject({ itemId: prefixed('itm'), closed: z.boolean() }),
   'task.question.answered': z.strictObject({ sessionId: opaqueId, questionId: opaqueId }),

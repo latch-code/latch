@@ -215,6 +215,7 @@ export function NavTop({
   className,
   overview,
   onSchedules,
+  onTeamPresets,
   onMarketplace,
   marketplaceActive,
   computerAtFoot = false,
@@ -231,6 +232,7 @@ export function NavTop({
   className?: string
   overview?: { active: boolean; open: () => void } | undefined
   onSchedules?: () => void
+  onTeamPresets?: (() => void) | undefined
   onMarketplace?: (() => void) | undefined
   marketplaceActive?: boolean | undefined
   computerAtFoot?: boolean
@@ -265,6 +267,11 @@ export function NavTop({
       {onSchedules && (
         <Button variant="ghost" className="sidebar-nav-row" icon={ScheduleGlyph} onClick={onSchedules}>
           {SHELL_COPY.schedules}
+        </Button>
+      )}
+      {onTeamPresets && (
+        <Button variant="ghost" className="sidebar-nav-row" icon={AgentsGlyph} onClick={onTeamPresets}>
+          {SHELL_COPY.teamPresets}
         </Button>
       )}
       {onMarketplace && (

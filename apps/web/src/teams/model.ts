@@ -8,8 +8,11 @@ import {
   type HostCatalog,
   type Message,
   type ModelRef,
+  type PermissionTier,
   type TaskSummary,
   type TeamMemberState,
+  type TeamRoleSpeed,
+  type TeamRoleThinking,
   type TeamStartConfig,
   type TeamStartInput,
   type TeamSummary,
@@ -66,6 +69,15 @@ export interface TeamRow {
   text: string
   harnessId: string
   name?: string | undefined
+  /** Preset role slot ID (`rol_…`), standing role duty, and optional linked Personal Agent ID. */
+  roleId?: string | undefined
+  roleDuty?: string | undefined
+  customAgentId?: string | undefined
+  thinking?: TeamRoleThinking | undefined
+  speed?: TeamRoleSpeed | undefined
+  permissionTier?: PermissionTier | undefined
+  /** Temporarily skipped (`轮空`) for this run when starting from a preset roster. */
+  skipped?: boolean | undefined
   /** The scope as typed: paths separated by spaces, commas, 「、」 or line ends (`ownsOf`). */
   owns?: string | undefined
   /** The rows (`id`) it waits for: it starts once they are done. */
@@ -100,18 +112,25 @@ export function ownsOf(text: string | undefined): string[] {
   return [...new Set((text ?? '').split(/[\s,，、]+/u).filter(Boolean))]
 }
 
-/** A row as the Host takes it; a row with no words is not a task. */
-export function taskOf(row: Pick<TeamRow, 'text' | 'harnessId' | 'name' | 'owns'>): TeamTaskInput | undefined {
-  const prompt = row.text.trim()
+/** A row as the Host takes it; a row with no words or marked skipped is not a task. */
+export function taskOf(
+  row: Pick<TeamRow, 'text' | 'harnessId' | 'name' | 'owns' | 'roleId' | 'roleDuty' | 'skipped'>,
+  fallbackPrompt?: string,
+): TeamTaskInput | undefined {
+  if (row.skipped) return undefined
+  const prompt = (row.text.trim() || fallbackPrompt?.trim() || '').trim()
   const first = prompt.split('\n', 1)[0]?.trim()
   if (!prompt || !first) return undefined
   const name = row.name?.trim()
+  const roleDuty = row.roleDuty?.trim()
   const owns = ownsOf(row.owns)
   return {
     title: chars(first).slice(0, TEAM_LIMITS.titleChars).join(''),
     prompt,
     harnessId: row.harnessId,
     ...(name ? { name: chars(name).slice(0, TEAM_LIMITS.nameChars).join('') } : {}),
+    ...(row.roleId ? { roleId: row.roleId } : {}),
+    ...(roleDuty ? { roleDuty } : {}),
     ...(owns.length ? { owns } : {}),
   }
 }
@@ -228,6 +247,8 @@ export function proposalStart(
     prompt: string
     harnessId: string
     name?: string | undefined
+    roleId?: string | undefined
+    roleDuty?: string | undefined
     model?: ModelRef | undefined
     config?: TeamStartConfig | undefined
     ownModel?: true | undefined
@@ -246,6 +267,8 @@ export function proposalStart(
       ...(entry.prompt.trim() !== entry.read.prompt ? { prompt: entry.prompt.trim() } : {}),
       harnessId: entry.harnessId,
       ...(entry.name ? { name: entry.name } : {}),
+      ...(entry.roleId ? { roleId: entry.roleId } : {}),
+      ...(entry.roleDuty ? { roleDuty: entry.roleDuty } : {}),
       ...(entry.model ? { model: entry.model } : {}),
       ...(entry.config?.length ? { config: entry.config } : {}),
       ...(entry.ownModel ? { ownModel: true as const } : {}),

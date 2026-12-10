@@ -207,6 +207,7 @@ describe('shell routes', () => {
       'shortcuts',
       'providers',
       'engines',
+      'teams',
       'mcp',
       'extensions',
       'plugins',

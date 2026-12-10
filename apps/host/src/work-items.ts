@@ -10,6 +10,7 @@ import {
   containsSecret,
   DATA_SCOPES,
   MODEL_EFFORT,
+  TEAM_PRESET_ID,
   WORK_ITEM_LIMITS,
   TEAM_LIMITS,
   WORK_PROPOSAL_LIMITS,
@@ -199,6 +200,7 @@ const proposalSchema = z
     /** The proposing session was private: only the full data scope reads it, and what it becomes is private. Never cleared. */
     private: z.literal(true).optional(),
     teamSplit: z.literal(true).optional(),
+    teamPresetId: z.string().regex(TEAM_PRESET_ID).optional(),
     acceptance: promptText.max(TEAM_LIMITS.acceptanceChars).optional(),
     goal: titleText.optional(),
     entries: z.array(proposalEntrySchema).min(1).max(WORK_PROPOSAL_LIMITS.entries).optional(),

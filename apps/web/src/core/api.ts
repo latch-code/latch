@@ -498,6 +498,8 @@ export interface PendingSubmission {
   teamRequest?: true
   /** This turn asks the session's agent to propose a team split (`propose_todos`) with an execution-side guide. */
   teamSplit?: true
+  /** Saved Team Preset (`tpr_…`) active on a `teamSplit` turn. */
+  teamPresetId?: string
   /** This request authorizes the lead to form one team from its proposed roster. */
   autoTeam?: true
   autoTeamAgents?: string[]
@@ -661,6 +663,7 @@ function parsePendingSubmission(value: unknown): PendingSubmission | null {
   if (item.autoTeamEdits !== undefined && (item.autoTeam !== true || item.autoTeamEdits !== true)) return null
   if (item.acceptance !== undefined && (typeof item.acceptance !== 'string' || (item.teamSplit !== true && item.autoTeam !== true)))
     return null
+  if (item.teamPresetId !== undefined && (typeof item.teamPresetId !== 'string' || item.teamSplit !== true)) return null
   if (item.stay !== undefined && (item.stay !== true || item.sessionId !== undefined)) return null
   if (item.steer !== undefined && item.steer !== true) return null
   if (item.resent !== undefined && (item.resent !== true || typeof item.sessionId !== 'string')) return null
@@ -710,6 +713,7 @@ function parsePendingSubmission(value: unknown): PendingSubmission | null {
     ...(item.queue === true ? { queue: true as const } : {}),
     ...(item.teamRequest === true ? { teamRequest: true } : {}),
     ...(item.teamSplit === true ? { teamSplit: true as const } : {}),
+    ...(typeof item.teamPresetId === 'string' ? { teamPresetId: item.teamPresetId } : {}),
     ...(item.autoTeam === true ? { autoTeam: true as const, ...(autoTeamAgents ? { autoTeamAgents } : {}) } : {}),
     ...(item.autoTeamEdits === true ? { autoTeamEdits: true as const } : {}),
     ...(typeof item.acceptance === 'string' ? { acceptance: item.acceptance } : {}),
@@ -844,6 +848,7 @@ export function submissionRequest(submission: PendingSubmission): { path: string
         ...(submission.queue ? { queue: true } : {}),
         ...(submission.teamRequest ? { teamRequest: true } : {}),
         ...(submission.teamSplit ? { teamSplit: true } : {}),
+        ...(submission.teamPresetId ? { teamPresetId: submission.teamPresetId } : {}),
         ...autoTeam,
         ...(submission.acceptance ? { acceptance: submission.acceptance } : {}),
         ...(submission.steer ? { steer: true } : {}),

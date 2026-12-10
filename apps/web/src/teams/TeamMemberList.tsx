@@ -3,6 +3,7 @@ import {
   BUILTIN_MODES,
   readsProjectFiles,
   TEAM_LIMITS,
+  type CustomAgentSummary,
   type FileContext,
   type FileMention,
   type HostCatalog,
@@ -25,10 +26,12 @@ import type { DeviceAccess } from '../core/permissions.ts'
 import { useFileMentions } from '../hooks/useFileMentions.tsx'
 import { useHarnessCommands } from '../hooks/useHarnessCommands.ts'
 import { HarnessTile } from '../components/BrandTile.tsx'
+import { AgentAvatar } from '../agents/AgentAvatar.tsx'
 import { harnessName } from '../core/harnessName.ts'
 import { TEAM_COPY } from './copy.ts'
 import { HarnessPick } from './HarnessPick.tsx'
 import { OwnsPick } from './OwnsPick.tsx'
+import { PRESET_WORDS } from './presets.ts'
 import { applyMemberTier, memberChoice, memberPermissionView, withPick } from './memberModel.ts'
 import { acceptanceTooLong, nextHarness, rowTooLong, wouldCircle, type TeamRow } from './model.ts'
 
@@ -300,6 +303,9 @@ export interface TeamMemberListProps {
   maxRunning?: { value: number | undefined; onChange: (value: number | undefined) => void } | undefined
   /** Members the team already has, which a row being added may wait for (`加成员`). */
   existing?: ReadonlyArray<{ id: string; label: string }> | undefined
+  /** Active Team Preset mode: displays `@角色` handle chips, bound Agent avatars, and 1-click skip toggles. */
+  presetMode?: boolean | undefined
+  personalAgents?: readonly CustomAgentSummary[] | undefined
 }
 
 /**
@@ -326,6 +332,8 @@ export function TeamMemberList({
   onSubmitKey,
   maxRunning,
   existing = [],
+  presetMode = false,
+  personalAgents,
 }: TeamMemberListProps) {
   const ready = useMemo(() => catalog.harnesses.filter(harness => harness.status === 'ready'), [catalog.harnesses])
   const remembered = useMemo(() => readChoice(deviceId), [deviceId])
@@ -493,6 +501,8 @@ export function TeamMemberList({
           const permView = choice ? memberPermissionView(catalog, choice, access) : undefined
           const isActive = activeRow?.id === row.id
           const over = rowTooLong(row)
+          const boundAgent = row.customAgentId ? personalAgents?.find(agent => agent.id === row.customAgentId) : undefined
+          const roleHandle = row.name?.trim()
           return (
             <li
               key={row.id}
@@ -502,6 +512,7 @@ export function TeamMemberList({
               }}
               className="team-task"
               data-invalid={over ? '' : undefined}
+              data-skipped={row.skipped ? '' : undefined}
               onFocusCapture={() => {
                 setFocused(prev => (prev?.rowId === row.id ? prev : { rowId: row.id, text: row.text, caret: row.text.length }))
               }}
@@ -514,6 +525,22 @@ export function TeamMemberList({
                 <span className="team-task-num" aria-hidden="true">
                   {index + 1}
                 </span>
+                <label className="team-role-handle-box is-compact">
+                  {boundAgent && <AgentAvatar avatar={boundAgent.avatar} size={14} still />}
+                  <span className="team-role-at" aria-hidden="true">
+                    @
+                  </span>
+                  <input
+                    type="text"
+                    className="team-role-handle-input"
+                    aria-label={TEAM_COPY.roleHandleLabel(index + 1)}
+                    placeholder={TEAM_COPY.roleHandlePlaceholder}
+                    value={row.name ?? ''}
+                    maxLength={TEAM_LIMITS.nameChars}
+                    disabled={locked}
+                    onChange={event => editRow(row.id, { name: event.target.value.replace(/^@+/u, '') })}
+                  />
+                </label>
                 <OwnsPick
                   value={row.owns}
                   position={index + 1}
@@ -531,7 +558,21 @@ export function TeamMemberList({
                     onChange={after => editRow(row.id, { after })}
                   />
                 )}
-                {rows.length > minRows && <span className="team-task-end">{removeButton(row, index)}</span>}
+                <span className="team-task-end">
+                  {presetMode && roleHandle && rows.length > 1 && (
+                    <Button
+                      size="xs"
+                      variant="ghost"
+                      className="team-role-skip-btn"
+                      aria-pressed={!row.skipped}
+                      aria-label={TEAM_COPY.toggleRoleSkip(roleHandle, Boolean(row.skipped))}
+                      disabled={locked}
+                      onClick={() => editRow(row.id, { skipped: !row.skipped })}>
+                      {row.skipped ? TEAM_COPY.roleSkipped : TEAM_COPY.roleActive}
+                    </Button>
+                  )}
+                  {rows.length > minRows && removeButton(row, index)}
+                </span>
               </div>
               <div className="team-prompt-box team-task-editor">
                 <PromptEditor
@@ -539,7 +580,7 @@ export function TeamMemberList({
                   value={row.text}
                   onChange={(value, caret) => {
                     setFocused({ rowId: row.id, text: value, caret })
-                    editRow(row.id, { text: value })
+                    editRow(row.id, { text: value, ...(value.trim() && row.skipped ? { skipped: false } : {}) })
                   }}
                   onCaret={(caret, value) => {
                     setFocused(prev => (prev?.rowId === row.id ? { rowId: row.id, text: value, caret } : prev))
@@ -557,8 +598,10 @@ export function TeamMemberList({
                           ? mentions.activeId
                           : undefined,
                   }}
-                  placeholder={TEAM_COPY.taskPlaceholder}
-                  disabled={locked}
+                  placeholder={
+                    presetMode && roleHandle ? TEAM_COPY.roleTaskPlaceholder(roleHandle, row.roleDuty) : TEAM_COPY.taskPlaceholder
+                  }
+                  disabled={locked || Boolean(row.skipped)}
                   onKeyDown={event => {
                     if (event.isComposing || event.keyCode === 229) return false
                     if (isActive && slash.keydown(event)) return true
@@ -636,6 +679,8 @@ export function TeamMemberList({
                     />
                   </span>
                 )}
+                {row.thinking && <span className="team-role-meta">{PRESET_WORDS.thinkingShort[row.thinking]}</span>}
+                {row.speed === 'fast' && <span className="team-role-meta">{PRESET_WORDS.speedShort.fast}</span>}
                 {over && (
                   <span className="team-task-end">
                     <span className="team-task-count">{TEAM_COPY.count(row.text.trim().length, TEAM_LIMITS.promptChars)}</span>
@@ -662,7 +707,7 @@ export function TeamMemberList({
           {maxRunning && rows.length > 1 && (
             <ValuePicker<string>
               label={TEAM_COPY.maxRunning}
-              value={String(maxRunning.value ?? 0)}
+              value={String(maxRunning.value && maxRunning.value < rows.length ? maxRunning.value : 0)}
               size="xs"
               width="md"
               align="end"

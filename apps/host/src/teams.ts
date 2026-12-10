@@ -8,9 +8,12 @@ import {
   LADDER_MODE,
   LISTENER_CLASSES,
   TEAM_LIMITS,
+  TEAM_PRESET_ID,
+  TEAM_PRESET_LIMITS,
   TEAM_RETURN_ASK,
   TEAM_RETURN_CHECK,
   TEAM_RETURN_HEADING,
+  TEAM_ROLE_ID,
   WORK_ITEM_LIMITS,
   type HarnessInfo,
   type Message,
@@ -80,6 +83,8 @@ const memberSchema = z.strictObject({
     .min(1)
     .max(TEAM_LIMITS.nameChars * 4)
     .optional(),
+  roleId: z.string().regex(TEAM_ROLE_ID).optional(),
+  roleDuty: z.string().min(1).max(TEAM_PRESET_LIMITS.dutyChars).optional(),
   harnessId: z.string().regex(HARNESS_ID),
   specialist: z.strictObject({ id: z.string().regex(CUSTOM_AGENT_ID), revision: hex64 }).optional(),
   state: memberState,
@@ -200,6 +205,12 @@ const teamSchema = z.strictObject({
   proposalId: z
     .string()
     .regex(/^wpp_[A-Za-z0-9_-]{22}$/u)
+    .optional(),
+  presetId: z.string().regex(TEAM_PRESET_ID).optional(),
+  presetName: z
+    .string()
+    .min(1)
+    .max(TEAM_PRESET_LIMITS.nameChars * 4)
     .optional(),
   goal: z
     .string()
@@ -644,6 +655,7 @@ export function teamMemberBrief(
         : '你是一个团队的成员，和其他成员同时工作，每人在自己的工作树（分支）里。',
       ...(team.goal ? [`总任务：${clipped(team.goal, goalChars)}`] : []),
       `你的职责：${calledOf(member)} — ${member.title}`,
+      ...(member.roleDuty ? [`岗位职责与约定：${clipped(member.roleDuty, Math.max(goalChars, 600))}`] : []),
       `你负责的范围：${member.owns ? member.owns.join('、') : '没有指定，按你的任务自行判断'}`,
       ...(waits.length ? [`你在${waits.join('')}做完之后开始；它们的交付附在下面。`] : []),
       ...(others.length
@@ -981,6 +993,7 @@ function memberView(
     ...(member.sessionId && readable ? { sessionId: member.sessionId } : {}),
     title: member.title,
     name: member.name ?? nameOf(member.title),
+    ...(member.roleId ? { roleId: member.roleId } : {}),
     harnessId: member.harnessId,
     state: member.state,
     ...(member.held ? { held: true as const } : {}),
@@ -1104,6 +1117,8 @@ export function teamSummary(
     leadSessionId: team.leadSessionId,
     ...(team.messageId ? { messageId: team.messageId } : {}),
     ...(team.proposalId ? { proposalId: team.proposalId } : {}),
+    ...(team.presetId ? { presetId: team.presetId } : {}),
+    ...(team.presetName ? { presetName: team.presetName } : {}),
     ...(team.goal ? { goal: team.goal } : {}),
     ...(team.acceptance ? { acceptance: team.acceptance } : {}),
     state: team.state,

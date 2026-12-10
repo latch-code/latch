@@ -85,6 +85,8 @@ export interface WorkProposalSummary {
   teamSplit?: true
   /** Acceptance criteria the person wrote alongside 「让带队 Agent 拆」, carried onto the team when started. */
   acceptance?: string
+  /** Saved Team Preset (`tpr_…`) active on the split turn, so `TeamSplitCard` matches proposed items back to its role slots. */
+  teamPresetId?: string
   /** A group's name, when the agent split one piece of work into several 待办. */
   goal?: string
   entries?: WorkProposalEntrySummary[]

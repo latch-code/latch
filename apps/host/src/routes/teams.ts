@@ -7,6 +7,9 @@ import {
   isFileMention,
   readsProjectFiles,
   TEAM_LIMITS,
+  TEAM_PRESET_ID,
+  TEAM_PRESET_LIMITS,
+  TEAM_ROLE_ID,
   teamSplitGuide,
   WORK_ITEM_LIMITS,
   WORK_PROPOSAL_LIMITS,
@@ -18,10 +21,12 @@ import {
   type TeamCreateAnswer,
   type TeamLeadStartInput,
   type TeamMemberState,
+  type TeamPreset,
   type TeamSummary,
 } from '@latch-code/protocol'
 import { canonicalJson, sha256Hex } from '@latch-code/core/node-kit'
 import { errorText, json, jsonBody, KIB, safeDecode } from '../http-util.ts'
+import { checkedRoleDuty } from '../team-presets.ts'
 import type { TeamSpecialistAssignment, TeamSpecialistRef } from '../team-specialists.ts'
 import {
   authorizeTeamFileEdits,
@@ -74,6 +79,7 @@ import { createTeamRounds } from './team-rounds.ts'
 export interface TeamRouteDeps {
   store: TeamStore
   items: WorkItemStore
+  preset?: (id: string) => TeamPreset | undefined
   specialistInstructions: (ref: TeamSpecialistRef) => string
   /**
    * Whether members start in a new worktree each: a saved project of one folder that is a Git repository. A repository
@@ -147,7 +153,7 @@ export interface TeamRouteDeps {
     },
   ) => Promise<{ sessionId: string }>
   /** Records that the turn with `requestId` asked the lead to split work, so its `propose_todos` carries `teamSplit` and `acceptance`. */
-  noteSplitTurn: (requestId: string, acceptance?: string) => void
+  noteSplitTurn: (requestId: string, acceptance?: string, teamPresetId?: string) => void
   /** Delivers a queued or steered message to a running member session through the checked prompt path. */
   deliverToMember: (
     caller: DeviceCaller,
@@ -240,6 +246,11 @@ const startSchema = z
                 .string()
                 .max(4 * KIB)
                 .optional(),
+              roleId: z.string().regex(TEAM_ROLE_ID).optional(),
+              roleDuty: z
+                .string()
+                .max(TEAM_PRESET_LIMITS.dutyChars * 2)
+                .optional(),
               owns: ownsInput,
               after: z
                 .array(
@@ -269,6 +280,11 @@ const startSchema = z
             .string()
             .max(4 * KIB)
             .optional(),
+          roleId: z.string().regex(TEAM_ROLE_ID).optional(),
+          roleDuty: z
+            .string()
+            .max(TEAM_PRESET_LIMITS.dutyChars * 2)
+            .optional(),
           owns: ownsInput,
           after: afterIndexes,
           ...startChoices,
@@ -277,6 +293,8 @@ const startSchema = z
       .min(1)
       .max(TEAM_LIMITS.members)
       .optional(),
+    presetId: z.string().regex(TEAM_PRESET_ID).optional(),
+    notesShared: z.boolean().optional(),
     maxRunning: maxRunningInput,
     goal: z
       .string()
@@ -296,6 +314,11 @@ const taskInputSchema = z.strictObject({
   name: z
     .string()
     .max(4 * KIB)
+    .optional(),
+  roleId: z.string().regex(TEAM_ROLE_ID).optional(),
+  roleDuty: z
+    .string()
+    .max(TEAM_PRESET_LIMITS.dutyChars * 2)
     .optional(),
   owns: ownsInput,
   after: afterIndexes,
@@ -330,6 +353,8 @@ const createSchema = z.strictObject({
   autoTeam: z.literal(true).optional(),
   autoTeamEdits: z.literal(true).optional(),
   autoTeamAgents: z.array(z.string().min(1).max(128)).min(1).max(TEAM_LIMITS.autoMembers).optional(),
+  presetId: z.string().regex(TEAM_PRESET_ID).optional(),
+  notesShared: z.boolean().optional(),
   maxRunning: maxRunningInput,
 })
 
@@ -843,7 +868,8 @@ export function createTeamRoutes(context: RouteContext, deps: TeamRouteDeps, par
     const deviceId = caller.device.id
     if (
       (!body.autoTeam && (body.autoTeamAgents || body.autoTeamEdits))
-      || (body.autoTeam && (body.tasks || body.maxRunning || body.goal !== undefined))
+      || (body.autoTeam
+        && (body.tasks || body.maxRunning || body.goal !== undefined || body.presetId !== undefined || body.notesShared !== undefined))
     )
       throw new AppError(400, 'auto-team-input', '自动组队只需要一条任务要求。')
     const { requestId: request, ...fields } = body
@@ -885,13 +911,17 @@ export function createTeamRoutes(context: RouteContext, deps: TeamRouteDeps, par
           throw new AppError(400, 'invalid-input', `每个成员的要求要 1–${TEAM_LIMITS.promptChars} 个字符。`)
         checkedTitle(task.title)
         checkedOwns(task.owns)
+        checkedRoleDuty(task.roleDuty)
       }
       // Before the lead starts: a list that cannot be started leaves no lead behind.
       const waits = checkedAfter(body.tasks.map(task => task.after))
       queuedPlan(waits, body.maxRunning).forEach((queued, index) => (queued ? keptChoices(body.tasks![index]!) : undefined))
     }
+    const splitPreset = !body.tasks && !body.autoTeam && body.presetId ? deps.preset?.(body.presetId) : undefined
+    if (!body.tasks && !body.autoTeam && body.presetId && !splitPreset)
+      throw new AppError(404, 'team-preset-not-found', '找不到这套团队编制。')
     const leadRequestId = derivedUuid(['team-lead', deviceId, request])
-    if (!body.tasks && !body.autoTeam) deps.noteSplitTurn(leadRequestId, acceptance)
+    if (!body.tasks && !body.autoTeam) deps.noteSplitTurn(leadRequestId, acceptance, splitPreset?.id)
     const leadCanWait = Boolean(body.tasks && hub.acceptsTeamLeadWait(body.lead.harnessId))
     const createdLead = existing
       ? { sessionId: existing.leadSessionId }
@@ -907,7 +937,7 @@ export function createTeamRoutes(context: RouteContext, deps: TeamRouteDeps, par
                 ...(body.autoTeamAgents ? { autoTeamAgents: body.autoTeamAgents } : {}),
               }
             : !body.tasks
-              ? { turnGuide: teamSplitGuide(acceptance) }
+              ? { turnGuide: teamSplitGuide(acceptance, false, splitPreset) }
               : leadCanWait
                 ? { teamLeadWait: true as const }
                 : { turnGuide: '成员已开始，结果会交回。请简短确认已知晓总任务，不要自己修改文件，等成员结果交回后再核对。' }),
@@ -932,6 +962,8 @@ export function createTeamRoutes(context: RouteContext, deps: TeamRouteDeps, par
         tasks: body.tasks,
         ...(goal ? { goal } : {}),
         ...(acceptance ? { acceptance } : {}),
+        ...(body.presetId ? { presetId: body.presetId } : {}),
+        ...(body.notesShared !== undefined ? { notesShared: body.notesShared } : {}),
         ...(body.maxRunning ? { maxRunning: body.maxRunning } : {}),
       }),
     )
@@ -967,6 +999,8 @@ export function createTeamRoutes(context: RouteContext, deps: TeamRouteDeps, par
           tasks: body.tasks,
           ...(goal ? { goal } : {}),
           ...(acceptance ? { acceptance } : {}),
+          ...(body.presetId ? { presetId: body.presetId } : {}),
+          ...(body.notesShared !== undefined ? { notesShared: body.notesShared } : {}),
           ...(body.maxRunning ? { maxRunning: body.maxRunning } : {}),
         },
         startHash,
@@ -1095,6 +1129,8 @@ export function createTeamRoutes(context: RouteContext, deps: TeamRouteDeps, par
     const goalText = body.goal?.trim() ? checkedGoal(body.goal) : undefined
     const row = body.proposal ? items.proposal(body.proposal.id) : undefined
     const acceptance = body.acceptance !== undefined ? checkedAcceptance(body.acceptance) : row?.acceptance
+    const presetId = body.presetId ?? row?.teamPresetId
+    const preset = presetId ? deps.preset?.(presetId) : undefined
     let plan: Array<
       {
         index?: number
@@ -1102,6 +1138,8 @@ export function createTeamRoutes(context: RouteContext, deps: TeamRouteDeps, par
         prompt?: string
         harnessId: string
         name?: string
+        roleId?: string
+        roleDuty?: string
         owns?: string[]
         after?: number[]
       } & StartChoices
@@ -1120,15 +1158,21 @@ export function createTeamRoutes(context: RouteContext, deps: TeamRouteDeps, par
         const chosen =
           body.proposal.entries ?? acceptedBefore.map(itemId => ({ index: row.entries!.findIndex(entry => entry.itemId === itemId) }))
         const waits = proposalAfter(chosen, row.entries)
-        plan = made.map((item, index) => ({
-          ...choicesOf(body.proposal!.entries?.[index]),
-          index,
-          title: item!.title,
-          ...(row.entries?.[index]?.name ? { name: row.entries[index].name } : {}),
-          ...ownsOf(body.proposal!.entries?.[index]?.owns, row.entries?.[index]?.owns),
-          ...(waits[index] ? { after: waits[index] } : {}),
-          harnessId: item!.harnessId ?? lead.harnessId,
-        }))
+        plan = made.map((item, index) => {
+          const entryEdit = body.proposal!.entries?.[index]
+          const roleDuty = checkedRoleDuty(entryEdit?.roleDuty)
+          return {
+            ...choicesOf(entryEdit),
+            index,
+            title: item!.title,
+            ...(row.entries?.[index]?.name ? { name: row.entries[index].name } : {}),
+            ...(entryEdit?.roleId ? { roleId: entryEdit.roleId } : {}),
+            ...(roleDuty ? { roleDuty } : {}),
+            ...ownsOf(entryEdit?.owns, row.entries?.[index]?.owns),
+            ...(waits[index] ? { after: waits[index] } : {}),
+            harnessId: item!.harnessId ?? lead.harnessId,
+          }
+        })
       } else {
         if (row.revision !== body.proposal.baseRevision) throw new AppError(409, 'proposal-changed', '提议已有变化，请刷新后再试。')
         const pending = row.entries.flatMap((entry, index) => (entry.state === 'pending' ? [index] : []))
@@ -1139,6 +1183,8 @@ export function createTeamRoutes(context: RouteContext, deps: TeamRouteDeps, par
             prompt?: string
             harnessId?: string
             name?: string
+            roleId?: string
+            roleDuty?: string
             owns?: string[]
             after?: number[]
           } & StartChoices
@@ -1150,13 +1196,17 @@ export function createTeamRoutes(context: RouteContext, deps: TeamRouteDeps, par
         // The name the agent gave each piece of work, unless the person renamed it here.
         // The scope and whom it waits for too, unless the person changed them here (`[]` clears either).
         const waits = proposalAfter(chosen, row.entries)
-        plan = chosen.map(({ owns: _owns, after: _after, ...edit }, at) => ({
-          ...edit,
-          harnessId: edit.harnessId ?? row.entries![edit.index]!.harnessId ?? lead.harnessId,
-          name: checkedName(edit.name) ?? row.entries![edit.index]!.name,
-          ...ownsOf(_owns, row.entries![edit.index]!.owns),
-          ...(waits[at] ? { after: waits[at] } : {}),
-        }))
+        plan = chosen.map(({ owns: _owns, after: _after, roleDuty: rawDuty, ...edit }, at) => {
+          const roleDuty = checkedRoleDuty(rawDuty)
+          return {
+            ...edit,
+            ...(roleDuty ? { roleDuty } : {}),
+            harnessId: edit.harnessId ?? row.entries![edit.index]!.harnessId ?? lead.harnessId,
+            name: checkedName(edit.name) ?? row.entries![edit.index]!.name,
+            ...ownsOf(_owns, row.entries![edit.index]!.owns),
+            ...(waits[at] ? { after: waits[at] } : {}),
+          }
+        })
       }
     } else {
       plan = body.tasks!.map(task => {
@@ -1164,12 +1214,15 @@ export function createTeamRoutes(context: RouteContext, deps: TeamRouteDeps, par
         if (!prompt || prompt.length > TEAM_LIMITS.promptChars)
           throw new AppError(400, 'invalid-input', `每个成员的要求要 1–${TEAM_LIMITS.promptChars} 个字符。`)
         const name = checkedName(task.name)
+        const roleDuty = checkedRoleDuty(task.roleDuty)
         const owns = checkedOwns(task.owns)
         return {
           title: checkedTitle(task.title),
           prompt,
           harnessId: task.harnessId,
           ...(name ? { name } : {}),
+          ...(task.roleId ? { roleId: task.roleId } : {}),
+          ...(roleDuty ? { roleDuty } : {}),
           ...(owns ? { owns } : {}),
           ...(task.after?.length ? { after: task.after } : {}),
           ...choicesOf(task),
@@ -1203,10 +1256,18 @@ export function createTeamRoutes(context: RouteContext, deps: TeamRouteDeps, par
           members: plan.length,
           harnessIds: [...new Set(plan.map(member => member.harnessId))],
           ...(row ? { proposalId: row.id } : {}),
+          ...(presetId ? { presetId } : {}),
           ...(automatic ? { automatic: true as const } : {}),
           ...(automatic?.edits ? { automaticEdits: automatic.edits } : {}),
         },
       })
+      if (body.notesShared === true)
+        await context.audited({
+          action: 'team.notes.allowed',
+          actor: context.actorOf(caller),
+          target: id,
+          detail: { teamId: id, leadSessionId: leadId },
+        })
     } catch {
       throw new AppError(503, 'audit-unavailable', '审计记录暂时无法保存，团队没有开始，请重试。')
     }
@@ -1264,10 +1325,12 @@ export function createTeamRoutes(context: RouteContext, deps: TeamRouteDeps, par
         leadSessionId: leadId,
         ...(messageId ? { messageId } : {}),
         ...(row ? { proposalId: row.id } : {}),
+        ...(preset ? { presetId: preset.id, presetName: preset.name } : presetId ? { presetId } : {}),
         ...(automatic ? { automatic: true as const, automaticProjectId: projectId, automaticMembers: itemIds } : {}),
         ...(automatic?.edits ? { automaticEdits: automatic.edits, automaticEditsActor: actor } : {}),
         ...(goal ? { goal } : {}),
         ...(acceptance ? { acceptance } : {}),
+        ...(body.notesShared === true ? { notesShared: { ...actor, at } } : {}),
         actor,
         request: { requestId: body.requestId, hash },
         ...(leadPrivate() ? { private: true as const } : {}),
@@ -1281,6 +1344,8 @@ export function createTeamRoutes(context: RouteContext, deps: TeamRouteDeps, par
             ...(specialist ? { specialist } : {}),
             title: items.get(itemId)?.title ?? plan[index]!.title ?? '成员',
             name: names[index]!,
+            ...(plan[index]!.roleId ? { roleId: plan[index]!.roleId } : {}),
+            ...(plan[index]!.roleDuty ? { roleDuty: plan[index]!.roleDuty } : {}),
             harnessId: plan[index]!.harnessId,
             ...(chosenMode ? { mode: chosenMode } : {}),
             ...(plan[index]!.owns ? { owns: plan[index]!.owns } : {}),

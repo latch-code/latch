@@ -3,6 +3,7 @@ export type SettingsSection =
   | 'appearance'
   | 'providers'
   | 'engines'
+  | 'teams'
   | 'mcp'
   | 'extensions'
   | 'workspaces'
@@ -63,7 +64,7 @@ export interface MyAgentTarget {
 /** Sections in reading and keyboard order. Each group is shown only when it contains an available section. */
 export const SETTINGS_GROUPS = {
   preferences: ['general', 'appearance', 'shortcuts'],
-  tools: ['providers', 'engines', 'mcp', 'extensions', 'plugins'],
+  tools: ['providers', 'engines', 'teams', 'mcp', 'extensions', 'plugins'],
   workspace: ['workspaces', 'data'],
   connections: ['devices', 'computers', 'relays'],
   product: ['about'],

@@ -2,12 +2,14 @@ import { useEffect, useMemo, useRef, useState } from 'react'
 import {
   escapeSecurityText,
   type TaskDetail,
+  type TeamPreset,
   type WorkProposal,
   type WorkProposalAnswer,
   type WorkProposalEntryEdit,
 } from '@latch-code/protocol'
 import { Button, InlineNotice, Loading } from '@latch-code/ui'
 import { AgentsGlyph } from '../agents/AgentAvatar.tsx'
+import { listedAgents } from '../agents/model.ts'
 import type { ProposalWrites, TodoProposal } from '../board/proposals.ts'
 import { ExternalMark } from '../board/WorkBoardProposalCard.tsx'
 import { ItemWriteLine } from '../board/WriteLine.tsx'
@@ -20,6 +22,8 @@ import { autoPickHarnesses, memberChoice, memberStart, withPick } from './member
 import { acceptanceTooLong, afterOf, nextHarness, proposalStart, rowTooLong, taskOf, type TeamRow } from './model.ts'
 import { draftKey, useTeamAcceptanceDraft, useTeamStart } from './start.ts'
 import { AcceptanceField, TeamMemberList } from './TeamMemberList.tsx'
+import { SaveTeamPresetDialog, TeamPresetBar } from './TeamPresetBar.tsx'
+import { applyPresetToProposalRows, rowsToPresetInput } from './presets.ts'
 
 /**
  * Inline editable Split Card (`分工卡`, §3.1 & §3.3): rendered right below the turn where a Lead Agent called
@@ -41,6 +45,9 @@ export function TeamSplitCard({
   const [read, setRead] = useState<WorkProposal | null>(null)
   const [rows, setRows] = useState<TeamRow[]>([])
   const [maxRunning, setMaxRunning] = useState<number>()
+  const [notesShared, setNotesShared] = useState<boolean>()
+  const [selectedPresetId, setSelectedPresetId] = useState<string | undefined>(proposal.teamPresetId)
+  const [savingPreset, setSavingPreset] = useState(false)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
   const mounted = useRef(true)
@@ -96,7 +103,28 @@ export function TeamSplitCard({
           })
           if (after.length) built[at] = { ...built[at]!, after }
         }
-        setRows(built)
+        const initialPreset =
+          (full.teamPresetId ?? proposal.teamPresetId)
+            ? shell.snapshot.teamPresets?.find(item => item.id === (full.teamPresetId ?? proposal.teamPresetId))
+            : undefined
+        if (initialPreset) {
+          setSelectedPresetId(initialPreset.id)
+          if (initialPreset.acceptance && !full.acceptance && !acceptance) setAcceptance(initialPreset.acceptance)
+          if (initialPreset.maxRunning) setMaxRunning(initialPreset.maxRunning)
+          if (initialPreset.notesShared) setNotesShared(true)
+        }
+        setRows(
+          initialPreset && catalog
+            ? applyPresetToProposalRows(
+                built,
+                initialPreset,
+                catalog,
+                remembered,
+                { projectId: detail.summary.workspaceId, access: shell.access },
+                shell.access.scopes,
+              )
+            : built,
+        )
       })
       .catch((cause: unknown) => {
         if (live) setError(errorMessage(cause))
@@ -150,6 +178,8 @@ export function TeamSplitCard({
             prompt: task.prompt,
             harnessId: task.harnessId,
             ...(task.name ? { name: task.name } : {}),
+            ...(task.roleId ? { roleId: task.roleId } : {}),
+            ...(task.roleDuty ? { roleDuty: task.roleDuty } : {}),
             owns: task.owns ?? [],
             // By the proposal's own indexes: the Host never has to match the agent's names.
             after: (afterOf(row, kept) ?? []).map(position => kept[position]!.proposalEntry!.index),
@@ -158,6 +188,8 @@ export function TeamSplitCard({
           })),
         ),
         ...(trimmedAcceptance ? { acceptance: trimmedAcceptance } : {}),
+        ...(selectedPresetId ? { presetId: selectedPresetId } : {}),
+        ...(notesShared ? { notesShared: true } : {}),
         ...(maxRunning ? { maxRunning } : {}),
       })
       if (started) setAcceptance(undefined)
@@ -170,6 +202,8 @@ export function TeamSplitCard({
       }),
       ...(read.goal ? { goal: read.goal } : {}),
       ...(trimmedAcceptance ? { acceptance: trimmedAcceptance } : {}),
+      ...(selectedPresetId ? { presetId: selectedPresetId } : {}),
+      ...(notesShared ? { notesShared: true } : {}),
       ...(maxRunning ? { maxRunning } : {}),
     })
     if (started) {
@@ -210,6 +244,18 @@ export function TeamSplitCard({
     deviceId,
   }
 
+  const applyPickedPreset = (preset: TeamPreset | undefined) => {
+    setSelectedPresetId(preset?.id)
+    if (!preset) {
+      setNotesShared(undefined)
+      return
+    }
+    if (preset.acceptance && !acceptance.trim()) setAcceptance(preset.acceptance)
+    setMaxRunning(preset.maxRunning)
+    setNotesShared(preset.notesShared)
+    setRows(current => applyPresetToProposalRows(current, preset, catalog, remembered, place, shell.access.scopes))
+  }
+
   return (
     <section className="team-split-card" data-work-proposal={proposal.id} aria-label={TEAM_COPY.splitCardHeading}>
       <header className="team-split-card-head">
@@ -217,6 +263,37 @@ export function TeamSplitCard({
         <span className="team-split-card-title">{escapeSecurityText(proposal.goal || TEAM_COPY.splitCardHeading)}</span>
         {proposal.external && <ExternalMark />}
       </header>
+      {catalog.features?.teamPresets && (
+        <TeamPresetBar
+          presets={shell.snapshot.teamPresets}
+          selectedId={selectedPresetId}
+          locked={locked}
+          canSave={rows.length > 0 && shell.access.scopes.has('run')}
+          onSelectPreset={applyPickedPreset}
+          onSaveCurrent={() => setSavingPreset(true)}
+          onManage={() => shell.openSettings('teams')}
+        />
+      )}
+      {savingPreset && (
+        <SaveTeamPresetDialog
+          open={savingPreset}
+          onClose={() => setSavingPreset(false)}
+          initialName={proposal.goal ?? ''}
+          buildInput={(name, description) =>
+            rowsToPresetInput(rows, catalog, remembered, place, {
+              name,
+              description,
+              splitWay: 'agent',
+              leadHarnessId: detail.summary.harnessId,
+              acceptance,
+              maxRunning,
+              notesShared,
+            })
+          }
+          refresh={shell.refresh}
+          onSaved={saved => setSelectedPresetId(saved.id)}
+        />
+      )}
       {read === null && !error ? (
         <Loading label={TEAM_COPY.reading} />
       ) : (
@@ -243,6 +320,8 @@ export function TeamSplitCard({
             completion={completionScope}
             onSubmitKey={() => void startTeam()}
             maxRunning={{ value: maxRunning, onChange: setMaxRunning }}
+            presetMode={Boolean(selectedPresetId)}
+            personalAgents={listedAgents(shell.snapshot)}
           />
         </>
       )}
