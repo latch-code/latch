@@ -545,7 +545,10 @@ it.skipIf(process.platform !== 'darwin' || process.env.LATCH_IOS_SCREENS !== '1'
                 async () => {
                   await simctl('io', udid, 'screenshot', candidate)
                   const labels = [...visible, 'file-hidden.swift']
-                  const positions = JSON.parse((await run(textReader, [candidate, '--vertical', ...labels])).stdout) as Record<
+                  // The form sheet is centred on iPad. Give Vision its 620 × 740 pt region at the Simulator's 2× scale.
+                  const region = device.name === 'ipad' ? join(scratch, 'subagent-sheet.png') : candidate
+                  if (region !== candidate) await run('/usr/bin/sips', ['-c', '1480', '1240', candidate, '--out', region])
+                  const positions = JSON.parse((await run(textReader, [region, '--vertical', ...labels])).stdout) as Record<
                     string,
                     number[]
                   >
