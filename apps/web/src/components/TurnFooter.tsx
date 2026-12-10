@@ -218,6 +218,7 @@ export function TurnFooter({
   pinned = false,
   context,
   liveReply,
+  copyText,
   person = false,
   onRetry,
   actions,
@@ -229,6 +230,7 @@ export function TurnFooter({
   person?: boolean
   /** The uncommitted reply, appended to what the turn already said. */
   liveReply?: string | undefined
+  copyText?: string | undefined
   /** Always visible: the newest turn on a touch screen, or one the person tapped. */
   pinned?: boolean
   /** The context an agent last reported, for the newest turn of a session without per-turn tokens. */
@@ -237,7 +239,7 @@ export function TurnFooter({
   actions?: { onFork?: () => void; onCopy: () => void; onHandoff?: () => void }
 }) {
   const committedText = useMemo(() => turnText(turn), [turn])
-  const text = liveReply?.trim() ? (committedText ? `${committedText}\n\n${liveReply}` : liveReply) : committedText
+  const text = copyText ?? (liveReply?.trim() ? (committedText ? `${committedText}\n\n${liveReply}` : liveReply) : committedText)
   if (live && !text) return null
   return (
     <div className="turn-footer" data-pinned={pinned ? '' : undefined}>

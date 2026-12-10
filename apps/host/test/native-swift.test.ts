@@ -3044,6 +3044,7 @@ describe.skipIf(process.platform !== 'darwin')('Swift native core interoperabili
       device: { status: 'active', scopes: ['view', 'approve:elevated', 'admin'], dataScope: 'all' },
       catalog: { features: { customAgents: true, sourceReplies: true } },
       tasks: [{ id: 'topic', agent: { customAgentId: owner } }],
+      pluginTopics: [{ sessionId: 'topic', receivedAt: '2026-01-01T10:00:00Z' }],
       customAgents: [{ id: owner, name: '文档助手' }],
       sourceReplyAttention: [
         { ...sourceReply, agentId: owner },
@@ -3054,11 +3055,22 @@ describe.skipIf(process.platform !== 'darwin')('Swift native core interoperabili
       await invoke({
         operation: 'phoneAgents',
         sourceReply,
+        inbox: {
+          conversations: ['topic', 'removed'].map(sessionId => ({
+            sessionId,
+            kind: 'private',
+            sender: '值班同事',
+            preview: '交接已完成',
+            status: 'sent',
+            outgoing: true,
+          })),
+        },
         snapshot,
         oldHost: { ...snapshot, catalog: { features: { customAgents: true } } },
         viewer: { ...snapshot, device: { ...snapshot.device, scopes: ['view'] } },
       }),
     ).toEqual({
+      conversations: [['topic', '值班同事', '回复 · 交接已完成']],
       revokeAllowed: true,
       viewerRevoke: false,
       revokeConfirmed: true,

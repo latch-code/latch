@@ -192,6 +192,7 @@ export function createAgentRoutes(context: RouteContext, deps: AgentRouteDeps): 
         agentMentionLookup: true,
         agentDelivery: true,
         sourceReplies: true,
+        larkConversations: true,
       }) satisfies HostFeatures,
     async route({ req, res, caller, path, method }) {
       const delivery = path === DELIVERIES || path.startsWith(DELIVERIES + '/')

@@ -744,6 +744,7 @@ export function ConversationView({
                                     live={shell.liveDetail}
                                     observeStream={showTranscript && frozenAt === undefined}
                                     projection={projection}
+                                    wrapSourceTurn={sourceReplies.wrapTurn}
                                     replyViewport={reading.containerRef}
                                     getReadingMessageId={reading.getReadingMessageId}
                                     onSource={choose}
@@ -814,6 +815,7 @@ export function ConversationView({
             )}
           </div>
           <div className="composer-dock" data-backdrop-clear={showBackdrop ? '' : undefined}>
+            {!starting && sourceReplies.statusNotice}
             {!starting && rebuiltInto && (
               <p className="composer-stop history-rebuilt" role="status">
                 <HistoryGlyph size={14} aria-hidden="true" />
@@ -938,6 +940,7 @@ export function ConversationView({
                     home={Boolean(starting)}
                     pendingInTranscript={Boolean(starting)}
                     visible={visible || Boolean(starting)}
+                    historyHint={!starting && !rebuiltInto ? sourceReplies.historyHint : undefined}
                     sidePanel={starting ? undefined : sideQuestion}
                   />
                 </>

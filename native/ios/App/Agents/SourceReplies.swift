@@ -75,9 +75,18 @@ struct SourceReplySheet: View {
                 if visible {
                     if let reply {
                         VStack(alignment: .leading, spacing: 16) {
-                            field("发送账号", reply.account)
-                            field("回复到", reply.destination)
-                            field("原消息", reply.message)
+                            if reply.lark {
+                                if reply.status.editable {
+                                    field("发送账号", reply.account)
+                                    field("回复到", reply.destination)
+                                }
+                                field(reply.chatName ?? "飞书来信", reply.chatBody ?? reply.message)
+                                if reply.chatTruncated || reply.chatBody == nil { Text("原消息摘要").font(PhoneTheme.caption).foregroundStyle(PhoneTheme.muted) }
+                            } else {
+                                field("发送账号", reply.account)
+                                field("回复到", reply.destination)
+                                field("原消息", reply.message)
+                            }
                             Divider()
                             Text(reply.statusText).font(.headline).foregroundStyle(reply.status == .unknown || reply.status == .draft ? PhoneTheme.amber : PhoneTheme.ink)
                             if let editing = edit, reply.status.editable {
@@ -128,7 +137,15 @@ struct SourceReplySheet: View {
                                     }.frame(maxWidth: .infinity, alignment: .leading)
                                 }
                             }
-                            if let receipt = reply.receipt { field("送达回执", receipt) }
+                            if reply.lark && !reply.status.editable {
+                                DisclosureGroup("发送详情") {
+                                    VStack(alignment: .leading, spacing: 8) {
+                                        field("发送账号", reply.account)
+                                        field("回复到", reply.destination)
+                                        if let receipt = reply.receipt { field("送达回执", receipt) }
+                                    }.frame(maxWidth: .infinity, alignment: .leading)
+                                }
+                            } else if let receipt = reply.receipt { field("送达回执", receipt) }
                             if reply.status == .unknown { Text("消息可能已经送达，请核对原请求或原会话。").foregroundStyle(PhoneTheme.amber) }
                             if reply.status == .unknown || reply.status == .sending {
                                 Button("核对发送状态") { refreshId += 1 }.buttonStyle(PhoneActionStyle(.secondary)).disabled(working)
@@ -142,7 +159,7 @@ struct SourceReplySheet: View {
                     } else { AgentReadState(read: read, retry: { refreshId += 1 }) }
                 }
             }
-            .navigationTitle("回复原消息").navigationBarTitleDisplayMode(.inline)
+            .navigationTitle(reply?.lark == true ? "飞书对话" : "回复原消息").navigationBarTitleDisplayMode(.inline)
             .toolbar { ToolbarItem(placement: .topBarTrailing) { Button("关闭") { dismiss() } } }
         }
         .task(id: [String(refreshId), latestRevision, model.snapshot["sourceReplyRevision"].string ?? "", String(visible), model.privateSnapshot.epoch.uuidString, model.generation.uuidString]) {

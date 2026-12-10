@@ -2098,6 +2098,10 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
     const instanceId = randomUUID()
     const lifecycle = new HostLifecycle(instanceId, now)
     const registry = new PluginRegistry(undefined, (message, error) => log(`${message}: ${errorText(error)}`))
+    let larkActiveSince = now()
+    registry.watch(id => {
+      if (id === 'lark') larkActiveSince = now()
+    })
     startupCleanup.push(() => registry.close())
     // Whose settings a plugin reads: a `--plugin` package's are its ID's (`startup`), an asset's its installation's.
     const startupPluginIds = new Set((options.plugins ?? []).map(plugin => plugin.id))
@@ -3427,7 +3431,22 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
         logNoted('agent-load-failed', { id: agent.id, error: error }, `Agent ${agent.id} 未加载：${errorText(error)}`),
       )
 
-    const pluginAssets = await PluginAssets.open(dataDir, { audit })
+    const replyGrantCurrent = (id: string, epoch?: string) => {
+      const device = devices.get(id)
+      return (
+        devices.replyEpoch(id) === epoch
+        && device?.status === 'active'
+        && device.dataScope === 'all'
+        && (['view', 'admin', 'run', 'approve:elevated'] as const).every(scope => device.scopes.includes(scope))
+      )
+    }
+    const pluginAssets = await PluginAssets.open(dataDir, {
+      audit,
+      larkReplyDevice: id => {
+        const epoch = devices.replyEpoch(id)
+        return replyGrantCurrent(id, epoch) ? { deviceId: id, deviceEpoch: epoch } : undefined
+      },
+    })
     startupCleanup.push(() => pluginAssets.close())
     settingsAssets = pluginAssets
     const appData = await AppDataStore.open(dataDir, { now })
@@ -6614,15 +6633,13 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
         replyOwner(binding.pluginId) === binding.ownerKey
         && registry.revisionSnapshot([binding.pluginId]).revisions[binding.pluginId] === binding.pluginRevision
         && replySettingsRevision(binding.pluginId, binding.ownerKey) === binding.settingsRevision,
-      grantCurrent: (id, epoch) => {
-        const device = devices.get(id)
-        return (
-          devices.replyEpoch(id) === epoch
-          && !!device
-          && device.status === 'active'
-          && device.dataScope === 'all'
-          && (['view', 'admin', 'run', 'approve:elevated'] as const).every(scope => device.scopes.includes(scope))
-        )
+      grantCurrent: replyGrantCurrent,
+      larkDefaults: binding => {
+        if (binding.pluginId !== 'lark' || startupPluginIds.has('lark')) return undefined
+        const grant = pluginAssets.larkReplyGrant(binding.ownerKey, binding.pluginRevision)
+        if (!grant || heldPlugins.isHeld('lark') || replySettingsRevision('lark', binding.ownerKey) !== binding.settingsRevision)
+          return undefined
+        return { ...grant, since: larkActiveSince }
       },
       changed: () => {
         sourceReplyRevision = randomUUID()
@@ -6814,7 +6831,11 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
         if (seen.length !== 1 || seen[0]!.steered || seen[0]!.imported || seen[0]!.clipped?.includes('text') || seen[0]!.text !== prompt)
           throw new AppError(409, 'plugin-trigger-unconfirmed', '原话题的收件结果未能核对，没有再次投递。')
       },
-      changed: () => refresh(),
+      changed: pluginId => {
+        // The same clock tick can also accept a receive-only input, which has no reply row to invalidate the inbox.
+        if (pluginId === 'lark') sourceReplyRevision = randomUUID()
+        refresh()
+      },
     })
     startupCleanup.push(() => pluginTriggers?.close())
     /**
@@ -19926,6 +19947,16 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
       if (path === '/link/api/tasks' && method === 'POST') {
         requireScope(caller, 'run')
         await createTask(req, res, caller)
+        return
+      }
+      if (path === '/link/api/lark-conversations' && method === 'GET') {
+        const access = agentAccess(caller)
+        const conversations = pluginReplies.conversations(
+          pluginTriggers!.latestPayloads(),
+          (id, owner) => hub!.sessionRecord(id)?.archived === false && sessionOwner(id) === owner && !removingSessions.has(id),
+        )
+        access.authorize()
+        json(res, { conversations })
         return
       }
       const sourceReply = /^\/link\/api\/tasks\/([^/]+)\/source-replies(?:\/([a-f0-9-]{36})(?:\/(draft|decision|policy))?)?$/u.exec(path)

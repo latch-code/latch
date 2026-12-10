@@ -150,7 +150,7 @@ struct PhoneActionFeedback: Equatable {
     @Published private(set) var questionAttention: PhoneQuestionAttention?
     /** The approval or question a notification or a delegated task opened; `intent` is what was chosen there, if anything. */
     @Published var decisionFocus: (target: PhonePushTarget, intent: PhonePushHint.Intent)?
-    @Published var questionTopic: String?
+    @Published var agentTopicToOpen: String?
     private enum PendingLinkTarget { case any, running, list }
     private var pendingQuestionLink: (computer: String?, target: PendingLinkTarget, expires: Date)?
     private var preservingCachedFlag = false
@@ -439,7 +439,7 @@ struct PhoneActionFeedback: Equatable {
                 lastConfirmed = Date()
             } else if oldValue {
                 if questionAttention != nil { questionAttention = nil }
-                if questionTopic != nil { questionTopic = nil }
+                if agentTopicToOpen != nil { agentTopicToOpen = nil }
                 withdrawDisconnectedWork()
             }
         }
@@ -842,7 +842,7 @@ struct PhoneActionFeedback: Equatable {
         archiveDrafts(to: workspace)
         rememberInterruptedUploads()
         withdrawCachedSelection()
-        questionAttention = nil; questionTopic = nil
+        questionAttention = nil; agentTopicToOpen = nil
         if let sessionId, !workPath.contains(where: { $0.openedSession == sessionId }) { resumeSession = sessionId }
         // Keep only already-Host-uploaded ready refs (no staged disk files, no thumbnails) bound to this lease.
         if let lease = bodyLease, lease.valid {
@@ -964,7 +964,7 @@ struct PhoneActionFeedback: Equatable {
         if !hosts.isEmpty { reopening = true }
         heldReadyAttachments = nil
         withdrawCachedSelection()
-        questionAttention = nil; questionTopic = nil; pendingQuestionLink = nil
+        questionAttention = nil; agentTopicToOpen = nil; pendingQuestionLink = nil
         hold.release(); transportWatch?.cancel(); transportWatch = nil; cancelUpgrade()
         if let sessionId, !workPath.contains(where: { $0.openedSession == sessionId }) { resumeSession = sessionId }
         if let selectedHost { lastHostId = selectedHost.id }
@@ -2439,7 +2439,7 @@ struct PhoneActionFeedback: Equatable {
         agentProjectReturn = nil
         agentProjectMarks = nil
         if questionAttention != nil { questionAttention = nil }
-        questionTopic = nil
+        agentTopicToOpen = nil
         decisionFocus = nil
         resumeAfterListing = nil
         privateSnapshot.clear()
@@ -2588,7 +2588,7 @@ struct PhoneActionFeedback: Equatable {
         resumeAfterListing = nil
         showWorkItems(false); reviewTarget = nil
         if PhoneSpaces.split(snapshot), let owner = PhoneAgentChat.owner(row) {
-            tab = .agents; agentPath = [owner]; questionTopic = target
+            tab = .agents; agentPath = [owner]; agentTopicToOpen = target
         } else {
             tab = .code
         }
@@ -2614,7 +2614,7 @@ struct PhoneActionFeedback: Equatable {
         resumeAfterListing = nil
         showWorkItems(false); reviewTarget = nil
         if PhoneSpaces.split(snapshot), let owner = PhoneAgentChat.owner(row) {
-            tab = .agents; agentPath = [owner]; questionTopic = target
+            tab = .agents; agentPath = [owner]; agentTopicToOpen = target
         } else {
             tab = .code
         }

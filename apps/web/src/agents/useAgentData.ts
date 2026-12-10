@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import type {
   AgentComputer,
+  LarkConversationPreview,
   AgentHome,
   AppSnapshot,
   CustomAgentDetail,
@@ -143,6 +144,20 @@ export function useProposals(snapshot: Pick<AppSnapshot, 'device' | 'customAgent
   return useAgentRead<MemoryProposalList>(snapshot, owner === null ? null : `custom-agents/${encodeURIComponent(owner)}/proposals`, version)
 }
 
+/** Private previews belong only to the currently connected Host and are never cached on disk. */
+export function useLarkConversations(snapshot: AppSnapshot, active: boolean) {
+  const enabled =
+    active && snapshot.catalog?.features?.larkConversations === true && readsAgents(snapshot) && snapshot.device.scopes.includes('view')
+  const version = snapshot.pluginTopics?.map(row => `${row.sessionId}:${row.receivedAt}`).join('|') ?? ''
+  const result = useAgentRead<{ conversations: LarkConversationPreview[] }>(
+    snapshot,
+    enabled ? 'lark-conversations' : null,
+    `${version}|${snapshot.sourceReplyRevision ?? ''}`,
+    false,
+  )
+  return enabled && result.read.state === 'ready' ? result.read.value.conversations : []
+}
+
 type SourceReplySnapshot = Pick<AppSnapshot, 'device' | 'sourceReplyAttention' | 'sourceReplyRevision'>
 type ReplyList = { replies: PluginReplySummary[] }
 type ReplyDetail = { reply: PluginReplyView }
@@ -191,6 +206,16 @@ function useReplyRead<T extends ReplyList | ReplyDetail>(
 
 export function useSourceReplies(snapshot: SourceReplySnapshot, sessionId: string | null, version: string, connected: boolean) {
   return useReplyRead<ReplyList>(snapshot, sessionId, sessionId && `${replyListPath(sessionId)}?summary=1`, version, connected)
+}
+
+/** A visible transcript turn only re-reads when its own delivery or body changes. */
+export function useTranscriptSourceReply(device: AppSnapshot['device'], row: PluginReplySummary, visible: boolean) {
+  return useAgentRead<ReplyDetail>(
+    { device },
+    visible && device.scopes.includes('view') ? sourceReplyPath(row) : null,
+    `${row.status}:${row.revision}`,
+    false,
+  )
 }
 
 export function useSourceReply(

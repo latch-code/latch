@@ -158,6 +158,33 @@ it('binds each message before its session is attached and returns only the scope
   expect(work.send).toHaveBeenCalledTimes(1)
 })
 
+it('projects the latest visible Lark turn and its confirmed reply without exposing routing or drafts', async () => {
+  const { store } = await open()
+  await attached(store)
+  const chat = { kind: 'group' as const, title: '编辑讨论', sender: '值班编辑', body: '请核对换行。\n 附件已补齐。' }
+  const input = binding({ source: { ...source, chat } })
+  const row = await attached(store, input)
+  await attached(store, binding({ pluginId: 'elsewhere' }))
+  await store.bind({ ...input, source: { ...source, chat: { ...chat, title: '另一个名称' } } })
+  expect(store.get(session, row.id).chat).toEqual(chat)
+  const visible = (id: string, agent: string) => id === session && agent === input.agentId
+  const latest = new Map([[session, input.triggerHash]])
+  expect(store.conversations(latest, () => false)).toEqual([])
+  expect(store.conversations(new Map(), visible)).toEqual([])
+  const expected = { sessionId: session, kind: chat.kind, title: chat.title, sender: chat.sender }
+  const draft = await store.saveDraft({ ...mutation(row), text: '已经核对。' }, noop)
+  expect(store.conversations(latest, visible)).toEqual([
+    { ...expected, preview: '请核对换行。 附件已补齐。', status: 'draft', outgoing: false },
+  ])
+  const handler = effects(async () => ({ status: 'sent', receipt: 'connector-receipt' }))
+  await store.decide({ ...mutation(draft), decision: 'allow' }, handler)
+  expect(handler.send.mock.calls[0]?.[0].source.target).toEqual(source.target)
+  expect(store.conversations(latest, visible)).toEqual([{ ...expected, preview: draft.text, status: 'sent', outgoing: true }])
+  expect(store.summaries(session).find(item => item.id === row.id)).not.toHaveProperty('chat')
+  await store.deleteSession(session)
+  expect(store.conversations(latest, visible)).toEqual([])
+})
+
 it('persists the send intent first, refuses another decision, and never dispatches an indeterminate operation again', async () => {
   const { store, dataDir } = await open()
   const row = await attached(store)
@@ -385,6 +412,117 @@ it('keeps a saved permission across a restart and recovers earlier turns for rev
   expect(reopened.directDevice(session, reopened.list(session)[0]!.id)).toBe(base.deviceId)
   await reopened.deleteSession(session)
   expect(reopened.ticket(fresh, session)).toBeUndefined()
+})
+
+it('directly delivers fresh original Lark messages only, retains review across upgrades and never replays an older answer', async () => {
+  const dataDir = await mkdtemp(join(tmpdir(), 'lark-conversation-'))
+  paths.push(dataDir)
+  const since = Date.UTC(2026, 0, 1)
+  let time = since + 1
+  const epoch = randomUUID()
+  let currentEpoch = epoch
+  const options: Parameters<typeof PluginReplies.open>[0] = {
+    dataDir,
+    now: () => time,
+    larkDefaults: row =>
+      row.pluginId === 'lark' && row.ownerKey === 'installed' ? { since, deviceId: 'installer', deviceEpoch: epoch } : undefined,
+    grantCurrent: (id, grantEpoch) => id === 'installer' && grantEpoch === currentEpoch,
+  }
+  const openJournal = async () => {
+    const store = await PluginReplies.open(options)
+    stores.push(store)
+    return store
+  }
+  let store = await openJournal()
+  const incoming = (at = time) =>
+    binding({
+      settingsRevision: 'c'.repeat(64),
+      source: {
+        ...source,
+        target: { app: 'fixture-app', bot: 'fixture-bot', chat: 'fixture-chat', message: randomUUID() },
+        conversation: { key: 'b'.repeat(64), kind: 'private' },
+        receivedAt: new Date(at).toISOString(),
+      },
+    })
+  const accept = async (input: ReturnType<typeof incoming>, topic = session, previous?: string) => {
+    await store.bind(input, previous, undefined, store.ticket(input, previous))
+    await store.attach(input.turnRequestId, topic)
+    return store.list(topic).find(row => row.turnRequestId === input.turnRequestId)!
+  }
+  const first = incoming()
+  for (const input of [
+    incoming(since),
+    incoming(time + 10),
+    { ...first, pluginId: 'fixture' },
+    { ...first, ownerKey: 'different-install' },
+    { ...first, source: { ...first.source, conversation: undefined } },
+    { ...first, source: { ...first.source, receivedAt: undefined } },
+  ])
+    expect(store.ticket(input, undefined)).toBeUndefined()
+  const old = incoming(since)
+  const draft = await accept(old)
+  await store.saveDraft({ ...mutation(draft), text: 'Already reviewed separately' }, noop)
+  // A retry cannot promote the draft by supplying a later observation of the original receipt.
+  const retry = { ...old, source: { ...old.source, receivedAt: first.source.receivedAt } }
+  await store.bind(retry, session, undefined, store.ticket(retry, session))
+  expect(store.directDevice(session, draft.id)).toBeUndefined()
+  const row = await accept(first)
+  expect(row.policy).toMatchObject({ mode: 'direct', revision: 0 })
+  const send = effects(async () => ({ status: 'sent', receipt: 'reply-receipt' }))
+  const decision = { ...mutation(row), decision: 'direct' as const, text: 'Hello' }
+  expect(await store.decide(decision, send)).toMatchObject({ status: 'sent', automatic: true })
+  await store.decide(decision, send)
+  expect(send.send).toHaveBeenCalledTimes(1)
+  expect(send.send.mock.calls[0]![0].source.target).toEqual(first.source.target)
+  const nextInput = incoming()
+  nextInput.source.conversation = { key: 'c'.repeat(64), kind: 'group-mention' }
+  const group = await accept(nextInput, 'group')
+  expect(store.directDevice('group', group.id)).toBe('installer')
+  const raced = incoming()
+  await store.bind(raced, session, undefined, store.ticket(raced, session))
+  await store.releaseContinuation(raced.turnRequestId, session)
+  await store.attach(raced.turnRequestId, 'replacement-topic')
+  const replacement = store.list('replacement-topic')[0]!
+  expect(store.directDevice('replacement-topic', replacement.id)).toBe('installer')
+  const later = await accept(incoming(), session, session)
+  const queued = incoming(),
+    ticket = store.ticket(queued, session)
+  await store.setPolicy({ ...mutation(row), baseRevision: 0, mode: 'review' }, noop, async () => {})
+  await store.bind(queued, session, undefined, ticket)
+  await store.attach(queued.turnRequestId, session)
+  expect(store.directDevice(session, store.list(session)[0]!.id)).toBeUndefined()
+  expect(store.directDevice(session, later.id)).toBeUndefined()
+  const upgraded = { ...incoming(), settingsRevision: 'd'.repeat(64), pluginRevision: 'new' }
+  const reassigned = { ...upgraded, agentId: 'different-agent' }
+  expect(store.ticket(upgraded, 'new-topic')).toBeUndefined()
+  expect(store.ticket(reassigned, 'another-agent-topic')).toBeUndefined()
+  await store.close()
+  // Also exercise migration of a user's explicit review stored by an earlier Host.
+  const path = join(dataDir, 'agents', 'plugin-replies.json')
+  const saved = JSON.parse(await readFile(path, 'utf8'))
+  delete saved.larkOverrides
+  await writeFile(path, JSON.stringify(saved))
+  store = await openJournal()
+  expect(store.ticket(upgraded, undefined)).toBeUndefined()
+  const freshTopic = await accept(upgraded, 'new-topic')
+  expect(freshTopic.policy?.mode).toBe('review')
+  const grant = { ...mutation(freshTopic), deviceId: 'installer', baseRevision: 0, mode: 'direct' as const }
+  await store.setPolicy(grant, noop, async () => {}, epoch)
+  time++
+  const fresh = { ...upgraded, turnRequestId: randomUUID(), source: { ...upgraded.source, receivedAt: new Date(time).toISOString() } }
+  const underGrant = await accept(fresh, 'new-topic', 'new-topic')
+  expect(store.directDevice('new-topic', underGrant.id)).toBe('installer')
+  await store.close()
+  store = await openJournal()
+  expect(store.directDevice('new-topic', underGrant.id)).toBeUndefined()
+  expect(store.ticket(fresh, 'new-topic')).toBeDefined()
+  expect(store.ticket({ ...fresh, agentId: reassigned.agentId }, 'new-topic')).toBeUndefined()
+  expect(store.ticket(fresh, 'another-topic')).toBeUndefined()
+  currentEpoch = randomUUID()
+  expect(store.ticket(fresh, 'new-topic')).toBeUndefined()
+  const another = incoming()
+  another.source.target = { ...another.source.target, chat: 'another-conversation' }
+  expect(store.ticket(another, undefined)).toBeUndefined()
 })
 
 it('keeps the conversation grant while evicting its last expired reply and revokes it on topic deletion', async () => {

@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto'
 import { z } from 'zod'
 import { canonicalJson, containsSecret, redactKnownSecrets, sha256Hex, type AtomicWriteFs } from '@latch-code/core/node-kit'
-import type { PluginReplySummary, PluginReplyView } from '@latch-code/protocol'
+import type { LarkConversationPreview, PluginReplySummary, PluginReplyView } from '@latch-code/protocol'
 import { AppError, type PluginReplyResult, type PluginReplySource } from '@latch-code/sdk'
 import { AgentJournal } from './agent-journal.ts'
 
@@ -17,7 +17,19 @@ const line = z
   .min(1)
   .max(256)
   .refine(text => visible(text) && !/[\n\t]/u.test(text))
+const displayText = (value: string) => {
+  const redacted = redactKnownSecrets(value)
+  return containsSecret(redacted) ? '［已隐藏］' : redacted
+}
+const chat = z.strictObject({
+  kind: z.enum(['private', 'group']),
+  title: line.transform(displayText).optional(),
+  sender: line.transform(displayText).optional(),
+  body: z.string().min(1).max(2_000).refine(visible).transform(displayText),
+  truncated: z.literal(true).optional(),
+})
 const source = z.strictObject({
+  chat: chat.optional(),
   account: line,
   destination: line,
   message: z.string().min(1).max(500).refine(visible),
@@ -35,7 +47,7 @@ export const pluginReplySourceSchema = source.refine(
 )
 
 /** Retries may carry another bridge observation of the same original message. Keep the first binding's evidence. */
-export function replySourceIdentity({ receivedAt: _receivedAt, ...identity }: PluginReplySource) {
+export function replySourceIdentity({ receivedAt: _receivedAt, chat: _chat, ...identity }: PluginReplySource) {
   return identity
 }
 
@@ -51,7 +63,7 @@ const rowSchema = z.strictObject({
   pluginRevision: line,
   settingsRevision: requestHash.optional(),
   /** Only this live Host may send the newly accepted turn under this particular grant. */
-  direct: z.strictObject({ epoch: uuid, revision: z.number().int().positive() }).optional(),
+  direct: z.strictObject({ epoch: uuid, revision: z.number().int().nonnegative() }).optional(),
   triggerHash: requestHash,
   promptHash: requestHash.optional(),
   agentId: line,
@@ -82,13 +94,30 @@ const ruleSchema = z.strictObject({
   requestId: uuid,
   requestHash,
 })
-const schema = z.strictObject({
-  version: z.literal(1),
-  rows: z.array(rowSchema).max(MAX_ROWS),
-  /** No conversation, body or routing data survives removal. */
-  retired: z.array(uuid).max(MAX_RETIRED),
-  rules: z.record(requestHash, ruleSchema).default({}),
-})
+const schema = z
+  .strictObject({
+    version: z.literal(1),
+    rows: z.array(rowSchema).max(MAX_ROWS),
+    /** No conversation, body or routing data survives removal. */
+    retired: z.array(uuid).max(MAX_RETIRED),
+    rules: z.record(requestHash, ruleSchema).default({}),
+    larkOverrides: z.record(requestHash, z.union([z.literal('review'), requestHash])).optional(),
+  })
+  .transform(saved => {
+    if (saved.larkOverrides) return { ...saved, larkOverrides: saved.larkOverrides }
+    // Older policy keys include the settings and executable revisions. Preserve the user's choice across an upgrade.
+    const larkOverrides: Record<string, string> = {}
+    for (const row of saved.rows) {
+      const scope = conversationKey(row, row.sessionId)
+      const chat = larkConversation(row)
+      const rule = scope && saved.rules[scope]
+      if (scope && chat && rule) {
+        const prior = larkOverrides[chat]
+        larkOverrides[chat] = rule.deviceId && (!prior || prior === scope) ? scope : 'review'
+      }
+    }
+    return { ...saved, larkOverrides }
+  })
 type State = z.infer<typeof schema>
 
 interface Binding {
@@ -137,6 +166,16 @@ type Conversation = Pick<Binding, 'pluginId' | 'ownerKey' | 'pluginRevision' | '
 export interface ReplyGrantTicket {
   key: string
   revision: number
+  device?: { deviceId: string; deviceEpoch?: string }
+}
+
+type LarkDefaults = (binding: Conversation) => { since: number; deviceId: string; deviceEpoch?: string } | undefined
+
+/** Review follows the bot and platform chat across routing changes. A direct rule still belongs to its Agent and Latch topic. */
+function larkConversation(binding: Conversation): string | undefined {
+  const { conversation, target } = binding.source
+  if (binding.pluginId !== 'lark' || !conversation || !target.app || !target.bot || !target.chat) return undefined
+  return digest(['lark-chat', binding.ownerKey, target.app, target.bot, target.chat])
 }
 
 function conversationKey(binding: Conversation, sessionId: string | undefined): string | undefined {
@@ -177,6 +216,7 @@ export class PluginReplies {
     private readonly now: () => number,
     private readonly grantCurrent: (deviceId: string, epoch?: string) => boolean,
     private readonly bindingCurrent: (binding: Conversation) => boolean,
+    private readonly larkDefaults?: LarkDefaults,
   ) {}
 
   static async open(options: {
@@ -186,12 +226,13 @@ export class PluginReplies {
     atomicFs?: AtomicWriteFs
     grantCurrent?: (deviceId: string, epoch?: string) => boolean
     bindingCurrent?: (binding: Conversation) => boolean
+    larkDefaults?: LarkDefaults
   }): Promise<PluginReplies> {
     const journal = await AgentJournal.open<State>(
       options.dataDir,
       'plugin-replies.json',
       schema,
-      { version: 1, rows: [], retired: [], rules: {} },
+      { version: 1, rows: [], retired: [], rules: {}, larkOverrides: {} },
       {
         directory: 'agents',
         retryMs: 1_000,
@@ -204,6 +245,7 @@ export class PluginReplies {
       options.now ?? Date.now,
       options.grantCurrent ?? (() => false),
       options.bindingCurrent ?? (() => true),
+      options.larkDefaults,
     )
   }
 
@@ -227,14 +269,30 @@ export class PluginReplies {
     return rule?.grantedAt && rule.deviceId && this.grantCurrent(rule.deviceId, rule.deviceEpoch) ? rule.deviceId : undefined
   }
 
+  private manualDevice(state: Readonly<State>, binding: Conversation, key: string) {
+    const chat = larkConversation(binding)
+    const override = chat && state.larkOverrides[chat]
+    return !override || override === key ? this.grantingDevice(state.rules[key]) : undefined
+  }
+
+  private defaultGrant(state: Readonly<State>, binding: Conversation, requireArrival: boolean) {
+    const key = larkConversation(binding)
+    if (!key || state.larkOverrides[key] || !binding.settingsRevision) return undefined
+    const grant = this.larkDefaults?.(binding)
+    if (!grant || !this.grantCurrent(grant.deviceId, grant.deviceEpoch)) return undefined
+    const received = Date.parse(binding.source.receivedAt ?? '')
+    if (requireArrival && !(grant.since < received && received <= this.now())) return undefined
+    return { key, revision: 0, device: { deviceId: grant.deviceId, deviceEpoch: grant.deviceEpoch } }
+  }
+
   /** Freeze the rule before an inbound event waits for an earlier turn on its thread. */
   ticket(binding: Conversation, sessionId: string | undefined): ReplyGrantTicket | undefined {
     const key = conversationKey(binding, sessionId)
-    if (!key) return undefined
     return this.journal.read(state => {
-      const rule = state.rules[key]
+      const rule = key ? state.rules[key] : undefined
+      if (!key || !rule) return this.defaultGrant(state, binding, true)
       const received = Date.parse(binding.source.receivedAt ?? '')
-      if (!rule?.grantedAt || !this.grantingDevice(rule) || !(Date.parse(rule.grantedAt) < received && received <= this.now()))
+      if (!rule.grantedAt || !this.manualDevice(state, binding, key) || !(Date.parse(rule.grantedAt) < received && received <= this.now()))
         return undefined
       return { key, revision: rule.revision }
     })
@@ -248,7 +306,9 @@ export class PluginReplies {
     ticket?: ReplyGrantTicket,
   ): Promise<{ continueId?: string; attachedId?: string }> {
     const { expiresAt, ...identity } = structuredClone(input)
-    if (!pluginReplySourceSchema.safeParse(identity.source).success) throw new AppError(400, 'plugin-reply-source', '原消息来源无效。')
+    const parsed = pluginReplySourceSchema.safeParse(identity.source)
+    if (!parsed.success) throw new AppError(400, 'plugin-reply-source', '原消息来源无效。')
+    identity.source = parsed.data
     await this.recover()
     return this.journal.change<{ continueId?: string; attachedId?: string }>(
       `bind:${identity.turnRequestId}`,
@@ -275,7 +335,7 @@ export class PluginReplies {
           const anchors = new Map<string, string>()
           for (const row of state.rows) {
             const topic = conversationKey(row, row.sessionId)
-            if (topic && topic !== key && this.grantingDevice(state.rules[topic]) && this.bindingCurrent(row)) anchors.set(topic, row.id)
+            if (topic && topic !== key && this.manualDevice(state, row, topic) && this.bindingCurrent(row)) anchors.set(topic, row.id)
           }
           const protectedIds = new Set(anchors.values())
           // Under pressure only retire records past their deadline with a known, settled outcome (or never approved).
@@ -287,11 +347,22 @@ export class PluginReplies {
           retire(state, new Set([old.id]), key)
         }
         const rule = key && state.rules[key]
+        let direct: number | undefined
+        if (rule && key && ticket?.key === key && ticket.revision === rule.revision && this.manualDevice(state, input, key)) {
+          direct = rule.revision
+        } else if (!rule && ticket?.device) {
+          const grant = this.defaultGrant(state, input, true)
+          if (
+            grant
+            && grant.key === ticket.key
+            && grant.device.deviceId === ticket.device.deviceId
+            && grant.device.deviceEpoch === ticket.device.deviceEpoch
+          )
+            direct = 0
+        }
         state.rows.push({
           ...identity,
-          ...(rule && rule.deviceId && ticket && ticket.key === key && ticket.revision === rule.revision
-            ? { direct: { epoch: this.epoch, revision: rule.revision } }
-            : {}),
+          ...(direct !== undefined ? { direct: { epoch: this.epoch, revision: direct } } : {}),
           ...(continuedSessionId ? { continuedSessionId } : {}),
           ...(receipt ? { triggerReceipt: receipt } : {}),
           expiresAt,
@@ -316,7 +387,8 @@ export class PluginReplies {
         const row = state.rows.find(item => item.turnRequestId === turnRequestId)
         if (!row || row.sessionId || row.continuedSessionId !== sessionId) throw conflict()
         delete row.continuedSessionId
-        delete row.direct
+        // A manual grant belongs to the previous topic. The default belongs to the verified original platform message.
+        if (row.direct?.revision !== 0) delete row.direct
         return { value: undefined }
       },
       this.requireOpen,
@@ -408,6 +480,7 @@ export class PluginReplies {
       expiresAt,
       revision,
       status: this.status(row),
+      ...(row.pluginId === 'lark' ? { pluginId: row.pluginId } : {}),
       ...(row.automatic ? { automatic: true } : {}),
       destination: redactKnownSecrets(row.source.destination),
     }
@@ -422,10 +495,22 @@ export class PluginReplies {
       pluginId: row.pluginId,
       account: redactKnownSecrets(row.source.account),
       message: redactKnownSecrets(row.source.message),
+      ...(row.source.chat
+        ? {
+            chat: {
+              ...row.source.chat,
+              ...(row.source.chat.title ? { title: displayText(row.source.chat.title) } : {}),
+              ...(row.source.chat.sender ? { sender: displayText(row.source.chat.sender) } : {}),
+              body: displayText(row.source.chat.body),
+            },
+          }
+        : {}),
       ...(current && row.source.conversation
         ? {
             policy: {
-              mode: this.grantingDevice(rule) ? ('direct' as const) : ('review' as const),
+              mode: (rule ? this.manualDevice(state, row, key) : this.defaultGrant(state, row, false))
+                ? ('direct' as const)
+                : ('review' as const),
               revision: rule?.revision ?? 0,
               audience: row.source.conversation.kind,
             },
@@ -434,6 +519,44 @@ export class PluginReplies {
       ...(row.text !== undefined ? { text: redactKnownSecrets(row.text) } : {}),
       ...(row.receipt !== undefined ? { receipt: redactKnownSecrets(row.receipt) } : {}),
     }
+  }
+
+  conversations(latest: ReadonlyMap<string, string>, visible: (session: string, owner: string) => boolean): LarkConversationPreview[] {
+    return this.journal.read(state => {
+      const seen = new Set<string>()
+      const previews: LarkConversationPreview[] = []
+      for (let i = state.rows.length - 1; i >= 0; i--) {
+        const row = state.rows[i]!
+        const sessionId = row.sessionId
+        if (
+          !sessionId
+          || row.pluginId !== 'lark'
+          || latest.get(sessionId) !== row.triggerHash
+          || seen.has(sessionId)
+          || !visible(sessionId, row.agentId)
+        )
+          continue
+        seen.add(sessionId)
+        const { chat } = row.source
+        const kind = chat?.kind ?? (row.source.conversation?.kind === 'group-mention' ? 'group' : row.source.conversation?.kind)
+        const status = this.status(row)
+        const outgoing = status === 'sent' && !!row.text
+        const body = displayText(outgoing ? row.text! : (chat?.body ?? row.source.message))
+          .replace(/\s+/gu, ' ')
+          .trim()
+        const preview = body.length > 100 ? body.slice(0, 99).replace(/\p{Surrogate}$/u, '') + '…' : body
+        previews.push({
+          sessionId,
+          ...(kind ? { kind } : {}),
+          ...(chat?.title ? { title: displayText(chat.title) } : {}),
+          ...(chat?.sender ? { sender: displayText(chat.sender) } : {}),
+          preview,
+          outgoing,
+          status,
+        })
+      }
+      return previews
+    })
   }
 
   summaries(sessionId: string): PluginReplySummary[] {
@@ -463,7 +586,11 @@ export class PluginReplies {
       if (rule.requestHash !== hash) throw conflict()
       return { row, key, hash, changed: false }
     } else if ((rule?.revision ?? 0) !== input.baseRevision) throw ruleChanged()
-    return { row, key, hash, changed: input.mode === 'direct' ? !this.grantingDevice(rule) : rule?.deviceId !== undefined }
+    const chat = larkConversation(row)
+    const direct = rule ? this.manualDevice(state, row, key) : this.defaultGrant(state, row, false)
+    // A blocked grant can still be explicitly set to review before a device or connector becomes available again.
+    const rememberReview = !!(chat && state.larkOverrides[chat] !== 'review' && this.larkDefaults?.(row))
+    return { row, key, hash, changed: input.mode === 'direct' ? !direct : !!rule?.deviceId || rememberReview }
   }
 
   policyPlan(input: ReplyPolicyMutation) {
@@ -485,9 +612,11 @@ export class PluginReplies {
       'policy:' + input.requestId,
       digest(input),
       async state => {
-        const { key, hash, changed } = this.policyChange(state, input)
+        const { row, key, hash, changed } = this.policyChange(state, input)
         if (!changed) return { value: undefined, changed: false }
         await audit(key)
+        const manual = larkConversation(row)
+        if (manual) state.larkOverrides[manual] = input.mode === 'direct' ? key : 'review'
         state.rules[key] = {
           sessionId: input.sessionId,
           revision: input.baseRevision + 1,
@@ -510,9 +639,10 @@ export class PluginReplies {
     return this.journal.read(state => {
       const row = state.rows.find(item => item.id === id && item.sessionId === sessionId)
       if (row?.direct?.epoch !== this.epoch) return undefined
+      if (row.direct.revision === 0) return this.defaultGrant(state, row, true)?.device.deviceId
       const key = conversationKey(row, sessionId)
       const rule = key && state.rules[key]
-      return rule && rule.revision === row.direct.revision ? this.grantingDevice(rule) : undefined
+      return key && rule && rule.revision === row.direct.revision ? this.manualDevice(state, row, key) : undefined
     })
   }
 

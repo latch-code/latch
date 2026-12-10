@@ -387,12 +387,14 @@ export function SessionComposer({
   home = false,
   pendingInTranscript = false,
   visible = true,
+  historyHint,
   sidePanel,
 }: {
   shell: ShellState
   home?: boolean
   pendingInTranscript?: boolean
   visible?: boolean
+  historyHint?: string | undefined
   sidePanel?: SideQuestion | undefined
 }) {
   const shell = home
@@ -1347,7 +1349,13 @@ export function SessionComposer({
                 : (block?.message ?? sessionBlock ?? sideBlocked)
         }
         readOnly={
-          gate.kind === 'read-only' ? gate.text : gate.kind === 'stopped' ? placeholder : helperBlocked ? SHELL_COPY.unverified : undefined
+          gate.kind === 'read-only'
+            ? (historyHint ?? gate.text)
+            : gate.kind === 'stopped'
+              ? placeholder
+              : helperBlocked
+                ? SHELL_COPY.unverified
+                : undefined
         }
         {...(gate.kind === 'read-only' && gate.reason ? { readOnlyReason: gate.reason } : {})}
         {...(answer ? { answer } : {})}

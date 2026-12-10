@@ -162,10 +162,10 @@ struct AgentChat: View {
             picked = nil; firstPage = false; profile = false; mentions.visit = nil
             model.agentDraftDestination = nil
         }
-        .onChange(of: model.questionTopic, initial: true) { _, target in
+        .onChange(of: model.agentTopicToOpen, initial: true) { _, target in
             guard let target, model.agentPath.first == id,
                   PhoneAgentChat.home(tasks, session: target, owner: id) == .agents else { return }
-            picked = target; profile = false; model.questionTopic = nil
+            picked = target; profile = false; model.agentTopicToOpen = nil
         }
         .task(id: [id, PhoneProposals.signature(model.snapshot, owner: id), model.verifiedUntil == nil ? "closed" : "open"]) { await model.loadProposals(id) }
         .onChange(of: model.verifiedUntil == nil) { _, closed in if closed { profile = false } }

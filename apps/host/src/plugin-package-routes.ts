@@ -35,6 +35,7 @@ import {
   installIdOf,
   matchesNpmOrigin,
   npmUpdateIsNewer,
+  officialLarkConversations,
   requireNpmOrigin,
 } from './plugin-assets.ts'
 import { PLUGIN_PACKAGE_BYTES, checkedPluginBundle } from './plugin-package-bundle.ts'
@@ -221,7 +222,12 @@ export function installedAssetPlugin(assets: PluginAssets, record: PluginAssetRe
         await current.release()
       })
       const plugin = await loadPluginPackage(await current.path)
-      await plugin.activate(context)
+      const agents = context.agents
+      await plugin.activate(
+        agents && officialLarkConversations(record)
+          ? { ...context, agents: Object.freeze({ ...agents, larkConversationDefaults: true as const }) }
+          : context,
+      )
     },
   }
 }

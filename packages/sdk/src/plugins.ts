@@ -4,6 +4,7 @@ import type { TransportDriver } from './transports.ts'
 export type * from './transports.ts'
 import type {
   ModelCapabilities,
+  PluginChatMessage,
   PluginHarnessOffer,
   PluginSettingField,
   PluginSettingValue,
@@ -233,6 +234,8 @@ export interface PluginAgentTarget {
 }
 /** Source supplied by the receiving plugin. Routing keys stay on the Host. */
 export interface PluginReplySource {
+  /** Optional presentation for the original conversation; never part of its identity or permissions. */
+  chat?: PluginChatMessage
   account: string
   destination: string
   message: string
@@ -282,6 +285,8 @@ export interface PluginAgentBridge {
   readonly conversationReplies?: true
   /** Accepts original receipt times; older Hosts can only safely review drafts from a buffered connector. */
   readonly conversationReplyTiming?: true
+  /** The Host verified this installation of the Lark connector and supports direct conversation replies by default. */
+  readonly larkConversationDefaults?: true
   /** Available on Hosts with source-bound replies. Register during plugin activation. */
   registerReplyHandler?(handler: PluginReplyHandler, options: { outboundTools: readonly string[] }): void
   list(): Promise<PluginAgentTarget[]>

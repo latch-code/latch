@@ -303,6 +303,7 @@ function EditTurnButton({ message, onEdit }: { message: Message; onEdit: (messag
 
 function UserMessage({
   message,
+  sourceText,
   coarse,
   arrived,
   arrivedSettled = false,
@@ -313,6 +314,7 @@ function UserMessage({
   onHandoff,
 }: {
   message: Message
+  sourceText?: string | undefined
   coarse: boolean
   arrived: boolean
   arrivedSettled?: boolean
@@ -331,7 +333,7 @@ function UserMessage({
   const [tall, setTall] = useState(false)
   const [whole, setWhole] = useState(false)
   // What an undo told the engine sits in front of the words the person wrote; it is a record, not part of the bubble.
-  const { note, text } = splitChangeNote(message.text.slice(ownTextStart(message)))
+  const { note, text } = sourceText !== undefined ? { text: sourceText } : splitChangeNote(message.text.slice(ownTextStart(message)))
   // Even one plain character per line fits: the largest prose line height is 28px.
   const alwaysFits =
     text.length <= 6
@@ -347,7 +349,7 @@ function UserMessage({
     return observeSize(element, entry => {
       if (entry.contentRect.height > 0) setTall(entry.contentRect.height >= BUBBLE_CLAMP && element.scrollHeight > BUBBLE_CLAMP + 1)
     })
-  }, [alwaysFits, message.text])
+  }, [alwaysFits, message.text, sourceText])
   return (
     <article
       className="message message-user"
@@ -382,17 +384,17 @@ function UserMessage({
       {/* The Host handed the agent another conversation's messages during this turn. */}
       {message.origin === 'conversation-reference' && <p className="message-change-note">{COPY.readReference}</p>}
       <MessageAttachments attachments={message.attachments} />
-      {message.text && (
+      {(sourceText ?? message.text) && (
         <div className="user-bubble" data-clamped={!alwaysFits && tall && !whole ? '' : undefined}>
           <div className="user-bubble-text" ref={bubble}>
-            {message.forkContext && message.nativeFork && !message.forkContext.moved && (
+            {sourceText === undefined && message.forkContext && message.nativeFork && !message.forkContext.moved && (
               // The harness forked its own record: the text record was not sent, so there is none to show.
               <p className="fork-context">
                 <GitFork size={14} nonScalingStroke strokeWidth={ICON_STROKE[14]} aria-hidden="true" />
                 <VisibleText text={COPY.nativeFork(harness ?? 'Harness', message.forkContext.title, message.forkContext.turn)} />
               </p>
             )}
-            {message.forkContext && !message.nativeFork && !message.forkContext.moved && (
+            {sourceText === undefined && message.forkContext && !message.nativeFork && !message.forkContext.moved && (
               <details className="fork-context">
                 <summary>
                   <GitFork size={14} nonScalingStroke strokeWidth={ICON_STROKE[14]} aria-hidden="true" />
@@ -403,7 +405,7 @@ function UserMessage({
                 </pre>
               </details>
             )}
-            {message.importContext && (
+            {sourceText === undefined && message.importContext && (
               // A text rebuild: what went to the model with these words, folded, and named for what it is.
               <details className="fork-context">
                 <summary>
@@ -415,7 +417,7 @@ function UserMessage({
                 </pre>
               </details>
             )}
-            {message.accountSeed && !message.forkContext && !message.importContext && (
+            {sourceText === undefined && message.accountSeed && !message.forkContext && !message.importContext && (
               // An account move that could not take the agent's own session along: the Host's text record went first.
               <details className="fork-context">
                 <summary>
@@ -428,7 +430,7 @@ function UserMessage({
               </details>
             )}
             <div ref={prompt} className="user-side-source">
-              <UserText text={text} refs={message.fileRefs} />
+              {sourceText !== undefined ? <VisibleText text={text} /> : <UserText text={text} refs={message.fileRefs} />}
             </div>
           </div>
           {!alwaysFits && tall && (
@@ -445,7 +447,9 @@ function UserMessage({
           )}
         </div>
       )}
-      {text && <CodeSideTextQuestion kind="message" messageId={message.id} raw={message.text} source={prompt} />}
+      {sourceText === undefined && text && (
+        <CodeSideTextQuestion kind="message" messageId={message.id} raw={message.text} source={prompt} />
+      )}
       {delivery ? (
         <p className="message-delivery" role="status">
           {delivery}
@@ -562,6 +566,7 @@ function AssistantMessage({
 export const MessageRow = memo(
   function MessageRow({
     message,
+    sourceText,
     streaming = false,
     observeStream = false,
     frozen = false,
@@ -577,6 +582,8 @@ export const MessageRow = memo(
     onHandoff,
   }: {
     message: Message
+    /** The private source binding supplies text in the sender’s own words. Offsets in the local prompt do not apply. */
+    sourceText?: string | undefined
     streaming?: boolean
     observeStream?: boolean
     /** The connection is down: the caret stops saying more is coming. */
@@ -607,6 +614,7 @@ export const MessageRow = memo(
       return (
         <UserMessage
           message={message}
+          sourceText={sourceText}
           coarse={coarse}
           arrived={arrived}
           arrivedSettled={arrivedSettled}
@@ -621,7 +629,8 @@ export const MessageRow = memo(
     return <AssistantMessage message={message} streaming={streaming} frozen={frozen} observeStream={observeStream} />
   },
   (a, b) =>
-    a.streaming === b.streaming
+    a.sourceText === b.sourceText
+    && a.streaming === b.streaming
     && a.observeStream === b.observeStream
     && a.frozen === b.frozen
     && a.coarse === b.coarse

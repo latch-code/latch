@@ -12,6 +12,7 @@ import { readsAgents } from './model.ts'
 import { sourceReplyPath, useSourceReplies, useSourceReply } from './useAgentData.ts'
 import { useAgentWrites } from './useAgentWrites.ts'
 import { InlineConfirm } from '../components/InlineConfirm.tsx'
+import { FeishuConversationTurn, feishuReviewCopy, feishuDraftText } from './FeishuConversationTurn.tsx'
 import { WriteNotice } from './AgentForm.tsx'
 
 const COPY = defineCopy(
@@ -30,6 +31,10 @@ const COPY = defineCopy(
     draft: '起草回复',
     review: '审阅回复',
     details: '查看回复',
+    routing: '发送账号与回执',
+    continueInLark: '在飞书的原对话中继续聊天',
+    continueAtSource: '在来源会话中继续聊天',
+    statusReadFailed: '暂时无法读取发送状态。',
     service: '来源插件',
     account: '发送账号',
     destination: '发送至',
@@ -81,6 +86,10 @@ const COPY = defineCopy(
     draft: 'Draft reply',
     review: 'Review reply',
     details: 'View reply',
+    routing: 'Account and delivery receipt',
+    continueInLark: 'Continue chatting in the original Lark conversation',
+    continueAtSource: 'Continue chatting in the original conversation',
+    statusReadFailed: 'Could not load delivery status.',
     service: 'Source plugin',
     account: 'Sending account',
     destination: 'Send to',
@@ -135,6 +144,7 @@ export function useTopicSourceReplies(shell: SourceShell, detail: TaskDetail | n
   const sessionId =
     visible
     && readsAgents(snapshot)
+    && shell.access.scopes.has('view')
     && catalog?.features?.sourceReplies
     && detail
     && topicOwner(detail.summary)
@@ -146,13 +156,35 @@ export function useTopicSourceReplies(shell: SourceShell, detail: TaskDetail | n
   const { read, reload } = useSourceReplies(snapshot, sessionId, version, connection === 'connected')
   const [target, setTarget] = useState<SourceReplyTarget | null>(null)
   useEffect(() => setTarget(null), [sessionId, snapshot.device.id])
-  const rows = read.state === 'ready' ? read.value.replies : undefined
+  const rows = 'value' in read ? read.value?.replies : undefined
+  const { device, instanceId } = snapshot
+  const wrapTurn = useMemo(() => {
+    if (!sessionId || !rows) return undefined
+    const byRequest = new Map(
+      rows.filter(row => row.sessionId === sessionId && row.pluginId === 'lark').map(row => [row.turnRequestId, row]),
+    )
+    if (!byRequest.size) return undefined
+    return (turn: Turn, node: ReactNode) => {
+      const row = turn.user?.requestId && !turn.user.imported && !turn.user.steered ? byRequest.get(turn.user.requestId) : undefined
+      return row ? (
+        <FeishuConversationTurn
+          key={`${instanceId}:${device.id}:${row.id}`}
+          device={device}
+          row={row}
+          open={() => setTarget({ sessionId, id: row.id })}>
+          {node}
+        </FeishuConversationTurn>
+      ) : (
+        node
+      )
+    }
+  }, [sessionId, rows, device, instanceId])
   const cards = useMemo(() => {
     if (!sessionId || !rows?.length) return undefined
     const byTurn = new Map(turns.flatMap(turn => (turn.user?.requestId ? [[turn.user.requestId, turn] as const] : [])))
     const placed = new Map<string, ReactNode>()
     for (const row of rows) {
-      if (row.sessionId !== sessionId) continue
+      if (row.sessionId !== sessionId || row.pluginId === 'lark') continue
       const turn = byTurn.get(row.turnRequestId)
       if (!turn) continue
       const action = row.status === 'available' ? COPY.draft : row.status === 'draft' ? COPY.review : COPY.details
@@ -176,8 +208,24 @@ export function useTopicSourceReplies(shell: SourceShell, detail: TaskDetail | n
   const found =
     sessionId && target?.sessionId === sessionId ? rows?.find(row => row.id === target.id && row.sessionId === sessionId) : undefined
   const replies = found ? turns.find(turn => turn.user?.requestId === found.turnRequestId)?.replies : undefined
+  const knownSource =
+    !!sessionId && (snapshot.pluginTopics?.some(row => row.sessionId === sessionId) || rows?.some(row => row.sessionId === sessionId))
   return {
     cards,
+    wrapTurn,
+    historyHint: wrapTurn ? COPY.continueInLark : knownSource ? COPY.continueAtSource : undefined,
+    statusNotice:
+      knownSource && read.state === 'failed' ? (
+        <InlineNotice
+          tone="warn"
+          action={
+            <Button size="xs" onClick={reload}>
+              {COPY.reload}
+            </Button>
+          }>
+          {COPY.statusReadFailed}
+        </InlineNotice>
+      ) : null,
     dialog: found ? (
       <SourceReplyDialog
         key={`${snapshot.device.id}:${found.id}`}
@@ -328,12 +376,42 @@ export function SourceReplyDialog({
       </Button>
     ) : undefined
   if (!allowed) return null
+  const deliveryFacts = row && (
+    <dl className="source-reply-facts">
+      <dt>{COPY.service}</dt>
+      <dd>
+        <VisibleText text={row.pluginId} />
+      </dd>
+      <dt>{COPY.account}</dt>
+      <dd>
+        <VisibleText text={row.account} />
+      </dd>
+      <dt>{COPY.destination}</dt>
+      <dd>
+        <VisibleText text={row.destination} />
+      </dd>
+      {row.pluginId !== 'lark' && (
+        <>
+          <dt>{COPY.source}</dt>
+          <dd>
+            <VisibleText text={row.message} />
+          </dd>
+        </>
+      )}
+    </dl>
+  )
+  const showRouting = row?.pluginId !== 'lark' || active
+  const receipt = row?.receipt && (
+    <p>
+      {COPY.receipt} · <VisibleText text={row.receipt} />
+    </p>
+  )
   return (
     <Dialog
       open
       secure
       size="lg"
-      title={COPY.reply}
+      title={(row && feishuReviewCopy(row)) ?? COPY.reply}
       onClose={() => {
         if (!busy) onClose()
       }}
@@ -342,24 +420,12 @@ export function SourceReplyDialog({
       className="source-reply-dialog">
       {row ? (
         <>
-          <dl className="source-reply-facts">
-            <dt>{COPY.service}</dt>
-            <dd>
-              <VisibleText text={row.pluginId} />
-            </dd>
-            <dt>{COPY.account}</dt>
-            <dd>
-              <VisibleText text={row.account} />
-            </dd>
-            <dt>{COPY.destination}</dt>
-            <dd>
-              <VisibleText text={row.destination} />
-            </dd>
-            <dt>{COPY.source}</dt>
-            <dd>
-              <VisibleText text={row.message} />
-            </dd>
-          </dl>
+          {showRouting && deliveryFacts}
+          {row.pluginId === 'lark' && (
+            <p className="source-chat-reply-context">
+              <span>{COPY.source}</span> <VisibleText text={row.chat?.body ?? row.message} />
+            </p>
+          )}
           <StatusWord tone={statusTone(row.status)}>
             {row.automatic && row.status === 'sent' ? COPY.sentDirect : COPY.status[row.status]}
           </StatusWord>
@@ -373,12 +439,13 @@ export function SourceReplyDialog({
                     disabled={busy}
                     onChange={event => {
                       const answer = candidates.find(item => item.id === event.target.value)
-                      if (answer) setEdit({ revision: row.revision, text: answer.text })
+                      if (answer)
+                        setEdit({ revision: row.revision, text: row.pluginId === 'lark' ? feishuDraftText(answer.text) : answer.text })
                     }}>
                     <option value="">{COPY.pick}</option>
                     {candidates.map(item => (
                       <option key={item.id} value={item.id}>
-                        {escapeHiddenCharacters(item.text).slice(0, 100)}
+                        {escapeHiddenCharacters(row.pluginId === 'lark' ? feishuDraftText(item.text) : item.text).slice(0, 100)}
                       </option>
                     ))}
                   </select>
@@ -423,10 +490,14 @@ export function SourceReplyDialog({
           {row.status === 'unknown' && <InlineNotice tone="warn">{check === 'checked' ? COPY.noReceipt : COPY.unknownHelp}</InlineNotice>}
           {row.status === 'unavailable' && <InlineNotice tone="warn">{COPY.unavailableHelp}</InlineNotice>}
           {checkError && <InlineNotice tone="error">{checkError}</InlineNotice>}
-          {row.receipt && (
-            <p>
-              {COPY.receipt} · <VisibleText text={row.receipt} />
-            </p>
+          {!showRouting ? (
+            <details className="source-chat-technical">
+              <summary>{COPY.routing}</summary>
+              {deliveryFacts}
+              {receipt}
+            </details>
+          ) : (
+            receipt
           )}
           {policy && (
             <details className="source-reply-policy" open={policyOpen} onToggle={event => setPolicyOpen(event.currentTarget.open)}>

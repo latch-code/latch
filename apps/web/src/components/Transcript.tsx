@@ -13,6 +13,7 @@ import {
   type TeamSummary,
   type TurnChanges,
 } from '@latch-code/protocol'
+import { FeishuIncoming, FeishuInternalAnswer, feishuAnswerAnchor, useFeishuTurn } from '../agents/FeishuConversationTurn.tsx'
 import { THOUGHT_WORDS } from '../agents/personWords.ts'
 import { FileOpenContext } from '../preview/fileContext.ts'
 import { clearPlainFileMedia } from '../preview/mediaCache.ts'
@@ -808,7 +809,10 @@ const TurnView = memo(function TurnView({
   }, [committed])
   const outputs = recorded && !recorded.outputsPending ? recorded : undefined
   const hasOutputs = !!(recorded?.outputs?.length || recorded?.outputsTruncated || recorded?.outputsUnavailable)
-  const hasReply = turn.replies.length > 0 || trailingLive || hasOutputs || Boolean(plan?.length)
+  const source = useFeishuTurn()
+  const outbound = source?.outgoing
+  const presented = feishuAnswerAnchor(turn.replies, outbound)
+  const hasReply = turn.replies.length > 0 || trailingLive || hasOutputs || Boolean(plan?.length) || outbound !== undefined
   const planActive = trailingLive && !rowContext.frozen
   const planVisible = Boolean(plan?.length)
   const planActivity = useMemo(() => planStepActivity(committed, planActive && planVisible), [committed, planActive, planVisible, locale])
@@ -865,6 +869,20 @@ const TurnView = memo(function TurnView({
       speaksFailure: committed.replies.some(failedHere),
     }
   }, [committed])
+  const userRow = turn.user && (
+    <MessageRow
+      message={turn.user}
+      sourceText={source?.incoming}
+      coarse={rowContext.coarse}
+      arrived={arrived}
+      arrivedSettled={userArrivedSettled}
+      harness={speaker ? speaker.name : harnessName}
+      {...(speaker ? { voice: speaker.name } : {})}
+      {...(delivery ? { delivery } : {})}
+      {...(onEdit && !source ? { onEdit } : {})}
+      {...(onHandoff ? { onHandoff } : {})}
+    />
+  )
   const showOutcome = outcome !== undefined && outcome !== 'completed' && !runEnd && !(outcome === 'failed' && speaksFailure)
   return (
     <div
@@ -877,21 +895,14 @@ const TurnView = memo(function TurnView({
       {switched && !speaker && <TimelineDivider text={switched} />}
       {turn.user && teamReturn ? (
         <TeamResults message={turn.user} team={teamReturn === true ? undefined : teamReturn} />
+      ) : source && turn.user ? (
+        <FeishuIncoming source={source} message={turn.user}>
+          {userRow}
+        </FeishuIncoming>
       ) : (
-        turn.user && (
-          <MessageRow
-            message={turn.user}
-            coarse={rowContext.coarse}
-            arrived={arrived}
-            arrivedSettled={userArrivedSettled}
-            harness={speaker ? speaker.name : harnessName}
-            {...(speaker ? { voice: speaker.name } : {})}
-            {...(delivery ? { delivery } : {})}
-            {...(onEdit ? { onEdit } : {})}
-            {...(onHandoff ? { onHandoff } : {})}
-          />
-        )
+        userRow
       )}
+      {source && !hasReply && source.delivery}
       {turn.user && <CodeSideAnswers match={anchor => anchor.kind === 'session' && anchor.messageId === turn.user?.id} />}
       {hasReply && (
         <div
@@ -926,11 +937,13 @@ const TurnView = memo(function TurnView({
             {blocks.map(block => {
               if (block.kind === 'prose') {
                 const streaming = block.message.id === rowContext.streamingId
-                return (
+                const delivered = block.message.id === presented?.id
+                if (delivered && !block.message.attachments?.length) return null
+                const prose = (
                   <ReplyViewport.Provider key={block.message.id} value={replyViewport}>
                     <TurnPictured.Provider value={pictured}>
                       <MessageRow
-                        message={block.message}
+                        message={delivered ? { ...block.message, text: '' } : block.message}
                         streaming={streaming}
                         observeStream={rowContext.observeStream === true}
                         frozen={rowContext.frozen}
@@ -938,6 +951,11 @@ const TurnView = memo(function TurnView({
                       />
                     </TurnPictured.Provider>
                   </ReplyViewport.Provider>
+                )
+                return source && block.message.role === 'assistant' ? (
+                  <FeishuInternalAnswer key={block.message.id}>{prose}</FeishuInternalAnswer>
+                ) : (
+                  prose
                 )
               }
               if (block.kind === 'picture')
@@ -988,6 +1006,12 @@ const TurnView = memo(function TurnView({
           {plan && plan.length > 0 && (
             <PlanRow plan={plan} active={planActive} defaultOpen={trailingLive || latest} activity={planActivity} />
           )}
+          {source && outbound !== undefined && (
+            <div className="source-chat-outgoing" data-message-id={!presented?.attachments?.length ? presented?.id : undefined}>
+              <VisibleText text={outbound} />
+            </div>
+          )}
+          {source?.delivery}
           {thinking && <ThinkingLine live={thinking} person={speaker !== undefined} />}
           {!trailingLive && (
             <TurnCards
@@ -1054,6 +1078,7 @@ const TurnView = memo(function TurnView({
           <TurnFooter
             key={turn.key}
             turn={committed}
+            copyText={source ? (outbound ?? '') : undefined}
             liveReply={liveReply?.text}
             live={trailingLive}
             outcome={outcome}
@@ -1169,6 +1194,7 @@ interface TranscriptProps {
    * Records that sit in the timeline by when they arrived (a handoff's returned result): each after the last turn that
    * began before it, '' before every turn. Given the turns' keys and start times, it answers what goes where.
    */
+  wrapSourceTurn?: ((turn: Turn, node: ReactNode) => ReactNode) | undefined
   placed?: (turns: ReadonlyArray<{ key: string; at: number | undefined }>) => ReadonlyMap<string, ReactNode>
   /** The teams this session started: a message that is one's results shows as its members' results, not as a bubble. */
   teams?: readonly TeamSummary[] | undefined
@@ -1421,68 +1447,71 @@ export const Transcript = memo(function Transcript({
       : latest && !hasTurnPlan && detail.plan?.length
         ? detail.plan
         : undefined
+    const row = (
+      <TurnView
+        key={turn.key}
+        turn={turn}
+        {...(synthetic ? { committedTurn: committed } : {})}
+        {...(hasSourceLinks ? { onRevealSource: revealSource, sourceMessages: detail.messages } : {})}
+        replyViewport={replyViewport}
+        context={{
+          sessionId,
+          approvals: ownApprovals,
+          questions: ownQuestions,
+          ...(streaming ? { streamingId: liveId } : {}),
+          ...(streaming && observeStream ? { observeStream: true } : {}),
+          ...(streaming ? { liveReasoning: { startedAt: detail.liveReasoningStartedAt, ms: detail.liveReasoningMs } } : {}),
+          coarse,
+          running:
+            trailingLive
+            && detail.summary.status === 'running'
+            && !frozen
+            && !detail.summary.live?.harnessQueue
+            && !detail.summary.live?.queued,
+          frozen: frozen && trailingLive,
+          person: speaker !== undefined,
+        }}
+        {...(engine ? { engine } : {})}
+        harnessName={harnessName}
+        {...(speaker ? { speaker } : {})}
+        login={login}
+        harness={harness}
+        model={route?.fallback?.model ?? (route?.differs && !route.direct ? route.answered : (stamped?.model ?? liveModel))}
+        provider={providerId ? providerName?.(providerId) : undefined}
+        {...(route?.differs && !route.fallback && !route.direct ? { chosen: { model: route.chosen!, reported: route.reported } } : {})}
+        {...(route?.fallback ? { fallback: providerName?.(route.fallback.providerId) ?? COPY.otherService } : {})}
+        latest={latest}
+        hasInsert={Boolean(insert)}
+        trailingLive={trailingLive}
+        outcome={outcome}
+        {...(teamReturn ? { teamReturn } : {})}
+        arrived={latest && previousLast !== undefined && previousLast !== lastKey}
+        userArrivedSettled={Boolean(turn.user?.requestId && wasSendingBubblePainted(turn.user.requestId))}
+        {...(switches.has(turn.key) ? { switched: switches.get(turn.key)! } : {})}
+        {...(trailingLive ? { status: statusProps } : {})}
+        {...(delivery ? { delivery } : {})}
+        {...(latest ? { summary: detail.summary } : {})}
+        {...(turnPlan ? { plan: turnPlan } : {})}
+        retry={resend}
+        reportedContext={latest ? detail.usageReport?.contextUsed : undefined}
+        onForkFrom={!trailingLive && onFork ? forkFrom : undefined}
+        onCopyUpTo={!trailingLive ? copyUpTo : undefined}
+        {...(onEditFrom ? { onEdit: editFrom } : {})}
+        {...(onFork ? { onContinue: continueRun } : {})}
+        {...(latest && checkUnknown ? { checkUnknown: true } : {})}
+        {...(steps ? { onFailureStep: steps } : {})}
+        {...(record ? { changes: record } : {})}
+        sessionActive={active && hasChangeRecord}
+        changesRevision={hasChangeRecord ? cardsRevision : ''}
+        changesEnabled={changes?.enabled === true}
+        onChangesError={changesError}
+        {...(includesContextTool && contextToolMessageId ? { contextToolMessageId } : {})}
+        {...(onHandoff && !trailingLive ? { onHandoff: handoff } : {})}
+      />
+    )
     return (
       <Fragment key={turn.key}>
-        <TurnView
-          key={turn.key}
-          turn={turn}
-          {...(synthetic ? { committedTurn: committed } : {})}
-          {...(hasSourceLinks ? { onRevealSource: revealSource, sourceMessages: detail.messages } : {})}
-          replyViewport={replyViewport}
-          context={{
-            sessionId,
-            approvals: ownApprovals,
-            questions: ownQuestions,
-            ...(streaming ? { streamingId: liveId } : {}),
-            ...(streaming && observeStream ? { observeStream: true } : {}),
-            ...(streaming ? { liveReasoning: { startedAt: detail.liveReasoningStartedAt, ms: detail.liveReasoningMs } } : {}),
-            coarse,
-            running:
-              trailingLive
-              && detail.summary.status === 'running'
-              && !frozen
-              && !detail.summary.live?.harnessQueue
-              && !detail.summary.live?.queued,
-            frozen: frozen && trailingLive,
-            person: speaker !== undefined,
-          }}
-          {...(engine ? { engine } : {})}
-          harnessName={harnessName}
-          {...(speaker ? { speaker } : {})}
-          login={login}
-          harness={harness}
-          model={route?.fallback?.model ?? (route?.differs && !route.direct ? route.answered : (stamped?.model ?? liveModel))}
-          provider={providerId ? providerName?.(providerId) : undefined}
-          {...(route?.differs && !route.fallback && !route.direct ? { chosen: { model: route.chosen!, reported: route.reported } } : {})}
-          {...(route?.fallback ? { fallback: providerName?.(route.fallback.providerId) ?? COPY.otherService } : {})}
-          latest={latest}
-          hasInsert={Boolean(insert)}
-          trailingLive={trailingLive}
-          outcome={outcome}
-          {...(teamReturn ? { teamReturn } : {})}
-          arrived={latest && previousLast !== undefined && previousLast !== lastKey}
-          userArrivedSettled={Boolean(turn.user?.requestId && wasSendingBubblePainted(turn.user.requestId))}
-          {...(switches.has(turn.key) ? { switched: switches.get(turn.key)! } : {})}
-          {...(trailingLive ? { status: statusProps } : {})}
-          {...(delivery ? { delivery } : {})}
-          {...(latest ? { summary: detail.summary } : {})}
-          {...(turnPlan ? { plan: turnPlan } : {})}
-          retry={resend}
-          reportedContext={latest ? detail.usageReport?.contextUsed : undefined}
-          onForkFrom={!trailingLive && onFork ? forkFrom : undefined}
-          onCopyUpTo={!trailingLive ? copyUpTo : undefined}
-          {...(onEditFrom ? { onEdit: editFrom } : {})}
-          {...(onFork ? { onContinue: continueRun } : {})}
-          {...(latest && checkUnknown ? { checkUnknown: true } : {})}
-          {...(steps ? { onFailureStep: steps } : {})}
-          {...(record ? { changes: record } : {})}
-          sessionActive={active && hasChangeRecord}
-          changesRevision={hasChangeRecord ? cardsRevision : ''}
-          changesEnabled={changes?.enabled === true}
-          onChangesError={changesError}
-          {...(includesContextTool && contextToolMessageId ? { contextToolMessageId } : {})}
-          {...(onHandoff && !trailingLive ? { onHandoff: handoff } : {})}
-        />
+        {props.wrapSourceTurn ? props.wrapSourceTurn(turn, row) : row}
         {insert}
       </Fragment>
     )

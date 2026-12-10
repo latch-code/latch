@@ -90,9 +90,13 @@ private struct AgentList: View {
     @Binding var selection: String?
     @State private var creating = false
     @State private var reply: PhoneSourceReply.Target?
+    @State private var larkInbox: (host: UUID, window: UUID, response: NativeJSON)?
     var body: some View {
         let access = model.agentAccess
         let entries = PhoneAgents.entries(model.snapshot, windowOpen: model.verifiedUntil != nil)
+        let readsInbox = access == .ready && model.tab == .agents && model.connected && model.hasContentWindow
+            && model.snapshot["catalog"]["features"]["larkConversations"].bool && !model.snapshot["pluginTopics"].array.isEmpty
+        let inboxKeys = readsInbox ? model.snapshot["pluginTopics"].array.flatMap { [$0["sessionId"].string ?? "", $0["receivedAt"].string ?? ""] } : []
         let delegated = access == .ready ? model.delegatedAttention() : []
         let replies = access == .ready ? PhoneSourceReply.attention(model.snapshot) : []
         // A list with nothing in it draws its state in the middle of the page, not as a row under the title.
@@ -127,6 +131,9 @@ private struct AgentList: View {
                     } header: {
                         Text("等你处理").font(.headline).foregroundStyle(PhoneTheme.ink).textCase(nil)
                     }.listSectionSeparator(.hidden)
+                }
+                if readsInbox, let larkInbox, larkInbox.host == model.generation, larkInbox.window == model.privateSnapshot.epoch {
+                    LarkConversationList(topics: PhoneSourceReply.conversations(larkInbox.response, snapshot: model.snapshot))
                 }
                 if entries.isEmpty && !bare { NoAgents(creating: $creating, fill: false).plainAgentRow() }
                 ForEach(entries) { entry in
@@ -173,10 +180,52 @@ private struct AgentList: View {
         }
         #endif
         .sheet(item: $reply) { SourceReplySheet(target: $0) }
-        .onChange(of: model.privateSnapshot.epoch) { _, _ in creating = false; reply = nil }
+        .onChange(of: model.privateSnapshot.epoch) { _, _ in creating = false; reply = nil; larkInbox = nil }
+        .task(id: [String(readsInbox), model.generation.uuidString, model.privateSnapshot.epoch.uuidString,
+                   model.snapshot["sourceReplyRevision"].string ?? ""] + inboxKeys) {
+            guard readsInbox else { larkInbox = nil; return }
+            let generation = model.generation, window = model.privateSnapshot.epoch
+            let next = await model.readAgentPart("/link/api/lark-conversations")
+            guard !Task.isCancelled, generation == model.generation, model.privateSnapshot.accepts(window) else { return }
+            if case let .ready(value) = next { larkInbox = (generation, window, value) } else { larkInbox = nil }
+        }
         .refreshable {
             if model.agentAccess == .closed && model.connected { await model.openAgents() }
             else { await model.refreshInbox() }
+        }
+    }
+}
+
+/** Previews are fetched only while the private Agent list is open. */
+private struct LarkConversationList: View {
+    @EnvironmentObject private var model: PhoneModel
+    let topics: [PhoneSourceReply.Conversation]
+    @State private var expanded = false
+    var body: some View {
+        if !topics.isEmpty {
+            Section("飞书对话") {
+                ForEach(expanded ? topics : Array(topics.prefix(5))) { topic in
+                    Button {
+                        guard model.hasContentWindow, model.agentAccess == .ready,
+                              PhoneSourceReply.visibleSession(model.snapshot, session: topic.id) else { return }
+                        model.agentPath = [topic.owner]
+                        model.agentTopicToOpen = topic.id
+                    } label: {
+                        PhoneNavigationLabel {
+                            VStack(alignment: .leading, spacing: 4) {
+                                Text(verbatim: PhoneConversation.visible(topic.title)).lineLimit(1)
+                                Text(verbatim: PhoneConversation.visible(topic.preview)).font(PhoneTheme.caption).foregroundStyle(PhoneTheme.ink2).lineLimit(1)
+                                if topic.status != .available && topic.status != .sent {
+                                    Text(topic.status.words).font(PhoneTheme.caption).foregroundStyle(PhoneTheme.ink2)
+                                }
+                            }
+                        }
+                    }.buttonStyle(.plain).plainAgentRow()
+                }
+                if topics.count > 5 {
+                    Button(expanded ? "收起" : "查看其余 \(topics.count - 5) 个对话") { expanded.toggle() }.plainAgentRow()
+                }
+            }
         }
     }
 }

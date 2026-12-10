@@ -2926,6 +2926,13 @@ button.helper-card:focus-visible {
   line-height: var(--lh-ui);
   font-weight: 500;
 }
+.agent-inbox-preview {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--ink-2);
+  font-size: var(--fs-ui);
+}
 .agent-wb-row-meta {
   display: flex;
   flex-wrap: wrap;

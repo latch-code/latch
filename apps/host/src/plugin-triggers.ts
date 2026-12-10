@@ -61,6 +61,7 @@ const stateSchema = z.strictObject({
       sessionId: z.string().min(1).max(256),
       created: z.boolean(),
       at,
+      orderUnknown: z.literal(true).optional(),
     }),
   ),
   threads: z.record(
@@ -69,6 +70,7 @@ const stateSchema = z.strictObject({
       sessionId: z.string().min(1).max(256),
       agentId: agentOwnerSchema,
       updatedAt: at,
+      latestHash: hash.nullable().optional(),
     }),
   ),
   sessions: z.array(z.string().min(1).max(256)).max(MAX_OWNED_SESSIONS).default([]),
@@ -138,7 +140,7 @@ export interface PluginTriggersOptions {
     authorize: () => void
     sourceReplyPlugin?: { id: string; revision: string }
   }): Promise<void | 'new-topic'>
-  changed(): void
+  changed(pluginId: string): void
 }
 
 export class PluginTriggers {
@@ -194,6 +196,26 @@ export class PluginTriggers {
         const receivedAt = latest.get(task.id) ?? (known.has(task.id) ? task.createdAt : undefined)
         return receivedAt ? [{ sessionId: task.id, receivedAt }] : []
       })
+    })
+  }
+
+  /** Join reply rows to the actual latest accepted input, including inputs that did not bind a reply. */
+  latestPayloads(): Map<string, string> {
+    return this.journal.read(state => {
+      const latest = new Map<string, string>()
+      const at = new Map<string, string>()
+      // Receipts are inserted in acceptance order, including when two inputs share a timestamp.
+      for (const receipt of Object.values(state.receipts)) {
+        if (receipt.orderUnknown) latest.delete(receipt.sessionId)
+        else latest.set(receipt.sessionId, receipt.hash)
+        at.set(receipt.sessionId, receipt.at)
+      }
+      for (const thread of Object.values(state.threads)) {
+        if (thread.latestHash) latest.set(thread.sessionId, thread.latestHash)
+        // A legacy thread and its latest surviving receipt must still agree before displaying a preview.
+        else if (thread.latestHash === null || at.get(thread.sessionId) !== thread.updatedAt) latest.delete(thread.sessionId)
+      }
+      return latest
     })
   }
 
@@ -427,7 +449,7 @@ export class PluginTriggers {
     }
     await this.recordAccepted({ receiptKey, payload, sessionId, created, threadKeyHash, agentId: parsed.agentId }, attachedId !== undefined)
     if (replyRevision && replyTurn) await replyTurn.store.finishTriggerReceipt(internalRequestId)
-    this.options.changed()
+    this.options.changed(pluginId)
     return { sessionId, created, replayed: false }
   }
 
@@ -450,17 +472,30 @@ export class PluginTriggers {
       const prior = state.receipts[receiptKey]
       if (prior && (prior.hash !== payload || prior.sessionId !== sessionId || prior.created !== created))
         throw new AppError(409, 'request-conflict', '原消息与已有触发回执不一致。')
-      const writeThread = Boolean(threadKeyHash && (!recovering || !state.threads[threadKeyHash]))
+      const thread = threadKeyHash ? state.threads[threadKeyHash] : undefined
+      const writeThread = Boolean(threadKeyHash && (!recovering || !thread))
       if (prior && !writeThread && state.sessions.includes(sessionId)) return { value: sessionId, changed: false }
+      const lastReceipt = recovering ? Object.values(state.receipts).findLast(item => item.sessionId === sessionId) : undefined
+      // Recovery proves this input was accepted. It cannot order a missing receipt against other accepted inputs.
+      const orderUnknown =
+        recovering && !prior && (lastReceipt !== undefined || thread?.sessionId === sessionId) && thread?.latestHash !== payload
       if (!prior) {
-        state.receipts[receiptKey] = { hash: payload, sessionId, created, at: stamp }
+        state.receipts[receiptKey] = {
+          hash: payload,
+          sessionId,
+          created,
+          at: stamp,
+          ...(orderUnknown ? { orderUnknown: true as const } : {}),
+        }
         trimMap(state.receipts, MAX_RECEIPTS)
       }
+      if (orderUnknown && thread?.sessionId === sessionId) thread.latestHash = null
       if (threadKeyHash && writeThread) {
         // The mapping can be the last ownership evidence in an older journal. Keep its topic visible when it is replaced.
-        const previous = state.threads[threadKeyHash]?.sessionId
+        const previous = thread?.sessionId
         if (previous && previous !== sessionId && !state.sessions.includes(previous)) state.sessions.push(previous)
-        state.threads[threadKeyHash] = { sessionId, agentId, updatedAt: stamp }
+        const latestHash = orderUnknown || (prior && lastReceipt?.orderUnknown) ? null : prior && lastReceipt ? lastReceipt.hash : payload
+        state.threads[threadKeyHash] = { sessionId, agentId, updatedAt: stamp, latestHash }
         trimMap(state.threads, MAX_THREADS)
       }
       if (!state.sessions.includes(sessionId)) state.sessions.push(sessionId)

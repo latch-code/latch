@@ -18,6 +18,7 @@ export const PLUGIN_MARKETPLACE_PAGE = {
 
 /** Optional feature discovery; older Hosts omit these fields. */
 export interface HostFeatures {
+  larkConversations?: true
   sourceReplies?: true
   /** 设置 › MCP: Latch's own MCP servers (`/mcp/servers`). */
   mcp?: true

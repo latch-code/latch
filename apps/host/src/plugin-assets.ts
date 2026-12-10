@@ -11,12 +11,13 @@ import type {
   PluginNpmStage,
   PluginPackageBundle,
 } from '@latch-code/protocol'
+import { OFFICIAL_PLUGIN_CATALOG_REPOSITORY } from '@latch-code/protocol'
 import { AppError } from '@latch-code/sdk'
 import { canonicalJson, sha256Hex, syncDirectory, writeFileAtomic, type AtomicWriteFs } from '@latch-code/core/node-kit'
 import type { AuditActor, AuditLog } from './audit.ts'
 import { checkedPluginBundle } from './plugin-package-bundle.ts'
 import { appCapabilitiesSchema, capabilitySet, withinApproved, type AppSet } from './app-capabilities.ts'
-import { newerNpmVersion, npmOriginSchema, npmReleaseSchema, releaseVersionSchema } from './npm-source.ts'
+import { compareReleaseVersions, newerNpmVersion, npmOriginSchema, npmReleaseSchema, releaseVersionSchema } from './npm-source.ts'
 import { catalogUpdate, catalogUpdateError } from './plugin-catalog.ts'
 import {
   externalOriginSchema,
@@ -70,6 +71,11 @@ const recordSchema = z.strictObject({
   appliedRevision: hash.optional(),
   enabled: z.boolean(),
   trusted: z.array(hash).max(128),
+  /** The device that first applied the conversational connector; its revoked grant never moves to another device. */
+  larkReplyDevice: z
+    .strictObject({ deviceId: z.string().min(1).max(256), deviceEpoch: z.uuid().optional() })
+    .nullable()
+    .optional(),
   /** This record's own identity: a plugin created again under a deleted one's ID gets a new one (its pages' data and sessions). */
   installId: installIdSchema.optional(),
   /** The page capabilities this computer confirmed, by page ID: code that asks for no more applies without a confirmation. */
@@ -119,7 +125,10 @@ const stateSchema = z.strictObject({
   receipts: z.record(hash, receiptSchema),
 })
 export type PluginAssetRecord = z.infer<typeof recordSchema>
-export type PluginAssetDescriptor = Omit<PluginAssetRecord, 'bundle' | 'appliedBundle' | 'history' | 'appliedOrigin' | 'wiring'> & {
+export type PluginAssetDescriptor = Omit<
+  PluginAssetRecord,
+  'bundle' | 'appliedBundle' | 'history' | 'appliedOrigin' | 'wiring' | 'larkReplyDevice'
+> & {
   name: string
   version: string
   appliedVersion?: string
@@ -130,8 +139,31 @@ export type PluginAssetDescriptor = Omit<PluginAssetRecord, 'bundle' | 'appliedB
 export function installIdOf(record: Pick<PluginAssetRecord, 'id' | 'installId'>): string {
   return record.installId ?? sha256Hex(canonicalJson(['plugin-install', record.id])).slice(0, 22)
 }
+// Canonical applied revisions of release bundles also distributed as local files.
+const larkReleaseRevisions = new Set([
+  '36549a2a26d7b944a406367c7949f4b4939cf0be16af700e8aa47a43800cf92b', // 1.3.0
+])
+
+export function officialLarkConversations(record: PluginAssetRecord): boolean {
+  const version = record.appliedBundle?.manifest.version
+  if (record.id !== 'lark' || !record.appliedRevision || !version) return false
+  const supported = compareReleaseVersions(version, '1.3.0')
+  if (supported !== 0 && supported !== 1) return false
+  if (larkReleaseRevisions.has(record.appliedRevision)) return true
+  const origin = pluginReviewSource(record, record.appliedRevision)
+  if (origin.kind === 'catalog') return !origin.modified
+  if (origin.kind !== 'external' || origin.modified || origin.pluginId !== 'lark') return false
+  const { source } = origin
+  return (
+    (source.kind === 'github' || source.kind === 'git')
+    && source.repository.replace(/\.git$/u, '') === OFFICIAL_PLUGIN_CATALOG_REPOSITORY
+    && ['HEAD', 'main', 'refs/heads/main'].includes(source.ref)
+    && (origin.path === 'plugins/lark' || origin.path === `plugins/lark/releases/lark-${version}.latch-plugin.json`)
+  )
+}
+
 export function describePluginAsset(record: PluginAssetRecord): PluginAssetDescriptor {
-  const { bundle, appliedBundle, appliedOrigin: _, history, wiring: _wiring, ...rest } = record
+  const { bundle, appliedBundle, appliedOrigin: _, history, wiring: _wiring, larkReplyDevice: _replyDevice, ...rest } = record
   return {
     ...rest,
     trusted: [...rest.trusted],
@@ -169,6 +201,7 @@ interface Pending {
   audited: boolean
 }
 export interface PluginAssetOptions {
+  larkReplyDevice?(id: string): NonNullable<PluginAssetRecord['larkReplyDevice']> | undefined
   audit: Pick<AuditLog, 'append'>
   atomicFs?: AtomicWriteFs
 }
@@ -370,6 +403,18 @@ export class PluginAssets {
     const record = this.state.packages.find(item => item.id === id)
     return record ? describePluginAsset(record) : undefined
   }
+  larkReplyGrant(ownerKey: string, revision: string): NonNullable<PluginAssetRecord['larkReplyDevice']> | undefined {
+    const record = !this.pending && this.state.packages.find(item => item.id === 'lark')
+    if (
+      !record
+      || !record.enabled
+      || installIdOf(record) !== ownerKey
+      || record.appliedRevision !== revision
+      || !officialLarkConversations(record)
+    )
+      return undefined
+    return record.larkReplyDevice ? { ...record.larkReplyDevice } : undefined
+  }
   officialContextPanelHash(): string | undefined {
     if (this.pending) return undefined
     const record = this.state.packages.find(item => item.id === 'context-insights')
@@ -498,6 +543,11 @@ export class PluginAssets {
           throw new AppError(429, 'plugin-package-receipt-limit', '插件修改回执已满，请在电脑上整理记录。')
         const next = structuredClone(this.state)
         mutate(next)
+        if (id === 'lark' && (operation === 'apply' || operation === 'rollback' || operation === 'enable')) {
+          const record = this.find(next, id)
+          if (record.larkReplyDevice === undefined && officialLarkConversations(record))
+            record.larkReplyDevice = this.options.larkReplyDevice?.(actor.actor.deviceId) ?? null
+        }
         const imported = operation === 'import' ? this.find(next, id) : undefined
         const downloaded =
           operation === 'npm-stage' || operation === 'catalog-stage' || operation === 'external-stage'

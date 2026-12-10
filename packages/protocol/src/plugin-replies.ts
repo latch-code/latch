@@ -1,3 +1,12 @@
+/** Display data from the connector. Authority and routing always come from the original binding. */
+export interface PluginChatMessage {
+  kind: 'private' | 'group'
+  title?: string
+  sender?: string
+  body: string
+  truncated?: true
+}
+
 /** The private view of a reply to one original plugin message. Routing data stays with the Host. */
 export interface PluginReplyView {
   id: string
@@ -7,6 +16,7 @@ export interface PluginReplyView {
   account: string
   destination: string
   message: string
+  chat?: PluginChatMessage
   expiresAt: string
   revision: number
   status: 'available' | 'draft' | 'sending' | 'unknown' | 'sent' | 'unavailable' | 'rejected' | 'expired'
@@ -22,4 +32,15 @@ export interface PluginReplyView {
 export type PluginReplySummary = Pick<
   PluginReplyView,
   'id' | 'sessionId' | 'turnRequestId' | 'destination' | 'expiresAt' | 'revision' | 'status' | 'automatic'
->
+> & { pluginId?: string }
+
+/** A private inbox row, read on demand. Message previews never travel in a general snapshot. */
+export interface LarkConversationPreview {
+  sessionId: string
+  kind?: PluginChatMessage['kind']
+  title?: string
+  sender?: string
+  preview: string
+  outgoing: boolean
+  status: PluginReplyView['status']
+}

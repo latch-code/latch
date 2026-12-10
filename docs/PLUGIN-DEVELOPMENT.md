@@ -630,6 +630,8 @@ interface ModelServiceOffer {
 
 Host 报告 `conversationReplyTiming: true` 时，连接器可以在 `reply.receivedAt` 提供原消息的可信时间（UTC ISO 8601）。应从已验证的平台创建时间与首次入站时间取较早者，重试保留来源；时间缺失时保持单条审阅。只支持旧会话授权协议的 Host 应使用单条审阅路径。
 
+支持 `context.agents.larkConversationDefaults` 的 Host 接受官方飞书连接器随 `reply.chat` 提交的显示内容。字段包括 `kind`（`private` 或 `group`）、`body`（最多 2,000 个 UTF-16 单元），可附 `title`、`sender` 及 `truncated: true`。名称来自平台或已配置的对话，缺失时可以省略。这些字段只供展示。自动回复资格由 Host 核验安装身份、授权设备和外部入站，发送目标始终取原绑定。
+
 用户批准单条草稿或该轮具备有效的会话授权后，Host 调用 `handler({ target, text, operationId, signal, authorize })`。插件必须核对原路由仍启用及实际发送账号，在完成异步检查后、向平台写入之前调用 `authorize()`。使用 `operationId` 作为平台支持的幂等标识。获得具体平台回执返回 `{ status: 'sent', receipt }`，确认从未提交返回 `{ status: 'unavailable' }`，可能已提交但没有确证返回 `{ status: 'unknown' }`。处理器不自行重发。旧 Host 没有该注册方法，插件应保留常规路由，对显式选择原消息回复的路由显示需要更新 Host。
 
 

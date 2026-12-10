@@ -10,6 +10,7 @@ import {
   PluginAssets,
   describePluginAsset,
   installIdOf,
+  officialLarkConversations,
   pluginApplyPayload,
   pluginTrustRequestId,
   type PluginAssetActor,
@@ -63,6 +64,73 @@ it('identifies only the applied official Context module while drafts and local e
   expect(store.officialContextPanelHash()).toBe(digest)
   await apply(edited)
   expect(store.officialContextPanelHash()).toBeUndefined()
+})
+
+it('binds conversational Lark to the device applying its first official supported release', async () => {
+  const epoch = randomUUID()
+  const options = {
+    audit: { append: async () => ({ seq: 1, hash: 'a'.repeat(64) }) },
+    larkReplyDevice: vi.fn((deviceId: string) => ({ deviceId, deviceEpoch: epoch })),
+  }
+  const { store, path, actor } = await fixture(options)
+  const other = { ...actor, actor: { ...actor.actor, deviceId: 'dev_' + 'b'.repeat(22) } }
+  const id = 'lark'
+  const candidate = (version: string) => {
+    const bundle = createPluginPackageTemplate('skill', id)
+    bundle.manifest.version = version
+    return checkedPluginBundle(bundle)
+  }
+  const old = candidate('1.2.0'),
+    current = candidate('1.3.0')
+  const commit = async (_: unknown, publish: () => Promise<void>) => publish()
+  await store.stageCatalog({ pluginId: id, revision: old.revision, requestId: rid() }, old, actor)
+  await store.apply(id, old.revision, rid(), actor, commit)
+  const installId = installIdOf(store.get(id))
+  expect(store.larkReplyGrant(installId, old.revision)).toBeUndefined()
+  await store.stageCatalog(
+    { pluginId: id, revision: current.revision, requestId: rid(), update: { installId, baseRevision: old.revision } },
+    current,
+    actor,
+  )
+  expect(store.larkReplyGrant(installId, current.revision)).toBeUndefined()
+  await store.apply(id, current.revision, rid(), actor, commit)
+  const expected = { deviceId: actor.actor.deviceId, deviceEpoch: epoch }
+  expect(store.larkReplyGrant(installId, current.revision)).toEqual(expected)
+  expect(store.descriptor(id)).not.toHaveProperty('larkReplyDevice')
+  const record = store.get(id)
+  expect(officialLarkConversations({ ...record, appliedOrigin: { kind: 'local' } })).toBe(false)
+  const origin = {
+    kind: 'external' as const,
+    version: '1.3.0',
+    pluginId: id,
+    path: 'plugins/lark',
+    source: { kind: 'git' as const, ref: 'HEAD', repository: 'https://github.com/latch-code/plugin-market', commit: 'a'.repeat(40) },
+  }
+  expect(officialLarkConversations({ ...record, appliedOrigin: origin })).toBe(true)
+  expect(officialLarkConversations({ ...record, appliedOrigin: { ...origin, modified: true } })).toBe(false)
+  expect(
+    officialLarkConversations({ ...record, appliedOrigin: { ...origin, source: { ...origin.source, ref: 'refs/pull/1/head' } } }),
+  ).toBe(false)
+  expect(
+    officialLarkConversations({
+      ...record,
+      appliedOrigin: { ...origin, source: { ...origin.source, repository: 'https://github.com/other/plugin-market' } },
+    }),
+  ).toBe(false)
+  await store.setEnabled(id, false, rid(), actor, commit)
+  expect(store.larkReplyGrant(installId, current.revision)).toBeUndefined()
+  await store.setEnabled(id, true, rid(), other, commit)
+  expect(store.larkReplyGrant(installId, current.revision)).toEqual(expected)
+  expect(options.larkReplyDevice).toHaveBeenCalledTimes(1)
+  await store.close()
+  const restored = await PluginAssets.open(path, options)
+  cleanups.push(() => restored.close())
+  expect(restored.larkReplyGrant(installId, current.revision)).toEqual(expected)
+  expect(restored.larkReplyGrant('different-install', current.revision)).toBeUndefined()
+  const edited = candidate('1.3.1')
+  await restored.save(edited.bundle, rid(), other, current.revision)
+  await restored.apply(id, edited.revision, rid(), other, commit)
+  expect(restored.larkReplyGrant(installId, edited.revision)).toBeUndefined()
 })
 
 it('updates only the same unmodified bundled release at a newer SemVer and stages without reapplying', async () => {

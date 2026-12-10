@@ -2552,3 +2552,76 @@ body:not(:has(dialog:modal:not(.reference-dialog))) .reference-dialog[data-stack
   white-space: nowrap;
   cursor: pointer;
 }
+
+/* A source-bound turn uses the same reading order as a local conversation. Delivery belongs under the actual reply. */
+.source-chat-incoming {
+  min-width: 0;
+}
+.source-chat-incoming + :is(.turn-reply, .source-chat-delivery, .code-side-answer) {
+  margin-top: var(--sp-32);
+}
+.source-chat-byline,
+.source-chat-delivery {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--sp-8);
+  min-width: 0;
+  color: var(--muted);
+  font-size: var(--fs-caption);
+  overflow-wrap: anywhere;
+}
+.source-chat-byline {
+  justify-content: flex-end;
+  margin-bottom: var(--sp-4);
+}
+.source-chat-outgoing,
+.source-chat-original p,
+.source-chat-reply-context {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  unicode-bidi: plaintext;
+}
+.source-chat-outgoing {
+  color: var(--ink);
+  font-size: var(--fs-prose);
+  line-height: var(--lh-prose);
+}
+.source-chat-delivery {
+  margin-top: var(--sp-4);
+}
+.source-chat-original,
+.source-chat-local,
+.source-chat-technical {
+  min-width: 0;
+}
+.source-chat-original {
+  margin-top: var(--sp-24);
+  text-align: end;
+}
+.source-chat-original p {
+  text-align: start;
+  margin: var(--sp-8) 0;
+  padding: var(--sp-12);
+  border-inline-start: 2px solid var(--line);
+}
+:is(.source-chat-original, .source-chat-local, .source-chat-technical) summary {
+  width: fit-content;
+  max-width: 100%;
+  color: var(--muted);
+  cursor: pointer;
+  font-size: var(--fs-caption);
+}
+.source-chat-original summary {
+  margin-inline-start: auto;
+}
+.source-chat-local[open] > summary,
+.source-chat-technical[open] > summary {
+  margin-bottom: var(--sp-8);
+}
+.source-chat-reply-context span:first-child {
+  color: var(--muted);
+}
+.source-chat-technical {
+  margin-top: var(--sp-16);
+}

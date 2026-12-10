@@ -43,6 +43,36 @@ public struct PhoneSourceReply: Identifiable, Equatable, Sendable {
             self.statusText = status == .sent && value["automatic"].bool ? "已直接回复" : status.words
         }
     }
+    public struct Conversation: Identifiable, Sendable {
+        public let id: String
+        public let owner: String
+        public let title: String
+        public let preview: String
+        public let status: Status
+        public let received: Date
+    }
+
+    public static func conversations(_ response: NativeJSON, snapshot: NativeJSON) -> [Conversation] {
+        let tasks = snapshot["tasks"].array.reduce(into: [String: NativeJSON]()) { tasks, task in
+            if let id = task["id"].string, !task["archived"].bool { tasks[id] = task }
+        }
+        let arrivals = snapshot["pluginTopics"].array.reduce(into: [String: Date]()) { arrivals, row in
+            if let id = row["sessionId"].string, let date = PhoneTime.parse(row["receivedAt"]) { arrivals[id] = date }
+        }
+        var conversations: [Conversation] = []
+        for row in response["conversations"].array {
+            guard let id = row["sessionId"].string, let task = tasks[id], let received = arrivals[id],
+                  let owner = PhoneAgentChat.owner(task), let preview = row["preview"].string,
+                  let rawStatus = row["status"].string, let status = Status(rawValue: rawStatus) else { continue }
+            let kind = row["kind"].string, sender = row["sender"].string
+            let title = row["title"].string ?? (kind == "private" ? sender : nil) ?? task["title"].string ?? "飞书对话"
+            let author = row["outgoing"].bool ? "回复" : (kind == "group" ? sender : nil)
+            conversations.append(Conversation(id: id, owner: owner, title: title, preview: author.map { $0 + " · " + preview } ?? preview,
+                                              status: status, received: received))
+        }
+        return conversations.sorted { $0.received == $1.received ? $0.id < $1.id : $0.received > $1.received }
+    }
+
     public struct Attention: Identifiable, Hashable, Sendable {
         public var id: String { target.id }
         public let target: Target
@@ -62,6 +92,10 @@ public struct PhoneSourceReply: Identifiable, Equatable, Sendable {
         }
     }
     public let policy: Policy?
+    public let lark: Bool
+    public let chatBody: String?
+    public let chatName: String?
+    public let chatTruncated: Bool
     public let account: String
     public let destination: String
     public let message: String
@@ -80,6 +114,11 @@ public struct PhoneSourceReply: Identifiable, Equatable, Sendable {
         guard status != .draft || !text.isEmpty, status != .sent || (receipt?.isEmpty == false && !text.isEmpty) else { return nil }
         self.statusText = status == .sent && value["automatic"].bool ? "已直接回复" : status.words
         self.policy = Policy(value["policy"])
+        self.lark = value["pluginId"].string == "lark"
+        let chat = value["chat"]
+        self.chatBody = chat["body"].string
+        self.chatName = chat["sender"].string ?? chat["title"].string
+        self.chatTruncated = chat["truncated"].bool
         self.target = target; self.account = account; self.destination = destination; self.message = message
         self.text = text; self.receipt = receipt; self.status = status; self.revision = rev
     }

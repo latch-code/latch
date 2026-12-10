@@ -316,7 +316,7 @@ import UserNotifications
             }
             model.showWorkItems(false); model.reviewTarget = nil
             if PhoneSpaces.split(model.snapshot), let owner = PhoneAgentChat.owner(row) {
-                model.tab = .agents; model.agentPath = [owner]; model.questionTopic = target.session
+                model.tab = .agents; model.agentPath = [owner]; model.agentTopicToOpen = target.session
             } else { model.tab = .code }
             await model.openSession(target.session)
             guard self.hint == nil, model.workspace === workspace, model.sessionId == target.session, model.hasContentWindow, !model.detailCached,

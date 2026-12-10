@@ -25,7 +25,8 @@ func phoneAgentsFixture(_ input: [String: Any]) throws -> [String: Any] {
         let revokeRoute = PhoneSourceReply.Write(revoke)!
         var after = acknowledged
         after["policy"] = .object(["mode": .string("review"), "revision": .number(2), "audience": .string("private")])
-        return ["revokeAllowed": revokeRoute.permitted(revoke, in: snapshot),
+        return ["conversations": PhoneSourceReply.conversations(value["inbox"], snapshot: snapshot).map { [$0.id, $0.title, $0.preview] },
+            "revokeAllowed": revokeRoute.permitted(revoke, in: snapshot),
             "viewerRevoke": revokeRoute.permitted(revoke, in: value["viewer"]),
             "revokeConfirmed": revokeRoute.confirms(receipt(revoke.requestId, after), request: revoke),
             "stalePolicy": revokeRoute.confirms(receipt(revoke.requestId, acknowledged), request: revoke),

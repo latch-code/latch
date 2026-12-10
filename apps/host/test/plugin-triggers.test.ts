@@ -15,7 +15,12 @@ afterEach(async () => {
   for (const cleanup of cleanups.splice(0).reverse()) await cleanup()
 })
 
-async function setup(withReplies = false, prior?: Pick<TestHost, 'dataDir' | 'workspaceRoot'>, beforePlatformWrite?: () => Promise<void>) {
+async function setup(
+  withReplies = false,
+  prior?: Pick<TestHost, 'dataDir' | 'workspaceRoot'>,
+  beforePlatformWrite?: () => Promise<void>,
+  pluginId = 'connector-fixture',
+) {
   const sent: Array<{ operationId: string; target: Readonly<Record<string, string>>; text: string }> = []
   const offered: string[][] = []
   let bridge: PluginAgentBridge | undefined
@@ -55,7 +60,7 @@ async function setup(withReplies = false, prior?: Pick<TestHost, 'dataDir' | 'wo
     providerId: provider.id,
     plugins: [
       {
-        id: 'connector-fixture',
+        id: pluginId,
         name: 'Connector fixture',
         version: '1',
         description: '',
@@ -339,6 +344,60 @@ test('a trigger waits at most 30 minutes behind a turn that does not end', async
   await expect.poll(() => statusOf(owner, first.sessionId), { timeout: 20_000 }).toBe('idle')
   expect((await owner.json<TaskDetail>(`tasks/${first.sessionId}`)).messages.filter(message => message.role === 'user')).toHaveLength(1)
 }, 60_000)
+
+test('a later receive-only input hides the previous sent Lark reply on the same topic', async () => {
+  const { host, bridge, sent } = await setup(true, undefined, undefined, 'lark')
+  const { owner, agent } = await agentOf(host)
+  const base = { agentId: agent.id, threadKey: 'same-lark-topic' }
+  const first = {
+    ...base,
+    requestId: 'lark_initial',
+    prompt: 'DRAFT',
+    reply: { account: 'bot', destination: 'private chat', message: 'Hello', target: { message: 'first' } },
+  }
+  const accepted = await bridge().trigger(first)
+  const path = `tasks/${accepted.sessionId}/source-replies`
+  const replies = async () => (await owner.json<{ replies: PluginReplyView[] }>(path)).replies
+  await expect.poll(async () => (await replies())[0]?.status).toBe('draft')
+  const [row] = await replies()
+  await owner.json(path + '/' + row!.id + '/decision', {
+    method: 'POST',
+    body: { requestId: randomUUID(), baseRevision: row!.revision, decision: 'allow' },
+  })
+  const previews = async () => (await owner.json<{ conversations: unknown[] }>('lark-conversations')).conversations
+  expect(await previews()).toEqual([
+    expect.objectContaining({ sessionId: accepted.sessionId, status: 'sent', outgoing: true, preview: row!.text }),
+  ])
+  const version = (await owner.json<AppSnapshot>('snapshot')).sourceReplyRevision
+  const next = await bridge().trigger({ ...base, requestId: 'lark_receive_only', prompt: 'Read only' })
+  expect((await owner.json<AppSnapshot>('snapshot')).sourceReplyRevision).not.toBe(version)
+  expect(next).toMatchObject({ sessionId: accepted.sessionId, created: false })
+  expect(await previews()).toEqual([])
+  await bridge().trigger(first)
+  expect(await previews()).toEqual([])
+  expect(sent).toHaveLength(1)
+  expect((await replies())[0]?.status).toBe('sent')
+  const fresh = await bridge().trigger({
+    ...first,
+    requestId: 'lark_back_to_replies',
+    prompt: 'Different message',
+    reply: { ...first.reply, message: 'New inbound', target: { message: 'third' } },
+  })
+  expect(fresh.sessionId).toBe(accepted.sessionId)
+  expect(await previews()).toEqual([expect.objectContaining({ preview: 'New inbound', outgoing: false })])
+  await expect.poll(() => statusOf(owner, fresh.sessionId)).toBe('idle')
+  await host.host.close()
+  // Older installations kept the receipt's payload and timestamp, but did not copy the payload into the thread mapping.
+  const journalPath = join(host.dataDir, 'agents', 'plugin-triggers.json')
+  const journal = JSON.parse(await readFile(journalPath, 'utf8'))
+  for (const thread of Object.values(journal.threads) as Array<{ latestHash?: string }>) delete thread.latestHash
+  await writeFile(journalPath, JSON.stringify(journal), { mode: 0o600 })
+  const restored = await setup(true, host, undefined, 'lark')
+  const reader = await restored.host.enroll({ listener: 'unix', dataScope: 'all' })
+  expect(await reader.json('lark-conversations')).toEqual({
+    conversations: [expect.objectContaining({ preview: 'New inbound', outgoing: false })],
+  })
+}, 30_000)
 
 test('two incoming messages keep separate private drafts and only the approved text goes to its pinned target', async () => {
   const { host, bridge, sent, offered } = await setup(true)
