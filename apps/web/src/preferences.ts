@@ -22,8 +22,6 @@ export type SendKey = 'enter' | 'mod-enter'
 export type FollowUpDefault = 'steer' | 'queue'
 /** 对话 (the sessions, the composer and the panels) or 看板 (every session as a card in its group). */
 export type WorkView = 'chat' | 'board'
-/** How much of a turn's work the conversation shows: every row, only what went wrong, or one folded row. */
-export type WorkDisplay = 'all' | 'failures' | 'folded'
 export const VIEW_NAMES = defineCopy<Record<WorkView, string>>({ chat: '对话', board: '看板' }, { chat: 'Chat', board: 'Board' })
 /** 背景效果: 关, 轻 or 标准. */
 export type BackdropPreference = 'off' | 'light' | 'standard'
@@ -123,8 +121,6 @@ export interface Preferences {
   dictationLanguage: DictationLanguage
   /** 对话 or 看板 on this device. */
   workView: WorkView
-  /** 工作过程: this device only. Approvals, questions, failures and unknown results show at every level. */
-  workDisplay: WorkDisplay
   /** 背景效果 on this device; absent until the person chooses, so the palette and viewport set the default. */
   backdrop?: BackdropPreference
   /** 粒子 or 01 behind the page, on this device. */
@@ -165,7 +161,6 @@ const defaults: Preferences = {
   locale: 'system',
   dictationLanguage: 'system',
   workView: 'chat',
-  workDisplay: 'folded',
   backdropStyle: 'field',
   motion: 'system',
   density: 'standard',
@@ -222,7 +217,6 @@ export function parsePreferences(raw: string | null): Preferences {
       locale: isLocalePreference(item.locale) ? item.locale : 'system',
       dictationLanguage: item.dictationLanguage === 'zh-CN' || item.dictationLanguage === 'en-US' ? item.dictationLanguage : 'system',
       workView: storedView(item),
-      workDisplay: item.workDisplay === 'all' || item.workDisplay === 'failures' ? item.workDisplay : defaults.workDisplay,
       ...(item.backdrop === 'off' || item.backdrop === 'light' || item.backdrop === 'standard' ? { backdrop: item.backdrop } : {}),
       backdropStyle: item.backdropStyle === 'digits' ? 'digits' : 'field',
       motion: item.motion === 'reduce' ? 'reduce' : 'system',

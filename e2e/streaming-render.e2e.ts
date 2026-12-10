@@ -296,6 +296,134 @@ describe('streaming render', () => {
     expect(await page.evaluate(() => window.renders.ConversationRail)).toBe(railRenders)
   })
 
+  it.each(['Code', 'personal Agent'])(
+    'keeps a large folded section out of the DOM while prose grows in the same turn (%s)',
+    async surface => {
+      await open()
+      const person = surface === 'personal Agent' ? { name: '夹具助手', avatar: 'unknown' as const } : undefined
+      if (person) await page.evaluate(speaker => window.showTranscriptOptions({ speaker }), person)
+      const count = 240
+      const output = '唯一的编译输出标记'
+      const tools: Message[] = Array.from({ length: count }, (_, index) => ({
+        id: `tool-${index}`,
+        role: 'tool',
+        state: 'completed',
+        text: '',
+        toolName: 'execute',
+        tool: { kind: 'execute', input: JSON.stringify({ command: `echo step-${index}` }), output: index === count - 1 ? output : '' },
+      }))
+      const value = detail([{ id: 'user', role: 'user', text: '检查编译结果。' }, ...tools], {
+        running: true,
+        liveId: 'reply-live',
+        liveText: '正在整理编译结果。',
+      })
+      const section = page.locator('.steps-row')
+      const heading = section.locator('> .process-row')
+      const cards = section.locator('.tool-card')
+      // An untouched fold also defers its body when tools arrive one at a time on a live turn.
+      for (const received of [1, 12]) {
+        await show(detail(value.messages.slice(0, received + 1), { running: true, cursor: received }))
+        await expect.poll(() => heading.innerText()).toBe(`运行 ${received} 条命令`)
+        expect(await heading.getAttribute('aria-expanded')).toBe('false')
+        expect(await cards.count()).toBe(received)
+      }
+      await heading.evaluate(button => button.setAttribute('data-owned-node', 'section'))
+
+      await page.evaluate(next => window.watchHistory(next, next.messages.length), {
+        ...value,
+        cursor: count,
+        ...(person ? { liveReasoning: '先核对每条命令的结果。', liveReasoningMs: 4000 } : {}),
+      })
+      const summary = section.getByRole('button', { name: `运行 ${count} 条命令`, exact: true })
+      const answer = page.locator('[data-message-id="reply-live"]')
+      await summary.waitFor()
+      await expect.poll(() => answer.textContent()).toContain('正在整理编译结果。')
+      if (person) await page.locator('.assistant-meta-person').getByText(person.name, { exact: true }).waitFor()
+      expect(await cards.count()).toBe(0)
+      expect(await summary.getAttribute('data-owned-node')).toBe('section')
+      expect(await page.evaluate(() => window.takeHistoryReads())).toBeGreaterThan(0)
+      const reads: number[] = []
+      for (let frame = 1; frame <= 3; frame++) {
+        const text = ` 第 ${frame} 条结果。`
+        await page.evaluate(chunk => window.appendLive(chunk), text)
+        await expect.poll(() => answer.textContent()).toContain(text)
+        reads.push(await page.evaluate(() => window.takeHistoryReads()))
+      }
+      expect(Math.max(...reads), `committed fields read in three prose updates: ${reads.join(', ')}`).toBeLessThanOrEqual(16)
+      expect(await summary.getAttribute('data-owned-node')).toBe('section')
+      expect(await summary.getAttribute('aria-expanded')).toBe('false')
+      expect(await cards.count()).toBe(0)
+
+      await summary.click()
+      const rest = section.getByRole('button', { name: `显示其余 ${count - 8} 步`, exact: true })
+      await rest.waitFor()
+      expect(await cards.count()).toBe(8)
+      const first = cards.first().locator('.tool-card-header')
+      await first.click()
+      await summary.click()
+      await section.locator('> .ui-collapse[data-state="closed"]').waitFor({ state: 'attached' })
+      expect(await cards.filter({ visible: true }).count()).toBe(0)
+      await summary.click()
+      expect(await first.getAttribute('aria-expanded')).toBe('true')
+      await summary.click()
+      await section.locator('> .ui-collapse[data-state="closed"]').waitFor({ state: 'attached' })
+
+      await page.evaluate(() => window.openFind())
+      await page.getByRole('searchbox').fill(output)
+      await expect.poll(() => page.getByRole('search').getByRole('status').textContent()).toBe('1/1')
+      const match = section.locator(`[data-message-id="tool-${count - 1}"] .tool-output`)
+      await match.waitFor()
+      expect(await match.textContent()).toBe(output)
+      expect(await summary.getAttribute('aria-expanded')).toBe('true')
+      expect(await section.locator('.steps-rest').getAttribute('aria-expanded')).toBe('true')
+      await expect
+        .poll(() => page.evaluate(() => [...(CSS.highlights.get('latch-find-current') ?? [])].map(range => range.toString())))
+        .toEqual([output])
+    },
+  )
+
+  it('keeps only the open head mounted when more steps arrive behind the other disclosure', async () => {
+    await open()
+    const start: Message[] = [
+      { id: 'user', role: 'user', text: '检查每一步的编译结果。' },
+      ...Array.from({ length: 36 }, (_, index): Message => ({
+        id: `tool-${index}`,
+        role: 'tool',
+        state: index === 35 ? 'running' : 'completed',
+        text: '',
+        toolName: 'execute',
+        tool: { kind: 'execute', input: JSON.stringify({ command: `echo step-${index}` }), output: `step-${index}` },
+      })),
+    ]
+    await show(detail(start.slice(0, 13), { running: true }))
+    const section = page.locator('.steps-row')
+    const heading = section.locator('> .process-row')
+    await heading.click()
+    const rest = section.locator('.steps-rest')
+    await expect.poll(() => rest.innerText()).toBe('显示其余 4 步')
+    const cards = section.locator('.tool-card')
+    expect(await cards.count()).toBe(12)
+    expect(await cards.filter({ visible: true }).count()).toBe(8)
+    const first = cards.first().locator('.tool-card-header')
+    await first.click()
+    await cards.first().locator('.tool-output').waitFor()
+    expect(await first.getAttribute('aria-expanded')).toBe('true')
+    await rest.focus()
+
+    await show(detail(start, { running: true, cursor: 2 }))
+    await expect.poll(() => rest.innerText()).toBe('显示其余 28 步')
+    expect(await heading.innerText()).toContain('echo step-35')
+    expect(await cards.count()).toBe(8)
+    expect(await first.getAttribute('aria-expanded')).toBe('true')
+    expect(await rest.evaluate(button => button === document.activeElement)).toBe(true)
+    await rest.press('Enter')
+    const latest = section.locator('[data-message-id="tool-35"]')
+    await latest.waitFor()
+    expect(await latest.locator('.ui-spinner').isVisible()).toBe(true)
+    expect(await cards.count()).toBe(36)
+    expect(await rest.evaluate(button => button === document.activeElement)).toBe(true)
+  })
+
   it("stands a thinking mark where the live turn's text will be, and takes it away when text arrives", async () => {
     await open()
     const past = [
@@ -1800,8 +1928,8 @@ describe('streaming render', () => {
     await open()
     const ago = (minutes: number) => new Date(Date.now() - minutes * 60_000).toISOString()
     const live = { runId: 'r', activity: 'model', since: ago(5), lastEventAt: ago(3) }
-    const withSummary = (extra: object, running: boolean): TaskDetail => {
-      const base = detail(prose(1, 2), { running })
+    const withSummary = (extra: object, running: boolean, messages = prose(1, 2)): TaskDetail => {
+      const base = detail(messages, { running })
       return { ...base, summary: { ...base.summary, ...extra } } as TaskDetail
     }
 
@@ -1818,9 +1946,30 @@ describe('streaming render', () => {
     await line.getByRole('button', { name: '查看', exact: true }).waitFor()
     expect(await line.getByRole('button').allTextContents()).toEqual(['查看'])
 
-    await show(withSummary({ runEnd: { reason: 'process-exited', unknownResultCount: 1, unknownResults: [{ name: 'pnpm test' }] } }, false))
+    const command = (id: string, cmd: string, state: Message['state'], output: string): Message => ({
+      id,
+      role: 'tool',
+      text: '',
+      state,
+      toolName: 'execute',
+      tool: { kind: 'execute', input: JSON.stringify({ command: cmd }), output },
+    })
+    await show(
+      withSummary({ runEnd: { reason: 'process-exited', unknownResultCount: 1, unknownResults: [{ name: 'pnpm test' }] } }, false, [
+        { id: 'user-0', role: 'user', text: '运行测试' },
+        command('done', 'pwd', 'completed', '/workspace'),
+        command('unknown', 'pnpm test', 'failed', '已开始运行\nTOOL_OUTCOME_UNKNOWN'),
+      ]),
+    )
     const end = page.locator('.run-end')
     await end.filter({ hasText: '已退出 · 这一轮没有完成 · 这 1 条命令结果未知，请核对' }).waitFor()
     await end.getByText('pnpm test', { exact: true }).waitFor()
+    const ordinary = page.locator('.steps-row > .process-row')
+    expect(await ordinary.getAttribute('aria-expanded')).toBe('false')
+    const unknown = page.locator('[data-message-id="unknown"].tool-unknown')
+    await unknown.locator('.tool-card-state', { hasText: '结果未知' }).waitFor()
+    await unknown.locator('.tool-card-header').click()
+    await expect.poll(() => unknown.locator('.tool-output').textContent()).toContain('已开始运行')
+    expect(await ordinary.getAttribute('aria-expanded')).toBe('false')
   })
 })

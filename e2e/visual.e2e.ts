@@ -998,29 +998,20 @@ describe('visual capture of the real product', () => {
     const cancelled = await start(PROMPTS.cancelled)
     await allow(await pendingApproval(cancelled))
     await toolRunning(cancelled)
-    // In the detailed view the desktop watches the same tool row cross-fade from its spinner to its cancelled state.
+    // The collapsed work row identifies the active command. Cancellation then puts the stopped command in view.
     const watching = pages.get('desktop')!.page
-    const workSettings = await watching.evaluate(() => {
-      const key = 'latch.preferences'
-      const saved = localStorage.getItem(key)
-      const preferences = JSON.parse(saved ?? '{}') as Record<string, unknown>
-      localStorage.setItem(key, JSON.stringify({ ...preferences, workDisplay: 'all' }))
-      return saved
-    })
     await openSession(
       watching,
       VISUAL_VIEWPORTS.find(item => item.name === 'desktop')!,
       cancelled,
     )
-    await watching.locator('.tool-card .tool-card-icon .ui-spinner').waitFor()
+    const current = watching.locator('.steps-row > .process-row', { hasText: '进行中' })
+    await current.locator('.ui-spinner').waitFor()
+    expect(await current.getAttribute('aria-expanded')).toBe('false')
     await local.json(`tasks/${cancelled}/cancel`, { method: 'POST' })
     await settled(cancelled, 'cancelled')
-    await watching.locator('.tool-card-icon[data-shift] > .ui-status-glyph-leaving .ui-spinner').waitFor({ state: 'attached' })
-    await watching.locator('.tool-card-state[data-shift]', { hasText: '已取消' }).waitFor()
-    await watching.evaluate(saved => {
-      if (saved === null) localStorage.removeItem('latch.preferences')
-      else localStorage.setItem('latch.preferences', saved)
-    }, workSettings)
+    await current.waitFor({ state: 'hidden' })
+    await watching.locator('.tool-card-state', { hasText: '已取消' }).waitFor()
     await home(watching)
     await watchEnded(cancelled)
 

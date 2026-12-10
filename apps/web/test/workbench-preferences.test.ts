@@ -50,10 +50,10 @@ describe('对话 or 看板 on this device', () => {
     }
   })
 
-  it('folds the work by default while retaining every saved work display', () => {
-    for (const raw of [null, '{}', '{"workDisplay":"unknown"}']) expect(parsePreferences(raw).workDisplay).toBe('folded')
-    for (const workDisplay of ['all', 'folded', 'failures'])
-      expect(parsePreferences(JSON.stringify({ workDisplay })).workDisplay).toBe(workDisplay)
+  it('ignores retired work display modes while preserving other device preferences', () => {
+    const expected = parsePreferences('{"theme":"dark","workView":"board"}')
+    for (const workDisplay of ['all', 'failures', 'folded', 'unknown'])
+      expect(parsePreferences(JSON.stringify({ theme: 'dark', workView: 'board', workDisplay }))).toEqual(expected)
   })
 
   it('opens on 看板 where the device had chosen the old 顶栏 layout, until it chooses a view', () => {

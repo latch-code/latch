@@ -326,10 +326,8 @@ it('consults an Agent on selected evidence and from @ without steering Code, the
     await input.fill(DRAFT)
     const row = page.locator(`[data-message-id="${tool.id}"]`)
     async function openTool() {
-      const fold = page.locator('.turn', { has: row }).locator('.work-fold[aria-expanded="false"]')
-      if (await fold.count()) await fold.click()
-      const group = page.locator('.reads-row', { has: row }).locator('> .process-row[aria-expanded="false"]')
-      if (await group.count()) await group.click()
+      const section = page.locator('.steps-row', { has: row }).locator('> .process-row[aria-expanded="false"]')
+      if (await section.count()) await section.click()
       if (!(await row.locator('.tool-output').isVisible())) await row.locator('.tool-card-header').click()
     }
     await openTool()

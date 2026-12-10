@@ -23,7 +23,7 @@ Vitest 驱动浏览器、Electron 与原生。隔离剪贴板，临时 Host。
 
 `native-swift-relay.e2e.ts` 用真实双Go与Swift检查单流、旧能力兼容、首块前后取消与App换代，及移除手机后控制连接仍在；每块复核权限
 
-`stream-delta.e2e.ts` 验证增量与修复；`streaming-render.e2e.ts` 检查长历史定位。
+`stream-delta.e2e.ts` 验证增量与修复；`streaming-render.e2e.ts` 检查折叠与定位。
 
 `helper-home.e2e.ts`：假 ACP，家/默认项/人工任务，三宽深浅、权限失败与平板定时片；跨断点同表单/焦点/未知请求。
 

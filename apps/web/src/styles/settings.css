@@ -849,15 +849,13 @@
     flex: 1;
   }
 }
-/* These choices have three short labels even when each must fit in one third of a narrow phone row. */
+/* Keep each language label within one third of a narrow phone row. */
 @media (max-width: 767.98px) {
-  .settings-row-end > .display-language,
-  :root:lang(en) .settings-row-end > .work-details-choice {
+  .settings-row-end > .display-language {
     min-width: 0;
     grid-auto-columns: minmax(0, 1fr);
   }
-  .settings-row-end > .display-language .ui-segmented-option,
-  :root:lang(en) .settings-row-end > .work-details-choice .ui-segmented-option {
+  .settings-row-end > .display-language .ui-segmented-option {
     min-width: 0;
     padding-inline: var(--sp-4);
   }

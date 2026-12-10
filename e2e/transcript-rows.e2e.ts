@@ -49,7 +49,7 @@ async function turn(sessionId, promptText) {
   }
   if (promptText.includes('排队步骤')) {
     // A call as a real Harness reports it: announced, started, ended, each when the test says so.
-    const stages = ['start', 'end', 'say']
+    const stages = ['start', 'end', 'append', 'say']
     const stage = () => { try { return stages.indexOf(readFileSync(control + '-step', 'utf8').trim()) } catch { return -1 } }
     const until = async value => { while (stage() < stages.indexOf(value)) await wait(20) }
     tool({ toolCallId: 'queue_1', title: 'git status -sb', kind: 'execute', status: 'completed', rawInput: { command: 'git status -sb' } })
@@ -59,6 +59,8 @@ async function turn(sessionId, promptText) {
     tool({ toolCallId: 'queue_3', status: 'in_progress' }, 'tool_call_update')
     await until('end')
     tool({ toolCallId: 'queue_3', status: 'completed', content: [text('notes')] }, 'tool_call_update')
+    await until('append')
+    tool({ toolCallId: 'queue_4', title: 'git diff --stat', kind: 'execute', status: 'completed', rawInput: { command: 'git diff --stat' } })
     await until('say')
     say('看完了。')
     return { stopReason: 'end_turn' }
@@ -79,7 +81,7 @@ async function turn(sessionId, promptText) {
     tool({ toolCallId: 'burst_10', title: 'Read apps/web/test/styles.test.ts', kind: 'read', status: 'completed', locations: [{ path: cwd + '/apps/web/test/styles.test.ts' }] })
     tool({ toolCallId: 'burst_11', title: 'Read e2e/transcript-rows.e2e.ts', kind: 'read', status: 'completed', locations: [{ path: cwd + '/e2e/transcript-rows.e2e.ts' }] })
     tool({ toolCallId: 'burst_12', title: 'git diff --stat', kind: 'execute', status: 'completed', rawInput: { command: 'git diff --stat' } })
-    say('已检查完所有相关文件。')
+    say('已检查完所有相关文件。' + Array.from({ length: 12 }, (_, index) => '\\n\\n第 ' + (index + 1) + ' 项检查结果已记录。').join(''))
     return { stopReason: 'end_turn' }
   }
   say('先看保存逻辑和现有的测试。')
@@ -257,12 +259,6 @@ describe('tool rows and command blocks', () => {
     const name = touch ? '工具行 手机' : '工具行 电脑'
     await enrollBrowser(page, host, { name, dataScope: 'work' })
     await connected(page)
-    // These cases inspect every row on the rail, including the live and settled versions of the same command.
-    await page.evaluate(() => {
-      const key = 'latch.preferences'
-      const saved = JSON.parse(localStorage.getItem(key) ?? '{}') as Record<string, unknown>
-      localStorage.setItem(key, JSON.stringify({ ...saved, workDisplay: 'all' }))
-    })
     // Both ask for the work scope only; the owner lets the computer read project files, as its switch does.
     if (!touch) {
       const device = (await owner.json<{ devices: Device[] }>('devices')).devices.find(item => item.name === name)
@@ -292,6 +288,11 @@ describe('tool rows and command blocks', () => {
     return page
   }
   const block = (page: Page, command: string) => page.locator('.tool-card.is-command').filter({ hasText: command })
+  async function openWorkSections(page: Page) {
+    const summaries = page.locator('.steps-row > .process-row')
+    await summaries.first().waitFor()
+    for (const summary of await summaries.all()) await summary.click()
+  }
 
   it('draws the rail, mono paths and command blocks from what the protocol carries, at every width', async () => {
     for (const [width, height] of [
@@ -302,6 +303,7 @@ describe('tool rows and command blocks', () => {
       for (const theme of ['light', 'dark'] as const) {
         const page = await open(width, height, theme, '命令块的会话')
         try {
+          await openWorkSections(page)
           const running = block(page, RUNNING).filter({ hasNotText: '--reporter' })
           const failed = block(page, FAILING)
           await running.locator('.command-tail').getByText('case 2 of', { exact: false }).waitFor()
@@ -351,6 +353,7 @@ describe('tool rows and command blocks', () => {
             await edit.locator('.tool-card-header').click()
             expect(await edit.locator('.diff-view').count()).toBe(0)
             await open(width, height, theme, '命令块的会话', wide)
+            await openWorkSections(wide)
           }
           // Opening a read row with a long path keeps the file chip, wrapped Path argument and output box inside the card.
           const wideLong = wide.locator('.tool-card').filter({ hasText: 'ToolRowLayout.tsx' })
@@ -419,6 +422,7 @@ describe('tool rows and command blocks', () => {
   it('keeps what the reader looks at in place while a command prints, and opens to the whole output on request', async () => {
     const page = await open(1440, 640, 'light', '命令块的会话')
     try {
+      await page.locator('.steps-row > .process-row').last().click()
       const running = block(page, RUNNING).filter({ hasNotText: '--reporter' })
       await running.locator('.command-tail').getByText('case 2 of', { exact: false }).waitFor()
       // The reader scrolls up to the failed command; new lines below must not move it.
@@ -453,8 +457,7 @@ describe('tool rows and command blocks', () => {
       [390, 844, 'light'],
     ] as const) {
       const settled = await open(width, height, theme, '命令块的会话')
-      // A settled turn folds its work into 「已工作 …」; its rows are under it.
-      await settled.locator('.work-fold[aria-expanded="false"]').click()
+      await openWorkSections(settled)
       const done = block(settled, RUNNING).filter({ hasNotText: '--reporter' })
       // Settled, the command is one row: its output is under it only once it is opened.
       await done.waitFor()
@@ -463,18 +466,18 @@ describe('tool rows and command blocks', () => {
       expect(await done.locator('.command-caret').count()).toBe(0)
       await done.locator('.tool-card-header').click()
       await done.locator('.tool-output').getByText('12 passed (12)', { exact: false }).waitFor()
-      // One left edge for the answer; the rows one small step in on their rail; what a row opens to starts under its
-      // words, or where the row starts on a phone; the command is shown without a field-name column.
+      // The open section uses its own inset rail. Details align with the command text on wide screens and the glyph
+      // on phones. The command is shown without a field-name column.
       const left = (locator: ReturnType<Page['locator']>) => locator.evaluate(element => element.getBoundingClientRect().left)
       const answer = await left(settled.locator('.message-text').first())
       const row = await left(done.locator('.kind-glyph'))
       const words = await left(done.locator('.process-label'))
       const objectLeft = await left(done.locator('.process-object'))
       const evidence = await left(done.locator('.command-evidence'))
-      expect(row - answer).toBeCloseTo(12, 0)
+      expect(row - answer).toBeCloseTo(36, 0)
       expect(words - row).toBeCloseTo(24, 0)
       expect(objectLeft - row).toBeCloseTo(24, 0)
-      expect(evidence - answer).toBeCloseTo(width < 768 ? 12 : 36, 0)
+      expect(evidence - row).toBeCloseTo(width < 768 ? 0 : 24, 0)
       expect(await done.locator('.argument-list').count()).toBe(0)
       // The command is said once: the opened body repeats it only when the row had to cut it short.
       const cutShort = await done
@@ -566,197 +569,181 @@ describe('tool rows and command blocks', () => {
     }
   })
 
-  it('draws a step where it stays from the moment it is announced, at both levels', async () => {
+  it('preserves the focused step, disclosure and position through tool updates and turn settlement', async () => {
     const step = (value: string) => writeFile(`${control}-step`, value)
-    const setWorkDisplay = (value: 'folded' | 'all') =>
-      wide.evaluate(mode => {
-        const key = 'latch.preferences'
-        const saved = JSON.parse(localStorage.getItem(key) ?? '{}') as Record<string, unknown>
-        localStorage.setItem(key, JSON.stringify({ ...saved, workDisplay: mode }))
-      }, value)
+    await step('')
+    const title = '排队步骤的会话'
+    const { sessionId } = await owner.json<{ sessionId: string }>('tasks', {
+      method: 'POST',
+      body: { harnessId: 'rows-agent', prompt: '排队步骤', requestId: randomUUID() },
+    })
+    await owner.json(`tasks/${sessionId}`, { method: 'PATCH', body: { title } })
+    const state = async () => (await detail(sessionId)).messages.find(message => message.id.endsWith('queue_3'))?.state
+    await poll(async () => (await state()) === 'queued', 'the announced call')
+    const page = await open(1440, 900, 'light', title)
     try {
-      for (const level of ['all', 'folded'] as const) {
-        await step('')
-        const title = `排队步骤的会话 ${level}`
-        const { sessionId } = await owner.json<{ sessionId: string }>('tasks', {
-          method: 'POST',
-          body: { harnessId: 'rows-agent', prompt: '排队步骤', requestId: randomUUID() },
-        })
-        await owner.json(`tasks/${sessionId}`, { method: 'PATCH', body: { title } })
-        const state = async () => (await detail(sessionId)).messages.find(message => message.id.endsWith('queue_3'))?.state
-        await poll(async () => (await state()) === 'queued', 'the announced call')
-        await setWorkDisplay(level)
-        const page = await open(1440, 900, 'light', title)
-        try {
-          const row = page.locator('[data-message-id$="queue_3"]')
-          const first = page.locator('.work-rows > *').first()
-          // Where the row is drawn: 0 as a row of the turn's work, 1 inside a section. It is in the document once.
-          const depth = () => row.evaluateAll(rows => rows.map(item => (item.closest('.reads-rows') ? 1 : 0)))
-          const shape = () => page.locator('.work-rows > *').evaluateAll(items => items.map(item => item.className.split(' ')[0]))
-          const top = () => first.evaluate(element => element.getBoundingClientRect().top)
-          // 全部显示 lists every step of a running turn; 收起 keeps them in one section whose row says what runs.
-          const where = level === 'all' ? [0] : [1]
-          const rows = level === 'all' ? ['tool-card', 'tool-card', 'tool-card'] : ['reads-row']
-          const head = page.locator('.work-rows > .steps-row > .process-row')
-          await row.first().waitFor({ state: 'attached' })
-          if (level === 'folded') await expect.poll(() => head.innerText()).toContain('cat notes.txt')
-          expect(await depth()).toEqual(where)
-          expect(await shape()).toEqual(rows)
-          const before = await top()
-          const reply = page.locator('.turn-reply').last()
-          const tall = () => reply.evaluate(element => element.getBoundingClientRect().height)
-          let height = await tall()
-          for (const [next, stateName] of [
-            ['start', 'running'],
-            ['end', 'completed'],
-          ] as const) {
-            await step(next)
-            await poll(async () => (await state()) === stateName, `the ${stateName} call`)
-            if (level === 'folded') await expect.poll(() => head.innerText()).toContain(next === 'end' ? '运行 3 条命令' : 'cat notes.txt')
-            else await expect.poll(() => row.getAttribute('class')).toContain(`tool-${stateName}`)
-            // The row did not change its container, no group formed around it, and nothing above it moved.
-            expect(await depth()).toEqual(where)
-            expect(await shape()).toEqual(rows)
-            expect(await top()).toBeCloseTo(before, 0)
-            // The reply never gets shorter while it runs: nothing is taken away under a reader following its end.
-            const now = await tall()
-            expect(now).toBeGreaterThanOrEqual(height - 0.5)
-            height = now
-          }
-          const line = page.locator('.turn-reply > .thinking-line')
-          if (level === 'folded') {
-            // Between two steps the turn's indicator stays on the section: no line below it comes and goes.
-            expect(await line.count()).toBe(0)
-            expect(await head.locator('.ui-spinner').count()).toBe(1)
-          } else {
-            // 全部显示 says it on a line under the reply, which hangs below it and takes no height of its own.
-            await line.waitFor()
-            const [hung, box] = await Promise.all([line.boundingBox(), reply.boundingBox()])
-            expect(hung!.y).toBeGreaterThanOrEqual(box!.y + box!.height - 1)
-            expect(await tall()).toBeCloseTo(height, 0)
-          }
-          for (const [width, tallness, theme] of [
-            [390, 844, 'dark'],
-            [768, 1024, 'light'],
-          ] as const) {
-            await page.setViewportSize({ width, height: tallness })
-            await page.emulateMedia({ colorScheme: theme })
-            await row.first().waitFor({ state: 'attached' })
-            await noHorizontalOverflow(page)
-            await page.screenshot({ path: `${OUTPUT}/c1-between-steps-${level}--${width}--${theme}.png`, animations: 'disabled' })
-          }
-        } catch (error) {
-          await page.screenshot({ path: `${OUTPUT}/failed-queued-${level}.png` })
-          throw error
-        } finally {
-          await step('say')
-          await poll(async () => (await detail(sessionId)).summary.status === 'idle', 'the queued-step session to settle')
-        }
-        if (level === 'all') {
-          // Once the turn has settled its three finished steps are one counted row, inside the turn's fold.
-          await page.setViewportSize({ width: 1440, height: 900 })
-          await expect.poll(() => page.locator('.work-rows > .reads-row').count()).toBe(1)
-        }
+      const section = page.locator('.work-rows > .steps-row')
+      const summary = section.locator('> .process-row')
+      const row = section.locator('[data-message-id$="queue_3"]')
+      const header = row.locator('.tool-card-header')
+      const top = () => summary.evaluate(element => element.getBoundingClientRect().top)
+      await expect.poll(() => summary.innerText()).toContain('cat notes.txt')
+      expect(await row.isVisible()).toBe(false)
+      expect(await section.count()).toBe(1)
+      const before = await top()
+      await summary.press('Enter')
+      await header.waitFor()
+      await header.focus()
+      await header.evaluate(element => element.setAttribute('data-owned-node', 'queued-step'))
+      const checkStep = async () => {
+        expect(await row.count()).toBe(1)
+        expect(await header.getAttribute('data-owned-node')).toBe('queued-step')
+        expect(await header.evaluate(element => element === document.activeElement)).toBe(true)
+        expect(await summary.getAttribute('aria-expanded')).toBe('true')
+        expect(await top()).toBeCloseTo(before, 0)
       }
+      await checkStep()
+
+      await step('start')
+      await expect.poll(() => row.getAttribute('class')).toContain('tool-running')
+      expect(await summary.innerText()).toContain('cat notes.txt')
+      await checkStep()
+
+      await step('end')
+      await expect.poll(() => summary.innerText()).toContain('运行 3 条命令')
+      expect(await page.locator('.turn-reply > .thinking-line').count()).toBe(0)
+      expect(await summary.locator('.ui-spinner').count()).toBe(1)
+      await checkStep()
+
+      await step('append')
+      await expect.poll(() => summary.innerText()).toContain('运行 4 条命令')
+      await section.locator('[data-message-id$="queue_4"]').waitFor()
+      await checkStep()
+      for (const [width, tallness, theme] of [
+        [390, 844, 'dark'],
+        [768, 1024, 'light'],
+      ] as const) {
+        await page.setViewportSize({ width, height: tallness })
+        await page.emulateMedia({ colorScheme: theme })
+        await noHorizontalOverflow(page)
+        await page.screenshot({ path: `${OUTPUT}/c1-between-steps--${width}--${theme}.png`, animations: 'disabled' })
+      }
+      await page.setViewportSize({ width: 1440, height: 900 })
+      await header.focus()
+      await step('say')
+      await page.getByText('看完了。', { exact: true }).waitFor()
+      await checkStep()
+      expect(await summary.locator('.ui-spinner').count()).toBe(0)
+    } catch (error) {
+      await page.screenshot({ path: `${OUTPUT}/failed-queued.png` })
+      throw error
     } finally {
-      await setWorkDisplay('all')
+      await step('say')
+      await poll(async () => (await detail(sessionId)).summary.status === 'idle', 'the queued-step session to settle')
     }
   })
 
   it('aligns every step in a folded work list whether a row has a verb or not', async () => {
-    const setWorkDisplay = (page: Page, value: 'folded' | 'all') =>
-      page.evaluate(mode => {
-        const key = 'latch.preferences'
-        const saved = JSON.parse(localStorage.getItem(key) ?? '{}') as Record<string, unknown>
-        localStorage.setItem(key, JSON.stringify({ ...saved, workDisplay: mode }))
-      }, value)
-    try {
-      await setWorkDisplay(phone, 'folded')
-      await setWorkDisplay(wide, 'folded')
-      for (const [width, height, theme] of [
-        [1440, 900, 'light'],
-        [1440, 900, 'dark'],
-        [768, 1024, 'light'],
-        [390, 844, 'light'],
-        [390, 844, 'dark'],
-      ] as const) {
-        const page = await open(width, height, theme, '折叠步骤的会话')
-        try {
-          const section = page.locator('.steps-row').first()
-          await section.locator('> .process-row').click()
-          const list = section.locator('.reads-rows')
-          await list.getByText('Run manage_task', { exact: true }).waitFor()
-          const left = (locator: ReturnType<Page['locator']>) => locator.evaluate(element => element.getBoundingClientRect().left)
-          const otherRow = list.locator('.tool-card').filter({ hasText: 'Run manage_task' })
-          const plainCmdRow = list.locator('.tool-card').filter({ hasText: 'git grep -n' })
-          const readRow = list.locator('.tool-card[data-kind="read"]').filter({ hasText: 'store.ts' })
-          const monoCmdRow = list.locator('.tool-card.is-command').filter({ hasText: 'git status --short' })
-          const thoughtRow = list.locator('.thinking-toggle').first()
+    for (const [width, height, theme] of [
+      [1440, 900, 'light'],
+      [1440, 900, 'dark'],
+      [768, 1024, 'light'],
+      [390, 844, 'light'],
+      [390, 844, 'dark'],
+    ] as const) {
+      const page = await open(width, height, theme, '折叠步骤的会话')
+      try {
+        const section = page.locator('.steps-row').first()
+        await section.locator('> .process-row').click()
+        const list = section.locator('.reads-rows')
+        await list.getByText('Run manage_task', { exact: true }).waitFor()
+        const left = (locator: ReturnType<Page['locator']>) => locator.evaluate(element => element.getBoundingClientRect().left)
+        const otherRow = list.locator('.tool-card').filter({ hasText: 'Run manage_task' })
+        const plainCmdRow = list.locator('.tool-card').filter({ hasText: 'git grep -n' })
+        const readRow = list.locator('.tool-card[data-kind="read"]').filter({ hasText: 'store.ts' })
+        const monoCmdRow = list.locator('.tool-card.is-command').filter({ hasText: 'git status --short' })
+        const thoughtRow = list.locator('.thinking-toggle').first()
 
-          // No row in the list renders an empty verb span.
-          expect(await list.locator('.process-verb:empty').count()).toBe(0)
+        // No row in the list renders an empty verb span.
+        expect(await list.locator('.process-verb:empty').count()).toBe(0)
 
-          const glyphLeft = await left(readRow.locator('.kind-glyph'))
-          for (const row of [otherRow, plainCmdRow, monoCmdRow]) {
-            expect(await left(row.locator('.kind-glyph'))).toBeCloseTo(glyphLeft, 0)
-          }
-          const expectedTextLeft = glyphLeft + 24
-          expect(await left(otherRow.locator('.process-object'))).toBeCloseTo(expectedTextLeft, 0)
-          expect(await left(plainCmdRow.locator('.process-object'))).toBeCloseTo(expectedTextLeft, 0)
-          expect(await left(readRow.locator('.process-verb'))).toBeCloseTo(expectedTextLeft, 0)
-          expect(await left(monoCmdRow.locator('.process-object'))).toBeCloseTo(expectedTextLeft, 0)
-          expect(await left(thoughtRow.locator('.thinking-label'))).toBeCloseTo(expectedTextLeft, 0)
-          await noHorizontalOverflow(page)
-          await page.screenshot({ path: `${OUTPUT}/folded-align--${width}--${theme}.png`, animations: 'disabled' })
-        } catch (error) {
-          await page.screenshot({ path: `${OUTPUT}/failed-folded-${width}-${theme}.png` })
-          throw error
+        const glyphLeft = await left(readRow.locator('.kind-glyph'))
+        for (const row of [otherRow, plainCmdRow, monoCmdRow]) {
+          expect(await left(row.locator('.kind-glyph'))).toBeCloseTo(glyphLeft, 0)
         }
+        const expectedTextLeft = glyphLeft + 24
+        expect(await left(otherRow.locator('.process-object'))).toBeCloseTo(expectedTextLeft, 0)
+        expect(await left(plainCmdRow.locator('.process-object'))).toBeCloseTo(expectedTextLeft, 0)
+        expect(await left(readRow.locator('.process-verb'))).toBeCloseTo(expectedTextLeft, 0)
+        expect(await left(monoCmdRow.locator('.process-object'))).toBeCloseTo(expectedTextLeft, 0)
+        expect(await left(thoughtRow.locator('.thinking-label'))).toBeCloseTo(expectedTextLeft, 0)
+        await noHorizontalOverflow(page)
+        await page.screenshot({ path: `${OUTPUT}/folded-align--${width}--${theme}.png`, animations: 'disabled' })
+      } catch (error) {
+        await page.screenshot({ path: `${OUTPUT}/failed-folded-${width}-${theme}.png` })
+        throw error
       }
-      // A longer multi-burst list keeps even row gaps across the 显示其余 N 步 disclosure and adds breathing room before later thoughts.
-      for (const [width, height, theme] of [
-        [1440, 900, 'dark'],
-        [1440, 900, 'light'],
-        [390, 844, 'dark'],
-      ] as const) {
-        const page = await open(width, height, theme, '多段折叠步骤的会话')
-        try {
-          const section = page.locator('.steps-row').first()
-          await section.locator('> .process-row').click()
-          const list = section.locator('.reads-rows')
-          const more = list.locator('.steps-rest')
-          await more.waitFor()
-          await page.screenshot({ path: `${OUTPUT}/folded-burst-capped--${width}--${theme}.png`, animations: 'disabled' })
-          await more.click()
-          await list.getByText('git diff --stat', { exact: true }).waitFor()
-          const rects = await list.evaluate(root => {
-            const items = [
-              ...root.querySelectorAll<HTMLElement>(':scope > :not(.steps-rest-body), .steps-rest-body > .ui-collapse-inner > *'),
-            ]
-            return items.map(item => ({
-              kind: item.classList.contains('thinking') ? 'thinking' : 'tool',
-              top: item.getBoundingClientRect().top,
-              bottom: item.getBoundingClientRect().bottom,
-              height: item.getBoundingClientRect().height,
-            }))
-          })
-          // 3 thoughts + 12 tool rows; step 8 → step 9 crosses the steps-rest-body boundary and keeps the same step gap.
-          expect(rects).toHaveLength(15)
-          const stepGap = rects[2]!.top - rects[1]!.bottom
-          const boundaryGap = rects[10]!.top - rects[9]!.bottom
-          const phaseGap = rects[6]!.top - rects[5]!.bottom
-          expect(boundaryGap).toBeCloseTo(stepGap, 0)
-          expect(phaseGap).toBeGreaterThan(stepGap)
-          await noHorizontalOverflow(page)
-          await page.screenshot({ path: `${OUTPUT}/folded-burst-all--${width}--${theme}.png`, animations: 'disabled' })
-        } catch (error) {
-          await page.screenshot({ path: `${OUTPUT}/failed-burst-${width}-${theme}.png` })
-          throw error
-        }
+    }
+    // A longer multi-burst list keeps even row gaps across the 显示其余 N 步 disclosure and adds breathing room before later thoughts.
+    for (const [width, height, theme] of [
+      [1440, 900, 'dark'],
+      [1440, 900, 'light'],
+      [390, 844, 'dark'],
+    ] as const) {
+      const page = await open(width, height, theme, '多段折叠步骤的会话')
+      try {
+        const section = page.locator('.steps-row').first()
+        await section.locator('> .process-row').click()
+        const list = section.locator('.reads-rows')
+        const more = list.locator('.steps-rest')
+        await more.waitFor()
+        await page.screenshot({ path: `${OUTPUT}/folded-burst-capped--${width}--${theme}.png`, animations: 'disabled' })
+        await more.evaluate(button => button.scrollIntoView({ block: 'center' }))
+        await more.focus()
+        // Read above the end: opening and closing the extra steps should leave the reader at this control.
+        await more.hover()
+        const scrollTop = () => page.locator('.transcript').evaluate(element => element.scrollTop)
+        const beforeWheel = await scrollTop()
+        await page.mouse.wheel(0, -48)
+        await page.locator('.jump-latest').waitFor()
+        await expect.poll(scrollTop).toBeLessThan(beforeWheel)
+        const top = () => more.evaluate(button => button.getBoundingClientRect().top)
+        const before = await top()
+        await more.press('Space')
+        await list.getByText('git diff --stat', { exact: true }).waitFor()
+        expect(await more.getAttribute('aria-expanded')).toBe('true')
+        expect(await more.evaluate(button => button === document.activeElement)).toBe(true)
+        expect(await top()).toBeCloseTo(before, 0)
+        const rects = await list.evaluate(root => {
+          const items = [
+            ...root.querySelectorAll<HTMLElement>(
+              ':scope > :not(.steps-rest, .steps-rest-body), .steps-rest-body > .ui-collapse-inner > *',
+            ),
+          ]
+          return items.map(item => ({
+            kind: item.classList.contains('thinking') ? 'thinking' : 'tool',
+            top: item.getBoundingClientRect().top,
+            bottom: item.getBoundingClientRect().bottom,
+            height: item.getBoundingClientRect().height,
+          }))
+        })
+        // 3 thoughts + 12 tool rows; the rest button stays at the boundary. Row gaps within each list still match.
+        expect(rects).toHaveLength(15)
+        const stepGap = rects[2]!.top - rects[1]!.bottom
+        const restGap = rects[14]!.top - rects[13]!.bottom
+        const phaseGap = rects[6]!.top - rects[5]!.bottom
+        expect(restGap).toBeCloseTo(stepGap, 0)
+        expect(phaseGap).toBeGreaterThan(stepGap)
+        await noHorizontalOverflow(page)
+        await page.screenshot({ path: `${OUTPUT}/folded-burst-all--${width}--${theme}.png`, animations: 'disabled' })
+        await more.press('Enter')
+        expect(await more.getAttribute('aria-expanded')).toBe('false')
+        expect(await more.evaluate(button => button === document.activeElement)).toBe(true)
+        expect(await top()).toBeCloseTo(before, 0)
+      } catch (error) {
+        await page.screenshot({ path: `${OUTPUT}/failed-burst-${width}-${theme}.png` })
+        throw error
       }
-    } finally {
-      await setWorkDisplay(phone, 'all')
-      await setWorkDisplay(wide, 'all')
     }
   })
 })

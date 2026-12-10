@@ -33,7 +33,7 @@ async function capture(page: Page, width: number, language: 'en' | 'zh-CN', surf
 
 /** A reachable segment can still have text clipped by its card. */
 async function wholeLanguageButtons(page: Page) {
-  const overflow = await page.locator('.display-language, .work-details-choice').evaluateAll(controls =>
+  const overflow = await page.locator('.display-language').evaluateAll(controls =>
     controls.flatMap(control => {
       const card = control.closest('.settings-card')?.getBoundingClientRect()
       return [...control.querySelectorAll<HTMLElement>('.ui-segmented-label')].flatMap(label => {

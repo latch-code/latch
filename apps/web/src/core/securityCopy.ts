@@ -1676,7 +1676,6 @@ export const JUDGED_COPY = defineCopy(
       detail: reason ? `模型的理由：${reason}` : '模型的回答无法使用，这次调用照常问你。',
     }),
     /** In a folded turn's words. */
-    deniedCount: (count: number) => `模型拦下 ${count} 次`,
     reviewNote: (agent: string) => `这是 ${agent} 自己的模型代你做的判断，不是你的批准；它拦下的在这里不能改为允许。`,
     unasked: '没有问你',
     unaskedNote: (agent: string) => `${agent} 当时由它的模型代你决定，没有问你就运行了；Latch 不知道是它的规则还是模型放行的。`,
@@ -1690,7 +1689,6 @@ export const JUDGED_COPY = defineCopy(
     ruleNote: (agent: string) =>
       `${agent} 按它自己的权限规则或当前模式拦下了这次调用，没有运行；模式拦下的，在「权限」换一档后可以放行，规则拦下的要改 ${agent} 自己的权限设置。`,
     /** In a folded turn's words. */
-    ruleBlockedCount: (count: number) => `规则拦下 ${count} 次`,
   },
   {
     review: (agent: string) => `${agent}’s model review`,
@@ -1707,7 +1705,6 @@ export const JUDGED_COPY = defineCopy(
             : 'The model did not judge; you were asked',
       detail: reason ? `The model’s reason: ${reason}` : 'The model’s answer could not be used, so you were asked as usual.',
     }),
-    deniedCount: (count: number) => plural(count, { one: 'Model blocked {n} time', other: 'Model blocked {n} times' }),
     reviewNote: (agent: string) =>
       `This is ${agent}’s own model judging for you, not your approval; what it blocked cannot be changed to allowed here.`,
     unasked: 'Did not ask you',
@@ -1720,7 +1717,6 @@ export const JUDGED_COPY = defineCopy(
     blockedByRule: (agent: string, reason?: string) => `Blocked by ${agent}’s own rules or current mode${reason ? `: ${reason}` : ''}`,
     ruleNote: (agent: string) =>
       `${agent} blocked this call by its own permission rules or current mode, and it did not run. If the mode blocked it, choose another level in Permissions to allow it; if a rule blocked it, change ${agent}’s own permission settings.`,
-    ruleBlockedCount: (count: number) => plural(count, { one: 'Rules blocked {n} time', other: 'Rules blocked {n} times' }),
   },
 )
 

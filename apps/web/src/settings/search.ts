@@ -28,8 +28,7 @@ const SECTION_GROUPS: Partial<Record<SettingsSection, readonly SettingsAnchor[]>
 /** The words of a section that are not a group's: its first group and the pages it opens. */
 const SECTION_TERMS = defineCopy<Partial<Record<SettingsSection, string>>>(
   {
-    general:
-      '布局 侧栏 顶栏 按项目 按状态 发送消息 发送键 回车 听写 麦克风 运行中 排队 立即发送 工作过程 新文档 自动打开 语言 界面语言 引导',
+    general: '布局 侧栏 顶栏 按项目 按状态 发送消息 发送键 回车 听写 麦克风 运行中 排队 立即发送 新文档 自动打开 语言 界面语言 引导',
     providers: '服务 密钥 key 添加服务 添加模型服务 单价 预算',
     engines: '新会话默认 默认 上次所用 已安装 可以安装 怎么装 开源 专有 自定义启动方式 启动方式 环境变量 命令 agent',
     mcp: 'mcp 服务器 工具 连接器 npx 命令',
@@ -44,8 +43,7 @@ const SECTION_TERMS = defineCopy<Partial<Record<SettingsSection, string>>>(
     about: '版本 许可与条款 更新',
   },
   {
-    general:
-      'layout sidebar title bar project status send enter dictation microphone queue steer work details documents auto open language guide',
+    general: 'layout sidebar title bar project status send enter dictation microphone queue steer documents auto open language guide',
     providers: 'service key add model service price spend budget',
     engines:
       'default new sessions last used installed install how to install open source proprietary startup command environment variables Agent',
