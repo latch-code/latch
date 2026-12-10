@@ -1691,7 +1691,8 @@ describe('visual capture of the real product', () => {
         const snapshot: AppSnapshot = await response.json()
         await route.fulfill({ response, json: { ...snapshot, approvals: withoutApprovalMetadata(snapshot.approvals) } })
       })
-      await target.route(`**/link/api/tasks/${sessions.r1}`, async route => {
+      const approvalSessionDetail = (url: URL) => url.pathname === `/link/api/tasks/${sessions.r1}`
+      await target.route(approvalSessionDetail, async route => {
         if (route.request().method() !== 'GET') return route.fallback()
         const headers = { ...route.request().headers() }
         delete headers['if-none-match']
@@ -1710,7 +1711,7 @@ describe('visual capture of the real product', () => {
         await reachable(fallback.getByRole('button', { name: '拒绝', exact: true }))
         await recorder.capture(target, viewport, 'approval-missing-risk', 'missing optional approval metadata: conservative R2')
       } finally {
-        await target.unroute(`**/link/api/tasks/${sessions.r1}`)
+        await target.unroute(approvalSessionDetail)
         await target.unroute('**/link/api/snapshot')
       }
 
