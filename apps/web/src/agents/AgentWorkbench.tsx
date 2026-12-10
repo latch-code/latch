@@ -32,6 +32,7 @@ import { ConnectionBanners } from '../shell/ConnectionBanners.tsx'
 import { WorkbenchDecision } from '../shell/WorkbenchDecision.tsx'
 import type { ShellState } from '../shell/useShellLayout.tsx'
 import { AgentAvatar } from './AgentAvatar.tsx'
+import { ExternalMessages, externalTopics } from './ExternalMessages.tsx'
 import { agentOpening } from './AgentChat.tsx'
 import { BatchApprovalAction } from './BatchApprovalAction.tsx'
 import { ProfileSlot } from './AgentProfile.tsx'
@@ -64,7 +65,7 @@ const COPY = defineCopy(
     needsYou: '需要你',
     running: '进行中',
     waitingReturn: '在等交回',
-    schedulesAndThreads: '定时与外部话题',
+    schedulesAndThreads: '定时与其他话题',
     completed: '最近完成与交回',
     capabilities: '已开启的能力',
     capCode: '代码派发',
@@ -91,9 +92,9 @@ const COPY = defineCopy(
     manageSchedules: '管理定时',
     enabled: (name: string) => `${name} 开启`,
     next: (time: string) => `下次 ${time}`,
-    externalThreads: '外部与定时话题',
+    externalThreads: '其他话题',
     threadScheduled: '定时会话',
-    threadExternal: '外部话题',
+    threadExternal: '话题',
     firstStepTitle: '还没开始工作',
     firstStepHint: '点一个任务直接带入输入框，或打开对话说出你的目标。',
     openResult: '查看结果',
@@ -116,7 +117,7 @@ const COPY = defineCopy(
     needsYou: 'Needs you',
     running: 'In progress',
     waitingReturn: 'Waiting for return',
-    schedulesAndThreads: 'Schedules & external threads',
+    schedulesAndThreads: 'Schedules & other threads',
     completed: 'Recently completed',
     capabilities: 'Active capabilities',
     capCode: 'Code tasks',
@@ -143,9 +144,9 @@ const COPY = defineCopy(
     manageSchedules: 'Manage schedules',
     enabled: (name: string) => `Enable ${name}`,
     next: (time: string) => `Next ${time}`,
-    externalThreads: 'External & scheduled threads',
+    externalThreads: 'Other threads',
     threadScheduled: 'Scheduled',
-    threadExternal: 'External thread',
+    threadExternal: 'Thread',
     firstStepTitle: 'Ready for its first task',
     firstStepHint: 'Pick a quick step to prefill the input, or open chat and describe your goal.',
     openResult: 'View result',
@@ -316,7 +317,13 @@ export function AgentWorkbench({ shell, owner, onBack }: { shell: ShellState; ow
   const confirming = snapshot.customAgents === undefined
   const missing = !confirming && agent === undefined
   const name = agent?.name ?? ''
+  const incoming = useMemo(
+    () => externalTopics(snapshot.tasks, snapshot.pluginTopics, owner),
+    [snapshot.pluginTopics, snapshot.tasks, owner],
+  )
   const data = useMemo(() => agentWorkbenchData(snapshot, owner, shell.stopping), [snapshot, owner, shell.stopping])
+  const incomingIds = new Set(incoming.map(({ task }) => task.id))
+  const otherTopics = data.otherTopics.filter(task => !incomingIds.has(task.id))
   const { read: proposalRead, reload: reloadProposals } = useProposals(snapshot, locked || missing ? null : owner)
   const refreshShell = shell.refresh
   const writes = useAgentWrites(
@@ -452,6 +459,8 @@ export function AgentWorkbench({ shell, owner, onBack }: { shell: ShellState; ow
                     </Button>
                   </div>
                 </section>
+
+                <ExternalMessages key={owner} shell={shell} topics={incoming} />
 
                 {(data.attentionSessions.length > 0
                   || data.attentionDelegated.length > 0
@@ -601,7 +610,7 @@ export function AgentWorkbench({ shell, owner, onBack }: { shell: ShellState; ow
                   </section>
                 )}
 
-                {(schedulesOn || data.otherTopics.length > 0) && (
+                {(schedulesOn || otherTopics.length > 0) && (
                   <section className="agent-wb-split" aria-label={COPY.schedulesAndThreads}>
                     {schedulesOn && (!agent?.workComputer || data.schedules.length > 0) && (
                       <div className="agent-wb-card" aria-label={COPY.schedules}>
@@ -672,17 +681,17 @@ export function AgentWorkbench({ shell, owner, onBack }: { shell: ShellState; ow
                       </div>
                     )}
 
-                    {data.otherTopics.length > 0 && (
+                    {otherTopics.length > 0 && (
                       <div className="agent-wb-card" aria-label={COPY.externalThreads}>
                         <header className="agent-wb-card-head">
                           <span className="agent-wb-card-title">
                             <Icon icon={HistoryGlyph} size={14} />
                             <h3>{COPY.externalThreads}</h3>
-                            <Count value={data.otherTopics.length} />
+                            <Count value={otherTopics.length} />
                           </span>
                         </header>
                         <ul className="work-overview-list">
-                          {data.otherTopics.slice(0, 6).map(task => (
+                          {otherTopics.slice(0, 6).map(task => (
                             <li key={task.id}>
                               <TopicItemRow shell={shell} task={task} frozen={frozen} asking={asking} />
                             </li>

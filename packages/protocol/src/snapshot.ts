@@ -106,6 +106,8 @@ export interface AppSnapshot {
   generalAgent?: GeneralAgentSummary
   /** Stable interactive chats by Agent owner, under the same scope as customAgents. */
   agentChats?: Record<string, PersonalAgentChat>
+  /** Open plugin-triggered topics under the same scope, with the latest inbound time known to the Host. */
+  pluginTopics?: Array<{ sessionId: string; receivedAt: string }>
   /** 定时任务, under the same condition. */
   automations?: AutomationSummary[]
   /** Memory proposals by owner (an Agent's ID or `general`), under the same condition: counts only, never their text. */

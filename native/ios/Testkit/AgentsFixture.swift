@@ -164,7 +164,8 @@ func phoneAgentsFixture(_ input: [String: Any]) throws -> [String: Any] {
         "owners": snapshot["tasks"].array.map { PhoneAgents.ownerName(snapshot, task: $0) ?? "" },
         "closedWindow": [PhoneAgents.entries(snapshot, windowOpen: false).count, PhoneAgents.automations(snapshot, id: PhoneAgents.generalId, windowOpen: false) == nil ? 0 : 1,
             PhoneAgents.withoutPrivate(snapshot)["customAgents"] == .null && PhoneAgents.withoutPrivate(snapshot)["automations"] == .null
-                && PhoneAgents.withoutPrivate(snapshot)["agentProposals"] == .null ? 0 : 1],
+                && PhoneAgents.withoutPrivate(snapshot)["agentProposals"] == .null
+                && PhoneAgents.withoutPrivate(snapshot)["pluginTopics"] == .null ? 0 : 1],
         "ownersClosed": snapshot["tasks"].array.map { PhoneAgents.ownerName(snapshot, task: $0, windowOpen: false) ?? "" },
         "automations": agents.map { PhoneAgents.automations(snapshot, id: $0["id"].string ?? "")?.compactMap { $0["name"].string } ?? [] },
         "generalAutomations": PhoneAgents.automations(snapshot, id: PhoneAgents.generalId)?.compactMap { $0["name"].string } ?? [],

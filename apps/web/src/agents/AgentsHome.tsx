@@ -28,6 +28,7 @@ import type { ShellState } from '../shell/useShellLayout.tsx'
 import { DelegatedAttention, delegatedAttention } from './DelegatedAttention.tsx'
 import { BatchApprovalAction } from './BatchApprovalAction.tsx'
 import { AgentAvatar } from './AgentAvatar.tsx'
+import { ExternalMessages, externalTopics } from './ExternalMessages.tsx'
 import { agentOpening } from './AgentChat.tsx'
 import { AgentsSpaceList, shellRoster } from './AgentsSpaceList.tsx'
 import { AGENT_DELIVERY_COPY, findAgent, readsAgents, RUN_WORDS } from './model.ts'
@@ -305,6 +306,7 @@ export function AgentsHome({ shell, compact = false }: { shell: ShellState; comp
     () => agentsHomeData({ snapshot, stopping: shell.stopping }),
     [snapshot, shell.stopping],
   )
+  const incoming = useMemo(() => externalTopics(snapshot.tasks, snapshot.pluginTopics), [snapshot.pluginTopics, snapshot.tasks])
   const frozen = useLastConfirmed(shell.connection, snapshot)
   const locked = !readsAgents(snapshot)
   const rows = locked ? [] : shellRoster(shell)
@@ -464,6 +466,7 @@ export function AgentsHome({ shell, compact = false }: { shell: ShellState; comp
             <More total={attention.length} open={expanded} onToggle={() => setExpanded(value => !value)} />
           </section>
         )}
+        <ExternalMessages shell={shell} topics={incoming} showOwner />
         {runningTotal > 0 && (
           <section aria-label={COPY.working} className="agents-home-working">
             <header className="work-overview-group-heading">
@@ -635,7 +638,10 @@ export function AgentsHome({ shell, compact = false }: { shell: ShellState; comp
                     ))}
                   </ul>
                 )
-              : !results.length && !upcoming.length && (first ? <FirstTask shell={shell} row={first} /> : <NoAgents shell={shell} />))}
+              : !incoming.length
+                && !results.length
+                && !upcoming.length
+                && (first ? <FirstTask shell={shell} row={first} /> : <NoAgents shell={shell} />))}
         {upcoming.length > 0 && (
           <section aria-label={COPY.nextRun}>
             <header className="work-overview-group-heading">

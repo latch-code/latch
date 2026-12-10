@@ -1,6 +1,6 @@
 import { setTimeout as delay } from 'node:timers/promises'
 import { z } from 'zod'
-import { CUSTOM_AGENT_ID, GENERAL_AGENT_ID } from '@latch-code/protocol'
+import { CUSTOM_AGENT_ID, GENERAL_AGENT_ID, type AppSnapshot, type TaskSummary } from '@latch-code/protocol'
 import {
   AppError,
   type PluginAgentBridge,
@@ -152,6 +152,24 @@ export class PluginTriggers {
       || Object.values(state.threads).some(item => item.sessionId === sessionId)
       || Object.values(state.receipts).some(item => item.sessionId === sessionId)
     )
+  }
+
+  topics(visible: readonly TaskSummary[]): NonNullable<AppSnapshot['pluginTopics']> {
+    return this.journal.read(state => {
+      const known = new Set(state.sessions)
+      const latest = new Map<string, string>()
+      const note = (sessionId: string, at: string) => {
+        if (at > (latest.get(sessionId) ?? '')) latest.set(sessionId, at)
+      }
+      for (const thread of Object.values(state.threads)) note(thread.sessionId, thread.updatedAt)
+      for (const receipt of Object.values(state.receipts)) note(receipt.sessionId, receipt.at)
+      return visible.flatMap(task => {
+        if (task.archived || !(task.agent || task.generalChat)) return []
+        // A legacy topic may outlive both bounded indices. Only its creation can still date an inbound turn.
+        const receivedAt = latest.get(task.id) ?? (known.has(task.id) ? task.createdAt : undefined)
+        return receivedAt ? [{ sessionId: task.id, receivedAt }] : []
+      })
+    })
   }
 
   bridgeFor(pluginId: string): PluginAgentBridge {

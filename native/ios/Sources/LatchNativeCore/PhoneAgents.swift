@@ -213,7 +213,7 @@ public enum PhoneAgents {
     /** The snapshot with what only a content window may show taken out, for when a window closes. */
     public static func withoutPrivate(_ snapshot: NativeJSON) -> NativeJSON {
         guard case var .object(value) = snapshot else { return snapshot }
-        for key in ["customAgents", "generalAgent", "agentChats", "automations", "agentProposals", "agentResults", "computer"] { value.removeValue(forKey: key) }
+        for key in ["customAgents", "generalAgent", "agentChats", "automations", "agentProposals", "agentResults", "pluginTopics", "computer"] { value.removeValue(forKey: key) }
         return PhoneWorkItems.withoutBody(PhoneSessions.withoutTeams(.object(value)))
     }
     public static func validId(_ id: String) -> Bool { id == generalId || LinkBytes.matches(id, "agt_[a-f0-9-]{36}") }

@@ -6,7 +6,7 @@
 | --- | --- |
 | `src/core/` | API、流同步、阅读位置、身份权限、确认、桌面桥 |
 | `src/shell/` | 壳、路由、会话；概要分列成员与子 Agent，改动读 Host |
-| `src/agents/` | 按 Host 记录开聊天、运行、工作电脑；项目会话 |
+| `src/agents/` | Host 聊天、外部话题、运行、工作电脑与项目 |
 | `src/handoffs/` | 交接 |
 | `src/markdown/` | 流式 Markdown |
 | `src/` | `main.tsx` → `App.tsx` → `shell/AppShell.tsx` |

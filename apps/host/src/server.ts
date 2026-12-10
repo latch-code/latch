@@ -19303,6 +19303,10 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
             return rest
           })
         }
+        if (!attentionOnly && canReadPrivateItems()) {
+          const topics = pluginTriggers?.topics(snapshot.tasks)
+          if (topics?.length) snapshot.pluginTopics = topics
+        }
         const proposals = hasBodyWindow() && !attentionOnly ? workProposalRoutes.summaries(scope) : []
         if (proposals.length) snapshot.workProposals = proposals
         const teamSummaries = hasBodyWindow() && !attentionOnly ? teamRoutes.summaries(scope) : []
