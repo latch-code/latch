@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useRef, type RefObject } from 'react'
+import { useEffect, useLayoutEffect, useRef, useState, type RefObject } from 'react'
 import { holdsOlder, type TaskDetail } from '@latch-code/protocol'
 import { defineCopy } from '../core/i18n.ts'
 import { loadAllHistory, loadOlderHistory, onOlderRows, useHistoryLoad, useWholeHistory } from '../core/sessionHistory.ts'
@@ -32,33 +32,27 @@ type Held = Pick<TaskDetail, 'summary' | 'history'>
 
 /**
  * Reads older whole turns while the reader is near the top of a session that holds only its newest pages
- * (docs/STREAMING.md#分段读取历史). A few pages in a row at most; the reader's next move reads on. A failed read keeps
- * every row and is tried again on the next scroll. `holdAnchor` keeps the row read in place as rows go in above it.
+ * (docs/STREAMING.md#分段读取历史). Returns true while the first viewport still needs earlier rows. Once it is full,
+ * at most three more pages are read before the next gesture. A failed read reveals the rows held and offers a retry.
  */
-export function useOlderHistory(detail: Held | null, scroller: RefObject<HTMLElement | null>, holdAnchor: () => void): void {
+export function useOlderHistory(
+  detail: Held | null,
+  scroller: RefObject<HTMLElement | null>,
+  holdAnchor: () => void,
+  visible: boolean,
+): boolean {
   const sessionId = detail?.summary.id ?? null
   const older = holdsOlder(detail)
   const start = detail?.history?.start
   const load = useHistoryLoad(sessionId)
   const chain = useRef(0)
-  const live = useRef({ sessionId, older, loading: load.loading, failed: load.failed })
-  live.current = { sessionId, older, loading: load.loading, failed: load.failed }
+  const [presented, setPresented] = useState<string | null>(null)
+  const preparing = visible && older && presented !== sessionId && !load.failed
 
   useLayoutEffect(() => {
     chain.current = 0
+    setPresented(null)
   }, [sessionId])
-  // A short last page sits at the bottom. Keep that alignment when the earlier rows arrive, including on a return visit.
-  const pagedSessions = useRef(new Set<string>())
-  useLayoutEffect(() => {
-    const paged = pagedSessions.current
-    if (sessionId && older) {
-      paged.delete(sessionId)
-      paged.add(sessionId)
-      if (paged.size > 100) paged.delete(paged.values().next().value!)
-    }
-    scroller.current?.toggleAttribute('data-paged-history', sessionId !== null && paged.has(sessionId))
-  }, [scroller, sessionId, older])
-
   useEffect(() => {
     if (sessionId === null) return
     return onOlderRows(id => {
@@ -66,36 +60,54 @@ export function useOlderHistory(detail: Held | null, scroller: RefObject<HTMLEle
     })
   }, [sessionId, holdAnchor])
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     const element = scroller.current
-    if (!element || sessionId === null || !older) return
+    if (!visible || !element || sessionId === null) return
+    if (!older) {
+      setPresented(sessionId)
+      return
+    }
     let frame: number | null = null
-    const check = () => {
-      frame = null
-      const now = live.current
-      if (now.sessionId !== sessionId || !now.older || now.loading || chain.current >= OLDER_CHAIN) return
-      if (element.clientHeight <= 0 || element.scrollTop >= element.clientHeight * OLDER_NEAR) return
+    const check = (retry = false) => {
+      const height = element.clientHeight
+      if (!height) return
+      const fits = element.scrollHeight <= height + 1
+      if (!fits || load.failed) setPresented(sessionId)
+      if (load.loading || (load.failed && !retry) || element.scrollTop >= height * OLDER_NEAR) return
+      // The scroll-ahead cap applies once the viewport is full. A tall window can need several pages just to fill it.
+      if (!fits && chain.current >= OLDER_CHAIN) return
       chain.current++
       void loadOlderHistory(sessionId)
     }
     const schedule = () => {
-      if (frame === null) frame = requestAnimationFrame(check)
+      if (frame === null)
+        frame = requestAnimationFrame(() => {
+          frame = null
+          check()
+        })
     }
-    // The reader moved: reading on is theirs again, and a failed read is tried once more.
     const moved = () => {
       chain.current = 0
-      schedule()
+      if (load.failed) check(true)
+      else schedule()
     }
+
+    // Decide before paint whether this page is ready. A cold short page keeps the same loading surface as the detail
+    // request until the actual viewport is full, or until the Host confirms the beginning of the conversation.
+    check()
+    const resize = new ResizeObserver(schedule)
+    resize.observe(element)
+    if (element.firstElementChild) resize.observe(element.firstElementChild)
     element.addEventListener('scroll', schedule, { passive: true })
     for (const kind of ['wheel', 'touchmove', 'keydown', 'pointerdown'] as const) element.addEventListener(kind, moved, { passive: true })
-    // A page just read, or a session opened near its top: look again once it is laid out.
-    if (!live.current.failed) schedule()
     return () => {
+      resize.disconnect()
       element.removeEventListener('scroll', schedule)
       for (const kind of ['wheel', 'touchmove', 'keydown', 'pointerdown'] as const) element.removeEventListener(kind, moved)
       if (frame !== null) cancelAnimationFrame(frame)
     }
-  }, [scroller, sessionId, older, start, load.loading])
+  }, [scroller, sessionId, older, start, load.loading, load.failed, visible])
+  return preparing
 }
 
 /**

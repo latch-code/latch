@@ -29,7 +29,7 @@ import {
 } from '@latch-code/ui'
 import { defineCopy } from '../core/i18n.ts'
 import { pictureBlob, pngBlob } from '../preview/fileImages.ts'
-import { invalidateMediaUrl, isImageLoaded, markImageLoaded, preloadImage, unmarkImageLoaded } from '../preview/mediaCache.ts'
+import { invalidateMediaUrl, markImageLoaded, preloadImage, unmarkImageLoaded } from '../preview/mediaCache.ts'
 import {
   fitScale,
   inReadingOrder,
@@ -321,8 +321,7 @@ function Viewer({
   const stage = useRef<HTMLDivElement>(null)
   const image = useRef<HTMLImageElement>(null)
   const [room, setRoom] = useState<Room>()
-  const [natural, setNatural] = useState<{ url: string; width: number; height: number }>()
-  const [loadedUrl, setLoadedUrl] = useState<string | undefined>(isImageLoaded(picture.url) ? picture.url : undefined)
+  const [natural, setNatural] = useState<{ drawing: string; width: number; height: number }>()
   const [download, setDownload] = useState<{ url: string; state: 'running' | 'failed' }>()
   const gesture = useRef<Gesture | null>(null)
   const lastTap = useRef<{ time: number; x: number; y: number } | null>(null)
@@ -337,7 +336,7 @@ function Viewer({
   const controller = useRef<AbortController | null>(null)
 
   const size =
-    natural?.url === picture.url ? natural : picture.width && picture.height ? { width: picture.width, height: picture.height } : undefined
+    natural?.drawing === drawing ? natural : picture.width && picture.height ? { width: picture.width, height: picture.height } : undefined
   const fit = size && room ? fitScale(size, room) : undefined
   const zoomed = zoomedIn(state)
   const drawn = state.scale ?? fit
@@ -358,14 +357,13 @@ function Viewer({
     return () => observer.disconnect()
   }, [])
   useEffect(() => () => controller.current?.abort(), [])
-  // A picture already in the cache may be complete before its load event is listened for.
+  // A preloaded URL may have been evicted. Only this element can confirm the full picture is ready to replace the thumbnail.
   useLayoutEffect(() => {
     const element = image.current
     if (element?.complete && element.naturalWidth > 0 && element.naturalHeight > 0) {
       markImageLoaded(picture.url)
-      setLoadedUrl(picture.url)
-      setNatural({ url: picture.url, width: element.naturalWidth, height: element.naturalHeight })
-    }
+      setNatural({ drawing, width: element.naturalWidth, height: element.naturalHeight })
+    } else setNatural(undefined)
   }, [drawing, picture.url])
   // Warm adjacent pictures in the group so stepping with arrows or swiping paints immediately.
   useEffect(() => {
@@ -641,8 +639,7 @@ function Viewer({
   }
   const saving = download?.url === picture.url ? download.state : undefined
   const shown = size && drawn !== undefined ? { width: size.width * drawn, height: size.height * drawn } : undefined
-  const fullLoaded = loadedUrl === picture.url || isImageLoaded(picture.url)
-  const showPreview = !fullLoaded && !!picture.previewUrl && picture.previewUrl !== picture.url
+  const showPreview = natural?.drawing !== drawing && !!picture.previewUrl && picture.previewUrl !== picture.url
 
   return (
     <Modal label={picture.name} variant="dialog" onClose={() => onClose()} className="picture-viewer">
@@ -692,8 +689,7 @@ function Viewer({
               const { naturalWidth, naturalHeight } = event.currentTarget
               if (naturalWidth > 0 && naturalHeight > 0) {
                 markImageLoaded(picture.url)
-                setLoadedUrl(picture.url)
-                setNatural({ url: picture.url, width: naturalWidth, height: naturalHeight })
+                setNatural({ drawing, width: naturalWidth, height: naturalHeight })
               }
             }}
           />

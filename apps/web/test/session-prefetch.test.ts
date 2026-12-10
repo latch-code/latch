@@ -3,7 +3,9 @@ import { act, createElement } from 'react'
 import { createRoot } from 'react-dom/client'
 import { afterEach, expect, it, vi } from 'vitest'
 import type { AppSnapshot, TaskDetail, TaskSummary } from '@latch-code/protocol'
-import { api } from '../src/core/api.ts'
+import { emptyHistoryFacts } from '@latch-code/protocol'
+import { api, ApiError } from '../src/core/api.ts'
+import { loadOlderHistory, useHistoryLoad } from '../src/core/sessionHistory.ts'
 import { connectEventStream, type EventStreamHandlers } from '../src/core/eventStream.ts'
 import { useHarness } from '../src/core/useHarness.ts'
 import { ROW_REST_MS, useRowPrefetch } from '../src/hooks/useRowPrefetch.ts'
@@ -260,5 +262,85 @@ it('adopts the selected prefetch and lets a newer selection proceed while the pr
   } finally {
     await act(async () => root.unmount())
     container.remove()
+  }
+})
+
+it.each(['unchanged', 'updated', 'switched'] as const)('holds a stale history cursor through its %s refresh', async outcome => {
+  vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
+  const root = createRoot(document.createElement('div'))
+  let enter!: () => void
+  const entered = new Promise<void>(resolve => (enter = resolve))
+  let finishListing!: (value: AppSnapshot) => void
+  const listing = new Promise<AppSnapshot>(resolve => (finishListing = resolve))
+  let recovering = false
+  let polls = 0
+  let pages = 0
+  vi.mocked(api).mockImplementation(async path => {
+    if (path === 'snapshot') {
+      if (recovering) {
+        enter()
+        return listing
+      }
+      return snapshot()
+    }
+    if (path === 'tasks/open?history=tail') {
+      const revision = ++polls
+      return {
+        ...detail('open'),
+        sync: { instanceId: 'host', revision },
+        history: {
+          start: 2,
+          total: 3,
+          hasOlder: true,
+          earlier: emptyHistoryFacts(),
+          cursor: outcome === 'updated' && revision > 1 ? 'new' : 'old',
+        },
+      }
+    }
+    if (path === 'tasks/open/history?before=old') {
+      pages++
+      recovering = true
+      throw new ApiError(409, 'history-cursor-stale', 'Reload the history')
+    }
+    return detail('next')
+  })
+  vi.mocked(connectEventStream).mockImplementation(() => ({
+    open: true,
+    close() {},
+    reconnect() {},
+    repair: () => false,
+    suspend() {},
+    deferReconnect() {},
+  }))
+  let harness!: ReturnType<typeof useHarness>
+  let state!: ReturnType<typeof useHistoryLoad>
+  function App() {
+    harness = useHarness(true)
+    state = useHistoryLoad(harness.selectedId)
+    return null
+  }
+  try {
+    await act(async () => root.render(createElement(App)))
+    await act(async () => harness.select('open'))
+    let first!: Promise<boolean>
+    await act(async () => {
+      first = loadOlderHistory('open')
+      await entered
+    })
+    expect(state.loading).toBe(true)
+    expect(loadOlderHistory('open')).toBe(first)
+    expect(pages).toBe(1)
+    if (outcome === 'switched') await act(async () => harness.select('next'))
+    await act(async () => {
+      recovering = false
+      finishListing(snapshot())
+      expect(await first).toBe(outcome === 'updated')
+    })
+    expect(state.loading).toBe(false)
+    expect(state.failed).toBe(outcome === 'unchanged')
+    expect(harness.selectedId).toBe(outcome === 'switched' ? 'next' : 'open')
+  } finally {
+    finishListing(snapshot())
+    await act(async () => root.unmount())
   }
 })

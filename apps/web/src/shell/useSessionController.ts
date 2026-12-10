@@ -589,6 +589,7 @@ export function useSessionController({
     creating,
     creatorAllowed: creatorAvailable,
     snapshot,
+    detail: current,
     access,
     selectedId: inputId,
     atStart,

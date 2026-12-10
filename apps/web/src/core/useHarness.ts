@@ -737,18 +737,26 @@ export function useHarness(startAtHome = false) {
           setHistoryLoad({ sessionId, loading: false, failed: !moved })
           return moved
         })
-        .catch((cause: unknown) => {
+        .catch(async (cause: unknown) => {
           if (!alive.current || !guard.current.current(ticket)) return false
-          const stale = cause instanceof ApiError && cause.status === 409 && cause.code === 'history-cursor-stale'
-          setHistoryLoad({ sessionId, loading: false, failed: !stale })
-          if (stale) {
+          let moved = false
+          if (cause instanceof ApiError && cause.status === 409 && cause.code === 'history-cursor-stale') {
+            // Keep this cursor's read pending until the Host has supplied its replacement.
             guard.current.distrustHistory()
-            void synchronize('all', true)
+            const refreshed = await synchronize('all', true)
+            if (!alive.current || !guard.current.current(ticket)) return false
+            const shown = guard.current.shown(ticket)
+            moved = refreshed && shown !== undefined && shown.history?.cursor !== cursor
           }
-          return false
+          setHistoryLoad({ sessionId, loading: false, failed: !moved })
+          return moved
         })
         .finally(() => {
-          if (olderRead.current?.controller === controller) olderRead.current = null
+          if (olderRead.current?.controller !== controller) return
+          olderRead.current = null
+          // A permission refresh can invalidate this reader while leaving the same session selected.
+          if (alive.current && !guard.current.current(ticket) && guard.current.sessionId === sessionId)
+            setHistoryLoad({ sessionId, loading: false, failed: false })
         })
       olderRead.current = { ticket, controller, promise }
       return promise

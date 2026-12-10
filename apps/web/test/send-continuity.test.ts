@@ -2,7 +2,7 @@
 import { act, createElement } from 'react'
 import { createRoot } from 'react-dom/client'
 import { afterEach, expect, it, vi } from 'vitest'
-import type { AppSnapshot, TaskDetail, TaskSummary } from '@latch-code/protocol'
+import { emptyHistoryFacts, type AppSnapshot, type AttachmentRef, type TaskDetail, type TaskSummary } from '@latch-code/protocol'
 import { api } from '../src/core/api.ts'
 import { connectEventStream, type EventStreamHandlers } from '../src/core/eventStream.ts'
 import { useHarness } from '../src/core/useHarness.ts'
@@ -89,6 +89,79 @@ const makeSnapshot = (tasks: TaskSummary[], revision = 1): AppSnapshot => ({
     pairedBy: { method: 'invitation' },
   },
 })
+
+it.each(['receipt', 'stream'] as const)(
+  'retires a start confirmed by the %s when its message later leaves the history window',
+  async via => {
+    vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
+    const root = createRoot(document.createElement('div'))
+    const sessionId = 'created'
+    const prompt = '请检查附件'
+    const snap = makeSnapshot([makeSummary(sessionId)])
+    const first = makeDetail(sessionId, 1, prompt)
+    const attachment: AttachmentRef = {
+      id: 'upload',
+      kind: 'image',
+      mime: 'image/png',
+      name: 'screen.png',
+      size: 10,
+      sha256: 'a'.repeat(64),
+    }
+    vi.mocked(api).mockImplementation(async (_path, options) => {
+      const { requestId } = options!.body as { requestId: string }
+      first.messages = [{ id: 'first', requestId, role: 'user', text: prompt, attachments: [attachment] }]
+      return { sessionId, ...(via === 'receipt' ? { detail: first } : {}) }
+    })
+    let detail: TaskDetail | null = null
+    let selectedId: string | null = null
+    let sub!: ReturnType<typeof useSubmission>
+    function Probe() {
+      sub = useSubmission({
+        snapshot: snap,
+        detail,
+        access: { legacy: false, local: true },
+        selectedId,
+        atStart: () => selectedId === null,
+        creating: false,
+        creatorAllowed: false,
+        select: id => {
+          selectedId = id
+        },
+        refresh: async () => {},
+        onSent: () => {},
+      })
+      return null
+    }
+    try {
+      await act(async () => root.render(createElement(Probe)))
+      await act(async () => sub.setDraft(prompt))
+      await act(async () => {
+        expect(await sub.submit(undefined, undefined, undefined, [attachment.id])).toBe(true)
+      })
+      expect(selectedId).toBe(sessionId)
+      if (via === 'stream') {
+        expect(sub.sendingMessage?.state).toBe('accepted')
+        detail = first
+        await act(async () => root.render(createElement(Probe)))
+      }
+      detail = {
+        ...first,
+        messages: [{ id: 'later', role: 'user', text: '另一个回合' }],
+        history: {
+          total: 3,
+          start: 2,
+          hasOlder: true,
+          earlier: { ...emptyHistoryFacts(), turns: 1 },
+        },
+      }
+      await act(async () => root.render(createElement(Probe)))
+      expect(sub.sendingMessage).toBeNull()
+      expect(sub.acceptedStartMessage?.submission.prompt).toBe(prompt)
+    } finally {
+      await act(async () => root.unmount())
+    }
+  },
+)
 
 it('clears the sent draft even when the user switched away and returned while the POST was in flight', async () => {
   vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)

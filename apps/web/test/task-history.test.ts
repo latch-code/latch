@@ -370,12 +370,25 @@ it('keeps the row read in place while older rows go in above it, even mid-scroll
   controller.scroll(viewport)
   now += 100
   controller.holdAnchor(viewport)
+  // A wheel delta that lands before the commit updates the anchor it needs to preserve.
+  controller.input(1, viewport)
+  geometry.top += 20
+  controller.scroll(viewport)
   // Ten older rows go in above.
   for (const row of shown) row.top += 1000
   shown.unshift(...Array.from({ length: 10 }, (_, index) => ({ id: `m${index}`, top: index * 100, height: 100 })))
   geometry.extent = 2000
   controller.sync(SESSION, true, viewport, true)
   controller.layout(viewport)
-  expect(geometry.top).toBe(1130)
-  expect(viewport.anchor()).toEqual({ messageId: 'm11', offset: -30 })
+  expect(geometry.top).toBe(1150)
+  expect(viewport.anchor()).toEqual({ messageId: 'm11', offset: -50 })
+
+  // A new downward wheel reaches the compositor before its scroll event reaches React. A layout in between
+  // must keep the reader's new place, including when the previous prepend happened less than a second ago.
+  controller.input(1, viewport)
+  geometry.top += 220
+  controller.layout(viewport)
+  expect(geometry.top).toBe(1370)
+  controller.scroll(viewport)
+  expect(viewport.anchor()).toEqual({ messageId: 'm13', offset: -70 })
 })

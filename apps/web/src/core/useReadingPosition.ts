@@ -61,8 +61,8 @@ export class ReadingPositionController {
   private touchHeld = false
   private following = true
   private request: { sessionId: string; messageId?: string } | null = null
-  /** Until when older rows going in above keep the row read in its place, even while the reader scrolls. */
-  private anchorHeldUntil = 0
+  /** The next content commit prepends rows above the captured reading anchor. */
+  private expectingPrepend = false
 
   constructor(
     private readonly changed: (following: boolean) => void = () => {},
@@ -111,7 +111,10 @@ export class ReadingPositionController {
       this.report(this.position?.mode !== 'read')
     }
     this.ready = ready
-    if (viewport && layoutNow) this.layout(viewport)
+    if (viewport && layoutNow) {
+      this.layout(viewport, this.expectingPrepend)
+      this.expectingPrepend = false
+    }
     this.settleRequest(viewport)
   }
 
@@ -135,10 +138,10 @@ export class ReadingPositionController {
   }
 
   /** The only path that issues a programmatic scroll write. */
-  layout(viewport: ReadingViewport): void {
+  layout(viewport: ReadingViewport, prepending = false): void {
     const position = this.position
     if (!this.ready || !position) return
-    if (position.mode === 'read' && this.readerActive && this.now() >= this.anchorHeldUntil) {
+    if (position.mode === 'read' && this.readerActive && !prepending) {
       // Do not counteract a drag, touch fling, or wheel sequence during layout.
       // Keep the last accepted scroll measurement until its native event arrives;
       // otherwise a token render can erase the evidence of reaching the bottom.
@@ -270,7 +273,7 @@ export class ReadingPositionController {
     if (!this.ready || !position || position.mode !== 'read') return
     position.anchor = viewport.anchor() ?? position.anchor
     position.pin = null
-    this.anchorHeldUntil = this.now() + 1000
+    this.expectingPrepend = true
   }
 
   /**
@@ -316,6 +319,7 @@ export class ReadingPositionController {
   }
 
   clearInput(): void {
+    this.expectingPrepend = false
     this.pointerHeld = false
     this.touchHeld = false
     this.inputUntil = 0

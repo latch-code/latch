@@ -47,6 +47,7 @@ import { saveOfferedPreset } from '../core/offeredHarness.ts'
 import type { DeviceAccess } from '../core/permissions.ts'
 import {
   abandonSubmission,
+  confirmsSubmission,
   endFlight,
   isFlightKey,
   markFlight,
@@ -148,6 +149,7 @@ export interface SubmitOriginTarget {
 
 export function useSubmission({
   snapshot,
+  detail,
   access,
   selectedId,
   atStart,
@@ -164,6 +166,7 @@ export function useSubmission({
   onRefusedDraft,
 }: {
   snapshot: AppSnapshot
+  detail?: TaskDetail | null
   access: Pick<DeviceAccess, 'legacy' | 'local'>
   selectedId: string | null
   /** Whether Code still has the new-session input open, including under settings or the board. */
@@ -240,6 +243,17 @@ export function useSubmission({
   const sending = sendingTargets.has(currentTarget)
   const [outgoingByTarget, setOutgoingByTarget] = useState<ReadonlyMap<SubmissionTargetKey, SendingMessage>>(() => new Map())
   const [acceptedBySession, setAcceptedBySession] = useState<ReadonlyMap<string, SendingMessage>>(() => new Map())
+  // Later tail pages can omit the confirmed row. Retire its placeholder as soon as the Host has shown it.
+  const acceptedHere = detail && acceptedBySession.get(detail.summary.id)
+  useLayoutEffect(() => {
+    if (!detail || !acceptedHere || !confirmsSubmission(detail, acceptedHere.submission)) return
+    setAcceptedBySession(previous => {
+      if (previous.get(detail.summary.id) !== acceptedHere) return previous
+      const next = new Map(previous)
+      next.delete(detail.summary.id)
+      return next
+    })
+  }, [detail, acceptedHere])
   const [lastAcceptedStart, setLastAcceptedStart] = useState<SendingMessage | null>(null)
   const visibleOutgoing = useCallback(
     (target: SubmissionTargetKey, sessionId: string | null): SendingMessage | null => {
@@ -793,9 +807,12 @@ export function useSubmission({
         return next
       })
       if (accepted) {
+        const confirmed = acceptedDetail && confirmsSubmission(acceptedDetail, submission)
         setAcceptedBySession(previous => {
+          if (confirmed && !previous.has(sessionId)) return previous
           const next = new Map(previous)
-          next.set(sessionId, accepted)
+          if (confirmed) next.delete(sessionId)
+          else next.set(sessionId, accepted)
           while (next.size > 16) next.delete(next.keys().next().value!)
           return next
         })

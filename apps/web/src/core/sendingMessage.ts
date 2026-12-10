@@ -34,26 +34,27 @@ export function sendingMessageFor(
   detail: TaskDetail | null,
 ): SendingMessage | null {
   if (!view || !snapshot.catalog?.features?.messageIdentity || view.submission.queue || view.sessionId !== selectedId) return null
-  const submission = view.submission
-  const confirmed =
-    detail?.summary.id === selectedId
-    && detail.messages.some(message => {
-      if (message.role !== 'user' || message.requestId !== submission.requestId) return false
-      // After a fork's, a text rebuild's or an account move's carried record (`ownTextStart`).
-      const text = message.text.slice(
-        message.forkContext?.prefixLength ?? message.importContext?.prefixLength ?? message.accountSeed?.prefixLength ?? 0,
+  return detail?.summary.id === selectedId && confirmsSubmission(detail, view.submission) ? null : view
+}
+
+/** Whether the Host's displayed or receipted page contains this exact user submission. */
+export function confirmsSubmission(detail: TaskDetail, submission: PendingSubmission): boolean {
+  return detail.messages.some(message => {
+    if (message.role !== 'user' || message.requestId !== submission.requestId) return false
+    // After a fork's, a text rebuild's or an account move's carried record (`ownTextStart`).
+    const text = message.text.slice(
+      message.forkContext?.prefixLength ?? message.importContext?.prefixLength ?? message.accountSeed?.prefixLength ?? 0,
+    )
+    return (
+      // The Host puts the note about an undo in front of what the person wrote.
+      (text === submission.prompt || splitChangeNote(text).text === submission.prompt)
+      && sameStrings(
+        message.attachments?.map(ref => ref.id),
+        submission.attachmentIds,
       )
-      return (
-        // The Host puts the note about an undo in front of what the person wrote.
-        (text === submission.prompt || splitChangeNote(text).text === submission.prompt)
-        && sameStrings(
-          message.attachments?.map(ref => ref.id),
-          submission.attachmentIds,
-        )
-        && sameFileRefs(message.fileRefs, submission.fileRefs)
-      )
-    })
-  return confirmed ? null : view
+      && sameFileRefs(message.fileRefs, submission.fileRefs)
+    )
+  })
 }
 
 /**

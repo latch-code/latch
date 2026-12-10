@@ -228,7 +228,8 @@ export function ConversationView({
   useOpenedMark(current?.summary, !!canMarkOpened && visible && (access.legacy || access.scopes.has('view')), connection === 'connected')
   const projection = useTranscriptProjection(current)
   // Only the newest whole turns are read on opening; older ones as the reader nears the top, and all of them to find or print.
-  useOlderHistory(current, reading.containerRef, reading.holdAnchor)
+  const preparingHistory = useOlderHistory(current, reading.containerRef, reading.holdAnchor, showTranscript && !starting)
+  const loadingTranscript = !starting && (preparingHistory || (current === null && !shell.sendingView))
   const printFailed = (text: string) => shell.setToast({ text, tone: 'error' })
   usePrintWholeHistory(current, printFailed)
   const findComplete = useFindWholeHistory(current, findOpen)
@@ -639,7 +640,7 @@ export function ConversationView({
       )}
       {starting || selectedId !== null ? (
         <div className="conversation">
-          <div className="transcript-shell" inert={sideQuestionPage || undefined}>
+          <div className="transcript-shell" data-preparing={preparingHistory || undefined} inert={sideQuestionPage || undefined}>
             {!starting && visible && current && access.scopes.has('run') && !current.summary.archived && !submission.pending && (
               <ReplyQuoteControl
                 key={current.summary.id}
@@ -697,14 +698,11 @@ export function ConversationView({
               data-backdrop-scroll={showBackdrop ? '' : undefined}
               tabIndex={0}
               aria-label={SHELL_COPY.transcript}>
-              <div className="transcript-content" ref={reading.contentRef}>
+              <div className="transcript-content" ref={reading.contentRef} inert={preparingHistory || undefined}>
                 {starting ? (
                   <SendingMessage view={starting} showUnknown={false} />
                 ) : current === null ? (
-                  <>
-                    {!shell.sendingView && <TranscriptSkeleton />}
-                    <SendingBubble shell={shell} />
-                  </>
+                  <SendingBubble shell={shell} />
                 ) : (
                   <FillPlace.Provider
                     value={shell.canTerminal && shell.terminalTarget?.sessionId === current.summary.id ? current.summary.id : undefined}>
@@ -795,6 +793,11 @@ export function ConversationView({
                   </FillPlace.Provider>
                 )}
               </div>
+              {loadingTranscript && (
+                <div className="transcript-loading">
+                  <TranscriptSkeleton />
+                </div>
+              )}
             </div>
             {/* Keyed by session: another session's block count is not news here. */}
             {!starting && (

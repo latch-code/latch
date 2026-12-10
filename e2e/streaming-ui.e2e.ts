@@ -732,8 +732,9 @@ describe('streamed messages in the real workspace', () => {
       expect(await said.count()).toBe(1)
       await expect.poll(() => said.first().textContent(), { interval: 50, timeout: 5000 }).toMatch(/\d+:\d{2}/)
       expect(await page.locator('.workspace .topbar .ui-status-word').filter({ visible: true }).count()).toBe(0)
-      const announced = page.locator('.transcript p.sr-only[role="status"]')
-      await expect.poll(() => announced.last().textContent(), { interval: 20 }).toContain('运行中')
+      // The Host first records the project files. Wait for the model phase's announcement after the ordinary status hold.
+      const announced = turn.locator('p.sr-only[role="status"]').filter({ hasText: '运行中' })
+      await announced.waitFor({ state: 'attached' })
       expect(await status.count()).toBe(0)
       expect(await page.locator('.status-clock').count()).toBe(0)
       expect(await page.locator('.run-bar-collapse[data-state="open"]').count()).toBe(0)
@@ -820,14 +821,30 @@ describe('streamed messages in the real workspace', () => {
       other.reply.append('另一个会话。')
       other.reply.finish()
       await expect.poll(async () => (await host.bridge.detail(other.id)).summary.status, { interval: 20 }).toBe('idle')
+      const awayPrompt = '在另一个会话时发送'
+      const awayText = '在另一个会话时已收到的回复。'
+      const away = new ControlledReply()
+      replies.set(awayPrompt, away)
+      const receipt = await page.request.post(`${host.origin}/link/api/tasks/${first.id}/prompt`, {
+        data: { requestId: randomUUID(), prompt: awayPrompt },
+      })
+      expect(receipt.ok()).toBe(true)
+      away.append(awayText)
+      away.finish()
+      await expect.poll(async () => (await host.bridge.detail(first.id)).summary.status).toBe('idle')
       await page.evaluate(() => {
         document.documentElement.dataset.seen = ''
       })
       await openSession(page, first.id)
       await page.locator(`[data-task-id="${first.id}"][aria-current="page"]`).waitFor({ state: 'attached' })
       await page.locator('[data-message-id]').filter({ hasText: '第一轮。' }).waitFor()
+      await page.locator('.turn-reply').getByText(awayText, { exact: true }).waitFor()
       expect(await seen()).not.toContain('animate:transcript-content')
-      expect(await page.locator('[data-arrived]').count()).toBe(0)
+      expect(await page.locator('[data-arrived]').allTextContents()).toEqual([])
+      expect(await seen()).not.toContain('message-rise')
+      expect(await seen()).not.toContain('message-fade')
+      await send('切回来以后新发送的一轮')
+      await expect.poll(seen).toEqual(expect.arrayContaining(['message-rise', 'message-fade']))
 
       // A reload draws the conversation as it is, without arrivals.
       await page.reload()

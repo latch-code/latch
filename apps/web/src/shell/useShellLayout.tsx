@@ -456,7 +456,8 @@ export function useShellLayout({ harness, snapshot }: { harness: Harness; snapsh
     askProject,
   } = session
 
-  const conversationEpoch = `${harness.resyncs}:${selectedId ?? ''}`
+  // Rows that catch a cached conversation up to its first confirmed detail arrived while the reader was away.
+  const conversationEpoch = harness.cachedDetail ? null : `${harness.resyncs}:${selectedId ?? ''}`
   const coarse = useCoarsePointer()
   const drawerMode = usesDrawer(viewport)
   // From 1024px the sidebar can be dragged wider or narrower, or shut.

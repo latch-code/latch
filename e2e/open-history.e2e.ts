@@ -1,117 +1,229 @@
 import { randomUUID } from 'node:crypto'
 import { chromium, type Browser } from '@playwright/test'
-import { afterAll, beforeAll, describe, expect, it } from 'vitest'
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest'
 import type { TaskDetail } from '@latch-code/protocol'
 import { browserLaunchOptions, enrollBrowser } from './helpers/browser.ts'
 import { startTestHost, type TestHost } from './helpers/host.ts'
-import { openSession, settleShell } from './helpers/layout.ts'
 
 interface HistoryFrame {
-  drawn: boolean
   turns: number
+  opacity: number
+  /** Last prompt's top; the reader sees it at the bottom when the history fills the pane. */
   top: number
+  /** Space above the first prompt that could be occupied by the preceding page. */
+  gap: number
 }
 
 declare global {
   interface Window {
     historyFrames: HistoryFrame[]
+    unreadableHistoryFrames: number
   }
 }
 
-/** Sample what is actually drawn after layout and scrolling, including the frames before earlier turns arrive. */
-function watchHistoryFrames() {
+/** Sample only frames that actually draw the conversation, including any partial page before the previous turns arrive. */
+function watchHistoryFrames(lastPromptId: string) {
   window.historyFrames = []
+  window.unreadableHistoryFrames = 0
   const channel = new MessageChannel()
   const next = () => requestAnimationFrame(() => channel.port2.postMessage(0))
   channel.port1.onmessage = () => {
-    const content = document.querySelector('main.workspace:not([inert]) .transcript-content')
-    const turns = content?.querySelectorAll('.message-user[data-message-id], [data-message-id] .message-user')
+    let drawn = false
+    const scroller = document.querySelector('main.workspace:not([inert]) .transcript')
+    const turns = scroller?.querySelectorAll('.message-user[data-message-id], [data-message-id] .message-user')
+    const first = turns?.[0]
     const last = turns?.[turns.length - 1]
-    if (content && turns && last) {
-      const style = getComputedStyle(content)
-      window.historyFrames.push({
-        drawn: style.visibility === 'visible' && Number(style.opacity) === 1,
-        turns: turns.length,
-        top: Math.round(last.getBoundingClientRect().top),
-      })
+    if (
+      scroller
+      && turns
+      && first
+      && last?.closest('[data-message-id]')?.getAttribute('data-message-id') === lastPromptId
+      && last.checkVisibility({ opacityProperty: true, visibilityProperty: true })
+    ) {
+      const pane = scroller.getBoundingClientRect()
+      const box = last.getBoundingClientRect()
+      // A sibling loading surface can cover rows already mounted for measurement. Only a legible row counts.
+      const hit = document.elementFromPoint(box.left + box.width / 2, box.top + box.height / 2)
+      if (hit && last.contains(hit)) {
+        drawn = true
+        window.historyFrames.push({
+          turns: turns.length,
+          opacity: Number(getComputedStyle(last.closest('.transcript-content')!).opacity),
+          top: Math.round(box.top),
+          gap: Math.round(Math.max(0, first.getBoundingClientRect().top - pane.top)),
+        })
+      }
     }
+    if (!drawn) window.unreadableHistoryFrames++
     next()
   }
   next()
 }
 
-/** A session whose newest page (ten turns) is shorter than a tall window. */
 describe('opening a session on a short newest page', () => {
   let host: TestHost
   let browser: Browser
+  let sessionId: string
+  let otherSessionId: string
+  let lastPromptId: string
+  const turns = 22
   beforeAll(async () => {
     host = await startTestHost()
     browser = await chromium.launch(browserLaunchOptions())
+    const owner = await host.enroll({ listener: 'unix' })
+    const ask = (path: string, prompt: string) =>
+      owner.json<{ sessionId: string }>(path, { method: 'POST', body: { prompt, mode: 'chat', requestId: randomUUID() } })
+    sessionId = (await ask('tasks', '第 0 问')).sessionId
+    const idle = () => vi.waitFor(async () => expect((await owner.json<TaskDetail>(`tasks/${sessionId}`)).summary.status).toBe('idle'))
+    await idle()
+    for (let turn = 1; turn < turns; turn++) {
+      await ask(`tasks/${sessionId}/prompt`, `第 ${turn} 问`)
+      await idle()
+    }
+    const history = await owner.json<TaskDetail>(`tasks/${sessionId}`)
+    lastPromptId = history.messages.findLast(message => message.role === 'user')!.id
+    otherSessionId = (await ask('tasks', '另一条记录')).sessionId
   })
   afterAll(async () => {
     await browser?.close()
     await host?.close()
   })
 
-  it('draws the newest turns immediately and keeps them in place when earlier turns arrive', async () => {
-    const owner = await host.enroll({ listener: 'unix' })
-    const ask = async (path: string, prompt: string) =>
-      owner.json<{ sessionId: string }>(path, { method: 'POST', body: { prompt, mode: 'chat', requestId: randomUUID() } })
-    const { sessionId } = await ask('tasks', '第 0 问')
-    const idle = () => expect.poll(async () => (await owner.json<TaskDetail>(`tasks/${sessionId}`)).summary.status).toBe('idle')
-    await idle()
-    for (let turn = 1; turn < 14; turn++) {
-      await ask(`tasks/${sessionId}/prompt`, `第 ${turn} 问`)
-      await idle()
+  async function setup(height: number) {
+    const page = await browser.newPage({ viewport: { width: 1280, height }, locale: 'zh-CN', reducedMotion: 'no-preference' })
+    await page.addInitScript(watchHistoryFrames, lastPromptId)
+    await enrollBrowser(page, host, { name: '短页', scopes: ['admin'] })
+    const row = page.locator(`#session-navigation [data-task-id="${sessionId}"]`)
+    return {
+      page,
+      open: () => row.click(),
+      frames: () => page.evaluate(() => window.historyFrames),
+      filled: () => page.waitForFunction(count => window.historyFrames.filter(frame => frame.turns === count).length >= 4, turns),
     }
-    const context = await browser.newContext({ viewport: { width: 1280, height: 2400 }, locale: 'zh-CN', reducedMotion: 'no-preference' })
-    const page = await context.newPage()
-    page.setDefaultTimeout(15_000)
-    const frames = () => page.evaluate(() => window.historyFrames)
-    const shown = async (turns: number) =>
-      expect.poll(async () => (await frames()).filter(frame => frame.turns === turns).length).toBeGreaterThan(3)
-    const staysInPlace = (samples: HistoryFrame[]) => {
-      expect(samples.every(frame => frame.drawn)).toBe(true)
-      const tops = samples.map(frame => frame.top)
-      expect(Math.max(...tops) - Math.min(...tops)).toBeLessThanOrEqual(1)
+  }
+
+  const aligned = (samples: HistoryFrame[]) => {
+    const last = samples.at(-1)!
+    expect(last.turns).toBe(turns)
+    expect(samples.every(frame => frame.opacity === 1)).toBe(true)
+    // Before the first turn scrolls out of view, only the transcript's normal top padding may precede it.
+    expect(Math.max(...samples.map(frame => frame.gap))).toBeLessThan(32)
+    expect(samples.every(frame => Math.abs(frame.top - last.top) <= 1)).toBe(true)
+  }
+  it('shows a filled first frame when switching to a cold or warm session', async () => {
+    const { page, open, frames, filled } = await setup(3200)
+    try {
+      // Let the short page commit and paint twice if it can. A response on loopback alone can beat the next paint.
+      await page.route(
+        '**/history?before=*',
+        async route => {
+          await page.evaluate(() => new Promise<void>(done => requestAnimationFrame(() => requestAnimationFrame(() => done()))))
+          await route.fallback()
+        },
+        { times: 1 },
+      )
+      await open()
+      await filled()
+      const quick = await frames()
+      aligned(quick)
+
+      await page.locator(`#session-navigation [data-task-id="${otherSessionId}"]`).click()
+      await page.locator('.transcript').getByText('另一条记录', { exact: true }).first().waitFor()
+      await page.evaluate(() => void (window.historyFrames.length = 0))
+      await open()
+      await filled()
+      const cached = await frames()
+      aligned(cached)
+      expect(cached.every(frame => frame.turns === turns && frame.top === quick.at(-1)!.top)).toBe(true)
+
+      // The active row can be revalidated without removing the earlier page already being read.
+      await page.evaluate(() => {
+        window.historyFrames.length = 0
+        window.unreadableHistoryFrames = 0
+      })
+      const refresh = page.waitForResponse('**/api/snapshot*')
+      await open()
+      await refresh
+      await filled()
+      expect((await frames()).every(frame => frame.turns === turns)).toBe(true)
+      expect(await page.evaluate(() => window.unreadableHistoryFrames)).toBe(0)
+    } finally {
+      await page.close()
     }
+  })
+
+  it('keeps a visible loading state until a slow first read fills the pane', async () => {
+    const { page, open, frames, filled } = await setup(3200)
     let release = () => {}
     try {
-      await page.addInitScript(watchHistoryFrames)
-      await enrollBrowser(page, host, { name: '短页', scopes: ['admin'] })
-      await settleShell(page)
-
-      await openSession(page, sessionId)
-      await shown(14)
-      const quick = await frames()
-      staysInPlace(quick)
-
-      // Opening the cached detail must draw the turns already read, at the same position.
-      await page.keyboard.press('Alt+KeyN')
-      await page.locator('.workbench-home').waitFor()
-      await page.evaluate(() => void (window.historyFrames.length = 0))
-      await openSession(page, sessionId)
-      await shown(14)
-      const cached = await frames()
-      staysInPlace(cached)
-      expect(cached.every(frame => frame.turns === 14 && frame.top === quick.at(-1)!.top)).toBe(true)
-
-      // Hold the real earlier page. All ten newest turns must be legible while waiting, even on the first frame.
       const held = new Promise<void>(done => (release = done))
+      let readStarted = () => {}
+      const reading = new Promise<void>(done => (readStarted = done))
+      await page.route('**/history?before=*', async route => {
+        readStarted()
+        await held
+        await route.fallback()
+      })
+      await open()
+      await reading
+      await page.waitForTimeout(350)
+      expect(await frames()).toHaveLength(0)
+      // The wait remains visible and announced until there is enough to draw.
+      expect(await page.getByRole('status', { name: '正在读取会话记录' }).isVisible()).toBe(true)
+      release()
+      await filled()
+      aligned(await frames())
+    } finally {
+      release()
+      await page.close()
+    }
+  })
+
+  it('shows a newest page that already fills its pane without waiting for another page', async () => {
+    const { page, open, frames } = await setup(900)
+    let release = () => {}
+    const held = new Promise<void>(done => (release = done))
+    try {
       await page.route('**/history?before=*', async route => {
         await held
         await route.fallback()
       })
-      await page.reload()
-      await settleShell(page)
-      await openSession(page, sessionId)
-      await shown(10)
-      release()
-      await shown(14)
-      staysInPlace(await frames())
+      await open()
+      await expect.poll(async () => (await frames()).length).toBeGreaterThan(3)
+      expect((await frames()).every(frame => frame.turns === 10 && frame.gap < 32)).toBe(true)
     } finally {
       release()
-      await context.close()
+      await page.close()
+    }
+  })
+
+  it('starts the complete history at the normal top inset when even all pages are short', async () => {
+    const { page, open, filled, frames } = await setup(6000)
+    try {
+      await open()
+      await filled()
+      const samples = await frames()
+      expect(samples.every(frame => frame.turns === turns && frame.gap < 32)).toBe(true)
+    } finally {
+      await page.close()
+    }
+  })
+
+  it('offers the available page and retries when an earlier page fails during opening', async () => {
+    const { page, open, filled, frames } = await setup(3200)
+    try {
+      await page.route('**/history?before=*', route => route.fulfill({ status: 500, json: { message: 'fixture read failed' } }), {
+        times: 1,
+      })
+      await open()
+      const retry = page.getByRole('button', { name: '重试', exact: true }).and(page.locator('.older-history-action'))
+      await retry.waitFor()
+      await expect.poll(async () => (await frames()).at(-1)?.turns).toBe(10)
+      await retry.click()
+      await filled()
+      await retry.waitFor({ state: 'detached' })
+    } finally {
+      await page.close()
     }
   })
 })
