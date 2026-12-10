@@ -196,6 +196,38 @@ it("batches a running call's output and records a settled call at once", async (
   expect(toolRow(await bridge.detail(id))).toMatchObject({ state: 'completed', tool: { output: 'all done' } })
 })
 
+it("keeps another session's output on its own write deadline when a prompt is sent and retried", async () => {
+  const { bridge, dataDir, workspace } = await open()
+  const sending = await start(bridge, workspace, 'echo ready')
+  await settled(bridge, sending)
+  const printing = await start(bridge, workspace, 'endturn')
+  await until(bridge, printing, detail => toolRow(detail)?.state === 'running')
+  const stored = () => storedText(dataDir)
+  await vi.waitFor(async () => expect(await stored()).toContain('Long job'))
+
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+  try {
+    agentOf(bridge, printing)(printed('pending output from the other session'))
+    await vi.advanceTimersByTimeAsync(125)
+    expect(toolRow(await bridge.detail(printing))?.tool?.output).toBe('pending output from the other session')
+
+    const requestId = rid()
+    await bridge.prompt(sending, 'echo accepted', requestId)
+    await bridge.prompt(sending, 'echo accepted', requestId)
+    const written = await stored()
+    expect(written).toContain('echo accepted')
+    expect(written.match(new RegExp(`"requestId":"${requestId}"`, 'gu'))).toHaveLength(1)
+    expect(written).not.toContain('pending output from the other session')
+
+    await vi.advanceTimersByTimeAsync(1_999)
+    expect(await stored()).not.toContain('pending output from the other session')
+    await vi.advanceTimersByTimeAsync(1)
+    await vi.waitFor(async () => expect(await stored()).toContain('pending output from the other session'))
+  } finally {
+    vi.useRealTimers()
+  }
+})
+
 it('batches two running calls printing in turn, and keeps showing the call the turn was on', async () => {
   const { bridge, id } = await running()
   const send = agentOf(bridge, id)

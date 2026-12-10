@@ -758,8 +758,10 @@ export function emptyAcpState(): AcpState {
 export interface AcpChanges {
   /** The sessions whose record may have changed, or every one. */
   sessions: ReadonlySet<string> | 'all'
-  /** Receipts or anything else beside the sessions may have changed. */
+  /** The catalogue, quota, or another top-level field changed. */
   header: boolean
+  /** Changed receipt keys and their session IDs, including ones that were removed. */
+  receipts?: ReadonlyMap<string, string>
 }
 
 export interface AcpStore {
@@ -811,19 +813,24 @@ function sessionStateText(task: AcpTask, receipts: string | undefined): string {
 }
 
 /** Each session's own receipts and those the index keeps (`inIndex`). */
-function groupReceipts(state: AcpState): { index: Record<string, AcpReceipt>; sessions: Map<string, Record<string, AcpReceipt>> } {
-  const index: Record<string, AcpReceipt> = {}
-  const sessions = new Map<string, Record<string, AcpReceipt>>()
+interface ReceiptGroups {
+  index: Record<string, AcpReceipt>
+  sessions: Map<string, Record<string, AcpReceipt>>
+}
+
+function sessionReceipts(groups: ReceiptGroups, id: string): Record<string, AcpReceipt> {
+  let own = groups.sessions.get(id)
+  if (!own) groups.sessions.set(id, (own = {}))
+  return own
+}
+
+function groupReceipts(state: AcpState): ReceiptGroups {
+  const groups: ReceiptGroups = { index: {}, sessions: new Map() }
   for (const [key, receipt] of Object.entries(state.receipts)) {
-    if (inIndex(receipt, state.tasks)) {
-      index[key] = receipt
-      continue
-    }
-    let group = sessions.get(receipt.taskId)
-    if (!group) sessions.set(receipt.taskId, (group = {}))
-    group[key] = receipt
+    if (inIndex(receipt, state.tasks)) groups.index[key] = receipt
+    else sessionReceipts(groups, receipt.taskId)[key] = receipt
   }
-  return { index, sessions }
+  return groups
 }
 
 function checkReceipts(state: AcpState, held: ReadonlySet<string>): void {
@@ -852,11 +859,16 @@ export function createAcpStore(dataDir: string, options: AcpStoreOptions = {}): 
   let owned = false
   let loaded = false
   let closed = false
-  /** Each session's receipts as its file has them, and the order of the sessions, as last written or read. */
-  let receiptGroups = new Map<string, string>()
+  let groups: ReceiptGroups = { index: {}, sessions: new Map() }
+  const receiptTexts = new Map<string, string>()
+  /** The receipt cache advances before disk I/O. Retry those session files if the commit fails. */
+  let uncommittedSessions: ReadonlySet<string> | undefined
+  /** A previous layout placed a receipt in a different file than the current grouping rules would. */
+  let regroup = false
   let order: string[] = []
   /** Listed sessions whose file did not read back at load (`SessionFilesLoaded.held`). */
   let heldIds: readonly string[] = []
+  let headerNeededForHeld = false
 
   async function acquire(): Promise<void> {
     await mkdir(dataDir, { recursive: true, mode: 0o700 })
@@ -911,7 +923,6 @@ export function createAcpStore(dataDir: string, options: AcpStoreOptions = {}): 
       if (!owned) await acquire()
       try {
         let state: AcpState | undefined
-        const sessionReceipts = new Map<string, string>()
         const read = await files.open({
           header: value => headerSchema.parse(value),
           session: (id, value) => {
@@ -941,12 +952,16 @@ export function createAcpStore(dataDir: string, options: AcpStoreOptions = {}): 
           verify: opened => {
             const { receipts, ...rest } = opened.header as Omit<AcpState, 'version' | 'tasks'>
             const assembled: AcpState = { ...rest, version: 1, tasks: {}, receipts: { ...receipts } }
+            groups.index = { ...receipts }
             for (const [id, session] of opened.sessions) {
               assembled.tasks[id] = session.task
               if (!session.receipts) continue
+              if (Object.keys(session.receipts).some(key => Object.hasOwn(assembled.receipts, key))) regroup = true
               Object.assign(assembled.receipts, session.receipts)
-              sessionReceipts.set(id, JSON.stringify(session.receipts))
+              groups.sessions.set(id, session.receipts)
+              receiptTexts.set(id, JSON.stringify(session.receipts))
             }
+            regroup ||= Object.values(receipts).some(receipt => !inIndex(receipt, assembled.tasks))
             checkReceipts(assembled, new Set(opened.held.map(({ id }) => id)))
             state = assembled
             return {
@@ -956,11 +971,12 @@ export function createAcpStore(dataDir: string, options: AcpStoreOptions = {}): 
         })
         state ??= emptyAcpState()
         heldIds = read.held.map(({ id }) => id)
+        // The file layout can place held sessions after the readable ones at its first commit.
+        headerNeededForHeld = heldIds.length > 0
         for (const { id, reason } of read.held)
           log(`Harness 会话 ${id} 的存储文件${reason === 'missing' ? '不存在' : '无法读取'}，已保留原文件，本次不载入这个会话`)
         for (const path of read.unlisted) log(`Harness 会话存储里有一个没有登记的会话文件，已移到 ${path}，没有载入`)
         if (read.migrated) log('Harness 会话数据已改为每个会话一个文件，核对无误后已删除原来的单个文件')
-        receiptGroups = sessionReceipts
         order = Object.keys(state.tasks)
         loaded = true
         return state
@@ -980,27 +996,60 @@ export function createAcpStore(dataDir: string, options: AcpStoreOptions = {}): 
       const ids = Object.keys(state.tasks)
       const reordered = ids.length !== order.length || ids.some((id, i) => order[i] !== id)
       const candidates = new Set(changes.sessions === 'all' ? ids : changes.sessions)
-      let header: string | undefined
-      if (changes.header || reordered || changes.sessions === 'all') {
-        // A receipt changes with a mark of the header (`markMeta` for a steer), which need not name its session.
-        const groups = groupReceipts(state)
-        const next = new Map<string, string>()
-        for (const [id, group] of groups.sessions) {
-          const json = JSON.stringify(group)
-          next.set(id, json)
-          if (receiptGroups.get(id) !== json) candidates.add(id)
+      if (uncommittedSessions) for (const id of uncommittedSessions) candidates.add(id)
+      let headerChanged = changes.header || headerNeededForHeld
+      const changedReceipts = new Set<string>()
+      if (reordered || changes.sessions === 'all' || regroup) {
+        // Changes in membership can move receipts between the index and a session.
+        groups = groupReceipts(state)
+        for (const id of groups.sessions.keys()) changedReceipts.add(id)
+        for (const id of receiptTexts.keys()) changedReceipts.add(id)
+        headerChanged = true
+        regroup = false
+      } else if (changes.receipts) {
+        for (const [key, id] of changes.receipts) {
+          const receipt = Object.hasOwn(state.receipts, key) ? state.receipts[key] : undefined
+          const indexed = receipt && inIndex(receipt, state.tasks)
+          if (indexed) {
+            groups.index[key] = receipt
+            headerChanged = true
+          } else if (Object.hasOwn(groups.index, key)) {
+            delete groups.index[key]
+            headerChanged = true
+          }
+          if (receipt && !indexed) {
+            sessionReceipts(groups, id)[key] = receipt
+            changedReceipts.add(id)
+          } else {
+            const own = groups.sessions.get(id)
+            if (own && Object.hasOwn(own, key)) {
+              delete own[key]
+              changedReceipts.add(id)
+            }
+          }
         }
-        for (const id of receiptGroups.keys()) if (!next.has(id)) candidates.add(id)
-        receiptGroups = next
-        header = headerText(state, groups.index)
       }
+      for (const id of changedReceipts) {
+        const own = groups.sessions.get(id)
+        const text = own && Object.keys(own).length ? JSON.stringify(own) : undefined
+        if (text === receiptTexts.get(id)) continue
+        if (text === undefined) {
+          groups.sessions.delete(id)
+          receiptTexts.delete(id)
+        } else receiptTexts.set(id, text)
+        candidates.add(id)
+      }
+      const header = headerChanged ? headerText(state, groups.index) : undefined
       const sessions: Array<readonly [string, string]> = []
       for (const id of candidates) {
         const task = Object.hasOwn(state.tasks, id) ? state.tasks[id] : undefined
-        if (task) sessions.push([id, sessionStateText(task, receiptGroups.get(id))])
+        if (task) sessions.push([id, sessionStateText(task, receiptTexts.get(id))])
       }
       order = ids
+      uncommittedSessions = candidates
       await files.commit({ sessions, order: ids, ...(header === undefined ? {} : { header }) })
+      uncommittedSessions = undefined
+      headerNeededForHeld = false
     },
     held() {
       return heldIds

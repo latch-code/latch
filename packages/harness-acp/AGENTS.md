@@ -1,8 +1,8 @@
 # @latch-code/harness-acp
 
-`createAcpAgentPlugin` 注册 Driver。`src/runtime.ts` 管会话、启动指纹与权限，`wires/` 管进程，`protocol.ts` 定义 ACP v1，`profiles/` 管权限预设。预设见 `protocol/src/agent-presets.ts`。
+`createAcpAgentPlugin` 注册 Driver。`src/runtime.ts` 管会话、启动指纹与权限；`wires/` 进程，`protocol.ts` ACP v1，`profiles/` 权限预设（`protocol/src/agent-presets.ts`）。
 
-环境 node；依赖 `@latch-code/{protocol,sdk,core}`（core 只用 `./node-kit`、`./file-tracking` 与 `./run-end`）、`zod`；`@cursor/sdk` 只在运行器进程。仅 Host 经 `src/index.ts` 依赖本包。
+node，依赖 `@latch-code/{protocol,sdk,core}`（core 只用 `./node-kit`、`./file-tracking` 与 `./run-end`）、`zod`；`@cursor/sdk` 只在运行器进程。仅 Host 经 `src/index.ts` 引用。
 
 不变量：
 
@@ -29,4 +29,4 @@
 - 改配置在准备前和发 RPC 前调用 Host `authorize`。超时结果未知，核对时拒写。换档从准备到结算拒绝新输入。
 - 不改 CLI 配置、全局 hooks 或 shell；适配随进程加载，私有文件 0600；检查 setter 是否改配置。模式绑定进程/session，核对不用 setter。agy 进出 turbo 换进程，启动参数不算读回。pi 只认私有扩展全路径。逐次查版本，未知拒绝；Claude 只认 `--cli --version`。
 
-`pnpm test --project @latch-code/harness-acp`、`e2e/permissions-ui.e2e.ts`。先读[文档](../../docs/HARNESSES.md)。
+`pnpm test --project @latch-code/harness-acp`、`e2e/permissions-ui.e2e.ts`。[输入回执随会话落盘](../../docs/HARNESSES.md#持久化与恢复)。

@@ -212,6 +212,8 @@ export function sessionFiles(options: SessionFilesOptions): SessionFiles {
   const digests = new Map<string, string>()
   let indexDigest: string | undefined
   let headerState: string | undefined
+  // Keep a failed header write pending if the next commit only supplies session files.
+  let headerPending = false
   let sessionsDirReady = false
   let opened = false
 
@@ -427,17 +429,23 @@ export function sessionFiles(options: SessionFilesOptions): SessionFiles {
         writes.push([id, text])
         written.set(id, digest)
       }
-      const removed = listed.filter(id => !members.has(id))
-      if (commit.header !== undefined) headerState = commit.header
-      if (headerState === undefined && (removed.length || order.length !== listed.length || order.some((id, i) => listed[i] !== id)))
-        throw new Error('A new order needs the header state')
+      const reordered = order.length !== listed.length || order.some((id, i) => listed[i] !== id)
+      const removed = reordered ? listed.filter(id => !members.has(id)) : []
+      if (commit.header !== undefined && commit.header !== headerState) {
+        headerState = commit.header
+        headerPending = true
+      }
+      if (headerState === undefined && reordered) throw new Error('A new order needs the header state')
       // Only a change to the order or the header writes the index; it then drops the removals known to be complete.
-      const unchanged = headerState === undefined ? undefined : indexText(order, headerState, removedOnDisk)
-      const nextRemoved = [...new Set([...removedOnDisk.filter(id => !unlinked.has(id) && !members.has(id)), ...removed])]
-      const nextIndex =
-        headerState !== undefined && (removed.length || sha256Hex(unchanged!) !== indexDigest)
-          ? indexText(order, headerState, nextRemoved)
-          : undefined
+      let nextIndex: string | undefined
+      let nextRemoved = removedOnDisk
+      if (headerState !== undefined && (headerPending || reordered)) {
+        const unchanged = indexText(order, headerState, removedOnDisk)
+        if (removed.length || sha256Hex(unchanged) !== indexDigest) {
+          nextRemoved = [...new Set([...removedOnDisk.filter(id => !unlinked.has(id) && !members.has(id)), ...removed])]
+          nextIndex = indexText(order, headerState, nextRemoved)
+        }
+      }
       if (indexDigest === undefined && writes.length) {
         // The first session of a new store: an index comes first, so that no session file is ever without one.
         const empty = indexText([], emptyHeader, [])
@@ -452,6 +460,7 @@ export function sessionFiles(options: SessionFilesOptions): SessionFiles {
         removedOnDisk = nextRemoved
         unlinked = new Set()
       }
+      headerPending = false
       listed = order
       // Past the index the removal is on record: a file left by a failed unlink is removed by the next open.
       for (const id of removed) {
