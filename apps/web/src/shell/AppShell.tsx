@@ -555,32 +555,41 @@ export function AppShell({ harness, snapshot }: { harness: Harness; snapshot: Ap
                         onKeyDown={event => {
                           if (event.key === 'Escape' && !event.defaultPrevented) {
                             event.preventDefault()
-                            closeInfoPage()
+                            if (shell.inspectedSubagentId) shell.inspectSubagent(null)
+                            else closeInfoPage()
                           }
                         }}>
-                        <header className="info-page-head">
-                          {shell.itemReturn ? (
-                            <Button ref={infoBack} size="sm" variant="ghost" icon={ChevronLeftGlyph} onClick={shell.returnToWorkItem}>
-                              {SHELL_COPY.backToItem}
-                            </Button>
-                          ) : phone ? (
-                            <IconButton ref={infoBack} size="lg" label={SHELL_COPY.back} icon={ChevronLeftGlyph} onClick={closeInfoPage} />
-                          ) : (
-                            <Button ref={infoBack} variant="ghost" icon={ChevronLeftGlyph} onClick={closeInfoPage}>
-                              {SHELL_COPY.backToChat}
-                            </Button>
-                          )}
-                          <div className="info-page-title">
-                            <h2>
-                              {fileTabs.active?.target.view === 'changes'
-                                ? SHELL_COPY.codeReview
-                                : fileTabs.active
-                                  ? SHELL_COPY.filePreview
-                                  : (shell.panelChoiceList.find(choice => choice.key === shell.panelSelected)?.label ?? SHELL_COPY.panel)}
-                            </h2>
-                            <span>{summary?.title || workspaceForFiles?.name || SHELL_COPY.projectFiles}</span>
-                          </div>
-                        </header>
+                        {!shell.inspectedSubagentId && (
+                          <header className="info-page-head">
+                            {shell.itemReturn ? (
+                              <Button ref={infoBack} size="sm" variant="ghost" icon={ChevronLeftGlyph} onClick={shell.returnToWorkItem}>
+                                {SHELL_COPY.backToItem}
+                              </Button>
+                            ) : phone ? (
+                              <IconButton
+                                ref={infoBack}
+                                size="lg"
+                                label={SHELL_COPY.back}
+                                icon={ChevronLeftGlyph}
+                                onClick={closeInfoPage}
+                              />
+                            ) : (
+                              <Button ref={infoBack} variant="ghost" icon={ChevronLeftGlyph} onClick={closeInfoPage}>
+                                {SHELL_COPY.backToChat}
+                              </Button>
+                            )}
+                            <div className="info-page-title">
+                              <h2>
+                                {fileTabs.active?.target.view === 'changes'
+                                  ? SHELL_COPY.codeReview
+                                  : fileTabs.active
+                                    ? SHELL_COPY.filePreview
+                                    : (shell.panelChoiceList.find(choice => choice.key === shell.panelSelected)?.label ?? SHELL_COPY.panel)}
+                              </h2>
+                              <span>{summary?.title || workspaceForFiles?.name || SHELL_COPY.projectFiles}</span>
+                            </div>
+                          </header>
+                        )}
                         <div className="info-page-body">
                           <RightPanel shell={shell} stagingWrites={stagingWrites} />
                         </div>
@@ -608,7 +617,8 @@ export function AppShell({ harness, snapshot }: { harness: Harness; snapshot: Ap
                         return
                       event.preventDefault()
                       overlayDismissed()
-                      if (shell.homeInspector) shell.togglePanel()
+                      if (shell.inspectedSubagentId) shell.inspectSubagent(null)
+                      else if (shell.homeInspector) shell.togglePanel()
                       else shell.closePanel()
                     }}>
                     {column.present && (

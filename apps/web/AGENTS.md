@@ -5,7 +5,7 @@
 | 路径 | 职责 |
 | --- | --- |
 | `src/core/` | API、流同步、阅读位置、身份权限、确认、桌面桥 |
-| `src/shell/` | 壳、路由、会话；概要分列成员与子 Agent，改动读 Host |
+| `src/shell/` | 壳、路由、会话；团队成员开会话，子 Agent 只读 |
 | `src/agents/` | 按 Host 记录开聊天、运行、工作电脑；项目会话 |
 | `src/handoffs/` | 交接 |
 | `src/markdown/` | 流式 Markdown |

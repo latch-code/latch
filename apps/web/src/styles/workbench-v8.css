@@ -771,8 +771,7 @@
 .overview-agent-chevron {
   transition: transform calc(var(--m-panel) * 0.7) var(--e-exit);
 }
-.overview-agents-heading[aria-expanded='true'] > .ui-icon,
-.overview-agent-line[aria-expanded='true'] > .overview-agent-chevron {
+.overview-agents-heading[aria-expanded='true'] > .ui-icon {
   transform: rotate(90deg);
   transition: transform var(--m-panel) var(--e-panel);
 }
@@ -789,8 +788,7 @@
 button.overview-agent-line {
   cursor: pointer;
 }
-button.overview-agent-line:hover,
-.overview-agent-line[aria-expanded='true'] {
+button.overview-agent-line:hover {
   background: var(--hover);
 }
 .overview-agent-name,
@@ -816,48 +814,11 @@ button.overview-agent-line:hover,
 .overview-agent-chevron {
   color: var(--muted);
 }
-.overview-agent-detail {
-  min-width: 0;
-  margin: var(--sp-4) var(--sp-4) var(--sp-8) var(--sp-12);
-  padding-inline-start: var(--sp-12);
-  border-inline-start: 1px solid var(--line);
-  font-size: var(--fs-caption);
-  overflow-wrap: anywhere;
-}
 @media (pointer: coarse) {
   .overview-agents-heading,
   .overview-agent-line {
     min-height: 44px;
   }
-}
-.overview-agent-detail p {
-  margin-block: var(--sp-4);
-}
-.overview-agent-detail > p,
-.overview-agent-detail > details p {
-  white-space: pre-wrap;
-}
-.overview-agent-detail summary {
-  padding-block: var(--sp-4);
-  color: var(--muted);
-  cursor: pointer;
-}
-.overview-agent-error {
-  color: var(--red);
-}
-.overview-agent-report {
-  max-height: 16rem;
-  overflow: auto;
-}
-.overview-agent-report > strong {
-  color: var(--muted);
-  font-weight: 500;
-}
-.overview-agent-actions {
-  display: flex;
-  flex-wrap: wrap;
-  gap: var(--sp-4);
-  padding-block: var(--sp-4);
 }
 .subagent-inspector {
   display: grid;
@@ -949,30 +910,15 @@ button.overview-agent-line:hover,
   font-size: var(--fs-caption);
   line-height: var(--lh-caption-para);
 }
-.subagent-inspector-section {
-  display: grid;
-  gap: var(--sp-6);
-  min-width: 0;
-  padding-block-start: var(--sp-10);
+.subagent-inspector-approval {
+  padding: var(--sp-8) var(--sp-12);
+  border-inline-start: 2px solid var(--amber);
+  background: var(--amber-soft);
+  border-radius: var(--r-6);
+}
+.subagent-inspector > .subagent-conversation {
+  padding-block-start: var(--sp-16);
   border-top: 1px solid var(--line);
-}
-.subagent-inspector-section > h5 {
-  margin: 0;
-  color: var(--muted);
-  font-size: var(--fs-caption);
-  line-height: var(--lh-caption);
-  font-weight: 500;
-}
-.subagent-inspector-steps {
-  display: flex;
-  flex-direction: column;
-  gap: var(--sp-2);
-  min-width: 0;
-}
-.subagent-inspector-section > .subagent-result {
-  margin-block-start: 0;
-  padding-block-start: 0;
-  border-top: 0;
 }
 .subagent-inspector-actions {
   display: flex;

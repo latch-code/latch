@@ -8,7 +8,7 @@ import type { Device, TaskDetail } from '@latch-code/protocol'
 import { FAKE_ACP_AGENT, type TestDevice } from '@latch-code/testkit'
 import { browserLaunchOptions, connected, enrollBrowser } from './helpers/browser.ts'
 import { startTestHost, type TestHost } from './helpers/host.ts'
-import { noHorizontalOverflow } from './helpers/layout.ts'
+import { noHorizontalOverflow, reachable } from './helpers/layout.ts'
 
 const OUTPUT = 'test-results/transcript-rows'
 const RUNNING = 'pnpm exec vitest run tests/settings.test.ts'
@@ -172,7 +172,7 @@ describe('tool rows and command blocks', () => {
     await allow(2)
     const agent = join(scratch, 'rows-agent.mjs')
     await writeFile(agent, agentSource(control))
-    host = await startTestHost()
+    host = await startTestHost({ hostName: '开发电脑' })
     owner = await host.enroll({ listener: 'unix' })
     await owner.confirmedJson('agents', {
       method: 'POST',
@@ -214,10 +214,16 @@ describe('tool rows and command blocks', () => {
     subagents = (
       await owner.json<{ sessionId: string }>('tasks', {
         method: 'POST',
-        body: { harnessId: 'fake-agent', prompt: 'delegate stop', requestId: randomUUID() },
+        body: {
+          harnessId: 'fake-agent',
+          prompt: 'echo ' + Array.from({ length: 36 }, (_, index) => `- 检查设置项 ${index + 1}`).join('\n'),
+          requestId: randomUUID(),
+        },
       })
     ).sessionId
     await owner.json(`tasks/${subagents}`, { method: 'PATCH', body: { title: '子 Agent 的会话' } })
+    await poll(async () => (await detail(subagents)).summary.status === 'idle', 'the previous turn to settle')
+    await owner.json(`tasks/${subagents}/prompt`, { method: 'POST', body: { prompt: 'delegate stop', requestId: randomUUID() } })
     await poll(async () => (await detail(subagents)).messages.some(message => message.subagent?.stoppable), 'a stoppable subagent')
     const team = (
       await owner.json<{ sessionId: string }>('tasks', {
@@ -491,7 +497,7 @@ describe('tool rows and command blocks', () => {
     }
   })
 
-  it('hangs subagent rows on the same rail, with 停止 in its own column', async () => {
+  it('opens a running subagent from its name to a read-only conversation with its messages and tool history', async () => {
     for (const [width, height] of [
       [390, 844],
       [768, 1024],
@@ -503,10 +509,27 @@ describe('tool rows and command blocks', () => {
           const row = page.locator('.subagent-row').first()
           await row.getByText('Test runner', { exact: true }).waitFor()
           await row.getByRole('button', { name: '停止子 Agent Test runner', exact: true }).waitFor()
-          await row.locator('.subagent-toggle').click()
-          await row.locator('.subagent-steps .tool-card').first().waitFor()
-          await noHorizontalOverflow(page)
+          const name = row.locator('.subagent-toggle')
+          await name.scrollIntoViewIfNeeded()
+          const rowTop = () => name.evaluate(button => button.getBoundingClientRect().top)
+          const before = await rowTop()
+          expect(await page.locator('.transcript').evaluate(element => element.scrollHeight - element.clientHeight)).toBeGreaterThan(100)
+          await name.click()
+          const child = page.getByRole('region', { name: '子 Agent 对话', exact: true })
+          await child.getByRole('heading', { name: 'Test runner', exact: true }).waitFor()
+          await child.getByText('running the tests', { exact: true }).waitFor()
+          expect(await child.getByRole('textbox').count()).toBe(0)
+          const tools = child.locator('details.subagent-tool-history').first()
+          if (!(await tools.evaluate(element => (element as HTMLDetailsElement).open))) await tools.locator('summary').click()
+          await tools.getByText('pnpm test', { exact: false }).first().waitFor()
+          const back = child.getByRole('button', { name: '返回', exact: true })
+          await reachable(back)
+          await noHorizontalOverflow(page, child)
           await page.screenshot({ path: `${OUTPUT}/b0-subagent--${width}--${theme}.png`, animations: 'disabled' })
+          await back.click()
+          await child.waitFor({ state: 'hidden' })
+          await expect.poll(() => name.evaluate(element => element === document.activeElement)).toBe(true)
+          await expect.poll(async () => Math.abs((await rowTop()) - before)).toBeLessThan(3)
         } catch (error) {
           await page.screenshot({ path: `${OUTPUT}/failed-${width}-${theme}.png` })
           throw error

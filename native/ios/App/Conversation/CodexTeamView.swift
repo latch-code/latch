@@ -5,9 +5,10 @@ import SwiftUI
 struct CodexTeamView: View {
     @EnvironmentObject private var model: PhoneModel
     let sessionId: String
+    let focusComposer: (() -> Void)?
+    @State private var returnToDraft = false
     @State private var open = false
     @State private var selected: String?
-    @State private var approvalID: String?
 
     private struct Delegation: Identifiable {
         let id: String
@@ -57,7 +58,10 @@ struct CodexTeamView: View {
                     .padding(.horizontal, 8).frame(minHeight: 44).contentShape(Rectangle())
             }
             .buttonStyle(.plain).frame(maxWidth: .infinity, alignment: .leading).padding(.horizontal, 10)
-            .sheet(isPresented: $open) {
+            .sheet(isPresented: $open, onDismiss: {
+                if returnToDraft && ownsContent { focusComposer?() }
+                returnToDraft = false
+            }) {
                 if ownsContent {
                     NavigationStack {
                         ScrollView {
@@ -80,15 +84,17 @@ struct CodexTeamView: View {
                         }
                         .foregroundStyle(PhoneTheme.ink)
                         .background(PhoneTheme.canvas)
+                        .navigationDestination(for: SubagentDestination.self) { target in
+                            SubagentConversationPage(target: target, followUp: focusComposer == nil ? nil : { returnToDraft = true; open = false })
+                        }
                         .navigationTitle("子 Agent")
                         .navigationBarTitleDisplayMode(.inline)
                         .toolbar { ToolbarItem(placement: .cancellationAction) { Button("关闭") { open = false } } }
                     }
                 }
             }
-            .onChange(of: model.privateSnapshot.epoch) { _, _ in open = false; approvalID = nil }
-            .onChange(of: model.sessionId) { _, _ in open = false; approvalID = nil }
-            .onChange(of: open) { _, shown in if !shown { approvalID = nil } }
+            .onChange(of: model.privateSnapshot.epoch) { _, _ in open = false }
+            .onChange(of: model.sessionId) { _, _ in open = false }
         }
     }
 
@@ -97,7 +103,7 @@ struct CodexTeamView: View {
             Menu {
                 ForEach(Array(groups.enumerated()), id: \.element.id) { index, group in
                     let title = "第 \(groups.count - index) 次委派"
-                    Button { selected = group.id; approvalID = nil } label: {
+                    Button { selected = group.id } label: {
                         if group.id == chosen.id { Label(title, systemImage: "checkmark") }
                         else { Text(title) }
                     }
@@ -127,29 +133,23 @@ struct CodexTeamView: View {
         let agent = message["subagent"]
         let rowID = message["id"].string
         let approval = approvals.first { $0["subagentId"].string == rowID }
-        return VStack(alignment: .leading, spacing: 8) {
-            Divider()
-            HStack(alignment: .firstTextBaseline, spacing: 8) {
-                Text(PhoneConversation.visible(agent["title"].string ?? "子 Agent")).font(PhoneTheme.body).fontWeight(.semibold)
-                Spacer(minLength: 4)
-                note(status(approval == nil ? agent["status"].string : "waiting"))
-            }
-            if agent["status"].string == "failed", let failure = agent["error"].string ?? agent["team"]["failure"].string {
-                note(PhoneConversation.visible(failure))
-            }
-            if let assignment = agent["description"].string ?? agent["prompt"].string { note(PhoneConversation.visible(assignment)) }
-            if let result = agent["result"].string ?? agent["team"]["result"].string {
-                DisclosureGroup(agent["status"].string == "running" ? "成员回报" : "成员结果") {
-                    MarkdownView(text: result, size: 14).padding(.top, 8)
-                }.font(PhoneTheme.caption)
-            }
-            if let approval, let id = approval["id"].string {
-                if approvalID == id {
-                    ApprovalDrawer(approval: approval, total: 1)
-                } else {
-                    Button("查看此成员的审批") { approvalID = id }
-                        .buttonStyle(PhoneActionStyle(.secondary))
-                }
+        return Group {
+            if let rowID {
+                Divider()
+                NavigationLink(value: SubagentDestination(session: sessionId, path: [rowID])) {
+                    PhoneNavigationLabel {
+                        HStack(alignment: .firstTextBaseline, spacing: 8) {
+                            VStack(alignment: .leading, spacing: 4) {
+                                Text(PhoneConversation.visible(agent["title"].string ?? "子 Agent")).font(PhoneTheme.body).fontWeight(.semibold)
+                                if let assignment = agent["description"].string ?? agent["prompt"].string {
+                                    note(PhoneConversation.visible(assignment)).lineLimit(2)
+                                }
+                            }
+                            Spacer(minLength: 4)
+                            note(status(approval == nil ? agent["status"].string : "waiting"))
+                        }
+                    }
+                }.buttonStyle(.plain)
             }
         }
     }

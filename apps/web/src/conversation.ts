@@ -1352,22 +1352,16 @@ export function planStepActivity(turn: Turn, active: boolean): string | undefine
 
 export type SubagentStepItem = { kind: 'run'; messages: Message[] } | { kind: 'step'; message: Message }
 
-/**
- * A subagent's own step list with consecutive finished steps joined into one counted row by the same rule as the turn's
- * (`runStep`, `RUN_MIN`), preserving edits, failures, assistant notes, follow-up prompts and nested subagents in order.
- * While the subagent still runs (`live`) every step is a row, as in the turn.
- */
-export function joinSubagentSteps(steps: readonly Message[], live = false): SubagentStepItem[] {
-  if (live) return steps.map(message => ({ kind: 'step' as const, message }))
+/** Fold ordinary tools between messages. Exceptions and changes stay visible at the point they occurred. */
+export function joinSubagentSteps(steps: readonly Message[]): SubagentStepItem[] {
   const out: SubagentStepItem[] = []
   let run: Message[] = []
   const flush = () => {
-    if (run.length >= RUN_MIN) out.push({ kind: 'run', messages: run })
-    else for (const message of run) out.push({ kind: 'step', message })
+    if (run.length) out.push({ kind: 'run', messages: run })
     run = []
   }
   for (const step of steps) {
-    if (step.role === 'tool' && runStep(step)) run.push(step)
+    if (step.role === 'tool' && !alwaysShown(step) && runKind(step)) run.push(step)
     else {
       flush()
       out.push({ kind: 'step', message: step })
@@ -1398,6 +1392,15 @@ export function subagentTicker(agent: Subagent, approval?: Approval): string | u
   )
   if (activeStep?.subagent) return firstLine(COPY.subagentChildRunning(activeStep.subagent.title))
   if (activeStep) return firstLine(toolText(activeStep))
+  if (agent.status === 'running' || agent.status === 'waiting') {
+    const last = agent.steps.findLast(step => step.role === 'tool' || (step.role === 'assistant' && step.text.trim()))
+    if (last?.subagent) return firstLine(last.subagent.title)
+    if (last?.role === 'tool') {
+      const label = toolLabel(last)
+      return firstLine(label.verb ? `${label.verb} ${label.object}` : label.object)
+    }
+    if (last) return firstLine(last.text)
+  }
   const said =
     agent.result
     ?? agent.team?.result

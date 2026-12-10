@@ -102,7 +102,7 @@ import {
 } from '../agents/projectWork.ts'
 import { useSessionHandoffs } from '../handoffs/useHandoffs.ts'
 import { writeFailure } from '../handoffs/model.ts'
-import { api, newRequestId, setErrorComputer } from '../core/api.ts'
+import { api, errorMessage, newRequestId, setErrorComputer } from '../core/api.ts'
 import type { Handoff } from '@latch-code/protocol'
 
 import type { PaletteLevel } from '../palette/model.ts'
@@ -320,7 +320,12 @@ export function useShellLayout({ harness, snapshot }: { harness: Harness; snapsh
   const closeSettings = useCallback(() => setSettings(null), [])
   const [projectEditor, setProjectEditor] = useState<{ id: string } | null>(null)
   /** The panel as a page in the conversation's place: on phones, and on tablets too narrow for the column. */
-  const [infoPage, setInfoPage] = useState(false)
+  const [panelPageOpen, setInfoPage] = useState(false)
+  const [subagentView, setSubagentView] = useState<{ sessionId: string; id: string } | null>(null)
+  const subagentOpener = useRef<HTMLElement | null>(null)
+  const inspectedSubagentId = subagentView?.sessionId === selectedId && snapshot.device.scopes.includes('view') ? subagentView.id : null
+  if (subagentView && !inspectedSubagentId) setSubagentView(null)
+  const infoPage = panelPageOpen || inspectedSubagentId !== null
   routeRef.current = route
   // Where Code was left: its start screen or the open session. A page over it (设置, 应用) returns there, and a reload of
   // this tab finds the start screen again when that was what showed.
@@ -353,6 +358,7 @@ export function useShellLayout({ harness, snapshot }: { harness: Harness; snapsh
       if (target.entry === 'marketplace') return
       if (!!target.start !== hasStart && !parkInput.current()) return
       setMentionVisit(undefined)
+      setSubagentView(null)
       setProjectBrowserOpen(false)
       setProjectVisit(undefined)
       setAgentDraftSeed(undefined)
@@ -863,31 +869,35 @@ export function useShellLayout({ harness, snapshot }: { harness: Harness; snapsh
   const showingFileDiff = fileTabs.active?.target.view === 'changes'
   const panelWidth =
     preferences.rightPanel.width
-    ?? (homeInspector
-      ? undefined
-      : showingChanges || showingFileDiff
-        ? changesPanelWidth(
-            windowWidth,
-            panelLeft,
-            showingChanges ? (preferences.diffTree ?? (changesTotals?.files ?? 0) >= TREE_FROM_FILES) : false,
-          )
-        : !fileTabs.active && (panelSelected === undefined || panelSelected === 'overview')
-          ? 400
-          : undefined)
+    ?? (inspectedSubagentId
+      ? RIGHT_PANEL_DEFAULT
+      : homeInspector
+        ? undefined
+        : showingChanges || showingFileDiff
+          ? changesPanelWidth(
+              windowWidth,
+              panelLeft,
+              showingChanges ? (preferences.diffTree ?? (changesTotals?.files ?? 0) >= TREE_FROM_FILES) : false,
+            )
+          : !fileTabs.active && (panelSelected === undefined || panelSelected === 'overview')
+            ? 400
+            : undefined)
   const placed = placeRightPanel({
     windowWidth,
     ...(panelWidth !== undefined ? { width: panelWidth } : {}),
     left: panelLeft,
   })
-  const placement = homeInspector
+  const placement = inspectedSubagentId
     ? placed
-    : !summary && !filesVisible
-      ? null
-      : !profileColumn && (!!fileTabs.active || panelSelected !== undefined) && fileExpanded
-        ? { kind: 'page' as const }
-        : profileColumn && placed.kind === 'page'
-          ? null
-          : placed
+    : homeInspector
+      ? placed
+      : !summary && !filesVisible
+        ? null
+        : !profileColumn && (!!fileTabs.active || panelSelected !== undefined) && fileExpanded
+          ? { kind: 'page' as const }
+          : profileColumn && placed.kind === 'page'
+            ? null
+            : placed
   const pageMode = placement?.kind === 'page'
   const hasRememberedSurface =
     !!summary
@@ -898,9 +908,9 @@ export function useShellLayout({ harness, snapshot }: { harness: Harness; snapsh
       || canDeliver
       || canBrowser
       || offeredPanels.length > 0)
-  const columnOpen =
-    placement !== null
-    && placement.kind !== 'page'
+  const hasColumn = placement !== null && placement.kind !== 'page'
+  const workspaceColumnOpen =
+    hasColumn
     && !(findOpen && placement.kind === 'sheet')
     && (hasStart
       ? homeInspectorOpen
@@ -910,14 +920,15 @@ export function useShellLayout({ harness, snapshot }: { harness: Harness; snapsh
         || outputsOpen
         || deliveryOpen
         || browserOpen
-        // A saved layout opens real surfaces on wide windows; a tablet overlay or an empty launcher needs an explicit action.
-        // A helper's chat opens it only on a tab this session kept: its conversation is the page, not a launcher beside it.
+        // Only remembered, visible surfaces reopen beside a conversation; floating panels wait for an explicit visit.
         || (!!summary
           && preferences.rightPanel.open
-          && (infoPage
+          && (panelPageOpen
             || (hasRememberedSurface
               && placement.kind === 'column'
               && (spaceOf(summary) !== 'agents' || !!fileTabs.active || panelSelected !== undefined)))))
+  const workspacePanelOpen = workspaceColumnOpen || (pageMode && panelPageOpen)
+  const columnOpen = workspaceColumnOpen || (hasColumn && inspectedSubagentId !== null)
   const inspectorWidth = placement !== null && placement.kind !== 'page' ? placement.width : RIGHT_PANEL_DEFAULT
   // Beside the conversation the panel widens only as far as the conversation keeps its minimum.
   const inspectorMax =
@@ -989,6 +1000,7 @@ export function useShellLayout({ harness, snapshot }: { harness: Harness; snapsh
     }
     setProfile(null)
     setRoute({ entry: 'sessions' })
+    if (options?.focus !== false) setSubagentView(null)
     if (target.sessionId !== selectedId) choose(target.sessionId)
     const task = current?.summary.id === target.sessionId ? current.summary : snapshot.tasks.find(item => item.id === target.sessionId)
     const roots = task?.folders?.length ? task.folders : task?.cwd ? [{ id: 'default', path: task.cwd }] : []
@@ -1001,6 +1013,7 @@ export function useShellLayout({ harness, snapshot }: { harness: Harness; snapsh
     const match = recordedFileHistory(current, target.messageId, target.diffIndex)
     if (!match) return
     const canPreview = match.insideRoot && snapshot.catalog?.features?.filePreview === true
+    setSubagentView(null)
     toolDiffNonce.current += 1
     setProfile(null)
     setRoute({ entry: 'sessions' })
@@ -1925,6 +1938,8 @@ export function useShellLayout({ harness, snapshot }: { harness: Harness; snapsh
   const autoOpenGuard = useRef(new PanelAutoOpenGuard())
   /** Shows one surface of the panel, opening the panel if it is shut; a tab not yet open joins the strip. */
   const showSurface = (surface: PanelSurface, options?: { automatic?: boolean }) => {
+    if (options?.automatic && inspectedSubagentId) return
+    setSubagentView(null)
     const key = surfaceKey(surface)
     if (!options?.automatic) {
       if (panelVisible && isAutoPanelKey(panelSelected) && panelSelected !== key) {
@@ -1958,6 +1973,7 @@ export function useShellLayout({ harness, snapshot }: { harness: Harness; snapsh
   }
   /** Shuts the panel; its tabs and the selected one stay for the next opening. */
   const closePanel = () => {
+    setSubagentView(null)
     if (isAutoPanelKey(panelSelected)) autoOpenGuard.current.dismiss(summary?.id, summary?.runId, panelSelected)
     setProfile(null)
     lastFile.current = fileTabs.active?.id
@@ -2245,6 +2261,10 @@ export function useShellLayout({ harness, snapshot }: { harness: Harness; snapsh
   }
   /** `keyboard`: opened from a key, so focus moves into the panel's strip and returns on close. */
   const togglePanel = (keyboard = false) => {
+    if (inspectedSubagentId) {
+      inspectSubagent(null)
+      return
+    }
     const opening = !(columnOpen || (pageMode && infoPage)) || profileColumn
     if (keyboard && opening && !pageMode) {
       panelReturn.current = document.activeElement instanceof HTMLElement ? document.activeElement : null
@@ -2363,6 +2383,7 @@ export function useShellLayout({ harness, snapshot }: { harness: Harness; snapsh
       if (route.start) homeComposerRef.current?.focus()
       else if (phone && selectedId === null) showHome()
       else if (pageMode && infoPage) {
+        setSubagentView(null)
         setInfoPage(false)
         requestAnimationFrame(() => composerRef.current?.focus())
       } else composerRef.current?.focus()
@@ -2470,18 +2491,33 @@ export function useShellLayout({ harness, snapshot }: { harness: Harness; snapsh
   }
   type ContextRow = { sessionId: string; kind: 'turn' | 'tool' | 'subagent'; messageId: string; resultId: string | undefined }
   const [contextRow, setContextRow] = useState<ContextRow | null>(null)
-  const [inspectedSubagent, setInspectedSubagent] = useState<{ sessionId: string; id: string } | null>(null)
   const canViewContext = access.scopes.has('view')
   if (contextRow && (!canViewContext || contextRow.sessionId !== selectedId)) setContextRow(null)
-  if (inspectedSubagent && (!canViewContext || inspectedSubagent.sessionId !== selectedId)) setInspectedSubagent(null)
-  const inspectSubagent = useStableCallback((subagentId: string | null) => {
-    if (!subagentId) {
-      setInspectedSubagent(null)
+  const inspectSubagent = useStableCallback((id: string | null, opener?: HTMLElement) => {
+    if (id === null) {
+      setSubagentView(null)
+      const target = subagentOpener.current
+      subagentOpener.current = null
+      requestAnimationFrame(() => (target?.isConnected ? target : panelToggle.current)?.focus({ preventScroll: true }))
       return
     }
-    if (!canViewContext || selectedId === null || !panelAvailable('overview')) return
-    setInspectedSubagent({ sessionId: selectedId, id: subagentId })
-    showSurface({ kind: 'overview' })
+    if (!canViewContext || !selectedId) return
+    if (placed.kind === 'sheet') setFindOpen(false)
+    if (!inspectedSubagentId)
+      subagentOpener.current = opener ?? (document.activeElement instanceof HTMLElement ? document.activeElement : null)
+    setSubagentView({ sessionId: selectedId, id })
+  })
+  const stopSubagent = useStableCallback(async (subagentId: string) => {
+    if (!current) return
+    try {
+      await api(`tasks/${encodeURIComponent(current.summary.id)}/stop-subagent`, {
+        method: 'POST',
+        body: { subagentId },
+      })
+    } catch (cause) {
+      setToast({ text: errorMessage(cause), tone: 'error' })
+      throw cause
+    }
   })
   const readContextRow = useStableCallback((sessionId: string, kind: ContextRow['kind'], messageId: string) => {
     if (!canViewContext || current?.summary.id !== sessionId) return undefined
@@ -3067,6 +3103,7 @@ export function useShellLayout({ harness, snapshot }: { harness: Harness; snapsh
   const folding = columns.current.folding
   const page = usePresence(pageMode && infoPage, MOTION.pushExit)
   const closeInfoPage = () => {
+    setSubagentView(null)
     setInfoPage(false)
     if (panelSelected === 'changes') setFileExpanded(false)
     if (phone && selectedId === null) {
@@ -3077,6 +3114,12 @@ export function useShellLayout({ harness, snapshot }: { harness: Harness; snapsh
     }
     panelToggle.current?.focus({ preventScroll: true })
   }
+  const leaveSubagentForChat = () => {
+    setSubagentView(null)
+    if (placement?.kind === 'sheet') closePanel()
+    else if (pageMode) closeInfoPage()
+    switchWorkView('chat')
+  }
   // A pushed page holds a place in the browser's history, so the platform's back returns to the page under it.
   const underMarket = marketplace ? pageUnderMarket : route
   useBackLayer(
@@ -3085,7 +3128,8 @@ export function useShellLayout({ harness, snapshot }: { harness: Harness; snapsh
       back(instant)
     },
   )
-  useBackLayer(pageMode && infoPage, closeInfoPage)
+  useBackLayer(pageMode && panelPageOpen, closeInfoPage)
+  useBackLayer(pageMode && inspectedSubagentId !== null, () => inspectSubagent(null))
   // Phones: the list a session is pushed over can no longer hold focus (nor the sheet a new one started from, sliding
   // away), so the page takes it at its way back, as a settings page does; focus already on the page, or in a dialog
   // still open, stays where it is.
@@ -3279,6 +3323,7 @@ export function useShellLayout({ harness, snapshot }: { harness: Harness; snapsh
     placement,
     pageMode,
     columnOpen,
+    workspacePanelOpen,
     inspectorWidth,
     sidebarCollapsed,
     drawer,
@@ -3378,8 +3423,10 @@ export function useShellLayout({ harness, snapshot }: { harness: Harness; snapsh
     workbenchKeys,
     resizeInspector,
     revealContextRow,
-    inspectedSubagentId: inspectedSubagent?.sessionId === selectedId ? inspectedSubagent.id : null,
+    inspectedSubagentId,
     inspectSubagent,
+    stopSubagent,
+    leaveSubagentForChat,
     contextToolMessageId: activeContextRow?.kind === 'tool' ? activeContextRow.messageId : undefined,
     revealMessageId,
     itemReturn,

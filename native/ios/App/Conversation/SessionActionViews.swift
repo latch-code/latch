@@ -72,7 +72,8 @@ struct SubagentRowView: View {
     @Environment(\.phoneModel) private var phone
     let message: NativeJSON
     var inGroup = false
-    @State private var inspecting = false
+    @Environment(\.subagentPageSelection) private var selection
+    @Environment(\.phoneContentWindow) private var window
     var body: some View {
         #if LATCH_SCREENS
         let _ = RenderProbe.note("subagent")
@@ -83,7 +84,9 @@ struct SubagentRowView: View {
             canStop: state.canStop, approval: approval) {
             VStack(alignment: .leading, spacing: 0) {
                 HStack(spacing: 8) {
-                    Button { inspecting = true } label: {
+                    Button {
+                        if let session = window.session { selection?.wrappedValue = SubagentDestination(session: session, path: [row.id]) }
+                    } label: {
                         HStack(spacing: 8) {
                             Group {
                                 if row.stopping || (message["subagent"]["status"].string == "running" && state.connected) {
@@ -120,156 +123,6 @@ struct SubagentRowView: View {
                     Text(PhoneConversation.visible(ticker)).font(PhoneTheme.caption).foregroundStyle(PhoneTheme.muted).lineLimit(1).padding(.leading, 26)
                         .padding(.top, -6).padding(.bottom, 6)
                 }
-            }
-            .sheet(isPresented: $inspecting) {
-                SubagentDetailSheet(messageId: row.id, fallback: message)
-            }
-        }
-    }
-}
-
-/** Bottom sheet inspecting a subagent's full task brief, execution steps, nested subagents, and final result. */
-struct SubagentDetailSheet: View {
-    @EnvironmentObject private var model: PhoneModel
-    @Environment(\.dismiss) private var dismiss
-    let messageId: String
-    let fallback: NativeJSON
-    @State private var nestedTarget: IdentifiableSubagent?
-
-    private struct IdentifiableSubagent: Identifiable {
-        let id: String
-        let message: NativeJSON
-    }
-
-    private func findMessage(_ id: String, in rows: [NativeJSON]) -> NativeJSON? {
-        for item in rows {
-            if item["id"].string == id, item["subagent"] != .null { return item }
-            if item["subagent"] != .null, let found = findMessage(id, in: item["subagent"]["steps"].array) { return found }
-        }
-        return nil
-    }
-
-    var body: some View {
-        let current = findMessage(messageId, in: model.detail["messages"].array) ?? fallback
-        let approval = model.detail["approvals"].array.first { $0["subagentId"].string == messageId }
-        let row = PhoneSubagents.row(current, requested: model.subagentStops.contains(messageId),
-            canStop: model.connected && model.hasScope("view") && model.verifiedUntil != nil, approval: approval)
-        NavigationStack {
-            ScrollView {
-                if let row {
-                    VStack(alignment: .leading, spacing: 16) {
-                        HStack(spacing: 8) {
-                            if let role = row.role { badge(PhoneConversation.visible(role)) }
-                            if let ws = row.workspaceMode { badge(ws) }
-                            if let modelName = row.model { badge(PhoneConversation.visible(modelName)) }
-                            if row.stepCount > 0 { Text("\(row.stepCount) 步").font(PhoneTheme.caption).monospacedDigit().foregroundStyle(PhoneTheme.muted) }
-                            Spacer(minLength: 4)
-                            if let status = row.status {
-                                Text(status).font(PhoneTheme.caption)
-                                    .foregroundStyle(row.waiting ? PhoneTheme.amber : row.status == "失败" ? PhoneTheme.red : PhoneTheme.muted)
-                            }
-                        }
-                        if let description = row.description, description != row.prompt, description != row.title {
-                            Text(PhoneConversation.visible(description)).font(PhoneTheme.caption).foregroundStyle(PhoneTheme.muted)
-                        }
-                        if let prompt = row.prompt, !prompt.isEmpty {
-                            section("委托指令") {
-                                ConversationText(text: PhoneConversation.visible(prompt), size: 14)
-                            }
-                        }
-                        section("执行步骤") {
-                            if row.steps.isEmpty && row.result == nil && row.error == nil {
-                                let note = row.observability == "envelope"
-                                    ? (["运行中", "等你处理"].contains(row.status ?? "") ? "正在后台执行，完成后展示结论回报" : "当前 Harness 未公开内部工具步骤")
-                                    : "还没有说做了什么"
-                                Text(note).font(PhoneTheme.caption).foregroundStyle(PhoneTheme.muted)
-                            } else {
-                                VStack(alignment: .leading, spacing: 8) {
-                                    ForEach(Array(row.steps.enumerated()), id: \.offset) { _, step in
-                                        stepRow(step, finalResult: row.result)
-                                    }
-                                }
-                            }
-                        }
-                        if let error = row.error, !error.isEmpty {
-                            section("执行失败") {
-                                Text(PhoneConversation.visible(error)).font(PhoneTheme.caption).foregroundStyle(PhoneTheme.red)
-                                    .padding(10).frame(maxWidth: .infinity, alignment: .leading)
-                                    .background(PhoneTheme.sunken, in: RoundedRectangle(cornerRadius: 10))
-                            }
-                        }
-                        if let result = row.result, !result.isEmpty {
-                            section("结论回报") {
-                                MarkdownView(text: result, size: 14)
-                            }
-                        }
-                        if let approval {
-                            ApprovalDrawer(approval: approval, total: 1)
-                        }
-                    }
-                    .padding(20)
-                }
-            }
-            .foregroundStyle(PhoneTheme.ink)
-            .background(PhoneTheme.canvas)
-            .navigationTitle(PhoneConversation.visible(row?.title ?? "子 Agent"))
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .cancellationAction) { Button("关闭") { dismiss() } }
-                if let row, row.canStop {
-                    ToolbarItem(placement: .primaryAction) {
-                        Button("停止", role: .destructive) { Task { await model.stopSubagent(row.id) } }
-                    }
-                }
-            }
-            .sheet(item: $nestedTarget) { nested in
-                SubagentDetailSheet(messageId: nested.id, fallback: nested.message)
-            }
-        }
-        .presentationDetents([.medium, .large])
-        .presentationDragIndicator(.visible)
-    }
-
-    private func badge(_ text: String) -> some View {
-        Text(text).font(.caption2.weight(.medium)).foregroundStyle(PhoneTheme.muted)
-            .padding(.horizontal, 6).padding(.vertical, 2)
-            .background(PhoneTheme.sunken, in: RoundedRectangle(cornerRadius: 4))
-    }
-
-    @ViewBuilder private func section<Content: View>(_ title: String, @ViewBuilder content: () -> Content) -> some View {
-        VStack(alignment: .leading, spacing: 6) {
-            Divider()
-            Text(title).font(PhoneTheme.caption).fontWeight(.medium).foregroundStyle(PhoneTheme.muted)
-            content()
-        }
-    }
-
-    @ViewBuilder private func stepRow(_ step: NativeJSON, finalResult: String?) -> some View {
-        if step["subagent"] != .null, let id = step["id"].string {
-            Button {
-                nestedTarget = IdentifiableSubagent(id: id, message: step)
-            } label: {
-                PhoneNavigationLabel {
-                    Label(PhoneConversation.visible(step["subagent"]["title"].string ?? "子 Agent"), systemImage: "person.2")
-                        .font(.subheadline.weight(.medium))
-                }
-            }.buttonStyle(.plain)
-        } else if step["role"].string == "tool" {
-            let label = PhoneConversation.toolLabel(step)
-            let diffs = step["tool"]["diffs"].array
-            VStack(alignment: .leading, spacing: 4) {
-                Text([label.verb, label.object].compactMap { $0 }.joined(separator: " ")).font(.footnote).foregroundStyle(PhoneTheme.ink2)
-                ForEach(Array(diffs.enumerated()), id: \.offset) { _, diff in DiffPreview(diff: diff) }
-            }
-        } else if step["role"].string == "user" {
-            VStack(alignment: .leading, spacing: 2) {
-                Text("追加指令").font(.caption2.weight(.medium)).foregroundStyle(PhoneTheme.muted)
-                Text(PhoneConversation.visible(step["text"].string ?? "")).font(.footnote).foregroundStyle(PhoneTheme.ink2)
-            }
-        } else {
-            let text = (step["text"].string ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-            if !text.isEmpty && text != finalResult {
-                MarkdownView(text: text, size: 13)
             }
         }
     }

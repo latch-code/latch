@@ -427,6 +427,18 @@ import UIKit
             model.detail = patched(json(actionsText)) { detail in
                 detail["startChoices"] = json(#"[{"configId":"model","value":"gpt-5.5-mini","category":"model"},{"configId":"effort","value":"high","category":"thought_level"},{"configId":"mode","value":"auto","category":"mode"}]"#)
             }
+        case "subagent-conversation":
+            model.tab = .code; model.sessionId = "ses_actions"
+            model.detail = patched(json(actionsText)) { detail in
+                detail["messages"] = json(#"""
+                [{"id":"m1","role":"user","text":"检查列表读取。"},{"id":"m2","role":"tool","state":"completed","subagent":{
+                  "title":"Leibniz","role":"审阅","status":"done","prompt":"检查会话切换时列表的读取顺序。","result":"旧请求返回时已经切换会话。",
+                  "steps":[{"id":"read","role":"tool","state":"completed","tool":{"kind":"read","title":"file-hidden.swift"}},
+                  {"id":"extra","role":"user","text":"再检查取消时序。"},
+                  {"id":"failure","role":"tool","state":"failed","tool":{"kind":"execute","title":"run-check","output":"timeout"}},
+                  {"id":"final","role":"assistant","text":"旧请求返回时已经切换会话。"}]}}]
+                """#)
+            }
         case "subagents":
             model.tab = .code; model.sessionId = "ses_actions"; _ = model.subagentStops.begin("m3")
             model.snapshot = patched(model.snapshot) { object in
