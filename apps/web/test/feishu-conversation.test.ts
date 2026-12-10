@@ -64,7 +64,7 @@ function transcript(row: PluginReplyView, read: ReturnType<typeof useTranscriptS
 describe('Feishu messages in an agent conversation', () => {
   it('shows the source and the actual edited reply once, with the timeline anchor and delivery status', () => {
     const html = transcript(source, { state: 'ready', value: { reply: source } })
-    expect(html).toContain('飞书群聊')
+    expect(html).toContain('>飞书群<')
     expect(html).toContain('Workshop')
     expect(html).toContain('Guest')
     expect(html).toContain('Which chapter should we read?')
@@ -173,7 +173,7 @@ describe('Feishu messages in an agent conversation', () => {
       const html = transcript(source, { state: 'ready', value: { reply } })
       expect(html).not.toContain('class="source-chat-outgoing"')
       expect(html).not.toContain(reply.text)
-      expect(html).toContain('助手工作记录')
+      expect(html).toContain('Agent 工作记录')
     }
   })
 

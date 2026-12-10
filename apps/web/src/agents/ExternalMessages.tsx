@@ -16,7 +16,7 @@ const COPY = defineCopy(
     heading: '外部消息',
     lark: '飞书对话',
     privateChat: '飞书私聊',
-    group: '飞书群聊',
+    group: '飞书群',
     reply: '回复',
     draft: '待审',
     sending: '发送中',

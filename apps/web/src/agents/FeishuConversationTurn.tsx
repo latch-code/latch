@@ -9,7 +9,7 @@ const COPY = defineCopy(
   {
     source: '飞书来信',
     private: '飞书私聊',
-    group: '飞书群聊',
+    group: '飞书群',
     preview: '原消息摘要',
     original: '查看原始输入',
     loading: '正在读取来信…',
@@ -18,7 +18,7 @@ const COPY = defineCopy(
     review: '审阅回复',
     details: '发送详情',
     check: '核对发送状态',
-    internal: '助手工作记录',
+    internal: 'Agent 工作记录',
     status: {
       available: '尚未回复',
       draft: '待审阅',
@@ -33,7 +33,7 @@ const COPY = defineCopy(
   {
     source: 'Lark message',
     private: 'Lark direct message',
-    group: 'Lark group chat',
+    group: 'Lark group',
     preview: 'Message excerpt',
     original: 'Show original input',
     loading: 'Loading message…',
