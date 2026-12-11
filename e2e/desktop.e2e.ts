@@ -1533,7 +1533,7 @@ describe.skipIf(latchEnv(process.env, 'ELECTRON_E2E') !== '1' || process.platfor
         .click()
       await page.getByRole('button', { name: '家的桌面入口 的资料', exact: true }).filter({ visible: true }).click()
       const homeProfile = page.getByRole('region', { name: '家的桌面入口 的资料', exact: true })
-      await homeProfile.getByRole('button', { name: '设置', exact: true }).click()
+      await homeProfile.getByRole('tab', { name: '资料库', exact: true }).click()
       await homeProfile.getByRole('button', { name: '在访达中显示', exact: true }).click()
       await waitFor(async () => (await folderRecord()).shown.length === 3)
       expect((await folderRecord()).shown.at(-1)).toBe(await realpath(homeInfo.path))

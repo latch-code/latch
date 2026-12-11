@@ -6385,7 +6385,7 @@ describe('agent context', () => {
     expect((read.lines[4] as Extract<(typeof read.lines)[number], { kind: 'todo' }>).todo.prompt).toBe('run:\r\n\tpnpm test')
     const [single, first, second] = read.lines as Array<Extract<(typeof read.lines)[number], { kind: 'todo' }>>
     expect(single!.todo).toEqual({ title: '加一节', prompt: '一'.repeat(4000), tags: ['文档'] })
-    expect(first!.todo.group).toEqual({ label: second!.todo.group!.label, goal: '两步' })
+    expect(first!.todo.group).toEqual({ label: second!.todo.group!.label, goal: '两步', size: 2 })
     expect([first!.todo.owns, second!.todo.owns]).toEqual([['web', 'shared'], undefined])
     // A line naming priority is refused whole when the Host reads it, whoever wrote it.
     await writeFile(

@@ -697,7 +697,14 @@ describe("the Host's own return of an Agent's code task", () => {
     const made = await service.create(callerOf('dev_owner'), agentBody(), res, { withoutDeviceGrant: true, agentId: 'agt_1' })
     expect(made.value.autoReturn).toBe(true)
     expect(service.awaitingReturn()).toEqual([
-      { id: made.value.id, targetSessionId: 'target-1', returnScope: 'summary-and-evidence', locale: 'zh-CN' },
+      {
+        id: made.value.id,
+        requestId: 'handoff-request-0001',
+        startRequestId: state.starts[0]!.requestId,
+        targetSessionId: 'target-1',
+        returnScope: 'summary-and-evidence',
+        locale: 'zh-CN',
+      },
     ])
     const evidence = [{ kind: 'message' as const, messageId: 'target-1-u', hash: sha(reply) }]
     expect(await service.returnByHost(made.value.id, { summary: `结果：已完成\n\n${reply}`, evidence, outcome: 'completed' })).toBe(true)

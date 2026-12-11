@@ -491,6 +491,7 @@ describe('native Host entry with existing authorization', () => {
         })
         return { promise, release }
       })
+      let streamStarted = false
       const host = await startTestHost({
         native: { host: '127.0.0.1', port: 0 },
         now: () => currentTime,
@@ -506,6 +507,7 @@ describe('native Host entry with existing authorization', () => {
                 name: 'Native delta fixture',
                 model: 'fixture',
                 async *stream() {
+                  streamStarted = true
                   await steps[0]!.promise
                   yield { type: 'text', text: '正文' }
                   await steps[1]!.promise
@@ -528,6 +530,41 @@ describe('native Host entry with existing authorization', () => {
       })
       const registered = await pair(host)
       await verifyDevice(host, registered.client, registered.deviceId, registered.verification.privateKey)
+      // Only this wire-level consumer opts in; the existing public Node and Swift clients still request complete frames.
+      const session = Reflect.get(registered.client, 'session') as ClientHttp2Session
+      const openPath = async (path: string, header?: string) => {
+        const response = session.request({
+          ':method': 'GET',
+          ':path': path,
+          ...(header ? { 'x-latch-state': header } : {}),
+        })
+        cleanup.push(() => response.close())
+        const frames: Array<{ id: string | undefined; value: Record<string, unknown> }> = []
+        const decoder = new TextDecoder()
+        let pending = ''
+        response.on('data', (chunk: Buffer) => {
+          pending += decoder.decode(chunk, { stream: true })
+          let end: number
+          while ((end = pending.indexOf('\n\n')) >= 0) {
+            const frame = pending.slice(0, end)
+            pending = pending.slice(end + 2)
+            const lines = frame.split('\n')
+            const data = lines.find(line => line.startsWith('data: '))?.slice(6)
+            if (data)
+              frames.push({ id: lines.find(line => line.startsWith('id: '))?.slice(4), value: JSON.parse(data) as Record<string, unknown> })
+          }
+        })
+        const opened = new Promise<number>(resolve => response.once('response', headers => resolve(Number(headers[':status']))))
+        response.end()
+        expect(await opened).toBe(200)
+        return {
+          response,
+          frames,
+          body: () => frames.filter(frame => ['task-state', 'task-delta', 'task-messages'].includes(String(frame.value.type))),
+        }
+      }
+      const listObserver = await openPath('/link/api/events')
+      await expect.poll(() => listObserver.frames.some(frame => frame.value.type === 'refresh')).toBe(true)
       const started = body<{ sessionId: string }>(
         await registered.client.request('POST', '/link/api/tasks', {
           prompt: 'Native stream',
@@ -538,6 +575,15 @@ describe('native Host entry with existing authorization', () => {
         }),
         201,
       )
+      // Drain the task's initial running summary/change flush before opening session streams so `readTask` does not
+      // race with stream registration and enqueue a pre-step-0 `liveText: ''` body frame under heavy CI load.
+      await expect.poll(() => streamStarted).toBe(true)
+      await expect
+        .poll(() =>
+          listObserver.frames.some(frame => frame.value.type === 'tasks-invalidated' && frame.value.sessionId === started.sessionId),
+        )
+        .toBe(true)
+      await new Promise(resolve => setTimeout(resolve, 25))
       const reported: TaskDetail[] = []
       const fullDetail = host.host.bridge.detail.bind(host.host.bridge)
       vi.spyOn(host.host.bridge, 'detail').mockImplementation(async id => {
@@ -567,39 +613,7 @@ describe('native Host entry with existing authorization', () => {
         reported.push(detail)
         return detail
       })
-      // Only this wire-level consumer opts in; the existing public Node and Swift clients still request complete frames.
-      const session = Reflect.get(registered.client, 'session') as ClientHttp2Session
-      const open = async (header: string | undefined, resume = '') => {
-        const response = session.request({
-          ':method': 'GET',
-          ':path': `/link/api/events?sessionId=${started.sessionId}${resume}`,
-          ...(header ? { 'x-latch-state': header } : {}),
-        })
-        cleanup.push(() => response.close())
-        const frames: Array<{ id: string | undefined; value: Record<string, unknown> }> = []
-        const decoder = new TextDecoder()
-        let pending = ''
-        response.on('data', (chunk: Buffer) => {
-          pending += decoder.decode(chunk, { stream: true })
-          let end: number
-          while ((end = pending.indexOf('\n\n')) >= 0) {
-            const frame = pending.slice(0, end)
-            pending = pending.slice(end + 2)
-            const lines = frame.split('\n')
-            const data = lines.find(line => line.startsWith('data: '))?.slice(6)
-            if (data)
-              frames.push({ id: lines.find(line => line.startsWith('id: '))?.slice(4), value: JSON.parse(data) as Record<string, unknown> })
-          }
-        })
-        const opened = new Promise<number>(resolve => response.once('response', headers => resolve(Number(headers[':status']))))
-        response.end()
-        expect(await opened).toBe(200)
-        return {
-          response,
-          frames,
-          body: () => frames.filter(frame => ['task-state', 'task-delta', 'task-messages'].includes(String(frame.value.type))),
-        }
-      }
+      const open = (header: string | undefined, resume = '') => openPath(`/link/api/events?sessionId=${started.sessionId}${resume}`, header)
       const selected = await open(protocol),
         old = await open(undefined)
       steps[0]!.release()
