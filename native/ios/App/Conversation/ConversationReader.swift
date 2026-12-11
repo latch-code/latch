@@ -1,6 +1,7 @@
 import LatchNativeCore
 import SwiftUI
 import UIKit
+import UIKit.UIGestureRecognizerSubclass
 
 private enum ConversationAnchor: Hashable { case latest }
 
@@ -385,12 +386,22 @@ private struct ModernConversationReader<Content: View>: View {
     private var contentSizeObs: NSKeyValueObservation?
     private var boundsObs: NSKeyValueObservation?
     private var runLoopObserver: CFRunLoopObserver?
+    private var touchTracker: ScrollTouchTracker?
+    private var postTouchWorkItem: DispatchWorkItem?
 
     private var markers: [String: WeakView] = [:]
     private var anchor: Anchor?
     private var pendingRefine: PendingRefine?
     private(set) var isAway = false
     private var isInteracting = false
+    private var isTouchActive = false
+    private var lastTouchContentY: CGFloat?
+    private var lastTouchTime: CFTimeInterval = 0
+    private var touchHoldUntil: CFTimeInterval = 0
+    private var heldFromFollow = false
+    private var closingFromFollowUntil: CFTimeInterval = 0
+    private var openingFromFollowUntil: CFTimeInterval = 0
+    private var followCeilingOffsetY: CGFloat?
     private var isProgrammaticJump = false
     private var pendingPrepends = 0
     private var prependBaselineHeight: CGFloat?
@@ -415,14 +426,31 @@ private struct ModernConversationReader<Content: View>: View {
     }
     var onStateChanged: ((_ away: Bool, _ showPill: Bool) -> Void)?
 
+    private var isTouchingScrollView: Bool {
+        guard let sv = scrollView else { return false }
+        return sv.isTracking || sv.isDragging
+    }
+
+    private var isHoldingTouch: Bool {
+        isTouchActive || isTouchingScrollView || CACurrentMediaTime() < touchHoldUntil
+    }
+
     private var shouldStabilize: Bool {
-        !isProgrammaticJump && (isAway || isInteracting || pendingPrepends > 0)
+        !isProgrammaticJump && (isAway || isInteracting || isHoldingTouch || pendingPrepends > 0)
+    }
+
+    private func clearDisclosureFollowState() {
+        heldFromFollow = false
+        closingFromFollowUntil = 0
+        openingFromFollowUntil = 0
+        followCeilingOffsetY = nil
     }
 
     func configure(initialAway: Bool, restorePosition: ConversationScrollMemory.Saved?) {
         isAway = initialAway
         reportedAway = initialAway
         reportedPill = initialAway
+        clearDisclosureFollowState()
         pendingRestoreTop = restorePosition?.top
         if let anchorId = restorePosition?.anchorId, let screenY = restorePosition?.anchorScreenY {
             pendingRestoreAnchor = (anchorId, screenY)
@@ -463,7 +491,19 @@ private struct ModernConversationReader<Content: View>: View {
     func attach(scrollView: UIScrollView, contentView: UIView) {
         self.contentView = contentView
         guard self.scrollView !== scrollView else { return }
+        if let old = self.scrollView, let tracker = touchTracker {
+            old.removeGestureRecognizer(tracker)
+            touchTracker = nil
+        }
         self.scrollView = scrollView
+        let tracker = ScrollTouchTracker(target: nil, action: nil)
+        tracker.onTouchChange = { [weak self] active, point in
+            MainActor.assumeIsolated {
+                self?.handleTouchChange(active: active, pointInScroll: point)
+            }
+        }
+        scrollView.addGestureRecognizer(tracker)
+        touchTracker = tracker
         lastContentHeight = scrollView.contentSize.height
         lastViewportHeight = scrollView.bounds.height
         lastInsetTop = scrollView.adjustedContentInset.top
@@ -492,6 +532,14 @@ private struct ModernConversationReader<Content: View>: View {
     }
 
     func teardown() {
+        postTouchWorkItem?.cancel(); postTouchWorkItem = nil
+        if let tracker = touchTracker {
+            scrollView?.removeGestureRecognizer(tracker)
+            touchTracker = nil
+        }
+        isTouchActive = false
+        touchHoldUntil = 0
+        clearDisclosureFollowState()
         contentSizeObs?.invalidate(); contentSizeObs = nil
         boundsObs?.invalidate(); boundsObs = nil
         if let observer = runLoopObserver {
@@ -522,9 +570,10 @@ private struct ModernConversationReader<Content: View>: View {
 
     func setAway(_ away: Bool) {
         isAway = away
+        clearDisclosureFollowState()
         if away {
             if anchor == nil, let sv = scrollView { captureBestAnchor(in: sv) }
-        } else if !isInteracting && pendingPrepends == 0 {
+        } else if !isInteracting && !isHoldingTouch && pendingPrepends == 0 {
             anchor = nil
         }
         reportStateIfNeeded(in: scrollView)
@@ -535,6 +584,7 @@ private struct ModernConversationReader<Content: View>: View {
         isInteracting = interacting
         if interacting {
             pendingRestoreAnchor = nil
+            clearDisclosureFollowState()
             if let sv = scrollView { captureBestAnchor(in: sv) }
         } else {
             if wasInteracting, !isProgrammaticJump, let sv = scrollView, sv.bounds.height > 0 {
@@ -546,17 +596,124 @@ private struct ModernConversationReader<Content: View>: View {
                     isAway = true
                     if anchor == nil { captureBestAnchor(in: sv) }
                     reportStateIfNeeded(in: sv)
+                } else if isAway && gap <= 8 && pendingPrepends == 0 && !sv.isDecelerating {
+                    isAway = false
+                    clearDisclosureFollowState()
+                    anchor = nil
+                    reportStateIfNeeded(in: sv)
                 }
             }
-            if !isAway && pendingPrepends == 0 {
+            if !isAway && !isHoldingTouch && pendingPrepends == 0 {
                 anchor = nil
             }
         }
     }
 
+    /**
+     * Holds a tapped disclosure header in view across its transition:
+     * - Non-trailing disclosures opened from follow mode switch to anchored reading mode so height growth
+     *   below the header never launches the header off the top of the viewport.
+     * - Trailing disclosures (within ~5 step rows of the content end) allow bottom-following to reveal the
+     *   opened steps up until doing so would push the header past the 16 pt top margin, then hand off to reading mode.
+     * - Collapsing a disclosure that left follow via `heldFromFollow` resumes follow mode once back at the bottom.
+     */
+    func noteDisclosure(expanding: Bool) {
+        postTouchWorkItem?.cancel()
+        postTouchWorkItem = nil
+        touchHoldUntil = 0
+        guard !isProgrammaticJump, let sv = scrollView, sv.bounds.height > 0 else { return }
+
+        let now = CACurrentMediaTime()
+        let minY = -sv.adjustedContentInset.top
+        let maxY = max(minY, sv.contentSize.height - sv.bounds.height + sv.adjustedContentInset.bottom)
+        let overflow = maxY - minY
+        let visibleTop = sv.contentOffset.y + sv.adjustedContentInset.top
+        let recentTouchY: CGFloat? = (now - lastTouchTime < 0.5) ? lastTouchContentY : nil
+
+        if expanding {
+            closingFromFollowUntil = 0
+            guard !isAway else {
+                if anchor == nil { captureBestAnchor(in: sv) }
+                return
+            }
+            if let touchY = recentTouchY, sv.contentSize.height - touchY <= 185 {
+                let approxHeaderTopY = max(visibleTop, touchY - 18)
+                let initialOffsetFromTop = max(0, approxHeaderTopY - visibleTop)
+                let topMargin = min(initialOffsetFromTop, 16)
+                followCeilingOffsetY = approxHeaderTopY - sv.adjustedContentInset.top - topMargin
+                openingFromFollowUntil = 0
+                return
+            }
+            followCeilingOffsetY = nil
+            if overflow > 1 {
+                isAway = true
+                heldFromFollow = true
+                openingFromFollowUntil = 0
+                captureBestAnchor(in: sv)
+                reportStateIfNeeded(in: sv)
+            } else {
+                openingFromFollowUntil = now + 0.55
+            }
+        } else {
+            openingFromFollowUntil = 0
+            followCeilingOffsetY = nil
+            if isAway && heldFromFollow {
+                closingFromFollowUntil = now + 0.55
+            }
+        }
+    }
+
+    private func handleTouchChange(active: Bool, pointInScroll: CGPoint?) {
+        let now = CACurrentMediaTime()
+        if let pointInScroll {
+            lastTouchContentY = pointInScroll.y
+            lastTouchTime = now
+        }
+        if active {
+            postTouchWorkItem?.cancel()
+            postTouchWorkItem = nil
+            if !isTouchActive {
+                isTouchActive = true
+                if anchor == nil, let sv = scrollView {
+                    captureBestAnchor(in: sv)
+                }
+            }
+        } else if isTouchActive {
+            isTouchActive = false
+            // Keep follow-pinning paused across touch-up so SwiftUI Button actions firing on touch-up
+            // (or after UIScrollView's touch delay) see the exact unshifted row under the finger.
+            touchHoldUntil = now + 0.09
+            schedulePostTouchReconcile(delay: 0.1)
+        }
+    }
+
+    private func schedulePostTouchReconcile(delay: TimeInterval) {
+        postTouchWorkItem?.cancel()
+        let work = DispatchWorkItem { [weak self] in
+            MainActor.assumeIsolated {
+                guard let self else { return }
+                self.postTouchWorkItem = nil
+                if self.isTouchActive || self.isTouchingScrollView {
+                    self.schedulePostTouchReconcile(delay: 0.1)
+                    return
+                }
+                if self.isInteracting, let sv = self.scrollView, !sv.isDragging {
+                    self.setInteracting(false)
+                }
+                if !self.isAway && !self.isInteracting && self.pendingPrepends == 0 {
+                    self.anchor = nil
+                    self.scheduleReconcile(immediate: true)
+                }
+            }
+        }
+        postTouchWorkItem = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + delay, execute: work)
+    }
+
     func markPrependPending() {
         pendingPrepends += 1
         isAway = true
+        clearDisclosureFollowState()
         if let sv = scrollView {
             if prependBaselineHeight == nil {
                 prependBaselineHeight = lastContentHeight > 0 ? lastContentHeight : sv.contentSize.height
@@ -572,6 +729,7 @@ private struct ModernConversationReader<Content: View>: View {
         pendingPrepends = 0
         prependBaselineHeight = nil
         pendingRefine = nil
+        clearDisclosureFollowState()
         anchor = nil
     }
 
@@ -650,8 +808,11 @@ private struct ModernConversationReader<Content: View>: View {
             return
         }
         let touching = sv.isTracking || sv.isDragging
-        if touching && !isInteracting {
+        if sv.isDragging && !isInteracting {
             isInteracting = true
+            clearDisclosureFollowState()
+            captureBestAnchor(in: sv)
+        } else if sv.isTracking && anchor == nil {
             captureBestAnchor(in: sv)
         }
         let viewportChanged = abs(sv.bounds.height - lastViewportHeight) > 0.5
@@ -665,12 +826,27 @@ private struct ModernConversationReader<Content: View>: View {
         let overflow = maxY - (-sv.adjustedContentInset.top)
 
         if viewportChanged || insetChanged {
+            let oldVisible = lastViewportHeight - lastInsetTop - lastInsetBottom
+            let newVisible = sv.bounds.height - sv.adjustedContentInset.top - sv.adjustedContentInset.bottom
+            if newVisible < oldVisible - 24 {
+                followCeilingOffsetY = nil
+            }
             lastViewportHeight = sv.bounds.height
             lastInsetTop = sv.adjustedContentInset.top
             lastInsetBottom = sv.adjustedContentInset.bottom
             // Keep bottom pinned when safe-area insets or keyboard open/close in follow mode.
-            if !isAway && !isInteracting && overflow > 1 && gap > 1 {
-                pinToBottom(sv)
+            if !isAway && !isInteracting && !isHoldingTouch && overflow > 1 && gap > 1 {
+                if let ceiling = followCeilingOffsetY, maxY > ceiling + 2 {
+                    followCeilingOffsetY = nil
+                    isAdjustingOffset = true
+                    sv.contentOffset = CGPoint(x: sv.contentOffset.x, y: min(maxY, max(-sv.adjustedContentInset.top, ceiling)))
+                    isAdjustingOffset = false
+                    isAway = true
+                    heldFromFollow = true
+                    captureBestAnchor(in: sv)
+                } else {
+                    pinToBottom(sv)
+                }
             }
             lastOffsetY = sv.contentOffset.y
             reportStateIfNeeded(in: sv)
@@ -682,16 +858,19 @@ private struct ModernConversationReader<Content: View>: View {
         let userScrolling = touching || isInteracting || sv.isDecelerating
         if !isAway, overflow > 1, (userScrolling || contentHeightStable), newY < lastOffsetY - 1.0, gap > 2 {
             isAway = true
+            clearDisclosureFollowState()
             if anchor == nil { captureBestAnchor(in: sv) }
             reportStateIfNeeded(in: sv)
         } else if isAway, !touching, !isInteracting, pendingPrepends == 0, contentHeightStable,
                   newY > lastOffsetY + 0.5, gap <= 20 {
             // Reader scrolled back down to the bottom: re-enter follow mode.
             isAway = false
+            clearDisclosureFollowState()
             anchor = nil
             reportStateIfNeeded(in: sv)
         } else if isAway, overflow <= 1 {
             isAway = false
+            clearDisclosureFollowState()
             anchor = nil
             reportStateIfNeeded(in: sv)
         }
@@ -767,12 +946,45 @@ private struct ModernConversationReader<Content: View>: View {
             return
         }
 
+        let now = CACurrentMediaTime()
+        let minY = -sv.adjustedContentInset.top
+        let maxY = max(minY, curHeight - sv.bounds.height + sv.adjustedContentInset.bottom)
+
+        if !isAway, openingFromFollowUntil > 0 {
+            if now > openingFromFollowUntil {
+                openingFromFollowUntil = 0
+            } else if maxY - minY > 1 {
+                openingFromFollowUntil = 0
+                isAway = true
+                heldFromFollow = true
+                captureBestAnchor(in: sv)
+            }
+        }
+
+        if !isAway, !isInteracting, !isHoldingTouch, pendingPrepends == 0, let ceiling = followCeilingOffsetY {
+            if maxY > ceiling + 2 {
+                followCeilingOffsetY = nil
+                isAdjustingOffset = true
+                sv.contentOffset = CGPoint(x: sv.contentOffset.x, y: min(maxY, max(minY, ceiling)))
+                isAdjustingOffset = false
+                didInitialPin = true
+                isAway = true
+                heldFromFollow = true
+                captureBestAnchor(in: sv)
+                lastContentHeight = sv.contentSize.height
+                lastViewportHeight = sv.bounds.height
+                lastInsetTop = sv.adjustedContentInset.top
+                lastInsetBottom = sv.adjustedContentInset.bottom
+                lastOffsetY = sv.contentOffset.y
+                reportStateIfNeeded(in: sv)
+                return
+            }
+        }
+
         // Follow mode: pin cleanly to the bottom as live streaming grows, never fighting user touches.
         if !shouldStabilize {
             anchor = nil
             prependBaselineHeight = nil
-            let minY = -sv.adjustedContentInset.top
-            let maxY = max(minY, curHeight - sv.bounds.height + sv.adjustedContentInset.bottom)
             if !didInitialPin || abs(curHeight - lastContentHeight) > 0.5 || abs(sv.bounds.height - lastViewportHeight) > 0.5 || maxY - sv.contentOffset.y > 0.5 {
                 pinToBottom(sv)
                 didInitialPin = true
@@ -784,6 +996,10 @@ private struct ModernConversationReader<Content: View>: View {
             lastOffsetY = sv.contentOffset.y
             reportStateIfNeeded(in: sv)
             return
+        }
+
+        if anchor == nil && pendingPrepends == 0 {
+            captureBestAnchor(in: sv)
         }
 
         // Reading / Anchored mode: preserve the tracked visible turn's exact screen Y across any layout change above it.
@@ -896,6 +1112,24 @@ private struct ModernConversationReader<Content: View>: View {
             }
             captureBestAnchor(in: sv)
         }
+        if isPreCommit && !isTouchingScrollView && !isTouchActive && !sv.isDecelerating && pendingPrepends == 0 {
+            let curMinY = -sv.adjustedContentInset.top
+            let curMaxY = max(curMinY, sv.contentSize.height - sv.bounds.height + sv.adjustedContentInset.bottom)
+            if sv.contentOffset.y > curMaxY + 0.5 {
+                isAdjustingOffset = true
+                sv.contentOffset = CGPoint(x: sv.contentOffset.x, y: curMaxY)
+                isAdjustingOffset = false
+            }
+            if closingFromFollowUntil > 0 {
+                if now > closingFromFollowUntil {
+                    closingFromFollowUntil = 0
+                } else if curMaxY - sv.contentOffset.y <= 20 {
+                    isAway = false
+                    clearDisclosureFollowState()
+                    anchor = nil
+                }
+            }
+        }
         lastContentHeight = curHeight
         lastViewportHeight = sv.bounds.height
         lastOffsetY = sv.contentOffset.y
@@ -971,6 +1205,65 @@ private struct ModernConversationReader<Content: View>: View {
         } else if let picked = bestCrossing {
             anchor = Anchor(turnId: picked.id, contentY: picked.minY)
         }
+    }
+}
+
+/**
+ * Passive touch observer on `UIScrollView` that never delays, cancels or claims touches (`state = .failed`),
+ * letting `ConversationScrollStabilizer` freeze follow-pinning the instant a finger touches down on a row
+ * and record the tapped coordinate for trailing-disclosure reveals.
+ */
+private final class ScrollTouchTracker: UIGestureRecognizer, UIGestureRecognizerDelegate {
+    var onTouchChange: ((_ active: Bool, _ pointInScroll: CGPoint?) -> Void)?
+    private var activeTouches = Set<UITouch>()
+
+    override init(target: Any?, action: Selector?) {
+        super.init(target: target, action: action)
+        cancelsTouchesInView = false
+        delaysTouchesBegan = false
+        delaysTouchesEnded = false
+        requiresExclusiveTouchType = false
+        delegate = self
+    }
+
+    override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent) {
+        activeTouches.formUnion(touches)
+        let point = (touches.first ?? activeTouches.first).flatMap { view.map($0.location(in:)) }
+        onTouchChange?(true, point)
+    }
+
+    override func touchesMoved(_ touches: Set<UITouch>, with event: UIEvent) {
+        let point = (touches.first ?? activeTouches.first).flatMap { view.map($0.location(in:)) }
+        onTouchChange?(true, point)
+    }
+
+    override func touchesEnded(_ touches: Set<UITouch>, with event: UIEvent) {
+        let point = (touches.first ?? activeTouches.first).flatMap { view.map($0.location(in:)) }
+        activeTouches.subtract(touches)
+        onTouchChange?(!activeTouches.isEmpty, point)
+        if activeTouches.isEmpty { state = .failed }
+    }
+
+    override func touchesCancelled(_ touches: Set<UITouch>, with event: UIEvent) {
+        let point = (touches.first ?? activeTouches.first).flatMap { view.map($0.location(in:)) }
+        activeTouches.subtract(touches)
+        onTouchChange?(!activeTouches.isEmpty, point)
+        if activeTouches.isEmpty { state = .failed }
+    }
+
+    override func reset() {
+        super.reset()
+        if !activeTouches.isEmpty {
+            activeTouches.removeAll()
+            onTouchChange?(false, nil)
+        }
+    }
+
+    override func canPrevent(_ preventedGestureRecognizer: UIGestureRecognizer) -> Bool { false }
+    override func canBePrevented(by preventingGestureRecognizer: UIGestureRecognizer) -> Bool { false }
+
+    func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer, shouldRecognizeSimultaneouslyWith otherGestureRecognizer: UIGestureRecognizer) -> Bool {
+        true
     }
 }
 

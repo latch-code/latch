@@ -2,12 +2,21 @@ import LatchNativeCore
 import SwiftUI
 import UIKit
 
+@MainActor @Observable fileprivate final class WorkDisclosureBox {
+    var state = PhoneWorkDisclosure()
+}
+
+extension EnvironmentValues {
+    @Entry fileprivate var workDisclosure: WorkDisclosureBox? = nil
+}
+
 /** One prompt and its answer. Prose never folds; a turn's work folds away only once it has answered. */
 struct TurnView: View, Equatable {
     @Environment(\.phoneContentWindow) private var window
     @Environment(\.phoneModel) private var phone
     @Environment(\.larkReplyTurns) private var larkReplyTurns
     @Environment(\.codeSideQuestions) private var side
+    @Environment(\.scrollStabilizer) private var scrollStabilizer
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     let session: String
     let turn: PhoneTurn
@@ -43,6 +52,7 @@ struct TurnView: View, Equatable {
     @State private var unfolded = false
     /** An earlier turn shows its actions once its author line is tapped, as the web's touch layout does. */
     @State private var tapped = false
+    @State private var workDisclosure = WorkDisclosureBox()
     nonisolated static func == (a: TurnView, b: TurnView) -> Bool {
         a.session == b.session && a.turn == b.turn && a.latest == b.latest && a.status == b.status && a.running == b.running && a.frozen == b.frozen && a.delivery == b.delivery
             && a.switched == b.switched && a.mark == b.mark && a.engine == b.engine && a.fileScope == b.fileScope
@@ -92,7 +102,10 @@ struct TurnView: View, Equatable {
                 PlanCardView(plan: plan, active: running && !frozen, activity: liveStep)
             }
             if folds {
-                Button { withAnimation(PhoneMotion.moving(.panel, reduce: reduceMotion)) { unfolded.toggle() } } label: {
+                Button {
+                    scrollStabilizer?.noteDisclosure(expanding: !unfolded)
+                    withAnimation(PhoneMotion.moving(.panel, reduce: reduceMotion)) { unfolded.toggle() }
+                } label: {
                     HStack(spacing: 4) {
                         Text(PhoneConversation.foldWords(turn))
                         Image(systemName: unfolded ? "chevron.down" : "chevron.right").scaledFont(10, weight: .semibold)
@@ -162,7 +175,9 @@ struct TurnView: View, Equatable {
                 DeliveredLarkReply(target: delivered, original: nil).id(delivered)
             }
             if !running { footer(copyInActionBar: delivered == nil) }
-        }.modifier(LarkTurnReceipt(row: external))
+        }
+        .environment(\.workDisclosure, workDisclosure)
+        .modifier(LarkTurnReceipt(row: external))
     }
     private func messageSelection(_ message: NativeJSON) -> CodeSideTextSelection? {
         guard let side, side.session == session, side.canAsk, !side.targets.isEmpty,
@@ -246,6 +261,7 @@ private struct LiveProseMarkdown: View {
 
 struct UserBubble: View {
     @Environment(\.phoneContentWindow) private var window
+    @Environment(\.scrollStabilizer) private var scrollStabilizer
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var original: PhoneReplyQuote?
     let message: NativeJSON
@@ -268,7 +284,10 @@ struct UserBubble: View {
             if !text.isEmpty || fold != nil || !chips.isEmpty {
                 VStack(alignment: .leading, spacing: 8) {
                     if let fold {
-                        Button { withAnimation(PhoneMotion.moving(.panel, reduce: reduceMotion)) { unfolded.toggle() } } label: {
+                        Button {
+                            scrollStabilizer?.noteDisclosure(expanding: !unfolded)
+                            withAnimation(PhoneMotion.moving(.panel, reduce: reduceMotion)) { unfolded.toggle() }
+                        } label: {
                             HStack(spacing: 5) {
                                 Image(systemName: "clock.arrow.circlepath").font(.caption)
                                 Text(PhoneConversation.visible(fold.summary))
@@ -352,6 +371,7 @@ struct ConsultationReply: View {
     let name: String
     let avatar: PhoneAgentAvatar
     let text: String
+    @Environment(\.scrollStabilizer) private var scrollStabilizer
     @State private var expanded = false
 
     var body: some View {
@@ -368,7 +388,10 @@ struct ConsultationReply: View {
                 .frame(maxWidth: .infinity, alignment: .leading)
             if shortened {
                 Button(expanded ? "收起回复" : "展开回复",
-                       systemImage: expanded ? "chevron.up" : "chevron.down") { expanded.toggle() }
+                       systemImage: expanded ? "chevron.up" : "chevron.down") {
+                    scrollStabilizer?.noteDisclosure(expanding: !expanded)
+                    expanded.toggle()
+                }
                     .buttonStyle(PhoneActionStyle(.quiet))
                     .accessibilityValue(expanded ? "已展开" : "已折叠")
             }
@@ -425,6 +448,8 @@ private struct WorkRow: View {
     static let icon: CGFloat = 16
     static let indent: CGFloat = icon + 8
     @Environment(\.codeSideQuestions) private var side
+    @Environment(\.workDisclosure) private var disclosure
+    @Environment(\.scrollStabilizer) private var scrollStabilizer
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     let session: String
     let item: PhoneWorkItem
@@ -432,7 +457,35 @@ private struct WorkRow: View {
     let person: Bool
     let open: (String, String?) -> Void
     var scope = PhoneFileScope()
-    @State private var expanded = false
+    var inRun = false
+    @State private var fallbackExpanded = false
+
+    private var expanded: Bool {
+        switch item {
+        case let .run(items):
+            return disclosure?.state.isRunOpen(items) ?? fallbackExpanded
+        case let .tool(message):
+            return disclosure?.state.isStepOpen(message["id"].string) ?? fallbackExpanded
+        case .thinking:
+            return fallbackExpanded
+        }
+    }
+
+    private func setExpanded(_ open: Bool) {
+        if let disclosure {
+            switch item {
+            case let .run(items):
+                disclosure.state.setRunOpen(items, open: open)
+            case let .tool(message):
+                disclosure.state.setStepOpen(message["id"].string, open: open, inRun: inRun)
+            case .thinking:
+                fallbackExpanded = open
+            }
+        } else {
+            fallbackExpanded = open
+        }
+    }
+
     var body: some View {
         #if LATCH_SCREENS
         let _ = RenderProbe.note("workrow")
@@ -440,21 +493,24 @@ private struct WorkRow: View {
         Group {
             switch item {
             case let .thinking(message):
-                ThinkingRowView(session: session, message: message, frozen: frozen, person: person)
+                ThinkingRowView(session: session, message: message, frozen: frozen, person: person, inRun: inRun)
             case let .run(items):
                 let tools = PhoneWorkRuns.tools(items)
                 row(icon: runIcon(tools), words: Text(PhoneWorkRuns.words(tools)), detail: nil, stat: nil, tail: nil, steps: items)
                     // A side question asked about one of its steps opens the run, so the thread is not hidden behind it.
-                    .onChange(of: anchored(tools), initial: true) { _, anchored in if anchored { expanded = true } }
+                    .onChange(of: anchored(tools), initial: true) { _, anchored in if anchored { setExpanded(true) } }
+                    .onChange(of: PhoneWorkDisclosure.memberIds(items), initial: true) { _, _ in
+                        disclosure?.state.syncOpenRun(items)
+                    }
             case let .tool(message):
                 if case .object = message["subagent"] { SubagentRowView(message: message) }
                 else if PhoneConversation.toolKind(message) == "execute", PhoneConversation.blocked(message) == nil {
-                    CommandRowView(message: message, frozen: frozen, open: open, scope: scope, selection: toolSelection(message))
+                    CommandRowView(message: message, frozen: frozen, open: open, scope: scope, selection: toolSelection(message), inRun: inRun)
                 } else { tool(message) }
             }
         }
         #if LATCH_SCREENS
-        .onAppear { if ScreensStage.opensWork(item) { expanded = true } }
+        .onAppear { if ScreensStage.opensWork(item) { setExpanded(true) } }
         #endif
     }
     private func runIcon(_ tools: [NativeJSON]) -> String {
@@ -534,7 +590,11 @@ private struct WorkRow: View {
         }
         return VStack(alignment: .leading, spacing: 0) {
             if expandable {
-                Button { withAnimation(PhoneMotion.moving(.panel, reduce: reduceMotion)) { expanded.toggle() } } label: {
+                Button {
+                    let next = !expanded
+                    scrollStabilizer?.noteDisclosure(expanding: next)
+                    withAnimation(PhoneMotion.moving(.panel, reduce: reduceMotion)) { setExpanded(next) }
+                } label: {
                     heading.frame(minHeight: Self.pitch).contentShape(Rectangle())
                 }.buttonStyle(.plain).accessibilityValue(expanded ? "已展开" : "已收起")
             } else { heading.frame(minHeight: Self.pitch) }
@@ -612,6 +672,7 @@ struct PlanCardView: View {
     var active: Bool = false
     var activity: String? = nil
     @State private var userChoice: Bool?
+    @Environment(\.scrollStabilizer) private var scrollStabilizer
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     private var open: Bool { userChoice ?? true }
@@ -620,7 +681,9 @@ struct PlanCardView: View {
         let progress = PhoneConversation.planProgress(plan)
         VStack(alignment: .leading, spacing: 0) {
             Button {
-                withAnimation(PhoneMotion.moving(.panel, reduce: reduceMotion)) { userChoice = !open }
+                let next = !open
+                scrollStabilizer?.noteDisclosure(expanding: next)
+                withAnimation(PhoneMotion.moving(.panel, reduce: reduceMotion)) { userChoice = next }
             } label: {
                 HStack(spacing: 8) {
                     Image(systemName: "checklist")
@@ -717,7 +780,10 @@ private struct ThinkingRowView: View {
     let message: NativeJSON
     let frozen: Bool
     let person: Bool
-    @State private var userChoice: Bool?
+    var inRun = false
+    @State private var fallbackChoice: Bool?
+    @Environment(\.workDisclosure) private var disclosure
+    @Environment(\.scrollStabilizer) private var scrollStabilizer
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.phoneModel) private var phone
 
@@ -730,6 +796,7 @@ private struct ThinkingRowView: View {
         }
         return message["reasoning"].string ?? ""
     }
+    private var userChoice: Bool? { disclosure?.state.thoughtChoice(message["id"].string) ?? fallbackChoice }
     private var expanded: Bool { userChoice ?? live }
     private var startedAt: Date? { PhoneTime.parse(message["reasoningStartedAt"]) }
 
@@ -738,7 +805,15 @@ private struct ThinkingRowView: View {
         let activeTitle = live ? sections.last?.title : nil
         VStack(alignment: .leading, spacing: 0) {
             Button {
-                withAnimation(PhoneMotion.moving(.panel, reduce: reduceMotion)) { userChoice = !expanded }
+                let next = !expanded
+                scrollStabilizer?.noteDisclosure(expanding: next)
+                withAnimation(PhoneMotion.moving(.panel, reduce: reduceMotion)) {
+                    if let disclosure, let id = message["id"].string, !id.isEmpty {
+                        disclosure.state.setThoughtChoice(id, open: next, keepRunOpen: !live, inRun: inRun)
+                    } else {
+                        fallbackChoice = next
+                    }
+                }
             } label: {
                 HStack(spacing: 8) {
                     Group {
@@ -838,17 +913,21 @@ private struct ThinkingRowView: View {
 /** Dedicated shell/command tool view matching PC's ShellLine + CommandEvidence + AnsiText. */
 private struct CommandRowView: View {
     @Environment(\.codeSideQuestions) private var side
+    @Environment(\.workDisclosure) private var disclosure
+    @Environment(\.scrollStabilizer) private var scrollStabilizer
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     let message: NativeJSON
     let frozen: Bool
     let open: (String, String?) -> Void
     let scope: PhoneFileScope
     let selection: CodeSideTextSelection?
-    @State private var expanded = false
+    var inRun = false
+    @State private var fallbackExpanded = false
     @State private var copiedCommand = false
     @State private var copiedOutput = false
     @State private var runningLongEnough = false
 
+    private var expanded: Bool { disclosure?.state.isStepOpen(message["id"].string) ?? fallbackExpanded }
     private var state: String { message["state"].string ?? "" }
     private var running: Bool { state == "running" && !frozen }
     private var failed: Bool { state == "failed" && PhoneConversation.unrun(message) == nil }
@@ -866,7 +945,15 @@ private struct CommandRowView: View {
 
         VStack(alignment: .leading, spacing: 0) {
             Button {
-                withAnimation(PhoneMotion.moving(.panel, reduce: reduceMotion)) { expanded.toggle() }
+                let next = !expanded
+                scrollStabilizer?.noteDisclosure(expanding: next)
+                withAnimation(PhoneMotion.moving(.panel, reduce: reduceMotion)) {
+                    if let disclosure, let id = message["id"].string, !id.isEmpty {
+                        disclosure.state.setStepOpen(id, open: next, inRun: inRun)
+                    } else {
+                        fallbackExpanded = next
+                    }
+                }
             } label: {
                 HStack(spacing: 8) {
                     Group {
@@ -1035,14 +1122,27 @@ private struct StepList: View {
     let open: (String, String?) -> Void
     let scope: PhoneFileScope
     @Environment(\.codeSideQuestions) private var side
-    @State private var all = false
+    @Environment(\.workDisclosure) private var disclosure
+    @Environment(\.scrollStabilizer) private var scrollStabilizer
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var fallbackAll = false
+    private var all: Bool { disclosure?.state.isRestOpen(items) ?? fallbackAll }
     var body: some View {
         let capped = PhoneWorkRuns.cap(items)
         VStack(alignment: .leading, spacing: 0) {
             rows(capped.count == 0 ? items : capped.shown)
             if capped.count > 0 {
                 if all || anchored(capped.rest) { rows(capped.rest) } else {
-                    Button { all = true } label: {
+                    Button {
+                        scrollStabilizer?.noteDisclosure(expanding: true)
+                        withAnimation(PhoneMotion.moving(.panel, reduce: reduceMotion)) {
+                            if let disclosure {
+                                disclosure.state.setRestOpen(items, open: true)
+                            } else {
+                                fallbackAll = true
+                            }
+                        }
+                    } label: {
                         Text("显示其余 \(capped.count) 步").font(PhoneTheme.caption).foregroundStyle(PhoneTheme.muted)
                             .padding(.leading, WorkRow.indent)
                             .frame(maxWidth: .infinity, minHeight: WorkRow.pitch, alignment: .leading).contentShape(Rectangle())
@@ -1050,6 +1150,9 @@ private struct StepList: View {
                 }
                 rows(capped.tail)
             }
+        }
+        .onChange(of: PhoneWorkDisclosure.memberIds(items), initial: true) { _, _ in
+            disclosure?.state.syncOpenRest(items)
         }
     }
     /** A step with a side question is never hidden behind 「显示其余 N 步」. */
@@ -1060,7 +1163,7 @@ private struct StepList: View {
     }
     private func rows(_ items: [PhoneWorkItem]) -> some View {
         ForEach(PhoneConversation.keyed(items, key: \.key)) { row in
-            WorkRow(session: session, item: row.element, frozen: frozen, person: person, open: open, scope: scope)
+            WorkRow(session: session, item: row.element, frozen: frozen, person: person, open: open, scope: scope, inRun: true)
         }
     }
 }
@@ -1247,11 +1350,15 @@ private struct ChangedFilesCard: View {
     let summary: PhoneTurnSummary
     let partial: Bool
     let open: (String, String?) -> Void
+    @Environment(\.scrollStabilizer) private var scrollStabilizer
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var expanded = false
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
-            Button { withAnimation(PhoneMotion.moving(.panel, reduce: reduceMotion)) { expanded.toggle() } } label: {
+            Button {
+                scrollStabilizer?.noteDisclosure(expanding: !expanded)
+                withAnimation(PhoneMotion.moving(.panel, reduce: reduceMotion)) { expanded.toggle() }
+            } label: {
                 HStack(spacing: 8) {
                     Text("改动了 \(summary.files.count) 个文件").scaledFont(14, weight: .medium).foregroundStyle(PhoneTheme.ink)
                     DiffStatText(add: summary.add, del: summary.del)

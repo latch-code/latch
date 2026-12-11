@@ -214,3 +214,119 @@ public enum PhoneWorkRuns {
             || command.range(of: #"(^|[\s;&|()`'"/])cua\s+(?:do|mcp)(\s|$)"#, options: .regularExpression) != nil
     }
 }
+
+/**
+ * Turn-level disclosure memory for work runs, individual tool steps, settled thoughts and capped run tails.
+ * Keying open state by member message IDs instead of transient SwiftUI row identity preserves what the reader
+ * opened when standalone steps merge into a counted `.run` (`1 -> 2 -> 3`), when parallel commands finish out
+ * of order and change a run's leading ID, or when an open run grows or splits during streaming.
+ */
+public struct PhoneWorkDisclosure: Equatable, Sendable {
+    public private(set) var openRuns: Set<String> = []
+    public private(set) var openSteps: Set<String> = []
+    public private(set) var openRests: Set<String> = []
+    public private(set) var thoughtChoices: [String: Bool] = [:]
+
+    public init() {}
+
+    public static func memberIds(_ items: [PhoneWorkItem]) -> [String] {
+        var ids: [String] = []
+        func collect(_ list: [PhoneWorkItem]) {
+            for item in list {
+                switch item {
+                case let .tool(message), let .thinking(message):
+                    if let id = message["id"].string, !id.isEmpty { ids.append(id) }
+                case let .run(nested):
+                    collect(nested)
+                }
+            }
+        }
+        collect(items)
+        return ids
+    }
+
+    public func isRunOpen(_ items: [PhoneWorkItem]) -> Bool {
+        Self.memberIds(items).contains { openRuns.contains($0) }
+    }
+
+    public mutating func setRunOpen(_ items: [PhoneWorkItem], open: Bool) {
+        let ids = Self.memberIds(items)
+        if open {
+            openRuns.formUnion(ids)
+        } else {
+            openRuns.subtract(ids)
+        }
+    }
+
+    public mutating func toggleRun(_ items: [PhoneWorkItem], currentlyOpen: Bool? = nil) {
+        let wasOpen = currentlyOpen ?? isRunOpen(items)
+        setRunOpen(items, open: !wasOpen)
+    }
+
+    /** Absorbs newly joined sibling IDs into an already-open run without mutating closed runs. */
+    public mutating func syncOpenRun(_ items: [PhoneWorkItem]) {
+        let ids = Self.memberIds(items)
+        guard ids.contains(where: { openRuns.contains($0) }), !ids.allSatisfy({ openRuns.contains($0) }) else { return }
+        openRuns.formUnion(ids)
+    }
+
+    public func isStepOpen(_ id: String?) -> Bool {
+        guard let id, !id.isEmpty else { return false }
+        return openSteps.contains(id)
+    }
+
+    /**
+     * Updates a single tool step's disclosure state. Opening a standalone step (`inRun == false`) also marks its ID
+     * in `openRuns` so if later completions merge it into a `.run`, both the new `.run` and the step stay open.
+     * Inside an already-open `.run` (`inRun == true`), toggling a child step leaves the parent `.run` open.
+     */
+    public mutating func setStepOpen(_ id: String?, open: Bool, inRun: Bool) {
+        guard let id, !id.isEmpty else { return }
+        if open {
+            openSteps.insert(id)
+            if !inRun { openRuns.insert(id) }
+        } else {
+            openSteps.remove(id)
+            if !inRun { openRuns.remove(id) }
+        }
+    }
+
+    public mutating func toggleStep(_ id: String?, inRun: Bool, currentlyOpen: Bool? = nil) {
+        let wasOpen = currentlyOpen ?? isStepOpen(id)
+        setStepOpen(id, open: !wasOpen, inRun: inRun)
+    }
+
+    public func isRestOpen(_ items: [PhoneWorkItem]) -> Bool {
+        Self.memberIds(items).contains { openRests.contains($0) }
+    }
+
+    public mutating func setRestOpen(_ items: [PhoneWorkItem], open: Bool) {
+        let ids = Self.memberIds(items)
+        if open {
+            openRests.formUnion(ids)
+        } else {
+            openRests.subtract(ids)
+        }
+    }
+
+    public mutating func syncOpenRest(_ items: [PhoneWorkItem]) {
+        let ids = Self.memberIds(items)
+        guard ids.contains(where: { openRests.contains($0) }), !ids.allSatisfy({ openRests.contains($0) }) else { return }
+        openRests.formUnion(ids)
+    }
+
+    public func thoughtChoice(_ id: String?) -> Bool? {
+        guard let id, !id.isEmpty else { return nil }
+        return thoughtChoices[id]
+    }
+
+    public mutating func setThoughtChoice(_ id: String?, open: Bool, keepRunOpen: Bool = false, inRun: Bool = false) {
+        guard let id, !id.isEmpty else { return }
+        thoughtChoices[id] = open
+        if open && keepRunOpen && !inRun {
+            openRuns.insert(id)
+        } else if !open && !inRun {
+            openRuns.remove(id)
+        }
+    }
+}

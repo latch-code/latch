@@ -7176,6 +7176,79 @@ S4 -->|是\n继续| End["保留\\n"]`
         { items: [...many('a', 10), failed, ...many('b', 4)] },
         { items: [...many('a', 12), run('now', 'sleep 3', { state: 'running' })] },
       ],
+      disclosures: [
+        // Standalone command opened while < 3 steps keeps both the merged run and step open, then closes cleanly.
+        {
+          frames: [
+            {
+              live: true,
+              replies: [run('c1'), run('c2', 'c2', { state: 'running' })],
+              actions: [{ kind: 'toggleStep', id: 'c1' }],
+            },
+            { live: true, replies: [run('c1'), run('c2'), run('c3'), thought('live')] },
+            {
+              live: true,
+              replies: [run('c1'), run('c2'), run('c3'), thought('live')],
+              actions: [{ kind: 'toggleStep', id: 'c1' }],
+            },
+            { live: true, replies: [run('c1'), run('c2'), run('c3'), run('c4'), run('c5'), thought('live')] },
+            {
+              live: true,
+              replies: [run('c1'), run('c2'), run('c3'), run('c4'), run('c5'), thought('live')],
+              actions: [{ kind: 'toggleRun', id: 'c1' }],
+            },
+          ],
+        },
+        // Parallel out-of-order completion changing a run's leading ID preserves both run and rest expansion.
+        {
+          frames: [
+            {
+              live: true,
+              replies: [run('c0', 'c0', { state: 'running' }), ...many('a', 10)],
+              actions: [
+                { kind: 'toggleRun', id: 'a1' },
+                { kind: 'openRest', id: 'a1' },
+              ],
+            },
+            { live: false, replies: [run('c0'), ...many('a', 10)] },
+          ],
+        },
+        // An opened run that later splits around a failed step keeps both remaining runs open.
+        {
+          frames: [
+            {
+              live: true,
+              replies: [run('c1'), run('c2'), run('c3'), run('m'), run('c4'), run('c5'), run('c6')],
+              actions: [{ kind: 'toggleRun', id: 'c1' }],
+            },
+            {
+              live: false,
+              replies: [run('c1'), run('c2'), run('c3'), run('m', 'm', { state: 'failed', text: 'boom' }), run('c4'), run('c5'), run('c6')],
+            },
+          ],
+        },
+        // Collapsing a live thought does not force the run open when it settles; opening a settled standalone thought does.
+        {
+          frames: [
+            {
+              live: true,
+              replies: [run('c1'), run('c2'), run('c3'), thought('live')],
+              actions: [{ kind: 'setThought', id: 'live', open: false, live: true }],
+            },
+            { live: false, replies: [run('c1'), run('c2'), run('c3'), thought('live')] },
+          ],
+        },
+        {
+          frames: [
+            {
+              live: true,
+              replies: [run('c1'), thought('t1'), run('c2')],
+              actions: [{ kind: 'setThought', id: 't1', open: true, live: false }],
+            },
+            { live: true, replies: [run('c1'), thought('t1'), run('c2'), run('c3'), thought('live')] },
+          ],
+        },
+      ],
     })
     expect(result.cases).toEqual([
       [['run[c1,r1,c2]']],
@@ -7207,6 +7280,19 @@ S4 -->|是\n继续| End["保留\\n"]`
       { shown: [...ids('a', 1, 10), 'f'], rest: ids('b', 1, 4), tail: [], count: 4 },
       // What still runs stays below the button.
       { shown: ids('a', 1, 8), rest: ids('a', 9, 12), tail: ['now'], count: 4 },
+    ])
+    expect(result.disclosures).toEqual([
+      [
+        [['c1*', 'c2']],
+        [['run*[c1*,c2,c3]', '~live']],
+        [['run*[c1,c2,c3]', '~live']],
+        [['run*[c1,c2,c3,c4,c5]', '~live']],
+        [['run[c1,c2,c3,c4,c5]', '~live']],
+      ],
+      [[['c0', `run*+[${ids('a', 1, 10).join(',')}]`]], [[`run*+[c0,${ids('a', 1, 10).join(',')}]`]]],
+      [[['run*[c1,c2,c3,m,c4,c5,c6]']], [['run*[c1,c2,c3]', 'm', 'run*[c4,c5,c6]']]],
+      [[['run[c1,c2,c3]', '~live-']], [['run[c1,c2,c3,~live-]']]],
+      [[['c1', '~t1*', 'c2']], [['run*[c1,~t1*,c2,c3]', '~live']]],
     ])
   })
 
