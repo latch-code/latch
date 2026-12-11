@@ -64,11 +64,11 @@ const cmd = (code: string) => `<div class="cmd__row cmd__row--bare"><code class=
       <span class="tag" data-this hidden>{t.dl.this}</span>
       <span class="later__soon">{t.dl.soon}</span>
     </li>
-    <li data-platform="linux">
+    <li data-platform="linux" class="later__item--ready">
       <svg class="i" viewBox="0 0 16 16" aria-hidden="true"><rect x="1.75" y="2.75" width="12.5" height="10.5" rx="1.5" /><path d="m4.5 6.25 2 1.75-2 1.75M8 10h3.25" /></svg>
       <span class="later__name">Linux</span>
       <span class="tag" data-this hidden>{t.dl.this}</span>
-      <span class="later__soon">{t.dl.soon}</span>
+      <a class="later__source" href="#source">{t.dl.linuxSource}</a>
     </li>
     <li data-platform="android">
       <svg class="i" viewBox="0 0 16 16" aria-hidden="true"><rect x="4.25" y="1.75" width="7.5" height="12.5" rx="1.75" /><path d="M6.25 4h3.5" /></svg>

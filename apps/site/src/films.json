@@ -186,5 +186,27 @@
       "duration": 11.57,
       "alt": "Open Limits and usage to compare Personal and Work Codex subscriptions (96% vs 14%), then switch to the shared-history Codex · Work account in the composer and continue on the same thread."
     }
+  },
+  "agent-loop": {
+    "en": {
+      "mp4": "agent-loop-en.b8e10ae5.mp4",
+      "mp4Small": "agent-loop-en-sm.027a4585.mp4",
+      "poster": "agent-loop-en.24b0b850.webp",
+      "posterAvif": "agent-loop-en.24b0b850.avif",
+      "width": 1920,
+      "height": 1200,
+      "duration": 15.0,
+      "alt": "Create an Engineering Lead Personal Agent from the built-in template gallery, dispatch a worktree code session in Fieldnotes, approve its file write, receive the returned result automatically, and deliver the drafted commit and pull request #1 in one click."
+    },
+    "zh": {
+      "mp4": "agent-loop-zh.c8851d5b.mp4",
+      "mp4Small": "agent-loop-zh-sm.84a44bfb.mp4",
+      "poster": "agent-loop-zh.2e8e0eaf.webp",
+      "posterAvif": "agent-loop-zh.2e8e0eaf.avif",
+      "width": 1920,
+      "height": 1200,
+      "duration": 15.0,
+      "alt": "从单屏模板库创建「研发统筹」个人 Agent，向 Fieldnotes 的新工作树派出代码会话并批准写入文件，任务完成后自动回流结果并在卡片上起草提交与 PR，一键交付创建 #1 并开启后台跟进。"
+    }
   }
 }

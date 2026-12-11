@@ -7,7 +7,7 @@ Latch 官网：Astro 静态站。英文 `/`、`/download/`，中文 `/zh/`、`/z
 - 部署：构建后在根目录 `wrangler deploy -c apps/site/wrangler.jsonc`，Cloudflare Workers 只托管静态文件，自定义域 `latch.codes` 与 `www.latch.codes`；`wrangler login` 由所有者本人完成，配置里没有账户 ID 或秘密。
 - 图片与视频：`public/img`、`public/video`、`public/og`、图标、`src/pics.json`、`src/hero.json` 与 `src/films.json` 由仓库外的生成脚本，从测试 Host 跑出的演示截图与录屏生成，不手改，`.oxfmtrc.json` 也不格式化它们。文件名带内容哈希，`public/_headers` 让 `/img`、`/video` 长期缓存；换图就换名。
 - 媒体契约在 `src/media.ts`，构建时校验：`hero.json` 可带 2 到 8 个 `steps` 与分段 `segments`，`films.json` 按槽位 ID 与语言给短片；没有条目的槽位显示真实静图或只留文字。`SITE_HERO`、`SITE_FILMS` 指向别的副本，供测试与试用新交付。
-- 插件市场与工作台共享 `examples/marketplace/` 的四款精选封面及其样例数据。首屏沿用「发布检查记录」的封面，其他插件按 ID 生成纹样。
+- 插件市场与工作台共享 `examples/marketplace/` 的五款精选封面及其样例数据。首屏沿用「发布检查记录」的封面，其他插件按 ID 生成纹样。
 
 ## 不变量
 

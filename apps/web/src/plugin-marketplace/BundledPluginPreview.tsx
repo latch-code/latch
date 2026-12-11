@@ -1,4 +1,10 @@
-import { checklistSample, contextSample, featuredCover, historySample } from '../../../../examples/marketplace/feature-covers.ts'
+import {
+  bridgeSample,
+  checklistSample,
+  contextSample,
+  featuredCover,
+  historySample,
+} from '../../../../examples/marketplace/feature-covers.ts'
 import { defineCopy } from '../core/i18n.ts'
 import { PluginFallbackCover } from './PluginArtwork.tsx'
 
@@ -13,6 +19,8 @@ const COPY = defineCopy(
     pending: '待核对',
     request: (n: number) => `第 ${n} 次请求`,
     toolSchemas: '工具定义',
+    bridgeChannel: '飞书群',
+    bridgeDirect: '直接回复',
   },
   {
     next: 'Next step',
@@ -24,6 +32,8 @@ const COPY = defineCopy(
     pending: 'Needs review',
     request: (n: number) => `Request ${n}`,
     toolSchemas: 'Tool definitions',
+    bridgeChannel: 'Lark group',
+    bridgeDirect: 'Direct reply',
   },
 )
 
@@ -96,6 +106,25 @@ export function BundledPluginPreview({ id }: { id: string }) {
               {COPY.toolSchemas} <strong>{contextSample.shares[0]}%</strong>
             </span>
           </>
+        )}
+        {cover === 'bridge' && (
+          <div className="market-bridge">
+            <div className="market-bridge-bubble" data-dir="in">
+              <div className="market-bridge-head">
+                <span className="market-bridge-mention">{bridgeSample.handle}</span>
+                <span>{COPY.bridgeChannel}</span>
+              </div>
+              <span className="market-bridge-line" />
+            </div>
+            <div className="market-bridge-bubble" data-dir="out">
+              <div className="market-bridge-head">
+                <span className="market-bridge-mode">{COPY.bridgeDirect}</span>
+                <span className="market-feature-check" />
+              </div>
+              <span className="market-bridge-line" />
+              <span className="market-bridge-line" data-short="" />
+            </div>
+          </div>
         )}
       </div>
     </div>

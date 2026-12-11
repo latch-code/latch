@@ -194,7 +194,7 @@
     "height": 2532
   },
   "phone-zh-a": {
-    "file": "phone-zh-a.ba6efe39",
+    "file": "phone-zh-a.a39aa061",
     "widths": [
       360,
       540,
@@ -235,7 +235,18 @@
     "height": 1964
   },
   "feat-team": {
-    "file": "feat-team.5f4df6ec",
+    "file": "feat-team.836f6334",
+    "widths": [
+      960,
+      1400,
+      1920,
+      2560
+    ],
+    "width": 2880,
+    "height": 1800
+  },
+  "feat-agents": {
+    "file": "feat-agents.1954b3a8",
     "widths": [
       960,
       1400,

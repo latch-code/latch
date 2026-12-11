@@ -223,10 +223,10 @@ it('reads a plugin-market checkout and rejects linked files inside plugins/<id>'
   expect(() => marketCatalog(market)).toThrow(/Invalid catalog source/u)
 })
 
-it('renders the four featured cover samples in both languages', async () => {
-  for (const [pagePath, request, toolDefinitions] of [
-    ['plugins/index.html', 'Request 4', 'Tool definitions'],
-    ['zh/plugins/index.html', '第 4 次请求', '工具定义'],
+it('renders the featured cover samples in both languages', async () => {
+  for (const [pagePath, request, toolDefinitions, bridgeMode] of [
+    ['plugins/index.html', 'Request 4', 'Tool definitions', 'Direct reply'],
+    ['zh/plugins/index.html', '第 4 次请求', '工具定义', '直接回复'],
   ] as const) {
     const page = await readFile(join(dist, pagePath), 'utf8')
     const article = (id: string) => page.match(new RegExp(`<article\\b[^>]*\\bid="${id}"[^>]*>(.*?)</article>`, 'su'))?.[1] ?? ''
@@ -242,6 +242,11 @@ it('renders the four featured cover samples in both languages', async () => {
     expect(context).toContain(toolDefinitions)
     expect([...context.matchAll(/\bdata-selected\b/gu)]).toHaveLength(1)
     expect([...context.matchAll(/\bflex-grow:\s*(\d+)/gu)].map(match => match[1])).toEqual(['55', '42', '2', '1'])
+    const lark = article('lark')
+    if (lark) {
+      expect(lark).toContain('data-preview="bridge"')
+      expect(lark).toContain(bridgeMode)
+    }
   }
 })
 

@@ -1,8 +1,8 @@
 <h1 align="center"><img src="apps/web/public/icon.png" width="44" height="44" alt="" valign="middle"> Latch</h1>
 
-<p align="center"><strong>One workbench for the agents on your computer, open on every device you own.</strong></p>
+<p align="center"><strong>One workbench for the agents on your computers, open on every device you own.</strong></p>
 
-<p align="center">Run Codex, Claude Code and other coding agents on your Mac — across multiple subscriptions, alone or as a team —<br>extend the workbench with reviewed plugins, and keep up from your phone.</p>
+<p align="center">Run Personal Agents, reusable Agent Teams, and Codex, Claude Code, and 9+ other coding agents on your Mac or Linux servers —<br>extend the workbench with reviewed plugins (including official Lark / Feishu bot chat), and keep up from your iPhone or iPad.</p>
 
 <p align="center">
   English · <a href="README.zh-CN.md" lang="zh-CN">简体中文</a> · <a href="#quick-start">Quick start</a> · <a href="#documentation">Docs</a> · <a href="#contributing">Contributing</a>
@@ -18,13 +18,13 @@
 <p align="center">
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset=".github/readme/agents-dark.png">
-    <img src=".github/readme/agents.png" width="372" alt="Icons of the supported agents: Codex, Claude Code, OpenCode, pi, DeepSeek Harness, Qwen Code, goose, Cursor, Antigravity, Grok Build">
+    <img src=".github/readme/agents.png" width="410" alt="Icons of the supported agents: Codex, Claude Code, OpenCode, pi, DeepSeek Harness, Qwen Code, goose, Cursor, Antigravity, Grok Build, GitHub Copilot">
   </picture>
 </p>
 
 <p align="center"><sub>Works with Codex, Claude Code, OpenCode, pi, DeepSeek Harness, Qwen Code, goose, Cursor, Antigravity, Grok Build, GitHub Copilot, and any <a href="docs/USAGE.md#先装好一个-harness">ACP agent</a>.</sub></p>
 
-Latch keeps a Host running on your Mac. The Host drives the agent CLIs you already use — over their own native protocols where supported (`codex app-server`, Claude Code, `opencode serve`, `pi --mode rpc`) or ACP — with their own sign-in, and holds every session so the Mac app, a browser and your phone show the same conversation. Closing the window leaves the agents working.
+Latch keeps a Host running on your Mac or Linux machine. The Host drives the agent CLIs you already use — over their native protocols where supported (`codex app-server`, Claude Agent SDK, `opencode serve`, `pi --mode rpc`) or ACP — with their own sign-in, and holds every session, memory, schedule, and plugin so the Mac desktop app, a browser, and your iPhone or iPad all share the same live state. Closing the window leaves the agents working.
 
 In the picture above, Codex has reviewed draft storage and the built-in agent has checked reconnection. Claude Agent wants to run the recovery tests, and the phone is where that command gets approved.
 
@@ -33,24 +33,32 @@ In the picture above, Codex has reviewed draft storage and the built-in agent ha
 <table>
   <tr>
     <td width="42%">
-      <h3>Run a team with scopes, order and merge checks</h3>
-      <p>Start in <strong>Team</strong> mode from <strong>New session</strong> or choose <strong>Split work with a team</strong> mid-chat. Pick a lead agent, add optional acceptance criteria, and let the lead draft the roster or write it yourself. Give each member its own agent, account, model, owned file paths (<strong>Owns</strong>) and dependencies (<strong>After…</strong>). Dependent members branch off their predecessor’s Git worktree, members can exchange notes or stop after the current turn, and Latch test-merges all member branches for conflicts and out-of-scope edits before returning results to the lead.</p>
+      <h3>Personal Agents that run code, follow PRs, and chat on Lark / Feishu</h3>
+      <p>Create a Personal Agent in one screen from five built-in templates (<strong>Engineering Lead</strong>, <strong>PR Reviewer</strong>, <strong>CI Triage</strong>, <strong>Daily Briefing</strong>, <strong>Research Brief</strong>), with its own memory, library, schedules, and <strong>personal skills</strong> (imported from Markdown or captured from a reply). Let it dispatch worktree Code sessions or reusable teams (<code>start_code_session</code> / <code>start_team_preset</code>), read GitHub via your <code>gh</code> sign-in, receive finished results automatically, and draft the commit and PR on the card for one-press delivery. With the official <strong>Lark / Feishu</strong> plugin, chat with your Personal Agent in DMs or group <code>@mentions</code> with rich-text replies straight back to the thread or per-chat review-before-send.</p>
+      <p><a href="docs/USAGE.md#我的-agent-工作台团队编制与通知中心">Docs</a> · <a href="docs/ARCHITECTURE.md#我的-agent-与定时">Architecture</a></p>
+    </td>
+    <td width="58%"><img src=".github/readme/agents-loop.webp" width="100%" alt="Creating a Personal Agent from Latch's single-screen template form, dispatching a Fieldnotes code task in a new Git worktree, receiving the returned result automatically, and delivering the drafted commit and pull request in one click."></td>
+  </tr>
+  <tr>
+    <td width="42%">
+      <h3>Reusable Team presets and scoped Agent Teams</h3>
+      <p>Save up to 32 reusable <strong>Team presets</strong> in <strong>Settings → Team presets</strong> — each with 1–8 named <code>@role</code> handles, standing duties, assigned Personal Agents or Harnesses, thinking effort, speed tier, permission mode, owned file paths (<strong>Owns</strong>), and <strong>After…</strong> DAG dependencies. Run in <strong>Lead assigns roles</strong> or <strong>Direct by role</strong> mode from <strong>New session</strong>, mid-chat splits, or Personal Agent dispatches. Dependent members branch off their predecessor’s Git worktree, nested subagents open in a dedicated read-only conversation sheet, and Latch test-merges all branches for conflicts and out-of-scope edits before returning results.</p>
       <p><a href="docs/ARCHITECTURE.md#团队与交接">Docs</a></p>
     </td>
     <td width="58%"><img src=".github/readme/team.webp" width="100%" alt="Starting a three-member team in Latch with Codex as lead, acceptance criteria, owned file paths for src/drafts, src/sync and test, and task 3 set to run after task 1; members finish in separate worktrees, pass the merge check, and return their results to the lead."></td>
   </tr>
   <tr>
     <td width="42%">
-      <h3>Use multiple subscriptions and switch mid-thread</h3>
-      <p>Add work and personal accounts for Codex, Claude Code, Qwen Code, OpenCode, pi, goose, Grok Build, DeepSeek Harness, Cursor or Antigravity in <strong>Settings → Harnesses</strong>, each signed in inside an isolated folder. Watch plan windows and token spend in <strong>Limits and usage</strong>. When one Codex or Claude Code subscription runs low, accounts that share session history switch mid-conversation on the same native thread — or route turns to a local or remote model service such as Ollama.</p>
-      <p><a href="docs/HARNESSES.md#多账号">Docs</a></p>
+      <h3>Multiple subscriptions, mid-thread switching, and reset passes</h3>
+      <p>Add work and personal accounts for Codex, Claude Code, Qwen Code, OpenCode, pi, goose, Grok Build, DeepSeek Harness, Cursor, or Antigravity in <strong>Settings → Harnesses</strong>, each signed in inside an isolated folder. Watch plan windows and token spend in <strong>Limits and usage</strong>. When a subscription hits its limit, redeem available <strong>Codex rate-limit reset passes</strong> right from Limits and usage or the composer banner, switch Codex or Claude Code accounts mid-conversation on the same native thread via shared session history, or route turns to Ollama and any local or remote model service.</p>
+      <p><a href="docs/HARNESSES.md#同一个-harness-的多个账号">Docs</a></p>
     </td>
     <td width="58%"><img src=".github/readme/accounts.webp" width="100%" alt="Checking Limits and usage across two Codex subscriptions (96% vs 14% used), opening the composer model board showing shared session history and an Ollama service, and switching to Codex · Work mid-conversation on the same thread."></td>
   </tr>
   <tr>
     <td width="42%">
-      <h3>Move across agents or reference earlier chats</h3>
-      <p>Ask Codex why notes open slowly, then switch the conversation to Claude Code to write the fix with the earlier turns or a written summary. You can also attach another conversation in the composer so the agent reads it automatically, steer an active turn, or queue follow-up messages and screenshots.</p>
+      <h3>Switch agents, inspect folded work, or reference earlier chats</h3>
+      <p>Ask Codex why notes open slowly, then pass the conversation to Claude Code to write the fix with earlier turns or a written summary. Attach another conversation in the composer so the agent reads it automatically, inspect nested subagent runs in a read-only panel while finished steps fold cleanly in place, steer an active turn live, or edit and queue follow-up messages and attachments.</p>
       <p><a href="docs/ARCHITECTURE.md#团队与交接">Docs</a></p>
     </td>
     <td width="58%"><img src=".github/readme/switch.webp" width="100%" alt="Codex explains why opening a note is slow. A marker shows the conversation moving from Codex to Claude Agent with the record of one turn, and Claude Agent adds a cache and reports that all tests pass."></td>
@@ -58,7 +66,7 @@ In the picture above, Codex has reviewed draft storage and the built-in agent ha
   <tr>
     <td width="42%">
       <h3>Review each turn, then ship it</h3>
-      <p>See what each turn changed — with source diffs kept separate from generated outputs — leave a note on a line for the agent, or undo the turn. Stage, commit and push from the Delivery panel, open a GitHub pull request with your <code>gh</code> sign-in, and let new reviews or failed checks come back to the session.</p>
+      <p>See what each turn changed — with source diffs kept separate from generated outputs — leave a note on a line for the agent, or undo the turn. Stage, commit, and push from the Delivery panel, open a GitHub pull request with your <code>gh</code> sign-in, and let new reviews or failed CI checks come straight back to the session.</p>
       <p><a href="docs/ARCHITECTURE.md#改动与文件编辑">Docs</a></p>
     </td>
     <td width="58%"><img src=".github/readme/changes.webp" width="100%" alt="A Codex turn that caps the reconnect delay, next to the Changes panel showing that turn's diff of two files with an Undo turn button."></td>
@@ -66,7 +74,7 @@ In the picture above, Codex has reviewed draft storage and the built-in agent ha
   <tr>
     <td width="42%">
       <h3>Extend the workbench with reviewed plugins</h3>
-      <p>Add skills, tools, session panels, isolated app pages, settings pages, Host-managed loopback services, local model services and Harnesses — wired in one confirmation on your Mac. Install from the marketplace, HTTPS or SSH Git repositories (read with your own <code>ssh</code>), any npm registry, local folders or bundle files, with line-by-line diffs on updates. Build and check packages with <code>@latch-code/plugin-sdk</code> and <code>@latch-code/plugin-cli</code>.</p>
+      <p>Browse the live <strong>Latch official</strong> catalog synced from <a href="https://github.com/latch-code/plugin-market">latch-code/plugin-market</a> (including <strong>Lark / Feishu</strong>, <strong>Context</strong>, <strong>Release check history</strong>, <strong>Release checklist panel</strong>, and <strong>Shift notes</strong>) — or install from npm registries, HTTPS or SSH Git repositories (read with your own <code>ssh</code>), local folders, bundle files, or <strong>Creation mode</strong>. Review files and line-by-line update diffs, wire managed loopback services, isolated app/settings pages, model offers, and Harnesses in one confirmation, and control third-party tool permissions per tool (<code>Ask</code> / <code>Per session</code> / <code>Don’t ask</code>). Build and check packages with <code>@latch-code/plugin-sdk</code> and <code>@latch-code/plugin-cli</code>.</p>
       <p><a href="docs/PLUGIN-DEVELOPMENT.md">Plugin docs</a> · <a href="docs/APP-PAGES.md">App pages</a></p>
     </td>
     <td width="58%"><img src=".github/readme/plugins.webp" width="100%" alt="Adding a Local Model Router plugin from a Git repository in the Latch plugin marketplace, reviewing its highlighted service source and permissions, applying with one confirmation, and viewing its options, running service and wired models in Settings."></td>
@@ -75,19 +83,25 @@ In the picture above, Codex has reviewed draft storage and the built-in agent ha
 
 ### Beside the conversation
 
-- **Board.** Every session by state (Needs you, In progress, Ready to deliver, Ended), filtered by project or agent.
-- **Panels.** Files, Terminal (search output and insert the latest error in one click), Browser (capture element screenshots), Context (request composition turn by turn), and Devices for the iOS Simulator.
-- **Control this Mac.** Agents can operate your Mac’s apps through [Cua Driver](docs/MCP.md#操控这台-mac), which you install yourself.
-- **Earlier sessions.** [Import](docs/HARNESSES.md#接入已有会话) sessions you ran in Codex, Claude Code, OpenCode, Grok Build or pi outside Latch.
-- **My Agents and paired Macs.** Personal agents with their own memory, scheduled tasks, optional consultations with other personal agents, and work delegated to another paired Mac opened in its own window.
-- **MCP servers.** Connect stdio or remote [MCP servers](docs/MCP.md) alongside plugins.
+- **Unified Kanban board & sidebar organization.** Every Agent proposal, WorkItem with inline member sessions, and standalone Code or scheduled session on one board — synced across Mac, iPhone, and iPad (`Sessions | Board`). Wide desktop sidebars show each shelf’s top five sessions with an **Organize sidebar** menu (by project, by computer, or merged; sort by last updated or created).
+- **Auto-revealing panels.** Files, Terminal (search output and quote the latest error in one click), Context (turn-by-turn request composition), plus Browser (element screenshots) and iOS Simulator panels (live stream, tap/swipe overlays, `device_boot` / `device_shutdown`, `device_ui_tree`) that automatically reveal when an agent acts on them.
+- **Notification center, batch approvals & dictation.** Unified bell popover/sheet across Desktop, Web, and iOS with five independent alert switches (approval, completion, failure, sound, title), macOS menu bar tray, rich iOS Live Activities, secure **Approve all** review dialogs for multiple pending requests, and on-device voice dictation.
+- **Linux & Mac work computers over SSH.** Connect a Linux server or second Mac from **Settings → Computers → Add computer** by entering `user@host[:port]` or picking an `~/.ssh/config` host — supporting existing SSH keys or interactive host-key/password/OTP prompts, optional passwordless Ed25519 key bootstrap, and automatic persistent managed SSH tunnels without needing HTTPS certificates.
+- **Control this Mac, earlier sessions & MCP.** Operate Mac apps through [Cua Driver](docs/MCP.md#操控这台-mac), [import](docs/HARNESSES.md#接入已有会话) sessions from Codex, Claude Code, OpenCode, Grok Build, or pi, and connect stdio or remote [MCP servers](docs/MCP.md).
+
+## Engineered for long sessions and zero stalls
+
+- **Isolated storage & Host concurrency.** One file per session in ACP and Standard stores with off-event-loop hashing, 10 DAG-ordered config lock domains, fair per-project read/write locks, group-committed audit & metadata writes, and isolated per-session submissions so background runs never stall active chats.
+- **Incremental `delta-v2` streaming & tail-paged history.** Selected sessions negotiate `x-latch-state: delta-v2` (a single tool update in a 2,001-message session sends ~713 B instead of ~988 KB) and open on `history=tail` (~34 KB instead of ~1.8 MB) with older pages loaded on demand, backed by build-time Brotli/Gzip precompression and ETag 304 revalidation.
+- **Zero-jank Web & Desktop rendering.** Viewport-windowed transcripts past 40 settled turns, externalized composer input that keeps typing off the shell render tree, in-place folded agent work, immediate attachment tiles while sending, a 24-session warm projection cache, and first-window startup before credential renewal.
+- **Native iOS speed & resilience.** Single-pass `NativeJSONReader`, UTF-8 byte SSE slicing with `delta-v2` prefix array reuse, 0 ms leading / 24 ms trailing streaming cadence, TextKit 2 active-line isolation, 0 ms Kanban & 12-session encrypted vault caches, and ≤30 s background-hold instant rehydration.
 
 ## Quick start
 
 > [!IMPORTANT]
-> Latch runs from source on macOS for now. There is no signed installer yet, and the iPhone and iPad app is not on the App Store. See [Status](#status).
+> Latch runs from source on macOS and Linux for now. There is no signed installer yet, and the iPhone and iPad app is not on the App Store. See [Status](#status).
 
-You’ll need Node.js 24.22.1, pnpm (any recent version; inside this repository it switches to the pinned 11.28.6), Go 1.26.10 and the Xcode Command Line Tools.
+You’ll need Node.js 24.22.1, pnpm (any recent version; inside this repository it switches to the pinned 11.28.6), Go 1.26.10, and on macOS the Xcode Command Line Tools.
 
 **1. Install an agent and sign in.** Any supported agent works. With Codex, for example:
 
@@ -103,10 +117,10 @@ codex login
 ```sh
 pnpm install
 pnpm build
-pnpm desktop
+pnpm desktop    # macOS desktop app (or `pnpm start` on a headless Linux server)
 ```
 
-**3. Start a session.** Open **New session**, choose your agent (or switch to **Team** mode), and add a project folder. Try asking “Where does this project handle errors? Show me one example.”
+**3. Start a session.** Open **New session**, choose your agent (or pick a saved **Team preset** / switch to **My Agents**), and add a project folder. Try asking “Where does this project handle errors? Show me one example.”
 
 To look around before you set up an agent, skip step 1 and launch the demo. It uses a simulated model, and its file tools still operate on the folder you select.
 
@@ -114,17 +128,18 @@ To look around before you set up an agent, skip step 1 and launch the demo. It u
 pnpm desktop -- --demo
 ```
 
-## Connect a phone
+## Connect a phone or Linux computer
 
-- **Mobile browser.** Start the Host with your own HTTPS certificate. On the Mac, run `pnpm latch device invite`, scan the QR code with your phone, and confirm the connection on the Mac. [HTTPS setup](docs/USAGE.md#手机接入https)
-- **iPhone or iPad app.** Build the app from source and put both devices on the same local network. In Latch on the Mac, open **Settings → Devices → Show QR code**. Scan it in the app and confirm on the Mac. After pairing, the app can reach your Mac from another network through a relay you host (`pnpm latch relay setup linux` on a Linux server — domain or bare IP — or Cloudflare). [iOS source](native/ios) · [Relay setup](docs/RELAY.md)
+- **iPhone or iPad app.** Build the app from source and put both devices on the same local network. In Latch on the Mac, open **Settings → Devices → Show QR code**. Scan it in the app and confirm on the Mac. After pairing, the app reaches your Mac from another network through a relay you host (`pnpm latch relay setup linux` on a Linux server — domain or bare IP — or Cloudflare). [iOS source](native/ios) · [Relay setup](docs/RELAY.md)
+- **Linux server over SSH.** Run `pnpm start` on the Linux host, then open **Settings → Computers → Add computer** on your Mac, enter `user@host[:port]` (or pick a host from `~/.ssh/config`), and click **Connect**. Latch pairs in one step and opens a managed SSH tunnel automatically when HTTPS isn’t configured. Local approvals on Linux run in an independent SSH terminal via `pnpm latch confirm`.
+- **Mobile browser.** Start the Host with your own HTTPS certificate, run `pnpm latch device invite`, scan the QR code with your phone, and confirm on the Mac (Touch ID) or Linux (`pnpm latch confirm`). [HTTPS setup](docs/USAGE.md#手机接入https)
 
 ## Security
 
-- **You trust a device once, when it connects.** The first desktop app on a new Host connects without a prompt. After that, the Mac shows each new device’s name and you confirm with Touch ID or your login password. The device then works within the permissions you gave it (view, run, approve, manage this Mac) until you remove it, or until its credential expires 30 days after it connected.
-- **Keys stay on the Mac.** Model keys and plugin secrets are entered only on this Mac, stored in `0600` files, and never sent to pages or other devices. Each device holds its own key, and the Host stores only public keys and credential hashes.
-- **Permissions leave a record.** Anything that grants or uses a permission is first written to a hash-chained audit log, which you can read in **Settings → Data → Audit log** and check with `pnpm latch audit verify`.
-- **Latch is not a sandbox.** Agents and plugins run as your Mac user. Approvals, path checks and the outbound policy are rules inside Latch, and worktrees separate only files.
+- **You trust a device once, when it connects.** The first desktop app on a new Host connects without a prompt. After that, macOS confirms new devices and scope escalations with Touch ID or login password, and Linux confirms via `pnpm latch confirm` in an independent interactive terminal. Active full-access (L3) sessions trigger an explicit warning and step-up confirmation.
+- **Keys stay on the Host.** Model keys and plugin secrets are entered only on the Host machine, stored in `0600` files, and never sent to pages or other devices. Each device holds its own key, and the Host stores only public keys and credential hashes.
+- **Per-tool plugin trust & hash-chained audit.** Third-party plugin tools ask every time by default; widening a tool to `Per session` or `Don’t ask` requires local confirmation on the Host. Anything that grants or uses a permission is written first to a hash-chained audit log (**Settings → Data → Audit log**, verifiable with `pnpm latch audit verify`).
+- **Latch is not a sandbox.** Agents and plugins run as your OS user. Approvals, path checks, and the outbound policy are rules inside Latch, and worktrees separate only files.
 
 More in [Security boundary](docs/USAGE.md#安全边界) and [Security model](docs/ARCHITECTURE.md#安全模型概览).
 
@@ -133,12 +148,12 @@ More in [Security boundary](docs/USAGE.md#安全边界) and [Security model](doc
 | | Status |
 | --- | --- |
 | Mac | Runs from source. A signed and notarized build hasn’t been produced yet, so there is no installer or automatic update. |
-| iPhone and iPad | Builds from source and pairs with your Mac. Paired devices can receive [lock screen alerts and Live Activities](docs/IOS-NOTIFICATIONS.md) when Apple push credentials are configured. App Store distribution and physical-device verification are pending. |
+| Linux | Runs the full Host from source with CLI local confirmation (`pnpm latch confirm`). Mac Desktop pairs directly over SSH with automatic managed SSH tunnels (no HTTPS certificate required); browsers and phones connect over HTTPS with `pnpm latch confirm`. Polkit GUI prompts are not yet implemented. |
+| iPhone and iPad | Builds from source and pairs with your Mac. Includes the unified Kanban board (`Sessions \| Board`), read-only subagent view, video attachments with metadata stripping, Notification Center, on-device dictation, and [lock screen alerts and rich Live Activities](docs/IOS-NOTIFICATIONS.md) when Apple push credentials are configured. App Store distribution and physical-device verification are pending. |
 | Other devices | Any browser, over HTTPS with a certificate you provide. Latch doesn’t create certificates or offer plain-HTTP access. |
-| Linux | The Host runs, but Linux has no on-device confirmation, so browsers and phones can’t connect. The desktop app connects with offline codes. |
 | Windows | Not yet. The Host needs a per-user runtime directory for its socket, which isn’t implemented on Windows. |
 | Android | No Android app yet; work so far covers iPhone and iPad. An Android phone can connect through its browser over HTTPS. |
-| Relay | No official relay. [Run your own](docs/RELAY.md) on a Linux server (`pnpm latch relay setup linux`) or your Cloudflare account. |
+| Relay | No official relay. [Run your own](docs/RELAY.md) on a Linux server (`pnpm latch relay setup linux`, domain or bare IP) or your Cloudflare account. |
 
 Details in [Platform limits](docs/USAGE.md#平台限制与尚未实现).
 
@@ -146,7 +161,7 @@ Details in [Platform limits](docs/USAGE.md#平台限制与尚未实现).
 
 **Does Latch change my agents’ settings?** No. It runs the CLI you installed with that CLI’s own sign-in (or an isolated per-account folder you add in Latch), and keeps its settings in its own files. It doesn’t edit your CLI’s global configuration or register global hooks.
 
-**Is there an account or a cloud service?** No. The Host on your Mac decides devices, permissions and sessions. A relay only forwards end-to-end encrypted traffic; whoever runs it can still see IP addresses, times and sizes.
+**Is there an account or a cloud service?** No. The Host on your Mac or Linux computer decides devices, permissions, and sessions. A relay only forwards end-to-end encrypted traffic; whoever runs it can still see IP addresses, times, and padded sizes.
 
 **What happens when I close the window?** The Host and the agents keep running. `pnpm stop` stops the Host, and refuses while a session is running or waiting for approval unless you add `--force`.
 
@@ -156,10 +171,10 @@ Details in [Platform limits](docs/USAGE.md#平台限制与尚未实现).
 
 The detailed guides are in Chinese.
 
-- [Usage guide](docs/USAGE.md) · [Agent compatibility, multi-account, models, and permissions](docs/HARNESSES.md)
+- [Usage guide](docs/USAGE.md) · [Agent compatibility, multi-account, models, reset passes, and permissions](docs/HARNESSES.md)
 - [Connect a custom ACP agent](docs/USAGE.md#先装好一个-harness) · [Use your own model service](docs/USAGE.md#模型服务)
-- [MCP servers](docs/MCP.md) · [Plugin development](docs/PLUGIN-DEVELOPMENT.md) · [Plugin pages](docs/APP-PAGES.md) · [Transport plugins](docs/TRANSPORT-PLUGINS.md)
-- [My Agents, memory, and scheduled tasks](docs/ARCHITECTURE.md#我的-agent-与定时) · [Appearance](docs/CUSTOMIZATION.md)
+- [MCP servers](docs/MCP.md) · [Plugin development](docs/PLUGIN-DEVELOPMENT.md) · [Plugin pages](docs/APP-PAGES.md) · [Transport plugins](docs/TRANSPORT-PLUGINS.md) · [Official plugin market](https://github.com/latch-code/plugin-market)
+- [My Agents, memory, personal skills, and schedules](docs/ARCHITECTURE.md#我的-agent-与定时) · [Appearance](docs/CUSTOMIZATION.md)
 - [Architecture](docs/ARCHITECTURE.md) · [Streaming and reconnection](docs/STREAMING.md) · [Design](docs/DESIGN.md) · [Testing](docs/TESTING.md)
 
 ## Contributing
