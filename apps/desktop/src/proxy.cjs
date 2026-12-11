@@ -215,18 +215,21 @@ function isAppUrl(raw, home = LOCAL_HOME) {
   return url.protocol === 'latch:' && url.hostname === home && !url.port && !url.username && !url.password
 }
 
-/** How long after a native press another computer's page may still write the clipboard. */
-const CLIPBOARD_GESTURE_MS = 5000
+/** How long after a native press another computer's page may still use an allowed app permission. */
+const APP_PERMISSION_GESTURE_MS = 5000
+
+/** Browser permissions a window's own top-level app page may hold; never `automatic-fullscreen` or `clipboard-read`. */
+const APP_PERMISSIONS = new Set(['clipboard-sanitized-write', 'fullscreen'])
 
 /**
- * The one browser permission an app page gets: `clipboard-sanitized-write`, which the async Clipboard API
- * (`navigator.clipboard.writeText`) asks the session's request and check handlers for. Only the top-level page of a
- * window on its own computer; never `clipboard-read`, a subframe, a plugin page or a document frame. These handlers
- * govern only that API: `execCommand('copy')` after a press is Chromium's own and does not reach them.
+ * The browser permissions an app page gets: `clipboard-sanitized-write` for the async Clipboard API
+ * (`navigator.clipboard.writeText`), and `fullscreen` for user-activated HTML fullscreen (such as `<video controls>`).
+ * Only the top-level page of a window on its own computer; never `automatic-fullscreen`, `clipboard-read`, a subframe,
+ * a plugin page or a document frame. `execCommand('copy')` after a press is Chromium's own and does not reach them.
  */
 function allowsAppPermission(permission, details, pageUrl, home = LOCAL_HOME) {
   return (
-    permission === 'clipboard-sanitized-write'
+    APP_PERMISSIONS.has(permission)
     && details?.isMainFrame === true
     && isAppUrl(details.requestingUrl ?? '', home)
     && isAppUrl(pageUrl ?? '', home)
@@ -253,7 +256,7 @@ function appPermissionHandlers(home, window) {
     && !window.isPreviewTab(contents)
     && window.homeOf(contents) === home
     && window.fromWebContents(contents)?.webContents === contents
-    && (home === LOCAL_HOME || window.gestureOf(contents)?.recent(CLIPBOARD_GESTURE_MS) === true)
+    && (home === LOCAL_HOME || window.gestureOf(contents)?.recent(APP_PERMISSION_GESTURE_MS) === true)
   const allow = (contents, permission, details) => pageOf(contents) && allowsAppPermission(permission, details, contents.getURL(), home)
   return {
     request: (contents, permission, callback, details) => callback(allow(contents, permission, details)),

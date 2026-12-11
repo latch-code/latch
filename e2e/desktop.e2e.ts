@@ -1934,6 +1934,102 @@ describe.skipIf(latchEnv(process.env, 'ELECTRON_E2E') !== '1' || process.platfor
         fallbackCopies: 0,
       })
       await captureThemes(page, 'desktop-copy-reply')
+      // User-activated video fullscreen is allowed on the top-level app page (without rounded corners or light backdrop),
+      // while automatic fullscreen without user activation and subframe fullscreen stay refused.
+      const fullscreen = await application.evaluate(async ({ BrowserWindow }) => {
+        const window = BrowserWindow.getAllWindows()[0]!
+        const contents = window.webContents
+        const settle = (expr: string, ms = 1500) =>
+          `Promise.race([(${expr}).then(() => 'granted', error => error?.name ?? 'rejected'), new Promise(done => setTimeout(() => done('unanswered'), ${ms}))])`
+        const onceWindow = (event: 'enter-full-screen' | 'leave-full-screen') =>
+          new Promise<void>(resolve => {
+            const done = () => {
+              clearTimeout(timer)
+              resolve()
+            }
+            const timer = setTimeout(() => {
+              if (event === 'enter-full-screen') window.removeListener('enter-full-screen', done)
+              else window.removeListener('leave-full-screen', done)
+              resolve()
+            }, 3000)
+            if (event === 'enter-full-screen') window.once('enter-full-screen', done)
+            else window.once('leave-full-screen', done)
+          })
+        const enteredNative = onceWindow('enter-full-screen')
+        const entered = (await contents.executeJavaScript(
+          `(async () => {
+            const video = document.createElement('video')
+            video.id = 'latch-e2e-video'
+            video.className = 'inline-media inline-media-video'
+            video.controls = true
+            video.playsInline = true
+            document.body.append(video)
+            const result = await ${settle('video.requestFullscreen()', 5000)}
+            const style = getComputedStyle(video)
+            return {
+              result,
+              active: document.fullscreenElement === video,
+              borderRadius: style.borderRadius,
+              backgroundColor: style.backgroundColor,
+            }
+          })()`,
+          true,
+        )) as { result: string; active: boolean; borderRadius: string; backgroundColor: string }
+        await enteredNative
+        const leftNative = window.isFullScreen() ? onceWindow('leave-full-screen') : Promise.resolve()
+        const exited = (await contents.executeJavaScript(
+          `(async () => {
+            const result = document.fullscreenElement ? await ${settle('document.exitFullscreen()', 3000)} : 'none'
+            return { result, afterEl: document.fullscreenElement?.id ?? null }
+          })()`,
+          false,
+        )) as { result: string; afterEl: string | null }
+        await leftNative
+        // requestFullscreen above consumed transient user activation; a second call without a gesture asks for
+        // automatic-fullscreen, which main refuses.
+        const withoutGesture = (await contents.executeJavaScript(
+          `(async () => {
+            const video = document.getElementById('latch-e2e-video')
+            try {
+              return {
+                userActive: navigator.userActivation.isActive,
+                result: await ${settle('video.requestFullscreen()')},
+                active: Boolean(document.fullscreenElement),
+              }
+            } finally {
+              video?.remove()
+            }
+          })()`,
+          false,
+        )) as { userActive: boolean; result: string; active: boolean }
+        const subframe = (await contents.executeJavaScript(
+          `(async () => {
+            const frame = document.createElement('iframe')
+            frame.allow = 'fullscreen'
+            document.body.append(frame)
+            try {
+              const result = await ${settle('frame.contentDocument.documentElement.requestFullscreen()')}
+              return { result, active: Boolean(document.fullscreenElement || frame.contentDocument.fullscreenElement) }
+            } finally {
+              frame.remove()
+            }
+          })()`,
+          true,
+        )) as { result: string; active: boolean }
+        return { entered, exited, withoutGesture, subframe }
+      })
+      expect(fullscreen.entered).toEqual({
+        result: 'granted',
+        active: true,
+        borderRadius: '0px',
+        backgroundColor: 'rgba(0, 0, 0, 0)',
+      })
+      expect(fullscreen.exited).toEqual({ result: 'granted', afterEl: null })
+      expect(fullscreen.withoutGesture.userActive).toBe(false)
+      expect(fullscreen.withoutGesture.result).not.toBe('granted')
+      expect(fullscreen.withoutGesture.active).toBe(false)
+      expect(fullscreen.subframe.result).not.toBe('granted')
+      expect(fullscreen.subframe.active).toBe(false)
     } finally {
       await application?.close()
       await testHost.close()

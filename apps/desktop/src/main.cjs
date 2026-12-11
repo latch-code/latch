@@ -393,7 +393,7 @@ function showWorkbenchView(next) {
   if (workbenchView) window.contentView.removeChildView(workbenchView.view)
   workbenchView = next
   recoveryOf(previous)?.update()
-  previewBrowser.setWorkbenchVisible(!next)
+  syncPreviewVisibility()
   if (next) {
     sizeWorkbenchView()
     window.contentView.addChildView(next.view)
@@ -569,25 +569,44 @@ function openGuideWindow({ onClosed }) {
 }
 
 let mainPageUnavailable = false
+let mainPageHtmlFullScreen = false
+
+function syncPreviewVisibility() {
+  previewBrowser.setWorkbenchVisible(!workbenchView && !mainPageHtmlFullScreen)
+}
 
 function openWindow({ show = true } = {}) {
   const window = createWindow({ show })
   mainWindow = window
   mainPageUnavailable = false
-  previewBrowser.setWorkbenchVisible(true)
+  mainPageHtmlFullScreen = false
+  syncPreviewVisibility()
+  // Hide any attached preview-browser WebContentsView while an element in the local page is in HTML fullscreen.
+  const setHtmlFullScreen = active => {
+    if (mainWindow !== window || mainPageHtmlFullScreen === active) return
+    mainPageHtmlFullScreen = active
+    syncPreviewVisibility()
+  }
   window.webContents.on('did-navigate', (_event, _url, httpResponseCode) => {
     if (httpResponseCode === 502) mainPageUnavailable = true
     else if (httpResponseCode >= 200 && httpResponseCode < 400) mainPageUnavailable = false
+    setHtmlFullScreen(false)
   })
+  window.webContents.on('enter-html-full-screen', () => setHtmlFullScreen(true))
+  window.webContents.on('leave-html-full-screen', () => setHtmlFullScreen(false))
+  window.webContents.on('render-process-gone', () => setHtmlFullScreen(false))
   window.on('focus', () => {
     if (workbenchView) contentsOf(window)?.focus()
     else localNetworkGuide?.mainFocused()
   })
   window.on('resize', sizeWorkbenchView)
+  window.on('enter-html-full-screen', sizeWorkbenchView)
+  window.on('leave-html-full-screen', sizeWorkbenchView)
   previewBrowser.attach(window)
   // Without the window there is no provider: the Host fails the Agent's browser calls at once and never opens Latch.
   browserProvider?.start()
   window.once('closed', () => {
+    if (mainWindow === window) mainPageHtmlFullScreen = false
     workbenchView = undefined
     workbenchRevision++
     browserProvider?.stop()
@@ -698,7 +717,7 @@ function fatal(code, detail) {
 }
 
 async function hardenSession(target, home = LOCAL_HOME) {
-  // Only clipboard writes from the window's own top-level page (proxy.cjs); everything else stays refused.
+  // Only clipboard writes and user-activated fullscreen from the window's own top-level page (proxy.cjs); everything else stays refused.
   const permissions = appPermissionHandlers(home, {
     fromWebContents: contents => ({ webContents: contentsOf(ownerOf(contents)) }),
     homeOf,

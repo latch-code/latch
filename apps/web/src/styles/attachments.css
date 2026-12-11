@@ -334,6 +334,10 @@ button.attachment-tile-face:disabled {
   outline: none;
   animation: ui-sheet-in var(--m-sheet) var(--e-sheet);
 }
+.attachment-preview-video-player:fullscreen {
+  border-radius: 0;
+  box-shadow: none;
+}
 .attachment-preview-audio-player {
   display: block;
   margin: auto;
