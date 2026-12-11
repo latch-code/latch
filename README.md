@@ -2,7 +2,7 @@
 
 <p align="center"><strong>One workbench for the agents on your computers, open on every device you own.</strong></p>
 
-<p align="center">Run Personal Agents, reusable Agent Teams, and Codex, Claude Code, and 9+ other coding agents on your Mac or Linux servers —<br>extend the workbench with reviewed plugins (including official Lark / Feishu bot chat), and keep up from your iPhone or iPad.</p>
+<p align="center">Run Personal Agents, reusable Agent Teams, and Codex, Claude Code, and 9+ other coding agents on your Mac or Linux servers —<br>extend the workbench with reviewed plugins and chat connectors, and keep up from your iPhone or iPad.</p>
 
 <p align="center">
   English · <a href="README.zh-CN.md" lang="zh-CN">简体中文</a> · <a href="#quick-start">Quick start</a> · <a href="#documentation">Docs</a> · <a href="#contributing">Contributing</a>
@@ -33,8 +33,8 @@ In the picture above, Codex has reviewed draft storage and the built-in agent ha
 <table>
   <tr>
     <td width="42%">
-      <h3>Personal Agents that run code, follow PRs, and chat on Lark / Feishu</h3>
-      <p>Create a Personal Agent in one screen from five built-in templates (<strong>Engineering Lead</strong>, <strong>PR Reviewer</strong>, <strong>CI Triage</strong>, <strong>Daily Briefing</strong>, <strong>Research Brief</strong>), with its own memory, library, schedules, and <strong>personal skills</strong> (imported from Markdown or captured from a reply). Let it dispatch worktree Code sessions or reusable teams (<code>start_code_session</code> / <code>start_team_preset</code>), read GitHub via your <code>gh</code> sign-in, receive finished results automatically, and draft the commit and PR on the card for one-press delivery. With the official <strong>Lark / Feishu</strong> plugin, chat with your Personal Agent in DMs or group <code>@mentions</code> with rich-text replies straight back to the thread or per-chat review-before-send.</p>
+      <h3>Personal Agents that dispatch code, teams, and PR delivery</h3>
+      <p>Create a Personal Agent in one screen from five built-in templates (<strong>Engineering Lead</strong>, <strong>PR Reviewer</strong>, <strong>CI Triage</strong>, <strong>Daily Briefing</strong>, <strong>Research Brief</strong>), with its own memory, library, schedules, and <strong>personal skills</strong> (imported from Markdown or captured from a reply). Let it dispatch worktree Code sessions or reusable teams (<code>start_code_session</code> / <code>start_team_preset</code>), read GitHub via your <code>gh</code> sign-in, receive finished results automatically, and draft the commit and PR on the card for one-press delivery. Optionally attach reviewed chat-connector plugins (such as the official <strong>Lark / Feishu</strong> plugin) to talk to your Personal Agent from external DMs or group <code>@mentions</code>, either straight back to the thread or review-before-send.</p>
       <p><a href="docs/USAGE.md#我的-agent-工作台团队编制与通知中心">Docs</a> · <a href="docs/ARCHITECTURE.md#我的-agent-与定时">Architecture</a></p>
     </td>
     <td width="58%"><img src=".github/readme/agents-loop.webp" width="100%" alt="Creating a Personal Agent from Latch's single-screen template form, dispatching a Fieldnotes code task in a new Git worktree, receiving the returned result automatically, and delivering the drafted commit and pull request in one click."></td>

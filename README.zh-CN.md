@@ -2,7 +2,7 @@
 
 <p align="center"><strong>把电脑上的 Agent 放进同一个工作台，连接你的所有设备。</strong></p>
 
-<p align="center">在 Mac 或 Linux 服务器上运行个人 Agent、可复用团队编制，以及 Codex、Claude Code 等 11+ 编程 Agent——<br>用先审阅后运行的插件扩展工作台（含官方飞书 / Lark 机器人），并在 iPhone 与 iPad 上随时跟进。</p>
+<p align="center">在 Mac 或 Linux 服务器上运行个人 Agent、可复用团队编制，以及 Codex、Claude Code 等 11+ 编程 Agent——<br>用先审阅后运行的插件与连接器扩展工作台，并在 iPhone 与 iPad 上随时跟进。</p>
 
 <p align="center">
   <a href="README.md" lang="en">English</a> · 简体中文 · <a href="#快速开始">快速开始</a> · <a href="#文档">文档</a> · <a href="#参与贡献">参与贡献</a>
@@ -33,8 +33,8 @@ Latch 在你的 Mac 或 Linux 电脑上运行一个 Host。Host 通过各 CLI �
 <table>
   <tr>
     <td width="42%">
-      <h3>我的 Agent：派发代码任务、跟进 PR、直连飞书 / Lark 聊天</h3>
-      <p>单屏创建个人 Agent，顶部提供 5 个内置场景模板（<strong>研发统筹</strong>、<strong>PR 审阅</strong>、<strong>CI 值班</strong>、<strong>每日简报</strong>、<strong>资料调研</strong>），自带记忆、资料库、定时任务与<strong>专属技能</strong>（支持导入 Markdown 或从聊天答复沉淀）。它可以派出工作树 Code 会话或团队编制（<code>start_code_session</code> / <code>start_team_preset</code>），经你的 <code>gh</code> 读取 GitHub，任务完成后自动回流结果，并在卡片上起草提交说明与 PR 正文供你一键交付。安装官方<strong>飞书 / Lark</strong> 插件后，可直接在私聊或群里 <code>@机器人</code> 对话，支持富文本直回原会话或按对话切回「先审后发」。</p>
+      <h3>我的 Agent：派发代码任务、协作团队并起草 PR 交付</h3>
+      <p>单屏创建个人 Agent，顶部提供 5 个内置场景模板（<strong>研发统筹</strong>、<strong>PR 审阅</strong>、<strong>CI 值班</strong>、<strong>每日简报</strong>、<strong>资料调研</strong>），自带记忆、资料库、定时任务与<strong>专属技能</strong>（支持导入 Markdown 或从聊天答复沉淀）。它可以派出工作树 Code 会话或团队编制（<code>start_code_session</code> / <code>start_team_preset</code>），经你的 <code>gh</code> 读取 GitHub，任务完成后自动回流结果，并在卡片上起草提交说明与 PR 正文供你一键交付。也可按需通过经审阅的聊天连接器插件（如官方<strong>飞书 / Lark</strong> 插件）在外部私聊或群里 <code>@机器人</code> 对话，支持直回原会话或按对话切回「先审后发」。</p>
       <p><a href="docs/USAGE.md#我的-agent-工作台团队编制与通知中心">使用说明</a> · <a href="docs/ARCHITECTURE.md#我的-agent-与定时">架构文档</a></p>
     </td>
     <td width="58%"><img src=".github/readme/agents-loop.webp" width="100%" alt="在 Latch 单屏表单新建个人 Agent，向 Fieldnotes 项目的新工作树派出代码任务，任务完成后自动回流结果并在卡片上起草提交与 PR，一键完成交付。"></td>

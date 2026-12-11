@@ -14,7 +14,7 @@ const en = {
   marketplace: {
     title1: 'Plugins for the way you work,',
     title2: 'reviewed before anything runs.',
-    lede: 'Skills, tools, panels, isolated pages, managed services, and official Lark / Feishu bot chat — reviewed first and wired in one confirmation on your Mac.',
+    lede: 'Skills, tools, panels, isolated pages, managed services, and chat connectors — reviewed first and wired in one confirmation on your Mac.',
     publish: 'Publish a plugin',
     detail: {
       back: 'All plugins',
@@ -125,9 +125,9 @@ const en = {
       bridgeChannel: 'Lark group',
       bridgeDirect: 'Direct reply',
     },
-    metaTitle: 'Latch plugins: skills, panels, services and Lark',
+    metaTitle: 'Latch plugins: skills, panels, services & bridges',
     metaDescription:
-      'Skills, tools, panels, pages, managed services and official Lark / Feishu bot chat for Latch. Review source and permissions first.',
+      'Skills, tools, panels, isolated pages, managed services, and chat connectors for Latch. Review source and permissions first.',
   },
   meta: {
     homeTitle: 'Latch | One workbench for the agents on your computers',
@@ -153,7 +153,7 @@ const en = {
   hero: {
     title1: 'One workbench for the agents on your computers,',
     title2: 'open on every device you own.',
-    lede: 'Personal Agents dispatch code and reusable teams, plugins bring in Lark / Feishu, and your phone approves the next step.',
+    lede: 'Personal Agents dispatch code and reusable teams, plugins extend your workbench, and your phone approves the next step.',
     alsoA: 'Mac & Linux Hosts, plus ',
     alsoLink: 'iPhone and iPad',
     alsoB: '. Windows and Android are coming.',
@@ -179,7 +179,7 @@ const en = {
   agents: { label: 'Works with the agents you already use', any: 'Any ACP agent' },
   orchestra: {
     eyebrow: 'Personal Agents × Code × Teams',
-    title: 'Personal Agents that dispatch code, teams, and Lark.',
+    title: 'Personal Agents that dispatch code, teams, and delivery.',
     body: 'Start in one screen from five built-in templates, give an Agent its own memory and personal skills, and close the loop from worktree code changes to pull request delivery.',
     steps: [
       {
@@ -198,9 +198,9 @@ const en = {
         tag: 'draft_delivery · gh PR',
       },
       {
-        title: 'Lark / Feishu bot chat',
-        body: 'Connect the official Lark / Feishu plugin for DMs or group @mentions — replying with rich text straight back to the thread or review-first.',
-        tag: 'Official plugin · v1.3.1',
+        title: 'Chat connectors & plugins',
+        body: 'Extend Personal Agents with reviewed connector plugins (such as the official Lark / Feishu bot) for external DMs or group threads — direct or review-first.',
+        tag: 'Reviewed plugins · Connectors',
       },
     ],
     templatesLabel: 'Built-in templates',
@@ -249,7 +249,7 @@ const en = {
       agents: {
         tab: 'My Agents',
         title: 'Personal Agents that dispatch code and draft the PR.',
-        body: 'Create an Agent in one screen from five built-in templates with memory, library, and personal skills. It dispatches isolated worktree Code sessions or Team presets, receives results automatically, drafts the commit and PR on the card, and chats from Lark / Feishu.',
+        body: 'Create an Agent in one screen from five built-in templates with memory, library, and personal skills. It dispatches isolated worktree Code sessions or Team presets, receives results automatically, drafts the commit and PR on the card, and connects to external chat via plugins.',
         alt: 'Latch New Agent creation screen showing the five built-in scenario templates (Engineering Lead, PR Reviewer, CI Triage, Daily Briefing, Research Brief) and default capabilities.',
       },
       board: {
@@ -314,8 +314,8 @@ const en = {
       },
       plugins: {
         tab: 'Plugins',
-        title: 'Official plugins, Lark bot chat, and per-tool trust.',
-        body: 'Sync official plugins live from latch-code/plugin-market (including Lark / Feishu), or add npm, HTTPS/SSH Git, or local packages — reviewed with diffs, wired in one step, and governed per tool.',
+        title: 'Official plugins, connectors, and per-tool trust.',
+        body: 'Sync official plugins live from latch-code/plugin-market (including chat connectors like Lark / Feishu), or add npm, HTTPS/SSH Git, or local packages — reviewed with diffs, wired in one step, and governed per tool.',
         alt: 'Installing a Git plugin in Latch, reviewing its service source and permissions, and viewing its running service and wired models in Settings.',
       },
     },
@@ -412,7 +412,7 @@ const zh: Copy = {
   marketplace: {
     title1: '让工作台\u200b按你的方式干活，',
     title2: '每个插件\u200b先审阅，\u200b再运行。',
-    lede: '给 Latch 加上技能、工具、会话面板、隔离页面、托管服务与官方飞书 / Lark 机器人——先审阅源码，在 Mac 上一次确认即可自动接好。',
+    lede: '给 Latch 加上技能、工具、会话面板、隔离页面、托管服务与外部聊天连接器——先审阅源码，在 Mac 上一次确认即可自动接好。',
     publish: '发布插件',
     detail: {
       back: '全部插件',
@@ -517,12 +517,12 @@ const zh: Copy = {
       bridgeChannel: '飞书群',
       bridgeDirect: '直接回复',
     },
-    metaTitle: 'Latch 插件：技能、面板、托管服务与飞书',
-    metaDescription: '官方插件市场含飞书 / Lark 机器人、上下文与发布检查。先审阅源码与权限，按工具粒度控权，在 Mac 上一次确认接好。',
+    metaTitle: 'Latch 插件：技能、面板、托管服务与连接器',
+    metaDescription: '官方插件市场提供上下文、发布检查与聊天连接器（如飞书 / Lark）。先审阅源码与权限，按工具粒度控权，一次确认接好。',
   },
   meta: {
     homeTitle: 'Latch | 把电脑上的 Agent 放进同一个工作台',
-    homeDescription: '在 Mac 与 Linux 运行个人 Agent、可复用团队与 11+ 编程 Agent，支持飞书插件与 iPhone、iPad 随时跟进。',
+    homeDescription: '在 Mac 与 Linux 运行个人 Agent、可复用团队与 11+ 编程 Agent，支持先审后用的插件与 iPhone、iPad 随时跟进。',
     dlTitle: '下载 Latch：Mac、Linux 与 iPhone/iPad',
     dlDescription: '获取 Latch Mac、iPhone 与 iPad 版，或在 Linux 源码运行 Host 并经 SSH 免证书配对。Windows 与 Android 稍后推出。',
     notFoundTitle: '找不到这个页面 | Latch',
@@ -542,7 +542,7 @@ const zh: Copy = {
   hero: {
     title1: '把电脑上的 Agent 放进同一个工作台，',
     title2: '连接你的所有设备。',
-    lede: '个人 Agent 派发代码与团队，插件接通飞书 / Lark，​下一步在手机上批准。',
+    lede: '个人 Agent 派发代码与团队，插件扩展工作台与连接器，​下一步在手机上批准。',
     alsoA: '支持 Mac 与 Linux Host 及 ',
     alsoLink: 'iPhone 和 iPad',
     alsoB: '。Windows 与 Android 版即将推出。',
@@ -568,8 +568,8 @@ const zh: Copy = {
   agents: { label: '接入你已经在用的 Agent', any: '任意 ACP Agent' },
   orchestra: {
     eyebrow: '我的 Agent × 代码会话 × 团队编制',
-    title: '个人 Agent、代码与飞书，\u200b形成完整闭环。',
-    body: '单屏从 5 个内置模板创建个人 Agent，配备记忆、资料库与专属技能，把代码派发、团队协作、PR 交付与飞书机器人串成一条闭环。',
+    title: '个人 Agent、代码与团队，\u200b形成完整闭环。',
+    body: '单屏从 5 个内置模板创建个人 Agent，配备记忆、资料库与专属技能，把代码派发、团队协作、自动回流与 PR 交付串成一条闭环。',
     steps: [
       {
         title: '我的 Agent 工作台',
@@ -587,9 +587,9 @@ const zh: Copy = {
         tag: 'draft_delivery · gh PR',
       },
       {
-        title: '直连飞书 / Lark 聊天',
-        body: '安装官方飞书 / Lark 插件，在私聊或群里 @机器人 对话——富文本直接回原会话，也可按对话切回先审后发。',
-        tag: '官方插件 · v1.3.1',
+        title: '连接器与插件扩展',
+        body: '按需安装经审阅的连接器插件（如官方飞书 / Lark 插件），从外部私聊或群里接入个人 Agent——支持直回原会话或先审后发。',
+        tag: '插件连接器 · 按需接入',
       },
     ],
     templatesLabel: '内置模板',
@@ -637,8 +637,8 @@ const zh: Copy = {
       },
       agents: {
         tab: '我的 Agent',
-        title: '派发代码、起草 PR，\u200b并直连飞书聊天。',
-        body: '单屏从 5 个内置模板创建带记忆、资料库与专属技能的个人 Agent。它可派出独立工作树代码会话或团队编制，完工自动回流结果并在卡片起草提交与 PR，一键交付，也可通过官方飞书插件直接对话。',
+        title: '单屏创建个人 Agent，\u200b派发代码并起草 PR。',
+        body: '单屏从 5 个内置模板创建带记忆、资料库与专属技能的个人 Agent。它可派出独立工作树代码会话或团队编制，完工自动回流结果并在卡片起草提交与 PR，一键交付，也可按需通过插件连接器接入外部聊天。',
         alt: 'Latch 新建个人 Agent 界面，展示五个内置场景模板（研发统筹、PR 审阅、CI 值班、每日简报、资料调研）与默认开启的核心能力。',
       },
       board: {
@@ -703,8 +703,8 @@ const zh: Copy = {
       },
       plugins: {
         tab: '插件',
-        title: '官方市场、飞书机器人与\u200b按工具控权。',
-        body: '实时同步官方插件仓库（含飞书 / Lark 机器人），也支持 npm、HTTPS/SSH Git 或本地目录——逐行审阅 diff、一次确认接好，并按工具粒度管理第三方权限。',
+        title: '官方市场、连接器与\u200b按工具控权。',
+        body: '实时同步官方插件仓库（含上下文、发布检查与飞书等连接器），也支持 npm、HTTPS/SSH Git 或本地目录——逐行审阅 diff、一次确认接好，并按工具粒度管理第三方权限。',
         alt: '在插件市场从 Git 仓库安装本地模型路由插件，审阅服务源码与权限，并在设置页查看运行中的服务和已接好的模型。',
       },
     },
