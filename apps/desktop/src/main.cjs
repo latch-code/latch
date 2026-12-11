@@ -39,7 +39,7 @@ const { lstat, open: openFile, readdir, readFile, realpath, rm, stat } = require
 const { homedir, hostname } = require('node:os')
 const { dirname, join, resolve } = require('node:path')
 const { readHostStateFile, inspectHostState: inspectHostRecord, readBody, resetSocketPool, socketRequest } = require('./host.cjs')
-const { openCredentialStore, secureStorageProblem } = require('./credentials.cjs')
+const { generateDeviceKey, openCredentialStore, secureStorageProblem } = require('./credentials.cjs')
 // Through the module objects, so the multi-computer end-to-end test's bootstrap can trust its test certificate.
 const remotes = require('./remote-proxy.cjs')
 // Through the module object, so the multi-computer end-to-end test's bootstrap can give it a fake ssh and home.
@@ -953,6 +953,7 @@ function startLifecycle({ supervisor, hooks, preferences }) {
     }
   })
   const userData = app.getPath('userData')
+  const managedSsh = { directory: join(userData, 'latch-ssh'), safeStorage }
   let started = false
   const lifecycleView = () => ({ loginItem: loginItem.view(), keepAwake: keepAwake.view(), host: supervisor.view() })
   const broadcast = () => {
@@ -1085,8 +1086,8 @@ function startLifecycle({ supervisor, hooks, preferences }) {
     supervisor.stop()
     keepAwake.stop()
   })
-  // The device credentials are encrypted with a key in this Mac's keychain; a backup copy is of no use and stays out.
-  void excludeFromBackup([join(userData, 'latch-devices')], { log })
+  // The device credentials and managed SSH key passphrase are encrypted with a key in this Mac's keychain; stay out of backups.
+  void excludeFromBackup([join(userData, 'latch-devices'), join(userData, 'latch-ssh')], { log })
   return {
     atLogin: loginItem.openedAtLogin(),
     async watch() {
@@ -1107,6 +1108,7 @@ let buildMenu = () => {}
 /** @param {{ proxy: ReturnType<typeof createShellProxy>, supervisor: ReturnType<typeof hostSupervisor>, preferences: { autoDownload: boolean } }} input */
 function startUpdates({ proxy, supervisor, preferences }) {
   const userData = app.getPath('userData')
+  const managedSsh = { directory: join(userData, 'latch-ssh'), safeStorage }
   const config = updates.configuration()
   const unsupported = updates.unsupportedReason({ packaged: app.isPackaged, platform: process.platform, source: config })
   const appVersion = app.isPackaged ? app.getVersion() : DESKTOP_VERSION
@@ -1418,6 +1420,7 @@ const COMPUTER_CHANNELS = Object.freeze({
   /** This Mac's page: the SSH aliases of ~/.ssh/config, and adding one's computer over SSH. */
   sshHosts: 'latch:computers:ssh-hosts',
   addSsh: 'latch:computers:add-ssh',
+  sshPrompt: 'latch:computers:ssh-prompt',
   trustCertificate: 'latch:computers:trust-certificate',
   remove: 'latch:computers:remove',
   changed: 'latch:computers:changed',
@@ -1432,6 +1435,7 @@ const CODE_FILE_LIMIT = 4096
  */
 function startComputers({ localHostId, localState, localSnapshot, localRequest, onSnapshot, onChange, onForget }) {
   const userData = app.getPath('userData')
+  const managedSsh = { directory: join(userData, 'latch-ssh'), safeStorage }
   /** Each partition is hardened and given its handlers once, however many opens race for it. */
   const prepared = new Map()
   /** @type {Map<string, WorkbenchRemoteView>} */
@@ -1644,7 +1648,19 @@ function startComputers({ localHostId, localState, localSnapshot, localRequest, 
     localHostId,
     local: () => ({ name: hostname().replace(/\.local$/u, ''), state: localState() }),
     openStore: hostId => openCredentialStore({ directory: join(userData, 'latch-devices'), hostId, safeStorage, log }),
-    makeProxy: input => remotes.createRemoteProxy({ ...input, log }),
+    makeProxy: input => {
+      const bound = input.store?.binding?.()
+      if (bound && 'kind' in bound && bound.kind === 'ssh') {
+        const port = Number(new URL(bound.origin).port)
+        const tunnel = sshComputers.createSshTunnel({
+          target: bound.sshTarget,
+          remotePort: port,
+          ...(bound.managedKey === true ? { managedSsh } : {}),
+        })
+        return remotes.createRemoteProxy({ ...input, kind: 'ssh', origin: bound.origin, request: remotes.createSshRequest(tunnel), log })
+      }
+      return remotes.createRemoteProxy({ ...input, log })
+    },
     enroll: (link, hooks) => remotes.enrollRemote({ link, name: deviceNameHere(), ...hooks }),
     parseLink: text => remotes.parseComputerLink(text),
     async forgetPartition(hostId) {
@@ -1876,14 +1892,39 @@ function startComputers({ localHostId, localState, localSnapshot, localRequest, 
     if (senderOf(event) !== 'full') return refused
     return { ok: true, hosts: await sshComputers.readSshHosts({ home: sshHome() }).catch(() => []) }
   })
-  ipcMain.handle(COMPUTER_CHANNELS.addSsh, async (event, alias) => {
+  ipcMain.handle(COMPUTER_CHANNELS.addSsh, async (event, rawTarget) => {
     if (senderOf(event) !== 'full') return refused
-    if (!sshComputers.validAlias(alias)) return { ok: false, error: 'ssh-host-unknown', message: '找不到这个 SSH 主机。' }
+    const parsed = sshComputers.parseSshTarget(rawTarget)
+    if (!parsed) return { ok: false, error: 'ssh-target-invalid', message: '请输入有效的 SSH 主机别名或 user@host[:端口]。' }
     if (!gestureOf(event)) return noGesture
-    // Only an alias main itself offers (hidden ones included): the page cannot point ssh at a name of its own.
-    const aliases = await sshComputers.readSshAliases({ home: sshHome() }).catch(() => [])
-    if (!aliases.some(host => host.alias === alias)) return { ok: false, error: 'ssh-host-unknown', message: '找不到这个 SSH 主机。' }
-    return computers.add(undefined, { alias, read: signal => sshComputers.fetchInvitation({ alias, signal }) })
+    return computers.add(undefined, {
+      ...(parsed.isAlias ? { alias: parsed.display } : {}),
+      sshTarget: parsed.display,
+      generateKey: generateDeviceKey,
+      parseTunnelLink: text => remotes.parseSshTunnelLink(text),
+      openTunnel: ({ target, remotePort, controlPath, managedKey }) =>
+        remotes.createSshRequest(
+          sshComputers.createSshTunnel({
+            target,
+            remotePort,
+            ...(controlPath ? { controlPath } : {}),
+            ...(managedKey ? { managedSsh } : {}),
+          }),
+        ),
+      read: (signal, publicKey, onPrompt) =>
+        sshComputers.fetchSshInvitations({
+          target: parsed.display,
+          publicKey,
+          onPrompt,
+          managedSsh,
+          signal,
+        }),
+    })
+  })
+  ipcMain.handle(COMPUTER_CHANNELS.sshPrompt, (event, promptId, input) => {
+    if (senderOf(event) !== 'full') return refused
+    if (!gestureOf(event)) return noGesture
+    return computers.answerSshPrompt(promptId, input)
   })
   ipcMain.handle(COMPUTER_CHANNELS.trustCertificate, (event, hostId) => {
     if (senderOf(event) !== 'full') return refused
@@ -1963,6 +2004,7 @@ function startComputers({ localHostId, localState, localSnapshot, localRequest, 
 async function start() {
   // Small local files the window's handlers start from, read while the Host is checked; awaited before the window.
   const userData = app.getPath('userData')
+  const managedSsh = { directory: join(userData, 'latch-ssh'), safeStorage }
   const preferences = Promise.all([
     readNotificationPreferences(userData),
     readLifecyclePreferences(userData),

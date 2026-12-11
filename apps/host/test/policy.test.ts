@@ -45,7 +45,7 @@ function edit(policy: Policy, change: (draft: Policy) => void): Policy {
 }
 
 describe('policy defaults and schema', () => {
-  it('uses the macOS helper on darwin and no presence backend elsewhere', () => {
+  it('uses the macOS helper on darwin, CLI confirmation on linux and no presence backend elsewhere', () => {
     expect(defaultPolicy('darwin')).toEqual({
       version: 1,
       insecureLan: { enabled: false },
@@ -56,8 +56,10 @@ describe('policy defaults and schema', () => {
       keyBackend: 'file',
       unattended: { maxLevel: 'L3', allowAutoApproveRules: false, approvalTtlHours: { standard: 8, acp: 1 }, pauseAfterIdleDays: 14 },
     })
-    expect(defaultPolicy('linux').presence.backend).toBe('none')
+    expect(defaultPolicy('linux').presence.backend).toBe('cli')
+    expect(defaultPolicy('win32').presence.backend).toBe('none')
     expect(policySchema.safeParse(defaultPolicy('linux')).success).toBe(true)
+    expect(policySchema.safeParse(defaultPolicy('win32')).success).toBe(true)
   })
 
   it('rejects unknown keys and malformed egress entries', () => {

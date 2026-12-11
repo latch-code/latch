@@ -8,11 +8,12 @@ const { randomUUID } = require('node:crypto')
 const { lstat, mkdir, open, readFile, rename, rm } = require('node:fs/promises')
 const { join } = require('node:path')
 const { attentionOf, attentionTitle, sameName, sessionsOf } = require('./notifications.cjs')
+const { parseSshTarget } = require('./ssh-computers.cjs')
 
 const FILE = 'computers.json'
 const COMPUTER_LIMIT = 16
 const HOST_ID = /^[a-z2-7]{52}$/
-const RECORD_KEYS = new Set(['hostId', 'kind', 'origin', 'name', 'addedAt', 'lastSeenAt', 'lastVersion'])
+const RECORD_KEYS = new Set(['hostId', 'kind', 'origin', 'sshTarget', 'name', 'addedAt', 'lastSeenAt', 'lastVersion'])
 const VERSION = /^\d{1,6}\.\d{1,6}\.\d{1,6}(?:-[0-9A-Za-z.-]{1,32})?$/u
 const STATES = [
   'online',
@@ -49,20 +50,51 @@ const isTime = value => typeof value === 'string' && value.length <= 40 && Numbe
 /** One line of at most 80 characters, counted in code points as the Host's names are cut. */
 const isName = value => typeof value === 'string' && value.trim().length > 0 && [...value].length <= 80 && !/[\p{C}]/u.test(value)
 
+/** Exactly a Host's loopback origin `http://h-<hostId>.localhost:<port>` for an SSH-tunneled computer. */
+function sshLoopbackOrigin(raw, hostId) {
+  if (typeof raw !== 'string' || raw.length > 512) return undefined
+  try {
+    const url = new URL(raw)
+    const port = Number(url.port)
+    return url.protocol === 'http:'
+      && url.origin === raw
+      && url.hostname === `h-${hostId}.localhost`
+      && Number.isInteger(port)
+      && port >= 1
+      && port <= 65535
+      ? raw
+      : undefined
+  } catch {
+    return undefined
+  }
+}
+
+function canonicalSshTarget(raw) {
+  const parsed = parseSshTarget(raw)
+  return parsed && parsed.display === raw ? raw : undefined
+}
+
 /** One record, strictly: unknown members, a local record with an address or a remote one without make it invalid. */
 function parseComputer(value) {
   if (!value || typeof value !== 'object' || Array.isArray(value)) return undefined
   if (Object.keys(value).some(key => !RECORD_KEYS.has(key))) return undefined
   if (typeof value.hostId !== 'string' || !HOST_ID.test(value.hostId)) return undefined
-  if (value.kind !== 'local' && value.kind !== 'https') return undefined
-  if (value.kind === 'https' ? httpsOrigin(value.origin) === undefined : value.origin !== undefined) return undefined
+  if (value.kind !== 'local' && value.kind !== 'https' && value.kind !== 'ssh') return undefined
+  if (value.kind === 'local' && (value.origin !== undefined || value.sshTarget !== undefined)) return undefined
+  if (value.kind === 'https' && (httpsOrigin(value.origin) === undefined || value.sshTarget !== undefined)) return undefined
+  if (
+    value.kind === 'ssh'
+    && (sshLoopbackOrigin(value.origin, value.hostId) === undefined || canonicalSshTarget(value.sshTarget) === undefined)
+  )
+    return undefined
   if (!isName(value.name) || !isTime(value.addedAt)) return undefined
   if (value.lastSeenAt !== undefined && !isTime(value.lastSeenAt)) return undefined
   if (value.lastVersion !== undefined && !(typeof value.lastVersion === 'string' && VERSION.test(value.lastVersion))) return undefined
   return {
     hostId: value.hostId,
     kind: value.kind,
-    ...(value.kind === 'https' ? { origin: value.origin } : {}),
+    ...(value.kind === 'https' || value.kind === 'ssh' ? { origin: value.origin } : {}),
+    ...(value.kind === 'ssh' ? { sshTarget: value.sshTarget } : {}),
     name: value.name,
     addedAt: value.addedAt,
     ...(value.lastSeenAt !== undefined ? { lastSeenAt: value.lastSeenAt } : {}),
@@ -217,6 +249,15 @@ function nameFromOrigin(origin) {
   } catch {
     return '电脑'
   }
+}
+
+/** A first name for an SSH-tunneled computer before its Host has told it: the host label of its SSH target. */
+function nameFromSshTarget(target) {
+  const parsed = parseSshTarget(target)
+  if (!parsed) return nameFromOrigin('')
+  const at = parsed.destination.indexOf('@')
+  const host = at >= 0 ? parsed.destination.slice(at + 1) : parsed.destination
+  return nameFromOrigin(`https://${host.includes(':') ? `[${host}]` : host}`)
 }
 
 /**
@@ -423,8 +464,8 @@ function refusal(status, error, message) {
  * @param {string} options.localHostId  the Host on this Mac's host.sock
  * @param {() => { name?: string, state: string }} options.local  this Mac's Host as the list shows it
  * @param {(hostId: string) => Promise<any>} options.openStore  credentials.cjs openCredentialStore for that hostId
- * @param {(input: { hostId: string, origin: string, store: any, onStatus: (event: any) => void }) => any} options.makeProxy
- * @param {(link: { origin: string, code: string }, hooks: { signal: AbortSignal, onWaiting: (state: { fingerprint: string, hostId: string }) => void, refuse: (hostId: string) => { code: string, message: string } | undefined }) => Promise<{ hostId: string, certificate?: string, key: any, deviceId: string, credential: string }>} options.enroll
+ * @param {(input: { hostId: string, origin: string, kind?: 'https' | 'ssh', sshTarget?: string, store: any, onStatus: (event: any) => void }) => any} options.makeProxy
+ * @param {(link: { origin: string, code: string }, hooks: { transport?: 'https' | 'ssh', key?: any, request?: any, signal: AbortSignal, onWaiting: (state: { fingerprint: string, hostId: string }) => void, refuse: (hostId: string) => { code: string, message: string } | undefined }) => Promise<{ hostId: string, certificate?: string, key: any, deviceId: string, credential: string }>} options.enroll
  * @param {(link: string) => { origin: string, code: string } | undefined} options.parseLink
  * @param {(hostId: string) => Promise<void> | void} [options.forgetPartition]  closes the computer's windows and clears its storage
  * @param {(kind?: 'list' | 'attention') => void} [options.onChange]  the list, a state or what waits on a computer changed
@@ -463,6 +504,7 @@ function createComputers(options) {
   const entries = new Map()
   let damaged = false
   let adding
+  let promptSeq = 0
   let writes = Promise.resolve()
   let stopped = false
   /**
@@ -626,18 +668,27 @@ function createComputers(options) {
   }
 
   async function attach(listed, store) {
-    // The encrypted record decides where the credential goes; a listed origin that disagrees is not used.
+    // The encrypted record decides where the credential goes; a listed origin or SSH target that disagrees is not used.
     const bound = store.binding?.()
     let record = listed
-    if (bound && bound.origin !== listed.origin) {
+    if (bound?.kind === 'ssh') {
+      if (listed.kind !== 'ssh' || bound.origin !== listed.origin || bound.sshTarget !== listed.sshTarget) {
+        log('电脑列表中的地址与加密凭据不一致，已按凭据恢复')
+        const { origin: _o, sshTarget: _s, ...rest } = listed
+        record = { ...rest, kind: 'ssh', origin: bound.origin, sshTarget: bound.sshTarget }
+      }
+    } else if (bound && (listed.kind !== 'https' || bound.origin !== listed.origin)) {
       log('电脑列表中的地址与加密凭据不一致，已按凭据恢复')
-      record = { ...listed, origin: bound.origin }
+      const { sshTarget: _s, ...rest } = listed
+      record = { ...rest, kind: 'https', origin: bound.origin }
     }
     /** @type {any} */
     let entry
     const proxy = makeProxy({
       hostId: record.hostId,
+      kind: record.kind,
       origin: record.origin,
+      ...(record.sshTarget ? { sshTarget: record.sshTarget } : {}),
       store,
       onStatus: event => {
         if (entry && entries.get(record.hostId) === entry) apply(entry, event)
@@ -667,7 +718,7 @@ function createComputers(options) {
       damaged = saved.damaged
       if (damaged) log('电脑列表文件无法读取，已按空列表处理')
       for (const record of saved.computers) {
-        if (record.kind !== 'https' || record.hostId === localHostId) continue
+        if ((record.kind !== 'https' && record.kind !== 'ssh') || record.hostId === localHostId) continue
         try {
           const entry = await attach(record, await openStore(record.hostId))
           void probe(entry.record.hostId)
@@ -703,7 +754,8 @@ function createComputers(options) {
           : {}),
         ...(entry.record.lastVersion ? { version: entry.record.lastVersion } : {}),
         ...(entry.status.reason ? { reason: entry.status.reason } : {}),
-        ...(full ? { origin: entry.record.origin } : {}),
+        ...(full && entry.record.kind === 'https' ? { origin: entry.record.origin } : {}),
+        ...(full && entry.record.kind === 'ssh' && entry.record.sshTarget ? { sshTarget: entry.record.sshTarget } : {}),
         // What waits there, for this Mac's own page only: titles and kinds, never a message, path or argument.
         ...(full && entry.attention
           ? {
@@ -725,7 +777,9 @@ function createComputers(options) {
             stage: adding.stage,
             ...(adding.origin ? { origin: adding.origin } : {}),
             ...(adding.alias ? { alias: adding.alias } : {}),
+            ...(adding.sshTarget ? { sshTarget: adding.sshTarget } : {}),
             ...(adding.fingerprint ? { fingerprint: adding.fingerprint } : {}),
+            ...(adding.prompt ? { prompt: adding.prompt } : {}),
           }
         : null,
     }
@@ -734,10 +788,11 @@ function createComputers(options) {
   /**
    * Adds the computer of an invitation link (from the clipboard or a code file, read by main). Concurrent calls are
    * refused. A computer already in the list is refused unless it had removed this device, and is then replaced.
-   * With `ssh`, the link is what `ssh.read` fetched over SSH (ssh-computers.cjs) once every refusal here has passed, so a
-   * refused add makes no invitation there; while it runs the addition is in progress (`stage: 'ssh'`) and 取消 stops it.
+   * With `ssh`, the link (or dual-mode HTTPS + SSH tunnel links) is what `ssh.read` fetched over SSH once every refusal
+   * here has passed, so a refused add makes no invitation there; while it runs the addition is in progress (`stage: 'ssh'`)
+   * and 取消 stops it.
    * @param {string | undefined} text
-   * @param {{ alias: string, read: (signal: AbortSignal) => Promise<string> }} [ssh]
+   * @param {{ alias?: string, sshTarget?: string, generateKey?: () => any, parseTunnelLink?: (raw: string) => any, openTunnel?: (input: { target: string, remotePort: number, controlPath?: string, managedKey?: boolean }) => any, read: (signal: AbortSignal, publicKey?: string, onPrompt?: (prompt: any) => Promise<any>) => Promise<string | { primary: string, tunnel?: string, managedKeyInstalled?: boolean, controlPath?: string, closeControlMaster?: () => Promise<void> }> }} [ssh]
    */
   async function add(text, ssh) {
     if (!listed) await whenListed
@@ -748,51 +803,170 @@ function createComputers(options) {
     if (entries.size + 1 >= COMPUTER_LIMIT && ![...entries.values()].some(entry => entry.status.state === 'revoked'))
       return refusal(409, 'too-many-computers', `最多添加 ${COMPUTER_LIMIT - 1} 台其他电脑。`)
     const controller = new AbortController()
-    /** @type {{ stage: string, origin?: string, alias?: string, fingerprint?: string, controller: AbortController }} */
-    const progress = given ? { stage: 'checking', origin: given.origin, controller } : { stage: 'ssh', alias: ssh?.alias, controller }
+    const sshLabel = ssh?.sshTarget ?? ssh?.alias
+    /** @type {{ stage: string, origin?: string, alias?: string, sshTarget?: string, fingerprint?: string, prompt?: any, resolvePrompt?: (value: any) => boolean, controller: AbortController }} */
+    const progress = given
+      ? { stage: 'checking', origin: given.origin, controller }
+      : {
+          stage: 'ssh',
+          ...(ssh?.alias ? { alias: ssh.alias } : {}),
+          ...(ssh?.sshTarget ? { sshTarget: ssh.sshTarget } : {}),
+          controller,
+        }
     adding = progress
     changed()
-    try {
-      let link = given
-      if (!link) {
-        link = parseLink(ssh ? await ssh.read(controller.signal) : '')
-        if (!link) throw Object.assign(new Error('没能经 SSH 取得那台电脑的邀请。'), { code: 'ssh-failed', status: 502 })
-        if (controller.signal.aborted) throw Object.assign(new Error('已取消添加'), { code: 'add-cancelled', status: 499 })
-        progress.stage = 'checking'
-        progress.origin = link.origin
-        changed()
-      }
-      const origin = link.origin
-      const result = await enroll(link, {
-        signal: controller.signal,
-        onWaiting: ({ fingerprint }) => {
-          if (!adding) return
-          adding.stage = 'waiting'
-          adding.fingerprint = fingerprint
+    const refuseHost = hostId => {
+      if (hostId === localHostId) return { code: 'computer-self', message: '这是这台 Mac 自己。' }
+      const existing = entries.get(hostId)
+      return existing && existing.status.state !== 'revoked' ? { code: 'computer-added', message: '已添加这台电脑。' } : undefined
+    }
+    const onWaiting = ({ fingerprint }) => {
+      if (!adding) return
+      adding.stage = 'waiting'
+      adding.fingerprint = fingerprint
+      changed()
+    }
+    const onPrompt = promptInfo =>
+      new Promise(resolvePrompt => {
+        if (!adding || adding !== progress || controller.signal.aborted) {
+          resolvePrompt(null)
+          return
+        }
+        const id = `ask_${++promptSeq}`
+        progress.prompt = { id, ...promptInfo }
+        progress.resolvePrompt = value => {
+          if (progress.prompt?.id !== id) return false
+          delete progress.prompt
+          delete progress.resolvePrompt
           changed()
-        },
-        refuse: hostId => {
-          if (hostId === localHostId) return { code: 'computer-self', message: '这是这台 Mac 自己。' }
-          const existing = entries.get(hostId)
-          return existing && existing.status.state !== 'revoked' ? { code: 'computer-added', message: '已添加这台电脑。' } : undefined
-        },
+          resolvePrompt(value)
+          return true
+        }
+        changed()
       })
+    let closeControlMaster
+    try {
+      const preparedKey = ssh?.generateKey ? ssh.generateKey() : undefined
+      let httpsLink = given
+      let tunnelLink
+      let managedKeyInstalled = false
+      let fetchedControlPath
+      if (!httpsLink && ssh) {
+        const fetched = await ssh.read(controller.signal, preparedKey?.publicKey, onPrompt)
+        if (typeof fetched === 'object' && fetched !== null) {
+          closeControlMaster = fetched.closeControlMaster
+          fetchedControlPath = fetched.controlPath
+          managedKeyInstalled = fetched.managedKeyInstalled === true
+        }
+        if (controller.signal.aborted) throw Object.assign(new Error('已取消添加'), { code: 'add-cancelled', status: 499 })
+        const primaryText = typeof fetched === 'string' ? fetched : (fetched?.primary ?? '')
+        const secondaryText = typeof fetched === 'object' && fetched !== null ? fetched.tunnel : undefined
+        httpsLink = parseLink(primaryText)
+        tunnelLink = ssh.parseTunnelLink ? ssh.parseTunnelLink(secondaryText ?? primaryText) : undefined
+        if (!httpsLink && !tunnelLink) {
+          throw Object.assign(new Error('没能经 SSH 取得那台电脑的邀请。'), { code: 'ssh-failed', status: 502 })
+        }
+      }
+
+      const enrollViaTunnel = async candidate => {
+        if (!ssh?.openTunnel || !sshLabel) {
+          throw Object.assign(new Error('没能经 SSH 取得那台电脑的邀请。'), { code: 'ssh-failed', status: 502 })
+        }
+        progress.stage = 'checking'
+        delete progress.origin
+        changed()
+        const tunnelTransport = ssh.openTunnel({
+          target: sshLabel,
+          remotePort: candidate.port,
+          ...(fetchedControlPath ? { controlPath: fetchedControlPath } : {}),
+          ...(managedKeyInstalled ? { managedKey: true } : {}),
+        })
+        try {
+          const enrolled = await enroll(
+            { origin: candidate.origin, code: candidate.code },
+            {
+              transport: 'ssh',
+              ...(preparedKey ? { key: preparedKey } : {}),
+              request: tunnelTransport,
+              signal: controller.signal,
+              onWaiting,
+              refuse: refuseHost,
+            },
+          )
+          return { enrolled, mode: 'ssh', origin: candidate.origin }
+        } finally {
+          tunnelTransport.close?.()
+        }
+      }
+
+      let outcome
+      if (httpsLink) {
+        progress.stage = 'checking'
+        progress.origin = httpsLink.origin
+        changed()
+        try {
+          const enrolled = await enroll(httpsLink, {
+            ...(preparedKey ? { key: preparedKey } : {}),
+            signal: controller.signal,
+            onWaiting,
+            refuse: refuseHost,
+          })
+          outcome = { enrolled, mode: 'https', origin: httpsLink.origin }
+        } catch (error) {
+          const state = error && typeof error === 'object' ? Reflect.get(error, 'state') : undefined
+          const canFallback =
+            tunnelLink !== undefined
+            && ssh?.openTunnel !== undefined
+            && !controller.signal.aborted
+            && (state === 'offline' || state === 'cert-error')
+          if (!canFallback) throw error
+          outcome = await enrollViaTunnel(tunnelLink)
+        }
+      } else {
+        outcome = await enrollViaTunnel(tunnelLink)
+      }
+
+      const { enrolled: result, mode, origin } = outcome
       const previous = entries.get(result.hostId)
       if (previous) await drop(previous)
       const store = await openStore(result.hostId)
-      await store.commit({
-        key: result.key,
-        deviceId: result.deviceId,
-        credential: result.credential,
-        ...(result.certificate ? { binding: { origin, certificate: result.certificate } } : {}),
-      })
-      const record = {
-        hostId: result.hostId,
-        kind: 'https',
-        origin,
-        name: nameFromOrigin(origin),
-        addedAt: new Date(now()).toISOString(),
+      if (mode === 'ssh') {
+        await store.commit({
+          key: result.key,
+          deviceId: result.deviceId,
+          credential: result.credential,
+          binding: {
+            kind: 'ssh',
+            sshTarget: sshLabel,
+            origin,
+            ...(managedKeyInstalled ? { managedKey: true } : {}),
+          },
+        })
+      } else {
+        await store.commit({
+          key: result.key,
+          deviceId: result.deviceId,
+          credential: result.credential,
+          ...(result.certificate ? { binding: { origin, certificate: result.certificate } } : {}),
+        })
       }
+      const record =
+        mode === 'ssh'
+          ? {
+              hostId: result.hostId,
+              kind: 'ssh',
+              sshTarget: sshLabel,
+              origin,
+              name: nameFromSshTarget(sshLabel),
+              addedAt: new Date(now()).toISOString(),
+            }
+          : {
+              hostId: result.hostId,
+              kind: 'https',
+              origin,
+              name: nameFromOrigin(origin),
+              addedAt: new Date(now()).toISOString(),
+            }
       const entry = await attach(record, store)
       await save().catch(() => {})
       await probe(entry.record.hostId)
@@ -807,12 +981,28 @@ function createComputers(options) {
       const message = own !== undefined && typeof failure.message === 'string' ? failure.message : '无法添加这台电脑，请重试。'
       return refusal(status, own ?? 'add-failed', message)
     } finally {
+      await closeControlMaster?.().catch(() => {})
       adding = undefined
       changed()
     }
   }
 
+  function answerSshPrompt(promptId, input) {
+    if (!adding || typeof promptId !== 'string' || adding.prompt?.id !== promptId || typeof adding.resolvePrompt !== 'function') {
+      return refusal(409, 'prompt-expired', '')
+    }
+    if (!input || typeof input !== 'object') return refusal(400, 'invalid', '')
+    if (adding.prompt.kind === 'host-key') {
+      adding.resolvePrompt({ accept: input.accept === true })
+      return { ok: true }
+    }
+    if (typeof input.secret !== 'string' || input.secret.length > 1024) return refusal(400, 'invalid', '')
+    adding.resolvePrompt({ secret: input.secret, installKey: input.installKey === true })
+    return { ok: true }
+  }
+
   function cancelAdd() {
+    if (adding?.resolvePrompt) adding.resolvePrompt(null)
     adding?.controller.abort()
     return { ok: true }
   }
@@ -922,6 +1112,7 @@ function createComputers(options) {
     /** Settles once `start` has read the saved list: what names a computer waits for it, as add and remove do. */
     whenListed: () => whenListed,
     add,
+    answerSshPrompt,
     cancelAdd,
     remove,
     trustCertificate,
@@ -951,6 +1142,7 @@ module.exports = {
   COMPUTER_LIMIT,
   STATES,
   httpsOrigin,
+  sshLoopbackOrigin,
   parseComputer,
   parseComputers,
   readComputers,
@@ -962,6 +1154,7 @@ module.exports = {
   distinctNames,
   mixedScript,
   nameFromOrigin,
+  nameFromSshTarget,
   createWindowOpener,
   createViewSender,
   createComputers,

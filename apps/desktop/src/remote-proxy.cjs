@@ -16,7 +16,9 @@ const { defineCopy } = require('./locale.cjs')
 // over the real certificate. Nothing here stops a party that holds the pinned certificate's private key, or the Host's
 // identity key.
 // The exported helpers are pure where they can be, so they can be tested without Electron.
+const http = require('node:http')
 const https = require('node:https')
+const net = require('node:net')
 const tls = require('node:tls')
 const { createHash, createPublicKey, randomBytes, verify: verifySignature } = require('node:crypto')
 const { isIP } = require('node:net')
@@ -86,7 +88,7 @@ const HANDSHAKE_TIMEOUT_MS = 15_000
 const CERTIFICATE_CHANGED = 'ERR_LATCH_CERTIFICATE_CHANGED'
 const FINGERPRINT = /^(?:[0-9A-F]{2}:){31}[0-9A-F]{2}$/u
 /** Requests that may share one computer's kept connections at once. */
-const POOL_MAX_SOCKETS = 6
+const POOL_MAX_SOCKETS = 8
 /** How long a kept connection waits idle: below the Host's keep-alive (65 s). */
 const POOL_IDLE_MS = 30_000
 const IDEMPOTENT_METHODS = new Set(['GET', 'HEAD', 'OPTIONS'])
@@ -146,6 +148,39 @@ function parseComputerLink(raw) {
   const match = /^#pair=(lpi1-[A-Z2-7]{26})$/u.exec(url.hash)
   if (!match || !INVITATION.test(match[1])) return undefined
   return { origin: url.origin, code: match[1] }
+}
+
+/**
+ * The loopback origin and invitation code of a link fetched over SSH for a managed SSH tunnel:
+ * `http://h-<hostId>.localhost:<port>/link/#pair=<code>`. Never accepted from the clipboard or a file.
+ */
+function parseSshTunnelLink(raw) {
+  if (typeof raw !== 'string') return undefined
+  const text = raw.trim()
+  if (text.length === 0 || text.length > LINK_LIMIT || /\s/u.test(text)) return undefined
+  let url
+  try {
+    url = new URL(text)
+  } catch {
+    return undefined
+  }
+  const hostMatch = /^h-([a-z2-7]{52})\.localhost$/u.exec(url.hostname)
+  const port = Number(url.port)
+  if (
+    url.protocol !== 'http:'
+    || !hostMatch
+    || !Number.isInteger(port)
+    || port < 1
+    || port > 65535
+    || url.username
+    || url.password
+    || url.pathname !== '/link/'
+    || url.search
+  )
+    return undefined
+  const match = /^#pair=(lpi1-[A-Z2-7]{26})$/u.exec(url.hash)
+  if (!match || !INVITATION.test(match[1])) return undefined
+  return { origin: url.origin, hostId: hostMatch[1], port, code: match[1] }
 }
 
 /** The certificates main trusts for another computer: Node's bundled roots and this system's own trust store. */
@@ -339,7 +374,8 @@ async function httpsRequest(origin, { method = 'GET', path, headers = {}, body, 
   if (body !== undefined) outgoing['content-length'] = String(body.length)
   const accept = Object.entries(outgoing).find(([key]) => key.toLowerCase() === 'accept')?.[1]
   const stream = typeof accept === 'string' && accept.toLowerCase().includes('text/event-stream')
-  const poolable = pool !== undefined && pin !== undefined && !stream && !rest.bodyStream && IDEMPOTENT_METHODS.has(method.toUpperCase())
+  const idempotent = IDEMPOTENT_METHODS.has(method.toUpperCase())
+  const poolable = pool !== undefined && pin !== undefined && !stream && !rest.bodyStream
   const slot = poolable ? pool.acquire(url.origin, pin) : undefined
   if (slot) {
     try {
@@ -364,8 +400,8 @@ async function httpsRequest(origin, { method = 'GET', path, headers = {}, body, 
       slot.release()
       const code = error && typeof error === 'object' ? Reflect.get(error, 'code') : undefined
       const reused = error && typeof error === 'object' && Reflect.get(error, 'reusedSocket') === true
-      // A kept socket the Host closed as it was picked: the request never reached it, so it goes once more on a new one.
-      if (!(reused && !rest.signal?.aborted && typeof code === 'string' && RETRYABLE_RESET_CODES.has(code))) throw error
+      // A kept socket the Host closed as it was picked: idempotent reads go once more on a new one; writes never replay.
+      if (!(idempotent && reused && !rest.signal?.aborted && typeof code === 'string' && RETRYABLE_RESET_CODES.has(code))) throw error
     }
   }
   /** @type {string | undefined} */
@@ -411,6 +447,91 @@ async function httpsRequest(origin, { method = 'GET', path, headers = {}, body, 
     { body, ...rest },
   )
   return { ...result, ...(certificate ? { certificate } : {}) }
+}
+
+/**
+ * Creates a `request(origin, init)` transport backed by a managed persistent SSH Unix-socket tunnel (`createSshTunnel`).
+ * Uses a dedicated HTTP/1.1 keep-alive agent over the private local 0600 socket so sequential and concurrent API requests
+ * multiplex over the single SSH connection without opening a local TCP port or spawning `ssh` per request.
+ * @param {{ connect: (signal?: AbortSignal) => Promise<string>, close: () => void }} tunnel
+ * @returns {typeof httpsRequest & { close: () => void }}
+ */
+function createSshRequest(tunnel) {
+  let activeSocketPath
+  let agent
+  function agentFor(socketPath) {
+    if (agent && activeSocketPath === socketPath) return agent
+    if (agent) agent.destroy()
+    activeSocketPath = socketPath
+    agent = new http.Agent({
+      keepAlive: true,
+      keepAliveMsecs: 15_000,
+      maxSockets: POOL_MAX_SOCKETS,
+      maxFreeSockets: POOL_MAX_SOCKETS,
+      timeout: POOL_IDLE_MS,
+      scheduling: 'lifo',
+    })
+    agent.createConnection = (_options, oncreate) => {
+      const socket = net.connect(socketPath)
+      let handed = false
+      socket.once('connect', () => {
+        handed = true
+        oncreate(null, socket)
+      })
+      socket.once('error', error => {
+        if (!handed) oncreate(error)
+      })
+      return undefined
+    }
+    return agent
+  }
+
+  /** @type {(origin: string, init: Parameters<typeof httpsRequest>[1]) => ReturnType<typeof httpsRequest>} */
+  const sendBase = async (origin, { method = 'GET', path, headers = {}, body, pin: _pin, pool: _pool, ...rest }) => {
+    const url = new URL(path, origin)
+    const outgoing = { ...headers, host: url.host }
+    if (body !== undefined) outgoing['content-length'] = String(body.length)
+    const accept = Object.entries(outgoing).find(([key]) => key.toLowerCase() === 'accept')?.[1]
+    const stream = typeof accept === 'string' && accept.toLowerCase().includes('text/event-stream')
+    const idempotent = IDEMPOTENT_METHODS.has(method.toUpperCase())
+    const useAgent = !stream && !rest.bodyStream
+    const attempt = async () => {
+      const socketPath = await tunnel.connect(rest.signal)
+      const chosenAgent = useAgent ? agentFor(socketPath) : false
+      return exchange(
+        () =>
+          http.request({
+            socketPath,
+            path: `${url.pathname}${url.search}`,
+            method,
+            headers: outgoing,
+            agent: chosenAgent,
+          }),
+        { body, ...rest },
+      )
+    }
+    try {
+      return await attempt()
+    } catch (error) {
+      const code = error && typeof error === 'object' ? Reflect.get(error, 'code') : undefined
+      const reused = error && typeof error === 'object' && Reflect.get(error, 'reusedSocket') === true
+      if (idempotent && reused && !rest.signal?.aborted && typeof code === 'string' && RETRYABLE_RESET_CODES.has(code)) {
+        return await attempt()
+      }
+      throw error
+    }
+  }
+  const send = Object.assign(sendBase, {
+    close: () => {
+      if (agent) {
+        agent.destroy()
+        agent = undefined
+        activeSocketPath = undefined
+      }
+      tunnel.close()
+    },
+  })
+  return send
 }
 
 /** The page's headers without its cookies, credentials, origin or fetch metadata, and with this Host's credential. */
@@ -557,17 +678,31 @@ function versionOf(value) {
  * @param {object} options
  * @param {{ origin: string, code: string }} options.link
  * @param {string} options.name  this device's name on that Host
- * @param {typeof httpsRequest} [options.request]
+ * @param {'https' | 'ssh'} [options.transport]
+ * @param {ReturnType<typeof generateDeviceKey>} [options.key]
+ * @param {typeof httpsRequest & { close?: () => void }} [options.request]
  * @param {(state: { fingerprint: string, hostId: string }) => void} [options.onWaiting]
  * @param {AbortSignal} [options.signal]
  * @param {(hostId: string) => { code: string, message: string } | undefined} [options.refuse]  main's refusal of a hostId it will not add (`computer-self`, `computer-added`)
  * @param {() => ReturnType<typeof generateDeviceKey>} [options.generateKey]
  * @param {(ms: number) => Promise<void>} [options.wait]
  */
-async function enrollRemote({ link, name, request = httpsRequest, onWaiting, signal, refuse, generateKey = generateDeviceKey, wait }) {
+async function enrollRemote({
+  link,
+  name,
+  transport = 'https',
+  key: providedKey,
+  request = httpsRequest,
+  onWaiting,
+  signal,
+  refuse,
+  generateKey = generateDeviceKey,
+  wait,
+}) {
   const pause = wait ?? (ms => new Promise(done => setTimeout(done, ms)))
+  const sshTunnel = transport === 'ssh'
   const { hostId, certificate } = await readHealth(link.origin, request)
-  if (certificate === undefined) throw new RemoteError('cert-error', STATE_MESSAGES['cert-error'])
+  if (!sshTunnel && certificate === undefined) throw new RemoteError('cert-error', STATE_MESSAGES['cert-error'])
   const refused = refuse?.(hostId)
   if (refused) throw new ProxyError(409, refused.code, refused.message)
   const call = async (method, path, value) => {
@@ -581,12 +716,12 @@ async function enrollRemote({ link, name, request = httpsRequest, onWaiting, sig
             value === undefined ? { accept: 'application/json' } : { accept: 'application/json', 'content-type': 'application/json' },
           ...(value === undefined ? {} : { body: Buffer.from(JSON.stringify(value)) }),
           timeoutMs: CONTROL_TIMEOUT_MS,
-          pin: certificate,
+          ...(sshTunnel ? {} : { pin: certificate }),
         }),
       )
     } catch (error) {
       if (error instanceof ProxyError) throw error
-      throw certificateFailure(error)
+      throw !sshTunnel && certificateFailure(error)
         ? new RemoteError('cert-error', STATE_MESSAGES['cert-error'])
         : new RemoteError('offline', STATE_MESSAGES.offline)
     }
@@ -610,8 +745,13 @@ async function enrollRemote({ link, name, request = httpsRequest, onWaiting, sig
       '无法添加这台电脑，请重试。',
     )
   // Every enrollment has a key of its own: a key is never shared between two Hosts.
-  const key = generateKey()
-  const created = await call('POST', '/link/api/enrollments', { publicKey: key.publicKey, name, invitation: link.code })
+  const key = providedKey ?? generateKey()
+  const created = await call('POST', '/link/api/enrollments', {
+    publicKey: key.publicKey,
+    name,
+    dataScope: 'all',
+    invitation: link.code,
+  })
   const enrollment = created.json?.enrollment
   if (created.status !== 202 || typeof enrollment?.id !== 'string' || !/^enr_[A-Za-z0-9_-]{22}$/u.test(enrollment.id)) throw failed(created)
   const cancel = () => call('DELETE', `/link/api/enrollments/${enrollment.id}`).catch(() => undefined)
@@ -619,8 +759,8 @@ async function enrollRemote({ link, name, request = httpsRequest, onWaiting, sig
     await cancel()
     throw new ProxyError(502, 'fingerprint-mismatch', '这台设备的密钥和那台电脑读到的不一致，已停止添加。')
   }
-  onWaiting?.({ fingerprint: key.fingerprint, hostId })
   let status = enrollment.status
+  if (status === 'pending') onWaiting?.({ fingerprint: key.fingerprint, hostId })
   const until = Math.max(Date.parse(enrollment.expiresAt ?? '') || 0, Date.now() + 120_000) + 5_000
   while (status === 'pending') {
     if (signal?.aborted) {
@@ -643,9 +783,10 @@ async function enrollRemote({ link, name, request = httpsRequest, onWaiting, sig
     signature: key.sign(enrollSigningText(hostId, enrollment.id, enrollment.nonce)),
   })
   const deviceId = completed.json?.device?.id
-  const credential = credentialFromSetCookie(completed.headers, `__Host-latch_${hostId.slice(0, 8)}`)
+  const cookiePrefix = sshTunnel ? `latch_${hostId.slice(0, 8)}` : `__Host-latch_${hostId.slice(0, 8)}`
+  const credential = credentialFromSetCookie(completed.headers, cookiePrefix)
   if (completed.status !== 200 || typeof deviceId !== 'string' || credential === undefined) throw failed(completed)
-  return { hostId, certificate, key, deviceId, credential }
+  return { hostId, ...(certificate ? { certificate } : {}), key, deviceId, credential }
 }
 
 /**
@@ -653,22 +794,25 @@ async function enrollRemote({ link, name, request = httpsRequest, onWaiting, sig
  * @param {object} options
  * @param {string} options.hostId
  * @param {string} options.origin  the Host's HTTPS origin as computers.json lists it; the encrypted record's wins
+ * @param {'https' | 'ssh'} [options.kind]
  * @param {Awaited<ReturnType<typeof import('./credentials.cjs').openCredentialStore>>} options.store  this Host's alone
  * @param {(event: { kind: string, [key: string]: unknown }) => void} [options.onStatus]  what main learned about the computer
  * @param {(message: string) => void} [options.log]
  * @param {() => number} [options.now]
- * @param {typeof httpsRequest} [options.request]
+ * @param {typeof httpsRequest & { close?: () => void }} [options.request]
  */
 function createRemoteProxy(options) {
   const { hostId, store, onStatus = () => {}, log = () => {}, now = Date.now, request = httpsRequest } = options
   const bound = store.binding?.()
+  // Never trust `options.kind === 'ssh'` without an HMAC-authenticated encrypted SSH binding in the credential store.
+  const sshTunnel = bound !== undefined && 'kind' in bound && bound.kind === 'ssh'
   /** Where the credential goes: the encrypted record's origin, never only what computers.json says. */
   const origin = bound?.origin ?? options.origin
   /**
-   * The certificate every credentialed request must see, from the encrypted record. Without one nothing is trusted on
-   * first sight: the computer is `cert-changed` until its Host proves the certificate (`acceptCertificate`).
+   * The certificate every credentialed HTTPS request must see, from the encrypted record. Without one nothing is trusted
+   * on first sight: the computer is `cert-changed` until its Host proves the certificate (`acceptCertificate`).
    */
-  let pin = bound?.certificate
+  let pin = sshTunnel ? undefined : bound && 'certificate' in bound ? bound.certificate : undefined
   /** A changed certificate the health answer showed for the right hostId, waiting for the person. */
   let offered
   /** This computer's kept connections: never another computer's, and only those that showed the current pin. */
@@ -676,7 +820,7 @@ function createRemoteProxy(options) {
   if (!HOST_ID.test(hostId)) throw new Error('hostId 格式不正确')
   if (store.hostId !== hostId) throw new Error('设备凭据不属于这台电脑')
   const home = `h-${hostId}`
-  const cookieName = `__Host-latch_${hostId.slice(0, 8)}`
+  const cookieName = sshTunnel ? `latch_${hostId.slice(0, 8)}` : `__Host-latch_${hostId.slice(0, 8)}`
   let verifiedAt = 0
   let verifying
   let renewing
@@ -704,10 +848,12 @@ function createRemoteProxy(options) {
       try {
         const seen = await readHealth(origin, request)
         if (seen.hostId !== hostId) throw new RemoteError('wrong-host', STATE_MESSAGES['wrong-host'])
-        if (seen.certificate === undefined) throw new RemoteError('cert-error', STATE_MESSAGES['cert-error'])
-        if (seen.certificate !== pin) {
-          offered = seen.certificate
-          throw new RemoteError('cert-changed', STATE_MESSAGES['cert-changed'])
+        if (!sshTunnel) {
+          if (seen.certificate === undefined) throw new RemoteError('cert-error', STATE_MESSAGES['cert-error'])
+          if (seen.certificate !== pin) {
+            offered = seen.certificate
+            throw new RemoteError('cert-changed', STATE_MESSAGES['cert-changed'])
+          }
         }
         verifiedAt = now()
       } catch (error) {
@@ -966,7 +1112,17 @@ function createRemoteProxy(options) {
       // What only this Mac's own Host does with the desktop app: credentials, enrollment, links for other devices,
       // reporting sleep and stops, updates, files and folders. Another computer's page has none of them.
       if (
-        ['credentials', 'host-state', 'host-update', 'work-receipt', 'shell-files', 'folders', 'enroll', 'complete'].includes(route.kind)
+        [
+          'credentials',
+          'cli-presence',
+          'host-state',
+          'host-update',
+          'work-receipt',
+          'shell-files',
+          'folders',
+          'enroll',
+          'complete',
+        ].includes(route.kind)
         || route.pairing
       ) {
         await discardRequestBody(request)
@@ -1168,10 +1324,14 @@ function createRemoteProxy(options) {
     revokeSelf,
     startRenewalTimer,
     /** Ends this computer's kept connections for good: it was removed, or main stops. */
-    close: () => pool.close(),
+    close: () => {
+      pool.close()
+      const closable = /** @type {{ close?: () => void }} */ (request)
+      closable.close?.()
+    },
     /** Test and diagnostics view; never contains keys or credentials. */
     state() {
-      return { verified: verifiedAt !== 0, revoked, renewAfter, retryAt, pinned: pin !== undefined, sockets: pool.sockets() }
+      return { verified: verifiedAt !== 0, revoked, renewAfter, retryAt, pinned: sshTunnel || pin !== undefined, sockets: pool.sockets() }
     },
   }
 }
@@ -1182,6 +1342,8 @@ module.exports = {
   STATE_MESSAGES,
   RemoteError,
   parseComputerLink,
+  parseSshTunnelLink,
+  createSshRequest,
   systemCertificates,
   tlsOptions,
   certificateFailure,

@@ -59,8 +59,10 @@ import {
   CONFIRMATION_LIFETIME_MS,
   createPresenceBackend,
   presenceHelperPath,
+  presenceReason,
   PRESENCE_ACTIONS,
   verifyPresenceIdentity,
+  type PendingCliConfirmation,
   type PresenceBackend,
 } from '../src/presence.ts'
 import { isLatchTerminal } from '../src/terminal/environment.ts'
@@ -138,10 +140,12 @@ const COMMANDS = `  version                                  查看 Latch 版本
   stop [--force]                           停止已核对身份的 Host；忙时需要 --force
   device list [--json]                     列出已连接的设备（Host 运行中）
   device revoke <设备 ID>                   撤销设备（Host 运行中）
-  device invite [--loopback] [--scopes view,run,...] [--code-file <路径>]
+  device invite [--loopback] [--ssh [--public-key <SPKI>]] [--scopes view,run,...] [--code-file <路径>]
                                            生成手机配对二维码（Host 运行中，需要 HTTPS 入口）；
                                            --loopback 生成这台电脑上浏览器用的一次性链接，
-                                           未给 --scopes 时可申请到「管理此 Host」
+                                           未给 --scopes 时可申请到「管理此 Host」；
+                                           --ssh 生成供桌面端经 SSH 配对的一次性链接（须配合 --code-file）
+  confirm [--wait] [--deny]                在交互终端核对并批准或拒绝当前等待的本机确认（Linux Host 运行中）
   device enroll --offline [--code-file <路径>]
                                            生成桌面端用的一次性离线连接码（Host 已停止）
   provider set-key <服务 ID> [--expect-url <服务地址>]
@@ -159,6 +163,7 @@ const COMMANDS = `  version                                  查看 Latch 版本
                                            从项目中移除一个文件夹（Host 已停止）
   项目命令沿用上次 Host 的默认文件夹；首次启动前需加 --workspace <默认文件夹>。
   presence status                          查看本机确认是否可用
+  presence enable                          在 Linux 上启用命令行本机确认（Host 已停止）
   presence repin                           重新记录本机确认组件的签名（Host 已停止）
   presence test                            显示一次示例本机确认（人工检查）
   customization reset                      把外观恢复默认，历史保留（Host 运行中或已停止都可以）
@@ -175,6 +180,7 @@ function parseArgs(argv: string[]): { positional: string[]; flags: Map<string, s
     '--data-dir',
     '--scopes',
     '--code-file',
+    '--public-key',
     '--port',
     '--name',
     '--workspace',
@@ -578,6 +584,10 @@ async function readOnlyPolicy(dataDir: string): Promise<PolicyStore> {
 async function presenceTest(backend: PresenceBackend, hostId: () => Promise<string>, out: (text: string) => void): Promise<void> {
   const availability = await backend.availability()
   if (availability.status !== 'available') throw new CliError(`本机确认不可用：${availability.message}`)
+  if (availability.backend === 'cli') {
+    out('命令行确认可用：Host 运行期间发起确认后，在交互终端运行 latch confirm 即可核对并批准或拒绝。')
+    return
+  }
   const { preview, previewHash, hashDisplay } = buildPreview({
     hostId: await hostId(),
     action: 'device.enroll',
@@ -834,25 +844,38 @@ export async function runLatch(argv: string[], io: CliIO): Promise<number> {
     }
     if (key === 'device invite') {
       const codeFile = flags.get('--code-file')
+      const sshMode = flags.has('--ssh')
+      const loopback = flags.has('--loopback')
+      if (loopback && sshMode) throw new CliError('--loopback 与 --ssh 不能同时指定')
+      const publicKey = flags.get('--public-key')
+      if (publicKey !== undefined && !sshMode) throw new CliError('--public-key 只能与 --ssh 一起使用')
+      if (sshMode && typeof codeFile !== 'string') throw new CliError('--ssh 必须使用 --code-file <路径>')
       const refusal = typeof codeFile === 'string' ? undefined : codeRefusal(io, '配对链接')
       if (refusal) throw new CliError(refusal)
       // A browser on this computer enrolls over loopback, which takes an invitation like any listener but host.sock.
-      const loopback = flags.has('--loopback')
       const scopes = scopesFlag(flags.get('--scopes')) ?? (loopback ? [...BROWSER_SCOPES] : undefined)
       const { state } = await runningHost(dataDir)
       const codePath = typeof codeFile === 'string' ? resolve(io.cwd, codeFile) : undefined
       const file = codePath ? await createSecretFile(codePath) : undefined
       let invitation: InvitationView
+      let sshTunnelInvitation: InvitationView | undefined
       try {
-        const body = { ...(scopes ? { scopes } : {}), ...(loopback ? { target: 'loopback' } : {}) }
-        ;({ invitation } = (await api(state, 'POST', 'pairings', body)) as { invitation: InvitationView })
+        const body = {
+          ...(scopes ? { scopes } : {}),
+          ...(sshMode ? { target: 'ssh' } : loopback ? { target: 'loopback' } : {}),
+          ...(typeof publicKey === 'string' ? { publicKey } : {}),
+        }
+        ;({ invitation, sshTunnelInvitation } = (await api(state, 'POST', 'pairings', body)) as {
+          invitation: InvitationView
+          sshTunnelInvitation?: InvitationView
+        })
       } catch (error) {
         await file?.discard()
         throw error
       }
       const expires = new Date(invitation.expiresAt).toLocaleTimeString('zh-CN', { hour12: false })
       if (file) {
-        await file.write(invitation.url)
+        await file.write(sshTunnelInvitation ? `${invitation.url}\n${sshTunnelInvitation.url}` : invitation.url)
         out(`${loopback ? '浏览器链接' : '配对链接'}已写入 ${codePath}（0600），${expires} 前有效，只能使用一次。`)
         return 0
       }
@@ -1093,6 +1116,69 @@ export async function runLatch(argv: string[], io: CliIO): Promise<number> {
             }),
           )
           out(`外观已恢复默认（版本 ${receipt.revision}）${recorded ? '' : '；审计记录没有写入'}`)
+        } finally {
+          await audit.close()
+        }
+      } finally {
+        await lock.release()
+      }
+      return 0
+    }
+    if (group === 'confirm' && command === undefined) {
+      if (isLatchTerminal(io.env)) throw new CliError('不能在 Latch 终端内执行本机确认；请在系统的 SSH 或本地终端中运行')
+      if (io.env.TMUX !== undefined || io.env.STY !== undefined || io.env.ZELLIJ !== undefined)
+        throw new CliError('终端复用器的窗格可能连接在 Latch 终端里，不能在这里执行本机确认；请在独立的 SSH 或本地终端中直接运行')
+      const denyOnly = flags.has('--deny')
+      if (!denyOnly && (!io.stdin.isTTY || !io.stdout.isTTY || !io.confirm))
+        throw new CliError('本机确认需要在交互终端中运行，由本人核对后输入 y 确认（拒绝可使用 --deny）')
+      const { state } = await runningHost(dataDir)
+      const waitDeadline = flags.has('--wait') ? Date.now() + 60_000 : 0
+      let pending: PendingCliConfirmation | null = null
+      for (;;) {
+        const current = (await api(state, 'GET', 'presence/pending')) as { pending: PendingCliConfirmation | null }
+        pending = current.pending
+        if (pending || Date.now() >= waitDeadline) break
+        await new Promise(done => setTimeout(done, 500))
+      }
+      if (!pending) throw new CliError('当前没有等待确认的请求。可在浏览器或桌面端发起操作后重试，或加 --wait 等待。')
+      const { preview, previewHash, hashDisplay } = pending
+      if (
+        preview.v !== 2
+        || preview.hostId !== state.hostId
+        || sha256Hex(canonicalJson(preview)) !== previewHash
+        || presenceReason(preview.action, preview.subject) !== preview.reason
+      ) {
+        throw new CliError('待确认请求的内容校验失败，已拒绝显示。')
+      }
+      const expires = new Date(preview.expiresAt).toLocaleTimeString('zh-CN', { hour12: false })
+      out(`待确认操作：${preview.title}`)
+      out(`说明：${preview.reason}`)
+      for (const line of preview.lines) out(`  ${line.label}：${line.value}`)
+      for (const warning of preview.warnings) out(`  注意：${warning}`)
+      out(`校验摘要：${hashDisplay}（${expires} 前有效）`)
+      const approved = denyOnly ? false : await io.confirm!('确认允许此操作？[y/N] ')
+      await api(state, 'POST', 'presence/decide', {
+        nonce: preview.nonce,
+        previewHash,
+        decision: approved ? 'approve' : 'deny',
+      })
+      out(approved ? '已批准此次确认请求。' : '已拒绝此次确认请求。')
+      return 0
+    }
+    if (key === 'presence enable') {
+      if (process.platform !== 'linux') throw new CliError('presence enable 仅适用于 Linux Host')
+      const lock = await lockStopped(dataDir)
+      try {
+        const audit = await AuditLog.open(join(dataDir, 'audit'))
+        try {
+          const policy = await PolicyStore.open({ dataDir, audit })
+          const current = policy.get()
+          if (current.presence.backend === 'cli') {
+            out('命令行本机确认已处于启用状态。')
+            return 0
+          }
+          await policy.update({ ...current, presence: { backend: 'cli', helperCdhash: null } }, CLI_ACTOR, 'offline')
+          out('已启用命令行本机确认（Host 运行期间可用 latch confirm 处理确认请求）。')
         } finally {
           await audit.close()
         }

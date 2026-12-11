@@ -15,20 +15,34 @@ import { startTestHost, type TestHost } from './helpers/host.ts'
 
 const require = createRequire(import.meta.url)
 
+type Binding = { kind?: 'https'; origin: string; certificate: string } | { kind: 'ssh'; sshTarget: string; origin: string }
+
 interface Store {
   hostId: string
   file: string
   current(): { deviceId: string; credential: string } | undefined
-  commit(input: { key: unknown; deviceId: string; credential: string; binding?: { origin: string; certificate: string } }): Promise<void>
-  binding(): { origin: string; certificate: string } | undefined
+  commit(input: { key: unknown; deviceId: string; credential: string; binding?: Binding }): Promise<void>
+  binding(): Binding | undefined
   clear(): Promise<void>
 }
 interface Exchange {
   request: { destroy(): void }
   response: { statusCode: number; headers: Record<string, unknown> }
 }
-type Init = { method?: string; path: string; headers?: Record<string, string>; body?: Buffer; timeoutMs?: number }
-type Send = (origin: string, init: Init) => Promise<Exchange>
+type Init = {
+  method?: string
+  path: string
+  headers?: Record<string, string>
+  body?: Buffer
+  bodyStream?: ReadableStream<Uint8Array>
+  bodyLimit?: number
+  timeoutMs?: number
+}
+type Send = ((origin: string, init: Init) => Promise<Exchange>) & { close?: () => void }
+interface SshTunnel {
+  connect(signal?: AbortSignal): Promise<string>
+  close(): void
+}
 interface RemoteProxy {
   acceptCertificate(options?: { compared?: boolean }): Promise<{ ok: boolean; reason?: string; certificate?: string }>
   handle(request: Request): Promise<Response>
@@ -50,7 +64,9 @@ interface Enrolled {
 const remote = require('../src/remote-proxy.cjs') as {
   tlsOptions: (origin: string) => { ca: string[]; lookup?: unknown }
   httpsRequest: Send
+  createSshRequest(tunnel: SshTunnel): Send
   parseComputerLink(text: unknown): { origin: string; code: string } | undefined
+  parseSshTunnelLink(text: unknown): { origin: string; hostId: string; port: number; code: string } | undefined
   computerNameOf(name: unknown): string | undefined
   certificateProofText(hostId: string, nonce: string, certificate: string): string
   verifyCertificateProof(answer: unknown, hostId: string, nonce: string, certificate: string): boolean
@@ -60,6 +76,8 @@ const remote = require('../src/remote-proxy.cjs') as {
   enrollRemote(options: {
     link: { origin: string; code: string }
     name: string
+    key?: unknown
+    transport?: 'https' | 'ssh'
     request?: Send
     wait?: (ms: number) => Promise<void>
     refuse?: (hostId: string) => { code: string; message: string } | undefined
@@ -68,6 +86,7 @@ const remote = require('../src/remote-proxy.cjs') as {
   createRemoteProxy(options: {
     hostId: string
     origin: string
+    kind?: 'https' | 'ssh'
     store: Store
     request?: Send
     onStatus?: (event: { kind: string }) => void
@@ -121,6 +140,7 @@ const ssh = require('../src/ssh-computers.cjs') as {
   fetchInvitation(options: { alias: string; signal?: AbortSignal; sshPath: string }): Promise<string>
 }
 const credentials = require('../src/credentials.cjs') as {
+  generateDeviceKey(): { publicKey: string; fingerprint: string; sign(text: string): string; exportPem(): string }
   openCredentialStore(options: { directory: string; hostId: string; safeStorage: unknown }): Promise<Store>
 }
 const proxyModule = require('../src/proxy.cjs') as {
@@ -167,7 +187,18 @@ describe('computers.json', () => {
     expect(
       computers.parseComputers({
         version: 1,
-        computers: [record(HOST_A), { hostId: HOST_B, kind: 'local', name: 'studio', addedAt: '2026-11-12T08:00:00Z' }],
+        computers: [
+          record(HOST_A),
+          { hostId: HOST_B, kind: 'local', name: 'studio', addedAt: '2026-11-12T08:00:00Z' },
+          {
+            hostId: 'c'.repeat(52),
+            kind: 'ssh',
+            sshTarget: 'ubuntu@10.0.0.12:2222',
+            origin: `http://h-${'c'.repeat(52)}.localhost:4317`,
+            name: 'gpu-box',
+            addedAt: '2026-11-12T08:00:00Z',
+          },
+        ],
       }),
     ).toBeDefined()
     for (const bad of [
@@ -177,6 +208,38 @@ describe('computers.json', () => {
       { version: 1, computers: [{ ...record(HOST_A), origin: 'http://build-mini.example.ts.net' }] },
       { version: 1, computers: [{ ...record(HOST_A), origin: 'https://build-mini.example.ts.net/link/' }] },
       { version: 1, computers: [{ ...record(HOST_A), origin: undefined }] },
+      {
+        version: 1,
+        computers: [
+          { hostId: HOST_A, kind: 'ssh', origin: `http://h-${HOST_A}.localhost:4317`, name: 'x', addedAt: '2026-11-12T08:00:00Z' },
+        ],
+      },
+      {
+        version: 1,
+        computers: [
+          {
+            hostId: HOST_A,
+            kind: 'ssh',
+            sshTarget: '-oProxyCommand=x',
+            origin: `http://h-${HOST_A}.localhost:4317`,
+            name: 'x',
+            addedAt: '2026-11-12T08:00:00Z',
+          },
+        ],
+      },
+      {
+        version: 1,
+        computers: [
+          {
+            hostId: HOST_A,
+            kind: 'ssh',
+            sshTarget: 'ubuntu@10.0.0.12',
+            origin: `http://h-${HOST_B}.localhost:4317`,
+            name: 'x',
+            addedAt: '2026-11-12T08:00:00Z',
+          },
+        ],
+      },
       {
         version: 1,
         computers: [{ hostId: HOST_A, kind: 'local', origin: 'https://x.example', name: 'x', addedAt: '2026-11-12T08:00:00Z' }],
@@ -307,6 +370,21 @@ describe('computer links and the remote request policy', () => {
       undefined,
     ])
       expect(remote.parseComputerLink(bad), String(bad)).toBeUndefined()
+
+    expect(remote.parseSshTunnelLink(`http://h-${HOST_A}.localhost:4317/link/#pair=${code}`)).toEqual({
+      origin: `http://h-${HOST_A}.localhost:4317`,
+      hostId: HOST_A,
+      port: 4317,
+      code,
+    })
+    for (const bad of [
+      `https://h-${HOST_A}.localhost:4317/link/#pair=${code}`,
+      `http://127.0.0.1:4317/link/#pair=${code}`,
+      `http://h-${HOST_A}.localhost/link/#pair=${code}`,
+      `http://h-short.localhost:4317/link/#pair=${code}`,
+      `http://h-${HOST_A}.localhost:4317/other/#pair=${code}`,
+    ])
+      expect(remote.parseSshTunnelLink(bad), String(bad)).toBeUndefined()
   })
 
   it('drops the page cookies, credentials, origin and fetch metadata, and adds only the given cookie', () => {
@@ -1012,7 +1090,7 @@ describe('a computer bound to its certificate', () => {
     await new Promise<void>(done => impostor.listen(port, '127.0.0.1', done))
     expect((await proxy.probe()).state).toBe('cert-changed')
     expect(await proxy.acceptCertificate()).toMatchObject({ ok: false, reason: 'refused' })
-    expect(store.binding()?.certificate).toBe(enrolled.certificate)
+    expect((store.binding() as { certificate?: string } | undefined)?.certificate).toBe(enrolled.certificate)
     await stop(impostor)
 
     // An impostor that answers the proof with 404 does not downgrade it: refused as outdated, nothing pinned.
@@ -1025,7 +1103,7 @@ describe('a computer bound to its certificate', () => {
     await new Promise<void>(done => silent.listen(port, '127.0.0.1', done))
     expect((await proxy.probe()).state).toBe('cert-changed')
     expect(await proxy.acceptCertificate()).toMatchObject({ ok: false, reason: 'outdated' })
-    expect(store.binding()?.certificate).toBe(enrolled.certificate)
+    expect((store.binding() as { certificate?: string } | undefined)?.certificate).toBe(enrolled.certificate)
     await stop(silent)
 
     // A relay with a trusted certificate of its own in front of the real Host: the Host proves the certificate it serves
@@ -1055,7 +1133,7 @@ describe('a computer bound to its certificate', () => {
     await new Promise<void>(done => relay.listen(port, '127.0.0.1', done))
     expect((await proxy.probe()).state).toBe('cert-changed')
     expect(await proxy.acceptCertificate()).toMatchObject({ ok: false, reason: 'refused' })
-    expect(store.binding()?.certificate).toBe(enrolled.certificate)
+    expect((store.binding() as { certificate?: string } | undefined)?.certificate).toBe(enrolled.certificate)
     await stop(relay)
     await host.close()
     host = undefined
@@ -1271,9 +1349,21 @@ describe('kept connections to another computer', () => {
     const other = pooled.createConnectionPool()
     await read(await pooled.httpsRequest(test.origin, { path: '/d', pin: test.pin, pool: other }))
     expect(test.connections() - before).toBe(2)
-    // Event streams, uploads and writes take a connection of their own, so they never hold the pool.
-    await read(await pooled.httpsRequest(test.origin, { path: '/e', pin: test.pin, pool, headers: { accept: 'text/event-stream' } }))
+    // JSON writes reuse the warm pool, while event streams and streamed request bodies take a connection of their own.
     await read(await pooled.httpsRequest(test.origin, { method: 'POST', path: '/f', pin: test.pin, pool, body: Buffer.from('{}') }))
+    expect(test.connections() - before).toBe(2)
+    expect(test.seen.find(item => item.url === '/f')?.connection).toBe(test.seen.find(item => item.url === '/a')?.connection)
+    await read(await pooled.httpsRequest(test.origin, { path: '/e', pin: test.pin, pool, headers: { accept: 'text/event-stream' } }))
+    await read(
+      await pooled.httpsRequest(test.origin, {
+        method: 'POST',
+        path: '/g',
+        pin: test.pin,
+        pool,
+        bodyLimit: 1024,
+        bodyStream: Readable.toWeb(Readable.from([Buffer.from('{}')])) as ReadableStream<Uint8Array>,
+      }),
+    )
     expect(test.connections() - before).toBe(4)
     expect(new Set(test.seen.map(item => item.connection)).size).toBe(4)
     pool.close()
@@ -1340,7 +1430,7 @@ describe('kept connections to another computer', () => {
     pool.close()
   })
 
-  it('sends a read once more over a new connection when the Host closed the kept one as it was picked', async () => {
+  it('sends a read once more over a new connection when the Host closed the kept one as it was picked, but never replays a write', async () => {
     const served = new WeakSet<object>()
     const test = await server((req, res) => {
       if (served.has(req.socket)) {
@@ -1357,7 +1447,288 @@ describe('kept connections to another computer', () => {
     expect(await read(await pooled.httpsRequest(test.origin, { path: '/b', pin: test.pin, pool }))).toBe('ok')
     expect(test.connections() - before).toBe(1)
     expect(test.seen.filter(item => item.url === '/b')).toHaveLength(2)
+    // Put a fresh served connection back in the pool, then verify a POST write is never replayed when it resets.
+    expect(await read(await pooled.httpsRequest(test.origin, { path: '/c', pin: test.pin, pool }))).toBe('ok')
+    await new Promise(done => setImmediate(done))
+    await expect(
+      pooled.httpsRequest(test.origin, { method: 'POST', path: '/write', pin: test.pin, pool, body: Buffer.from('{}') }),
+    ).rejects.toThrow()
+    expect(test.seen.filter(item => item.url === '/write').length).toBeLessThanOrEqual(1)
     pool.close()
+  })
+})
+
+describe('another computer’s Host over an SSH tunnel without HTTPS', () => {
+  /** A local Unix domain socket forwarding to `127.0.0.1:remotePort`, just like `ssh -L <sock>:127.0.0.1:<port>`. */
+  async function unixForwarder(remotePort: number): Promise<SshTunnel> {
+    const { connect } = await import('node:net')
+    const socketPath = join(await directory(), 't.sock')
+    const server = createNetServer(client => {
+      const upstream = connect({ host: '127.0.0.1', port: remotePort })
+      client.pipe(upstream)
+      upstream.pipe(client)
+      client.on('error', () => upstream.destroy())
+      upstream.on('error', () => client.destroy())
+    })
+    await new Promise<void>(done => server.listen(socketPath, done))
+    const stop = () =>
+      new Promise<void>(done => {
+        server.close(() => done())
+      })
+    cleanups.push(stop)
+    return {
+      connect: async () => socketPath,
+      close: () => {
+        void stop()
+      },
+    }
+  }
+
+  it('pairs in one step without HTTPS or a remote confirmation, grants dataScope all, and keeps remote device isolation', async () => {
+    const linux = await startTestHost()
+    cleanups.push(() => linux.close())
+    expect(linux.host.tlsOrigin).toBeUndefined()
+    const key = credentials.generateDeviceKey()
+    const pairedRes = await linux.raw('unix', 'api/pairings', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({
+        target: 'ssh',
+        publicKey: key.publicKey,
+        scopes: ['view', 'run', 'approve:standard', 'approve:elevated'],
+      }),
+    })
+    expect(pairedRes.status).toBe(201)
+    const paired = (await pairedRes.json()) as {
+      invitation: { url: string; code: string }
+      sshTunnelInvitation?: { url: string; code: string }
+    }
+    expect(paired.sshTunnelInvitation).toBeUndefined()
+    const link = remote.parseSshTunnelLink(paired.invitation.url)!
+    expect(link).toMatchObject({ hostId: linux.host.hostId, origin: linux.host.loopbackOrigin })
+
+    const tunnel = await unixForwarder(link.port)
+    const request = remote.createSshRequest(tunnel)
+    let waited = false
+    const enrolled = await remote.enrollRemote({
+      link,
+      name: 'studio 上的 Latch',
+      key,
+      transport: 'ssh',
+      request,
+      onWaiting: () => {
+        waited = true
+      },
+    })
+    expect(waited).toBe(false)
+    expect(enrolled.hostId).toBe(linux.host.hostId)
+
+    const safeStorage = fakeSafeStorage()
+    const storeDir = await directory()
+    const store = await credentials.openCredentialStore({
+      directory: storeDir,
+      hostId: enrolled.hostId,
+      safeStorage,
+    })
+    await store.commit({
+      ...enrolled,
+      binding: { kind: 'ssh', sshTarget: 'ubuntu@10.0.0.12:2222', origin: link.origin },
+    })
+    const reopened = await credentials.openCredentialStore({
+      directory: storeDir,
+      hostId: enrolled.hostId,
+      safeStorage,
+    })
+    expect(reopened.binding()).toEqual({
+      kind: 'ssh',
+      sshTarget: 'ubuntu@10.0.0.12:2222',
+      origin: link.origin,
+    })
+
+    const proxy = remote.createRemoteProxy({
+      hostId: linux.host.hostId,
+      origin: link.origin,
+      kind: 'ssh',
+      store: reopened,
+      request,
+    })
+    cleanups.push(async () => proxy.close())
+    const snapRes = await proxy.handle(new Request(`latch://h-${linux.host.hostId}/link/api/snapshot`))
+    expect(snapRes.status).toBe(200)
+    const snap = (await snapRes.json()) as { device: { id: string; dataScope: string; scopes: string[] } }
+    expect(snap.device).toMatchObject({
+      id: enrolled.deviceId,
+      dataScope: 'all',
+      scopes: ['view', 'run', 'approve:standard', 'approve:elevated'],
+    })
+    expect((await proxy.probe()).state).toBe('online')
+    expect(await proxy.renew()).toBe(true)
+
+    // Tunneling to loopback-tcp never grants host.sock privileges.
+    for (const [method, path] of [
+      ['POST', 'pairings'],
+      ['POST', 'folder-grants'],
+      ['POST', 'host/state'],
+      ['GET', 'presence/pending'],
+      ['POST', 'presence/decide'],
+    ]) {
+      const response = await proxy.handle(
+        new Request(`latch://h-${linux.host.hostId}/link/api/${path}`, {
+          method,
+          ...(method === 'POST' ? { headers: { 'content-type': 'application/json' }, body: '{}' } : {}),
+        }),
+      )
+      expect([403, 404]).toContain(response.status)
+    }
+
+    // Without an encrypted SSH binding in the credential store, passing `kind: 'ssh'` (e.g. from a tampered computers.json)
+    // fails closed and never sends the credential over unpinned HTTP.
+    const unboundStore = await credentials.openCredentialStore({
+      directory: await directory(),
+      hostId: enrolled.hostId,
+      safeStorage,
+    })
+    await unboundStore.commit({ key: enrolled.key, deviceId: enrolled.deviceId, credential: enrolled.credential })
+    let leakedCookie = false
+    const unpinnedProxy = remote.createRemoteProxy({
+      hostId: linux.host.hostId,
+      origin: link.origin,
+      kind: 'ssh',
+      store: unboundStore,
+      request: (origin, init) => {
+        if (init.headers?.cookie) leakedCookie = true
+        return request(origin, init)
+      },
+    })
+    cleanups.push(async () => unpinnedProxy.close())
+    expect((await unpinnedProxy.probe()).state).toBe('cert-error')
+    expect(leakedCookie).toBe(false)
+
+    expect(await proxy.revokeSelf()).toBe(true)
+  })
+
+  it('falls back from unreachable or untrusted HTTPS to the SSH tunnel and invalidates the sibling TLS invitation', async () => {
+    const local = await startTestHost()
+    const remoteHost = await startTestHost({ tls: true })
+    cleanups.push(async () => {
+      await Promise.all([local.close(), remoteHost.close()])
+    })
+    const key = credentials.generateDeviceKey()
+    let paired!: {
+      invitation: { url: string; code: string }
+      sshTunnelInvitation: { url: string; code: string }
+    }
+    const tunnels = new Map<number, Send>()
+    const getTunnelRequest = async (remotePort: number) => {
+      let existing = tunnels.get(remotePort)
+      if (!existing) {
+        const tunnel = await unixForwarder(remotePort)
+        existing = remote.createSshRequest({
+          connect: signal => tunnel.connect(signal),
+          close: () => {},
+        })
+        tunnels.set(remotePort, existing)
+      }
+      return existing
+    }
+
+    // Pre-open the forwarder for remoteHost's loopback port so synchronous `openTunnel` can return a Send immediately.
+    const loopbackPort = Number(new URL(remoteHost.host.loopbackOrigin).port)
+    const sshRequest = await getTunnelRequest(loopbackPort)
+
+    const userData = await directory()
+    const registry = computers.createComputers({
+      directory: userData,
+      localHostId: local.host.hostId,
+      local: () => ({ name: 'studio', state: 'online' }),
+      openStore: (hostId: string) =>
+        credentials.openCredentialStore({ directory: join(userData, 'latch-devices'), hostId, safeStorage: fakeSafeStorage() }),
+      makeProxy: (input: {
+        hostId: string
+        origin: string
+        kind?: 'https' | 'ssh'
+        store: Store
+        onStatus: (event: { kind: string }) => void
+      }) =>
+        remote.createRemoteProxy({
+          ...input,
+          ...(input.kind === 'ssh' ? { request: sshRequest } : {}),
+        }),
+      enroll: (
+        link: { origin: string; code: string },
+        hooks: {
+          key?: unknown
+          transport?: 'https' | 'ssh'
+          request?: Send
+          onWaiting?: (state: { fingerprint: string }) => void
+        },
+      ) =>
+        remote.enrollRemote({
+          link,
+          name: 'studio 上的 Latch',
+          ...hooks,
+        }),
+      parseLink: (text: string) => remote.parseComputerLink(text),
+    })
+    cleanups.push(async () => {
+      registry.stop()
+      await registry.settled()
+    })
+    await registry.start()
+    const added = await registry.add(undefined, {
+      sshTarget: 'ubuntu@10.0.0.12:2222',
+      generateKey: () => key,
+      parseTunnelLink: (text: string) => remote.parseSshTunnelLink(text),
+      openTunnel: () => sshRequest,
+      read: async (_signal: AbortSignal, publicKey?: string) => {
+        const pairedRes = await remoteHost.raw('unix', 'api/pairings', {
+          method: 'POST',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({
+            target: 'ssh',
+            publicKey,
+            scopes: ['view', 'run', 'approve:standard', 'approve:elevated'],
+          }),
+        })
+        paired = (await pairedRes.json()) as typeof paired
+        return { primary: paired.invitation.url, tunnel: paired.sshTunnelInvitation.url }
+      },
+    } as never)
+    expect(added).toEqual({ ok: true, hostId: remoteHost.host.hostId })
+    await registry.settled()
+    const saved = JSON.parse(await readFile(join(userData, 'computers.json'), 'utf8')) as {
+      computers: Array<Record<string, unknown>>
+    }
+    expect(saved.computers[0]).toMatchObject({
+      hostId: remoteHost.host.hostId,
+      kind: 'ssh',
+      sshTarget: 'ubuntu@10.0.0.12:2222',
+      origin: remoteHost.host.loopbackOrigin,
+    })
+    expect(registry.view({ full: true }).computers[1]).toMatchObject({
+      hostId: remoteHost.host.hostId,
+      state: 'online',
+      sshTarget: 'ubuntu@10.0.0.12:2222',
+    })
+    expect(registry.view({ full: true }).computers[1]).not.toHaveProperty('origin')
+    // Remote computer windows never learn sshTarget or origin.
+    expect(registry.view().computers[1]).not.toHaveProperty('sshTarget')
+    expect(registry.view().computers[1]).not.toHaveProperty('origin')
+
+    // Spending the SSH tunnel invitation atomically consumed the sibling HTTPS invitation too.
+    const original = remote.tlsOptions
+    remote.tlsOptions = () => ({ ca: [remoteHost.tlsCa!], lookup: localhostLookup })
+    try {
+      await expect(
+        remote.enrollRemote({
+          link: remote.parseComputerLink(paired.invitation.url)!,
+          name: 'replay',
+        }),
+      ).rejects.toMatchObject({ code: 'invitation-invalid' })
+    } finally {
+      remote.tlsOptions = original
+    }
+    await registry.remove(remoteHost.host.hostId)
   })
 })
 

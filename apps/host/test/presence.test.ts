@@ -36,6 +36,7 @@ import { hashDisplay } from '../src/crypto.ts'
 import { PolicyStore, defaultPolicy, type Policy } from '../src/policy.ts'
 import {
   CONFIRMATION_LIFETIME_MS,
+  CliPresenceBackend,
   PRESENCE_ACTIONS,
   PresenceService,
   REASON_FORMS,
@@ -1088,6 +1089,76 @@ describe('macOS helper backend', () => {
     controller.abort()
     await expect(aborted).resolves.toEqual({ result: 'cancelled' })
     expect(context.children[1]!.killed).toBe('SIGTERM')
+  })
+})
+
+describe('Linux CLI presence backend', () => {
+  it('is enabled by default on Linux policy and unavailable when disabled', async () => {
+    const codeRoot = temp()
+    const { audit, dataDir } = await auditLog()
+    const policy = await PolicyStore.open({ dataDir, audit, platform: 'linux' })
+    expect(policy.get().presence.backend).toBe('cli')
+    const backend = createPresenceBackend({ platform: 'linux', codeRoot, policy })
+    expect(backend).toBeInstanceOf(CliPresenceBackend)
+    await expect(backend.availability()).resolves.toEqual({ status: 'available', backend: 'cli' })
+
+    await policy.update({ ...policy.get(), presence: { backend: 'none', helperCdhash: null } }, { listener: 'cli', via: 'cli' }, 'offline')
+    await expect(createPresenceBackend({ platform: 'linux', codeRoot, policy }).availability()).resolves.toMatchObject({
+      status: 'unavailable',
+      reason: 'disabled',
+    })
+  })
+
+  it('exposes the pending preview, rejects mismatched nonce or hash, settles approve and deny, and clears on cancel', async () => {
+    const backend = new CliPresenceBackend()
+    const { presence } = await service(backend)
+    expect(presence.pendingCliConfirmation()).toBeUndefined()
+    expect(presence.decideCliConfirmation({ nonce: 'x', previewHash: 'y', decision: 'approve' })).toBe('none')
+
+    const first = await presence.request(request())
+    const pending = presence.pendingCliConfirmation()
+    expect(pending).toBeDefined()
+    expect(pending!.hashDisplay).toBe(first.hashDisplay)
+    expect(presence.decideCliConfirmation({ nonce: 'wrong', previewHash: pending!.previewHash, decision: 'approve' })).toBe('mismatch')
+    expect(presence.decideCliConfirmation({ nonce: pending!.preview.nonce, previewHash: 'wrong', decision: 'approve' })).toBe('mismatch')
+    expect(presence.get(first.id, deviceId)?.status).toBe('pending')
+
+    expect(
+      presence.decideCliConfirmation({
+        nonce: pending!.preview.nonce,
+        previewHash: pending!.previewHash,
+        decision: 'approve',
+      }),
+    ).toBe('approved')
+    await expect(first.settled).resolves.toMatchObject({ result: 'approved', method: 'cli' })
+    expect(presence.pendingCliConfirmation()).toBeUndefined()
+    expect(
+      presence.consume(first.id, {
+        action: 'policy.change',
+        requesterDeviceId: deviceId,
+        paramsHash: first.paramsHash,
+      }),
+    ).toEqual({ stepup: 'lpc-local', method: 'cli' })
+
+    const denied = await presence.request(request())
+    const deniedPending = presence.pendingCliConfirmation()!
+    expect(
+      presence.decideCliConfirmation({
+        nonce: deniedPending.preview.nonce,
+        previewHash: deniedPending.previewHash,
+        decision: 'deny',
+      }),
+    ).toBe('denied')
+    await expect(denied.settled).resolves.toEqual({ result: 'denied' })
+
+    const cancelled = await presence.request(request())
+    expect(presence.pendingCliConfirmation()).toBeDefined()
+    presence.cancel(cancelled.id, deviceId)
+    await expect(cancelled.settled).resolves.toEqual({ result: 'cancelled' })
+    expect(presence.pendingCliConfirmation()).toBeUndefined()
+
+    const nonCli = await service(createTestPresence())
+    expect(nonCli.presence.decideCliConfirmation({ nonce: 'a', previewHash: 'b', decision: 'approve' })).toBe('unsupported')
   })
 })
 

@@ -27,12 +27,12 @@ Latch 在你的电脑上运行一个 Host。Host 持有会话、执行权限、�
 
 | 项目 | 要求 |
 | --- | --- |
-| 系统 | macOS（完整功能）；Linux 可运行但没有本机确认；Windows 不能运行 Host（见「平台限制与尚未实现」） |
+| 系统 | macOS（完整功能）；Linux 可完整运行 Host、经 SSH 接入桌面端并用 `latch confirm` 完成本机确认；Windows 不能运行 Host（见「平台限制与尚未实现」） |
 | Node.js | 24.22.1（`.node-version`）；也接受 22.x ≥ 22.23.4 与 ≥ 26.12.1，其他版本被 `engines` 拒绝 |
 | pnpm | 11.28.6（`packageManager` 固定） |
-| 本机确认组件 | macOS 上需要 Xcode 命令行工具（`xcode-select --install`），用 `swiftc` 构建 |
+| 本机确认组件 | macOS 上需要 Xcode 命令行工具（`xcode-select --install`），用 `swiftc` 构建；Linux 默认使用 `latch confirm` 命令行本机确认 |
 | 原生连接组件 | Go 1.26.10（`.go-version`），只在构建时使用；`LATCH_RELAY_GO` 指定编译器。接受的版本见 [TESTING.md](TESTING.md) |
-| 其他设备（手机、另一台电脑）经网页或桌面端接入 | 你自己提供的 HTTPS 证书（例如 Tailscale 的 `tailscale cert`） |
+| 其他设备（手机、另一台电脑）接入 | 桌面端经 SSH 添加 Linux/macOS 电脑无需 HTTPS 证书（未配置或不可达时自动走托管 SSH 隧道）；网页与非 SSH 桌面链接需要你自己提供的 HTTPS 证书（例如 Tailscale 的 `tailscale cert`） |
 
 ## 先装好一个 Harness
 
@@ -91,7 +91,7 @@ pnpm desktop
 - 本机 ad-hoc 签名应用沿用上述 CDHash 固定。发布身份构建通过 `--presence-team <公开 Apple Team ID>` 将 Developer ID、团队与 `dev.latch.presence` 要求编入 Host 与启动器；它不会调用钥匙串或代签名，所有者签名完成前确认功能拒绝运行。已有 CDHash 数据目录须在 Host 停止后显式运行 `latch presence repin` 迁移，先写审计；同身份的后续更新不需要重新固定。身份模式不会回退到开发组件。
 - `pnpm latch presence status` 查看状态；`pnpm latch presence test` 显示一次示例确认，确认或拒绝都不改变设置。
 
-**本机确认不可用时**（Linux、未构建组件）用离线连接码连接桌面端：停止 Host，运行 `pnpm latch device enroll --offline`，再运行 `pnpm desktop`，在桌面端的连接页填写这个码。码 15 分钟内有效、只能用一次，只有桌面端接受；它依赖此刻本机没有恶意的同用户进程。浏览器与手机的连接都需要本机确认，这时无法完成。
+**本机确认不可用时**（macOS 未构建确认组件，或策略中显式停用了本机确认）用离线连接码连接桌面端：停止 Host，运行 `pnpm latch device enroll --offline`，再运行 `pnpm desktop`，在桌面端的连接页填写这个码。码 15 分钟内有效、只能用一次，只有桌面端接受；它依赖此刻本机没有恶意的同用户进程。Linux 默认启用命令行本机确认：当页面或新设备等待确认时，在独立的系统或 SSH 交互终端运行 `pnpm latch confirm`（旧数据目录可在 Host 停止后运行 `pnpm latch presence enable` 开启）。
 
 **连上之后哪些事还要确认。** 信任在连接设备时建立一次：连上的设备凭自己的权限范围工作，开始会话、放宽权限模式、批准操作都不再确认，只留审计记录。仍要在这台 Mac 上确认的只有：连接新设备与为设备增加权限，第一次使用一个自定义或本机模型服务地址、按自填的地址查找插件 Git 仓库、配置自定义插件 npm 源与放行出站地址，应用含代码的插件或更宽的页面能力，新增或放宽本机程序（MCP 服务器、Harness 命令）。代价是：拿着已解锁手机的人可以操作这台 Mac 上的 Agent，直到你移除这台设备。
 
@@ -124,7 +124,7 @@ Mac 桌面端的本机工作区和 iPhone、iPad 使用 Apple 的本机识别和
 
 也可以在 Mac 的「看板」打开待办，在发言框输入 `@`，选择带工作电脑名称的助手，写下要它做的事并发送。在系统对话框核对目标和全文后，这条待办会变为私有。目标助手只收到你刚写的那段话。在原待办点「刷新状态」可核对进展；需要审批或已经有结果时，点对应按钮去目标电脑查看。遇到「未确认送达」先刷新，仍需重试时使用原发言上的「重试」。
 
-工作电脑必须能在目标 Host 上完成新设备登记。Linux Host 当前缺少本机确认后端，即使有 HTTPS 邀请，也无法首次登记另一台 Mac。离线连接码只在目标电脑本机的桌面端使用。
+工作电脑必须能在目标 Host 上完成新设备登记。通过「设置 › 电脑 › 添加电脑」的 SSH 方式连接 Linux 或 macOS 机器时，无需配置 HTTPS 证书即可一步完成配对并直接作为「我的 Agent」与待办委托的工作电脑；经普通 HTTPS 链接配对 Linux Host 时，在目标机器的 SSH 终端运行 `pnpm latch confirm` 确认。离线连接码只在目标电脑本机的桌面端使用。
 
 机制见 [ARCHITECTURE.md](ARCHITECTURE.md#桌面端与其他电脑)，崩溃后重启与休眠见[同一文档](ARCHITECTURE.md#host-的生命周期)。
 
@@ -221,18 +221,12 @@ pnpm desktop -- --tailnet \
 - 局域网入口默认自动选择；`--native-host <具体 IP>` 与 `--native-port <端口>` 把它固定在一个地址。
 - 会话运行时，用「＋ → 照片」选择截图，或在输入框粘贴截屏，可只发图片，也可配上说明。「接下来」显示排队的消息和附件数。当前轮次支持附件时，点该条消息上的「引导」就会把截图交给正在工作的 Agent。
 
-**添加另一台电脑（桌面端）：** 一台 Mac 的桌面端可以连接另一台 Mac 的 Host。
+**添加另一台电脑（桌面端）：** 一台 Mac 的桌面端可以连接另一台 Linux 服务器或 Mac 的 Host。
 
-1. 在被连接的电脑上按上面的方法配置 HTTPS，运行 `pnpm latch device invite --code-file <新文件>`（或在它的桌面端「设置 → 设备」点「复制链接」），把文件或链接带到这台 Mac。
-2. 在这台 Mac 的「设置 → 电脑」点「添加电脑」，再点「粘贴链接」（这时才读剪贴板）或「选择文件…」。链接与连接码只由主进程读取，页面看不到。
-3. 被连接的电脑上弹出确认表单；核对两边的校验码后允许。进度、校验码和失败原因都显示在你点的那一行，悬停看下一步。
+1. **经 SSH 一键连接（推荐，无需配置 HTTPS 证书）**：这台 Mac 已能用 SSH 密钥免密码登录那台电脑时，打开「设置 → 电脑 → 添加电脑」下的「SSH 主机」，可直接输入 `user@host[:端口]` 点「连接」，或从自动列出的 `~/.ssh/config` 主机旁点「添加」（代码托管服务收在「显示全部」里）。Latch 用系统的 `ssh` 在远端自动探测常见 CLI 路径（`~/.local/bin`、`nvm`、`fnm`、`volta`、`mise`、`asdf`、`pnpm`、`linuxbrew`、`homebrew` 等），签发绑定本次设备密钥的一次性配对邀请（若那台电脑有完全访问会话正在运行则先拒绝）。远端已配置受信任 HTTPS 且可达时走证书固定的 HTTPS；未配置 HTTPS 或处于跳板机/内网后时自动建立基于本机私有 Unix 套接字的托管持久 SSH 隧道，一步完成配对并自动获得访问「我的 Agent」的完整权限。
+2. **经 HTTPS 配对链接连接**：在已配置 HTTPS 的被连接电脑上运行 `pnpm latch device invite --code-file <新文件>`（或在它的桌面端「设置 → 设备」点「复制链接」），在这台 Mac 的「设置 → 电脑 → 添加电脑」点「粘贴链接」或「选择文件…」，再在被连接的电脑上通过系统确认窗（macOS）或 `pnpm latch confirm`（Linux）核对校验码后允许。
 
-那台电脑需要本机确认组件（目前只有 macOS 有）。没有的电脑在那一行显示「不能确认新设备」，暂时还不能添加。
-
-这台 Mac 已能用 SSH 密钥免密码登录那台电脑时，可以不带文件或链接：「添加电脑」下的「SSH 主机」列出 `~/.ssh/config` 里的主机，各自写出 `ssh -G` 得到的用户与地址；看起来是代码托管服务的（用户 `git`、Gerrit 端口、`git.`、`gitlab.`、`gerrit.`、`review.` 开头的名字、公共托管站）收在「显示全部」里。点一台旁边的「添加」。Latch 用系统的 ssh 在那台电脑上运行 `latch device invite --code-file`（写进临时目录，用完即删），取回链接后同上添加；仍要在那台电脑上确认。
-
-- 那台电脑需要已配置 HTTPS、Host 在运行，并且非交互的 ssh 会话能找到 `latch` 命令：在它的「设置 → 命令行」链接后，确认 `~/.local/bin` 在非交互 shell 的 PATH 里（如写进 `~/.zshenv`）。行上分别显示「Latch 没有运行」「没有 HTTPS 地址」「找不到 latch」。
-- ssh 不会询问密码或主机密钥，也不转发 ssh-agent。行上显示「需要登录」或「主机密钥未知」时，先在终端里用 `ssh <主机>` 连接一次，并让密钥由 ssh-agent 载入；「主机密钥变了」时先查明原因。
+- ssh 不会询问密码或主机密钥，也不转发 ssh-agent。行上显示「需要登录」或「主机密钥未知」时，先在终端里用 `ssh <主机>` 连接一次，并让密钥由 ssh-agent 载入；「主机密钥变了」时先查明原因；若远端 `sshd` 禁用了端口转发（`AllowTcpForwarding no`），会提示开启本地转发。
 
 配对后，点桌面端左下角状态栏里的电脑名，再点要去的电脑。主窗口会切到那台电脑的工作区。要回来，在同一个菜单里选「这台 Mac」，刚才的页面和草稿会保留。需要并排看两台电脑时，右键另一台电脑，选「在单独窗口打开」。
 
@@ -272,6 +266,7 @@ pnpm desktop -- --tailnet \
 | `device list [--json]` | 运行中 | 列出已连接的设备 |
 | `device revoke <设备 ID>` | 运行中 | 撤销设备；由它邀请的设备降为仅查看，等待复核 |
 | `device invite [--scopes …] [--code-file <路径>]` | 运行中，已配置 HTTPS | 生成其他设备上的浏览器或桌面端使用的 HTTPS 邀请 |
+| `device invite --ssh [--public-key <SPKI>] [--scopes …] --code-file <路径>` | 运行中 | 为桌面端 SSH 连接生成回环隧道邀请（若已配置 HTTPS 同时生成 HTTPS 邀请）；指定 `--public-key` 时预批准该设备密钥（活跃完全访问会话期间拒绝） |
 | `device invite --loopback [--scopes …] [--code-file <路径>]` | 运行中 | 生成这台电脑上浏览器用的一次性链接；不给 `--scopes` 时可以申请「管理此 Host」 |
 | `device enroll --offline [--code-file <路径>]` | 已停止 | 生成桌面端用的一次性离线连接码（15 分钟） |
 | `relay list [--json]`、`relay add --file <中继文件>`、`relay remove <节点标识>` | 已停止 | 查看或修改保存的中继配置。Host 运行时在桌面端操作 |
@@ -283,6 +278,8 @@ pnpm desktop -- --tailnet \
 | `project add <路径…> [--name <名称>] [--yes]` | 已停止 | 用这些文件夹新建项目，第一个是主文件夹 |
 | `project add-folder <项目 ID> <路径…> [--yes]` | 已停止 | 把文件夹加入项目 |
 | `project remove <项目 ID> [--yes]`、`project remove-folder <项目 ID> <文件夹 ID> [--yes]` | 已停止 | 移除项目或其中一个文件夹，文件不删除 |
+| `confirm [--wait] [--deny]` | 运行中（Linux CLI 确认） | 在独立的系统或 SSH 交互终端核对并批准（或用 `--deny` 拒绝）当前待确认的本机操作；`--wait` 最多等待 60 秒 |
+| `presence enable` | 已停止（Linux） | 为旧版 `presence.backend: 'none'` 的 Linux 数据目录启用命令行本机确认 |
 | `presence status` | 任意 | 本机确认是否可用 |
 | `presence repin` | 已停止 | 重新记录本机确认组件的签名 |
 | `presence test` | 任意 | 显示一次示例本机确认 |
@@ -334,7 +331,7 @@ pnpm stop -- --reason restart           # 告诉手机与浏览器原因：resta
 
 ## 平台限制与尚未实现
 
-- **Linux**：没有本机确认。桌面端第一次连接不需要确认，之后用离线连接码；浏览器与手机无法连接，需要本机确认的操作都不可用。
+- **Linux**：使用命令行本机确认（`pnpm latch confirm`，旧数据目录可在停止 Host 后运行 `pnpm latch presence enable` 启用），尚未提供 polkit 图形确认弹窗；Mac 桌面端可直接经 SSH 免证书连接 Linux Host 部署和使用「我的 Agent」、安装飞书等插件（涉及本机确认的操作在 Linux 的独立 SSH 终端运行 `latch confirm` 批准）。
 - **Windows**：Host 依赖的每用户运行目录（`host.sock`）尚未实现，Host 无法启动。
 - **安装包与自动更新**：可生成供本机验收的 ad-hoc 签名应用；`--release` 用你的 Developer ID 签名并公证，尚未实际运行过。公证下载包与已签名的更新源尚未提供。
 - **中继**：没有官方中继，用[自己的中继](RELAY.md)（Linux 服务器或自己的 Cloudflare 账户）。

@@ -66,7 +66,7 @@ export const policySchema = z.strictObject({
   operators: z.array(z.unknown()).max(16),
   presence: z
     .strictObject({
-      backend: z.enum(['macos-helper', 'none']),
+      backend: z.enum(['macos-helper', 'cli', 'none']),
       /** Absent only in an older policy; it means the original CDHash rule. */
       mode: z.enum(['cdhash', 'identity']).optional(),
       identityHash: z
@@ -125,7 +125,7 @@ export function defaultPolicy(platform: NodeJS.Platform): Policy {
     version: 1,
     insecureLan: { enabled: false },
     operators: [],
-    presence: { backend: platform === 'darwin' ? 'macos-helper' : 'none', helperCdhash: null },
+    presence: { backend: platform === 'darwin' ? 'macos-helper' : platform === 'linux' ? 'cli' : 'none', helperCdhash: null },
     hostEgressAllow: [],
     confirmedAddresses: [],
     keyBackend: 'file',

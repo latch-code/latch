@@ -125,7 +125,7 @@ export function paramsHash(action: PresenceAction, params: Record<string, unknow
 }
 
 export interface PresenceBackend {
-  readonly kind: 'macos-helper' | 'none' | 'test'
+  readonly kind: 'macos-helper' | 'cli' | 'none' | 'test'
   availability(): Promise<PresenceAvailability>
   /** Shows the preview and asks for OS authentication. Must not throw for denials; must honour signal (abort = cancelled). */
   confirm(request: {
@@ -207,6 +207,86 @@ export async function verifyPresenceIdentity(
   return true
 }
 
+export interface PendingCliConfirmation {
+  preview: PresencePreview
+  previewHash: string
+  hashDisplay: string
+}
+
+/**
+ * Headless Linux presence confirmation over `host.sock`: holds at most one active request in memory until the owner
+ * inspects and approves or denies it in an interactive terminal (`latch confirm`), or until it expires or is cancelled.
+ */
+export class CliPresenceBackend implements PresenceBackend {
+  readonly kind = 'cli' as const
+  private active?: {
+    preview: PresencePreview
+    previewHash: string
+    hashDisplay: string
+    finish: (outcome: PresenceOutcome) => void
+  }
+
+  async availability(): Promise<PresenceAvailability> {
+    return { status: 'available', backend: 'cli' }
+  }
+
+  pending(): PendingCliConfirmation | undefined {
+    if (!this.active) return undefined
+    return {
+      preview: structuredClone(this.active.preview),
+      previewHash: this.active.previewHash,
+      hashDisplay: this.active.hashDisplay,
+    }
+  }
+
+  decide(input: { nonce: string; previewHash: string; decision: 'approve' | 'deny' }): 'approved' | 'denied' | 'mismatch' | 'none' {
+    const current = this.active
+    if (!current) return 'none'
+    if (input.nonce !== current.preview.nonce || input.previewHash !== current.previewHash) return 'mismatch'
+    if (input.decision === 'approve') {
+      current.finish({
+        result: 'approved',
+        method: 'cli',
+        nonce: current.preview.nonce,
+        previewHash: current.previewHash,
+      })
+      return 'approved'
+    }
+    current.finish({ result: 'denied' })
+    return 'denied'
+  }
+
+  confirm(request: {
+    preview: PresencePreview
+    previewHash: string
+    hashDisplay: string
+    requireBiometric: boolean
+    signal: AbortSignal
+  }): Promise<PresenceOutcome> {
+    if (request.signal.aborted) return Promise.resolve({ result: 'cancelled' })
+    this.active?.finish({ result: 'cancelled' })
+    return new Promise(resolve => {
+      let settled = false
+      const finish = (outcome: PresenceOutcome) => {
+        if (settled) return
+        settled = true
+        request.signal.removeEventListener('abort', onAbort)
+        if (this.active === entry) this.active = undefined
+        resolve(outcome)
+      }
+      const onAbort = () => finish({ result: 'cancelled' })
+      const entry = {
+        preview: request.preview,
+        previewHash: request.previewHash,
+        hashDisplay: request.hashDisplay,
+        finish,
+      }
+      this.active = entry
+      request.signal.addEventListener('abort', onAbort, { once: true })
+    })
+  }
+}
+
 /**
  * The production backends. A test backend is never constructed here: tests inject their own through dependency
  * injection, so a production Host cannot be switched to an always-approving backend.
@@ -221,8 +301,16 @@ export function createPresenceBackend(options: {
   identity?: PresenceIdentity
 }): PresenceBackend {
   const platform = options.platform ?? process.platform
+  const configured = options.policy.get().presence.backend
+  if (configured === 'none') {
+    return noneBackend({ status: 'unavailable', reason: 'disabled', message: '本机确认已在安全策略（policy.json）中停用' })
+  }
+  if (platform === 'linux') {
+    if (configured === 'cli') return new CliPresenceBackend()
+    return noneBackend({ status: 'unavailable', reason: 'platform', message: PLATFORM_MESSAGE })
+  }
   if (platform !== 'darwin') return noneBackend({ status: 'unavailable', reason: 'platform', message: PLATFORM_MESSAGE })
-  if (options.policy.get().presence.backend === 'none') {
+  if (configured !== 'macos-helper') {
     return noneBackend({ status: 'unavailable', reason: 'disabled', message: '本机确认已在安全策略（policy.json）中停用' })
   }
   return new MacHelperBackend(
@@ -437,7 +525,7 @@ export interface ConfirmationRecord extends ConfirmationTicket {
   paramsHash: string
   previewHash: string
   requesterDeviceId?: string
-  method?: 'biometric' | 'password'
+  method?: 'biometric' | 'password' | 'cli'
   failure?: 'biometry-lockout'
   settled: Promise<PresenceOutcome>
 }
@@ -511,6 +599,23 @@ export class PresenceService {
 
   availability(): Promise<PresenceAvailability> {
     return this.backend.availability()
+  }
+
+  /** Returns the pending CLI confirmation preview when this Host uses `CliPresenceBackend`, otherwise undefined. */
+  pendingCliConfirmation(): PendingCliConfirmation | undefined {
+    this.expire()
+    return this.backend instanceof CliPresenceBackend ? this.backend.pending() : undefined
+  }
+
+  /** Settles the active CLI confirmation over `host.sock`; refuses when this Host does not use `CliPresenceBackend`. */
+  decideCliConfirmation(input: {
+    nonce: string
+    previewHash: string
+    decision: 'approve' | 'deny'
+  }): 'approved' | 'denied' | 'mismatch' | 'none' | 'unsupported' {
+    this.expire()
+    if (!(this.backend instanceof CliPresenceBackend)) return 'unsupported'
+    return this.backend.decide(input)
   }
 
   /** Active full-access (L3) sessions running or waiting for approval right now. */
@@ -732,7 +837,7 @@ export class PresenceService {
   consume(
     id: string,
     binding: { action: PresenceAction; requesterDeviceId?: string; paramsHash: string },
-  ): { stepup: 'lpc-local'; method: 'biometric' | 'password' } {
+  ): { stepup: 'lpc-local'; method: 'biometric' | 'password' | 'cli' } {
     this.expire()
     const entry = this.lookup(id, binding.requesterDeviceId)
     if (!entry) throw new AppError(404, 'confirmation-not-found', '找不到该确认')

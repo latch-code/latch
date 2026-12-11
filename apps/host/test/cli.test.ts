@@ -1,5 +1,5 @@
 import { execFile, spawn, type ChildProcess } from 'node:child_process'
-import { createHash, randomUUID } from 'node:crypto'
+import { createHash, generateKeyPairSync, randomUUID } from 'node:crypto'
 import { once } from 'node:events'
 import { chmod, lstat, mkdir, mkdtemp, readFile, readdir, realpath, rm, stat, symlink, utimes, writeFile } from 'node:fs/promises'
 import { tmpdir, uptime } from 'node:os'
@@ -17,6 +17,8 @@ import { writeProjectContext } from '../src/project-context.ts'
 import { latchCodeRoot } from '../src/paths.ts'
 import { acquireDataDirLock, bootTime, readDataDirLock, writeHostState } from '../src/host-state.ts'
 import { defaultPolicy } from '../src/policy.ts'
+import { CliPresenceBackend } from '../src/presence.ts'
+import { startServer } from '../src/server.ts'
 import { runLatch, type CliIO } from '../scripts/latch.ts'
 import { runRelayCommand } from '../scripts/latch-relay.ts'
 import { pnpmFromEnvironment } from '../../../scripts/supply-canaries.ts'
@@ -1495,5 +1497,168 @@ describe('latch CLI', () => {
     } finally {
       mock.mockRestore()
     }
+  })
+})
+
+describe('Linux SSH pairing and latch confirm', () => {
+  const spkiBase64Url = () =>
+    generateKeyPairSync('ec', { namedCurve: 'prime256v1' }).publicKey.export({ format: 'der', type: 'spki' }).toString('base64url')
+
+  it('writes single or dual-mode SSH pairing links to --code-file, enforces flag combinations, and pins --public-key', async () => {
+    const noTls = await runningHost()
+    const dir = await temporaryDirectory()
+    const key = spkiBase64Url()
+
+    // Flag validations.
+    expect(await cli({ cwd: dir, tty: true }).latch('device', 'invite', '--ssh', '--data-dir', noTls.dataDir)).toBe(1)
+    expect(
+      await cli({ cwd: dir }).latch('device', 'invite', '--ssh', '--loopback', '--code-file', 'bad1', '--data-dir', noTls.dataDir),
+    ).toBe(1)
+    expect(await cli({ cwd: dir }).latch('device', 'invite', '--public-key', key, '--code-file', 'bad2', '--data-dir', noTls.dataDir)).toBe(
+      1,
+    )
+
+    const oneFile = join(dir, 'one.code')
+    expect(
+      await cli({ cwd: dir }).latch('device', 'invite', '--ssh', '--public-key', key, '--code-file', oneFile, '--data-dir', noTls.dataDir),
+    ).toBe(0)
+    const oneLines = (await readFile(oneFile, 'utf8')).trim().split('\n')
+    expect(oneLines).toHaveLength(1)
+    expect(oneLines[0]).toContain(`${noTls.host.loopbackOrigin}/link/#pair=lpi1-`)
+    const oneCode = oneLines[0]!.split('#pair=')[1]!
+
+    // A different device key cannot spend a key-bound SSH invitation.
+    const wrongKeyRes = await fetch(`${noTls.host.loopbackOrigin}/link/api/enrollments`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({
+        publicKey: spkiBase64Url(),
+        name: 'impostor',
+        invitation: oneCode,
+      }),
+    })
+    expect(wrongKeyRes.status).toBe(403)
+
+    const withTls = await runningHost({ tls: true })
+    const twoFile = join(dir, 'two.code')
+    expect(
+      await cli({ cwd: dir }).latch(
+        'device',
+        'invite',
+        '--ssh',
+        '--public-key',
+        key,
+        '--code-file',
+        twoFile,
+        '--data-dir',
+        withTls.dataDir,
+      ),
+    ).toBe(0)
+    const twoLines = (await readFile(twoFile, 'utf8')).trim().split('\n')
+    expect(twoLines).toHaveLength(2)
+    expect(twoLines[0]).toContain(`${withTls.host.tlsOrigin}/link/#pair=lpi1-`)
+    expect(twoLines[1]).toContain(`${withTls.host.loopbackOrigin}/link/#pair=lpi1-`)
+  })
+
+  it('keeps presence/pending and presence/decide on host.sock only, blocks Latch/multiplexer terminals, and approves or denies via latch confirm', async () => {
+    const root = await temporaryDirectory()
+    const dataDir = join(root, 'data')
+    const workspaceRoot = join(root, 'ws')
+    const runtimeParent = join(root, 'rt')
+    await mkdir(dataDir, { recursive: true, mode: 0o700 })
+    await mkdir(workspaceRoot, { recursive: true })
+    await mkdir(runtimeParent, { recursive: true, mode: 0o700 })
+    const started = await startServer({
+      uiDir: resolve('dist/web'),
+      port: 0,
+      demo: true,
+      dataDir,
+      workspaceRoot,
+      runtimeParent,
+      rateLimits: 'relaxed',
+      nativeNetwork: false,
+      presence: new CliPresenceBackend(),
+    })
+    cleanups.push(() => started.close())
+    await writeHostState(dataDir, {
+      version: 2,
+      pid: process.pid,
+      hostId: started.hostId,
+      instanceId: started.instanceId,
+      socketPath: started.socketPath,
+      loopbackOrigin: started.loopbackOrigin,
+      tlsOrigin: null,
+      startedAt: started.startedAt,
+      dataDir,
+    })
+
+    // Strictly refused off host.sock (`loopback-tcp`), and refused for credentialed devices even on host.sock.
+    const offPending = await fetch(`${started.loopbackOrigin}/link/api/presence/pending`)
+    expect(offPending.status).toBe(401)
+    const offDecide = await fetch(`${started.loopbackOrigin}/link/api/presence/decide`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ nonce: 'x', previewHash: '0'.repeat(64), decision: 'approve' }),
+    })
+    expect(offDecide.status).toBe(401)
+
+    // Blocked inside Latch terminals, terminal multiplexers, and non-TTY approvals.
+    expect(
+      await cli({ tty: true, typed: true, answer: true, env: { TERM_PROGRAM: 'Latch' } }).latch('confirm', '--data-dir', dataDir),
+    ).toBe(1)
+    expect(
+      await cli({ tty: true, typed: true, answer: true, env: { TMUX: '/tmp/tmux-1000/default,1,0' } }).latch(
+        'confirm',
+        '--data-dir',
+        dataDir,
+      ),
+    ).toBe(1)
+    expect(await cli({ tty: false, typed: false }).latch('confirm', '--data-dir', dataDir)).toBe(1)
+
+    // Create a browser loopback invitation and submit an enrollment so a real presence confirmation is pending!
+    const codeFile = join(root, 'browser.code')
+    expect(await cli({ cwd: root }).latch('device', 'invite', '--loopback', '--code-file', codeFile, '--data-dir', dataDir)).toBe(0)
+    const code = (await readFile(codeFile, 'utf8')).trim().split('#pair=')[1]!
+    const enrollRes = await fetch(`${started.loopbackOrigin}/link/api/enrollments`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({
+        publicKey: spkiBase64Url(),
+        name: 'Linux 浏览器',
+        invitation: code,
+      }),
+    })
+    expect(enrollRes.status).toBe(202)
+    const { enrollment } = (await enrollRes.json()) as { enrollment: { id: string } }
+
+    // Approve interactively via `latch confirm`.
+    const approver = cli({ tty: true, typed: true, answer: true })
+    expect(await approver.latch('confirm', '--data-dir', dataDir)).toBe(0)
+    expect(approver.output.stdout).toContain('允许新设备连接')
+    expect(approver.output.stdout).toContain('Linux 浏览器')
+    expect(approver.output.stdout).toContain('已批准此次确认请求。')
+
+    const statusRes = await fetch(`${started.loopbackOrigin}/link/api/enrollments/${enrollment.id}`)
+    expect(((await statusRes.json()) as { enrollment: { status: string } }).enrollment.status).toBe('approved')
+
+    // Start a second enrollment and deny it non-interactively via `latch confirm --deny`.
+    const codeFile2 = join(root, 'browser2.code')
+    expect(await cli({ cwd: root }).latch('device', 'invite', '--loopback', '--code-file', codeFile2, '--data-dir', dataDir)).toBe(0)
+    const code2 = (await readFile(codeFile2, 'utf8')).trim().split('#pair=')[1]!
+    const enrollRes2 = await fetch(`${started.loopbackOrigin}/link/api/enrollments`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({
+        publicKey: spkiBase64Url(),
+        name: '陌生浏览器',
+        invitation: code2,
+      }),
+    })
+    const { enrollment: enrollment2 } = (await enrollRes2.json()) as { enrollment: { id: string } }
+    const denier = cli({ tty: false, typed: false })
+    expect(await denier.latch('confirm', '--deny', '--data-dir', dataDir)).toBe(0)
+    expect(denier.output.stdout).toContain('已拒绝此次确认请求。')
+    const statusRes2 = await fetch(`${started.loopbackOrigin}/link/api/enrollments/${enrollment2.id}`)
+    expect(((await statusRes2.json()) as { enrollment: { status: string } }).enrollment.status).toBe('denied')
   })
 })

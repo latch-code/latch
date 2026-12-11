@@ -170,7 +170,7 @@ Latch 的安全边界是「谁能让 Host 做什么」，不是对执行代码�
   - 应用含执行内容的自定义插件（`plugin.package.apply`）；
   - 新增或放宽 MCP 服务器（`mcp.server.apply`，见 [MCP.md](./MCP.md)）；
   - 与预设不同的 Harness 命令、参数与变量，或预设命令解析到另一个程序（`harness.command.apply`，见 [HARNESSES.md](./HARNESSES.md)）。预设的原样命令与预设模型服务的 HTTPS 地址空闲时不确认，审计照写（stepup `preset` 或 `none`）；L3 运行或等待时升级为系统确认（Touch ID / 密码）并附带活跃 L3 警告。
-- **确认只在这台电脑上发起。** 只有经 `host.sock` 认证的已登记设备能发起；设备登记是唯一例外，而 `host.sock` 以外的登记还要先有一次性邀请。原生手机跨私网子网登记时，手机和 Mac 的系统确认窗口核对绑定本次登记及设备公钥的六位数字。只有通过系统确认和设备签名才完成登记。见 [手机直连](RELAY.md#同一网络怎样判断)。从未有过设备时，桌面端在 `host.sock` 上的第一次连接不需要确认。有完全访问会话在运行或等待时，匿名/未受邀的本机登记、CLI 签发邀请与首次自动登记被拒绝（409 `presence-blocked`）；已认证本机桌面端操作及桌面端邀请登记经系统确认继续，并在确认单上显示当前活跃完全访问会话警告。
+- **确认只在这台电脑上发起。** 只有经 `host.sock` 认证的已登记设备能发起；设备登记是唯一例外，而 `host.sock` 以外的登记还要先有一次性邀请。macOS 使用 `latch-presence` 原生确认窗口；Linux 默认启用命令行本机确认（`CliPresenceBackend`，`policy.json` 的 `presence.backend: 'cli'`），由本人在独立的系统或 SSH 交互终端运行 `latch confirm` 核对摘要与预览哈希后批准（禁止在 Latch 终端或 `tmux`/`screen`/`zellij` 内确认）。原生手机跨私网子网登记时，手机和 Mac 的系统确认窗口核对绑定本次登记及设备公钥的六位数字。只有通过系统确认和设备签名才完成登记。见 [手机直连](RELAY.md#同一网络怎样判断)。从未有过设备时，桌面端在 `host.sock` 上的第一次连接不需要确认。有完全访问会话在运行或等待时，匿名/未受邀的本机登记、CLI 签发邀请（含 `--ssh --public-key` 预批准邀请）与首次自动登记被拒绝（409 `presence-blocked`）；已认证本机桌面端操作及桌面端邀请登记经系统确认继续，并在确认单上显示当前活跃完全访问会话警告。
 - **不弹确认的操作只留审计。** 开始 Agent、放宽模式、批准操作、改 Harness 的名称与开关：Agent 是没有沙箱的可信代码，审批是人选择的看管程度。
 - **先审计再执行。** 授予或执行权限的操作先写入审计记录，写入失败则拒绝执行；降低权限的操作从不因审计失败而受阻。
 
@@ -993,7 +993,7 @@ ACP 在普通会话更新时复用已序列化的回执。新增或修改输入�
 
 ## 桌面端与其他电脑
 
-桌面端除了经 `host.sock` 连接这台 Mac 的 Host，还可以经 HTTPS 连接其他电脑的 Host（`apps/desktop/src/computers.cjs`、`remote-proxy.cjs`）。每台 Host 仍是自己会话的唯一权威，Host 之间互不登记，也没有跨电脑的会话。
+桌面端除了经 `host.sock` 连接这台 Mac 的 Host，还可以经 HTTPS 或托管 SSH 隧道连接其他电脑的 Host（`apps/desktop/src/computers.cjs`、`remote-proxy.cjs`、`ssh-computers.cjs`）。每台 Host 仍是自己会话的唯一权威，Host 之间互不登记，也没有跨电脑的会话。
 
 **列表属于桌面端。** `userData/computers.json`（0600，原子写入，严格校验，不含凭据）最多 16 条记录，可添加 15 台其他电脑。
 
@@ -1008,15 +1008,15 @@ ACP 在普通会话更新时复用已序列化的回执。新增或修改输入�
 - 主进程先读那台 Host 的 `GET /health` 得到 hostId（这台 Mac 自己与已添加的电脑被拒绝），再为它新生成设备密钥并登记；确认在那台电脑上用它自己的本机确认完成。
 - 凭据存入 `latch-devices/<hostId>.json`（safeStorage，0600），一台电脑一份，从不复制给另一台。成功后剪贴板里仍是这条链接时清除。
 
-**经 SSH 添加**（`ssh-computers.cjs`）。主进程读 `~/.ssh/config` 与它的 `Include`（一层，相对 `~/.ssh`，可用通配），取具体的别名（跳过含 `*`、`?`、`!` 的模式，最多 128 个），在页面打开「添加电脑」时逐个运行 `ssh -G -o CanonicalizeHostname=no -- <别名>`（只打印生效的配置、不连接、不查 DNS；同一份环境白名单，8 个并行，每个 3 秒、64 KiB 封顶；失败时用 Host 块里的第一个 User 与 HostName）。`Match exec` 照常运行本人配置里的命令。生效用户为 `git`、端口 29418、别名或主机名是公共托管站、`git`/`github`/`gitlab`/`gitea`/`gerrit`/`bitbucket`/`codeberg`，或以 `git.`、`gitlab.`、`gerrit.`、`review.` 开头的标 `hidden`，页面收在「显示全部」里。页面只拿到别名、与本机登录名不同的用户、与别名不同的主机名和 `hidden`，没有密钥路径或其他指令；不显示的先排，各按别名，最多 64 个；列表不保存。读不到时列表为空，页面不显示这一组。用 `--latch-user-data` 指定独立目录（测试）时不读 `~/.ssh`。
+**经 SSH 添加与托管 SSH 隧道**（`ssh-computers.cjs`）。主进程读 `~/.ssh/config` 与它的 `Include`（一层，相对 `~/.ssh`，可用通配），取具体的别名（跳过含 `*`、`?`、`!` 的模式，最多 128 个），在页面打开「添加电脑」时逐个运行 `ssh -G -o CanonicalizeHostname=no -- <别名>`（只打印生效的配置、不连接、不查 DNS；同一份环境白名单，8 个并行，每个 3 秒、64 KiB 封顶；失败时用 Host 块里的第一个 User 与 HostName），并以配置文件与 `Include` 文件的 `(path, size, mtimeMs)` 签名在内存缓存解析结果，文件一旦修改即刻失效。`Match exec` 照常运行本人配置里的命令。生效用户为 `git`、端口 29418、别名或主机名是公共托管站、`git`/`github`/`gitlab`/`gitea`/`gerrit`/`bitbucket`/`codeberg`，或以 `git.`、`gitlab.`、`gerrit.`、`review.` 开头的标 `hidden`，页面收在「显示全部」里。页面只拿到别名、与本机登录名不同的用户、与别名不同的主机名和 `hidden`，没有密钥路径或其他指令；不显示的先排，各按别名，最多 64 个；列表不保存。「SSH 主机」组顶部始终提供直连输入，支持直接输入 `[user@]host[:端口]` 或 `[user@][ipv6][:端口]`。用 `--latch-user-data` 指定独立目录（测试）时不读 `~/.ssh`。
 
-- 点别名与添加一样要一秒内的真实点按；主进程只接受 `^[A-Za-z0-9][A-Za-z0-9._-]*$` 且在自己读到的别名里（含 `hidden`，只解析配置、不运行 ssh），忙、只读与数量上限先拒绝，再运行 ssh，被拒绝的添加不会在那台电脑上生成邀请。
-- `/usr/bin/ssh -T -o BatchMode=yes -o ConnectTimeout=10 -o ControlMaster=no -o ClearAllForwardings=yes -o ForwardAgent=no -o ForwardX11=no -o PermitLocalCommand=no -o RemoteCommand=none -o RequestTTY=no -- <别名> "sh -c '…'"`：主机密钥按本人配置核对（未知或变了都失败），环境只留 `PATH`、`HOME`、`USER`、`LOGNAME`、`SSH_AUTH_SOCK`、`TMPDIR`，stdin 关闭。远端固定脚本只找远端 PATH 上的 `latch`，用 `mktemp -d` 的私有目录运行 `latch device invite --scopes view,run,approve:standard,approve:elevated --code-file "$d/code"`（与「复制链接」相同的权限），把文件打到 stdout，任何情况（含信号）都删掉目录；脚本里没有页面给的内容。
-- 邀请只经 ssh 通道进入主进程内存，然后走与剪贴板相同的添加路径（`GET /health`、hostId 拒绝、那台电脑的本机确认）。它不进日志、参数、环境、错误或页面。stdout 超过 4 KiB 或 30 秒未结束时杀掉 ssh；「取消」也杀掉它。
-- 失败只回主进程自己的码：ssh 退出 255 按它的诊断分成 `ssh-host-key-changed`（先判）、`ssh-host-key-unknown`、`ssh-login` 与 `ssh-unreachable`；远端脚本退出 3 为 `ssh-latch-missing`。邀请失败时（CLI 一律退出 1）脚本再问 `latch status --json`：没有运行为 5 `ssh-host-unavailable`，运行且 CLI 的说明提到 HTTPS 为 6 `ssh-no-https`，其余为 7 `ssh-invite-failed`；超时 `ssh-timeout`，其余 `ssh-failed`。远端与 ssh 的原文留在那边或主进程内存里，不转给页面。
+- 点别名或提交 SSH 地址与添加一样要一秒内的真实点按或回车；主进程校验目标为合法别名或不含前导 `-`、空格、通配符与 shell 语法的 `[user@]host[:端口]`，忙、只读与数量上限先拒绝，再生成该电脑专属的 P-256 设备密钥并运行 ssh，被拒绝的添加不会在那台电脑上生成邀请。
+- `/usr/bin/ssh -T -o BatchMode=no -o NumberOfPasswordPrompts=2 -o ConnectTimeout=10 -o ControlMaster=auto -o ControlPath=/tmp/latch-ctl-XXXXXX/m -o ControlPersist=60 -o ClearAllForwardings=yes -o ForwardAgent=no -o ForwardX11=no -o PermitLocalCommand=no -o RemoteCommand=none -o RequestTTY=no [-p <端口>] -- <目标> "sh -c '…'"`：环境只留 `PATH`、`HOME`、`USER`、`LOGNAME`、`SSH_AUTH_SOCK`、`TMPDIR` 与指向本机 `0700` 临时目录内纯 POSIX `/bin/sh` + `0600` 命名管道桥接脚本的 `SSH_ASKPASS` / `SSH_ASKPASS_REQUIRE=force`（无需内置 Node，密码与口令不进参数、环境变量、日志与磁盘），stdin 关闭。已免密且主机密钥已知时直接无感通过；首次连接未知主机密钥时提取算法与 `SHA256:`/`MD5:` 指纹交由这台 Mac 页面经一次真实手势确认（主机密钥变了仍由 OpenSSH 直接拒绝为 `ssh-host-key-changed`）；需要输入登录密码、私钥口令或 2FA 动态验证码时在当前添加行展开输入框（等待输入期间暂停 30 秒网络超时，给予 2 分钟输入窗口）。密码登录默认勾选「同时配置免密公钥」：本机 `safeStorage` 可用时，主进程在 `<userData>/latch-ssh/`（`0700`，排除在时间机器备份外）用 `ssh-keygen` 生成经随机 256 位口令加密落盘的 `id_ed25519`（`0600`），口令仅经 `safeStorage` 加密存为 `passphrase.enc`（`0600`），随后复用已认证的 `0600` `ControlMaster` 套接字把公钥幂等写入远端 `~/.ssh/authorized_keys`（`0700` 目录、`0600` 文件），并在添加结束时关闭临时 `ControlMaster`。远端邀请脚本先探测非交互 Linux/macOS 常见安装路径（`~/.local/bin`、`pnpm`、`volta`、`asdf`、`mise`、`fnm`、`nvm`、`linuxbrew`、`homebrew`、`/usr/local/bin`），不改远端 shell 配置文件；再用 `mktemp -d` 的私有目录运行 `latch device invite --ssh --public-key <SPKI> --scopes view,run,approve:standard,approve:elevated --code-file "$d/code"`（远端 `latch` 为旧版不识别 `--ssh` 时自动退回经典 `--scopes`），把文件打到 stdout，任何情况（含信号）都删掉目录。
+- `--ssh --public-key <SPKI>` 在远端经 `host.sock` 签发 2 分钟有效、绑定该设备公钥 SHA-256 的预批准一次性邀请（活跃 L3 会话运行或等待审批时拒绝签发与核销，返回 409 `presence-blocked`，远端脚本退出 8；核销记 `stepup: 'shell-local'`，同时授予 `dataScope: 'all'` 以便访问「我的 Agent」与工作电脑委托）：始终生成回环入口邀请，若远端配置了 HTTPS 则同时生成互为兄弟单次失效的 HTTPS 邀请。
+- 远端提供 HTTPS 邀请时主进程优先尝试 HTTPS 直连固定证书；若远端未配置 HTTPS，或 HTTPS 地址不可达、证书不受信任（如跳板机后、内网无证书 Linux 机器），主进程自动回退到托管持久 SSH 隧道（`kind: 'ssh'`，`computers.json` 保存 `sshTarget` 与 `http://h-<hostId>.localhost:<port>`，`latch-devices/<hostId>.json` 以设备私钥 HMAC 密封 `{ kind: 'ssh', sshTarget, origin, managedKey? }`）：用 `ssh -N -T … -o ExitOnForwardFailure=yes -o StreamLocalBindMask=0177 -o StreamLocalBindUnlink=yes [-i <latch-ssh/id_ed25519>] -L /tmp/latch-ssh-XXXXXX/t.sock:127.0.0.1:<远端回环端口> -- <目标>` 把本机 0700 目录内的 0600 Unix 域套接字转发到远端 Host 的 `loopback-tcp` 入口（`managedKey: true` 时在建连瞬间按需经 `safeStorage` 解密口令喂给 `SSH_ASKPASS` 解锁托管私钥，不保明文口令与明文私钥；绝不触碰远端 `host.sock`，不开本机 TCP 端口），所有 HTTP keep-alive 请求与 SSE 事件流在单条 SSH 连接上多路复用并在断线或休眠唤醒时无感自动重连，远端 Host 仍按 `isLocalListener === false` 的远程设备边界与 `latch_<hostId8>` Cookie 隔离权限。
+- 失败只回主进程自己的码：ssh 退出 255 按它的诊断分成 `ssh-host-key-changed`（先判）、`ssh-host-key-unknown`、`ssh-login`、`ssh-forward-failed` 与 `ssh-unreachable`；远端脚本退出 3 为 `ssh-latch-missing`、5 为 `ssh-host-unavailable`、6 为 `ssh-no-https`、7 为 `ssh-invite-failed`、8 为 `presence-blocked`；无效目标为 `ssh-target-invalid`，超时 `ssh-timeout`，其余 `ssh-failed`。远端与 ssh 的原文留在那边或主进程内存里，不转给页面。
 
 **添加失败的码。** 剪贴板里没有链接为 `invalid-link`，文件不是连接文件为 `invalid-file`、读不到为 `file-unreadable`；hostId 是这台 Mac 自己为 `computer-self`、已在列表里为 `computer-added`。页面按码从 `securityCopy.ts` 的 `describeAddFailure` 取短标签与下一步，主语是那台电脑。
-- 非交互 ssh 的 PATH 通常不含 `~/.local/bin`，那台电脑需让非交互 shell 也能找到 `latch`（如 `~/.zshenv`）；Latch 不改远端的 PATH 或配置。
 
 **来源与分区。** 这台 Mac 的页面是 `latch://app/`。每台其他电脑的页面是 `latch://h-<hostId>/`，在自己的会话分区 `persist:latch-host-<hostId>` 里。页面存储、缓存（含 `latch:` 页面脚本的 V8 代码缓存）与协议处理互不相通，主窗口和单独打开的窗口都遵守同样的规则。
 
@@ -1033,9 +1033,9 @@ ACP 在普通会话更新时复用已序列化的回执。新增或修改输入�
 
 **恢复工作台页面。** 渲染进程退出或顶层工作台文档加载失败时，主进程在原窗口、原分区向该电脑的 `/link/` 发起 GET。每分钟最多自动尝试一次。再次失败时，原生对话框可「重新载入」或「回到起始页」，菜单也可重新载入。「回到起始页」只清当前设备在该视图的会话选择并打开 Code 起始页，原来的回执和已经保存的文字草稿都可读回。未选中的其他电脑视图出错后回收，下次切到它时重新打开。Host 上的工作继续执行，未确认的提交沿用页面原有的回执核对规则。
 
-**转发。** 主进程用 Node 的 HTTPS（自带根证书加系统信任库）按请求的来源选凭据，只附加那台 Host 的 Cookie `__Host-latch_<hostId8>`。
+**转发。** HTTPS 电脑由主进程用 Node 的 HTTPS（自带根证书加系统信任库）按请求的来源选凭据，只附加那台 Host 的 Cookie `__Host-latch_<hostId8>`；SSH 隧道电脑经本机 0600 Unix 域套接字转发到远端 `loopback-tcp`，附加 `latch_<hostId8>`。
 
-- 连接按电脑与固定的证书分池复用：每个新连接先核对证书再写请求，不跨电脑、不跨证书复用，不恢复 TLS 会话。只有不是事件流的 GET、HEAD、OPTIONS 复用；同时最多 6 个，再多的另开连接而不排队；空闲 30 秒关闭（短于 Host 的 65 秒）。凭据续期、连接出错或核对失败后旧连接不再复用；换证书或移除电脑时全部断开。
+- 连接按电脑分池复用（HTTPS 同时绑定固定的证书：每个新连接先核对证书再写请求，不跨电脑、不跨证书复用，不恢复 TLS 会话）。所有非事件流、非流式上传（`bodyStream`）的请求均复用 keep-alive 连接池；同时最多 8 个，再多的另开连接而不排队；空闲 30 秒关闭（短于 Host 的 65 秒）。当池中空闲连接恰被对端关闭（`reusedSocket` 上的 `ECONNRESET` / `EPIPE`）时，仅幂等的 GET、HEAD、OPTIONS 自动换新连接重试一次，写请求绝不自动重放。凭据续期、连接出错或核对失败后旧连接不再复用；换证书或移除电脑时全部断开。
 
 - 页面带来的 Cookie、`Authorization`、`Origin`、`Referer` 与 `sec-*` 一律丢弃，响应里的 `Set-Cookie` 不交给页面。
 - 主进程在 `renewAfter` 时续期。写请求不重放：只在 Host 以 `renewal-required` 拒绝后重发一次。
@@ -1149,7 +1149,8 @@ Host 约每 40ms 合并一次变化，把选中会话的状态推送给订阅它
 | `GET /devices`、`DELETE /devices/:id` | `admin` 或匿名 | 设备列表、撤销；撤销当前设备用 `/devices/current` |
 | `PATCH /devices/:id` | `admin`；授予权限或扩大数据范围需本机与本机确认 | 调整权限与数据范围 |
 | `PATCH /devices/:id/name`、`GET /enrollments` | 本机 `admin` | 重命名任一设备；仍在等待的登记 |
-| `POST /pairings` | 本机 `admin` 或匿名 | 配对邀请 `{ scopes?, target? }`；未配置 HTTPS 入口时 409 `tls-not-configured`。桌面端只由主进程调用 |
+| `POST /pairings` | 本机 `admin` 或匿名 | 配对邀请 `{ scopes?, target?, publicKey? }`；`target: 'tls'` 未配置 HTTPS 入口时 409 `tls-not-configured`，`target: 'ssh'` 同时签发回环与（如已配置）HTTPS 邀请并可绑定 `publicKey` 预批准（L3 活跃时 409 `presence-blocked`）。桌面端只由主进程调用 |
+| `GET /presence/pending`、`POST /presence/decide` | 仅 `host.sock` 匿名命令行（带设备凭据的请求 403 `cli-only`，其他入口 404） | Linux 命令行本机确认（`latch confirm`）读取当前待确认预览与按 `nonce` + `previewHash` 提交批准或拒绝 |
 | `GET /native/info`、`/native/pairings…`、`/native/relays…`（含 `PATCH /native/relays/:id` 停用与启用、`POST /native/relays/:id/test` 测试）、`/native/relay-requests/:id`、`PUT /native/official-relay`、`DELETE /native/directory` | 本机 `admin`（`GET /native/info`：任何 `admin` 设备，或本机匿名；测试：本机 `admin` 或本机匿名）；添加中继需本机确认 | 手机配对二维码、设置 › 连接转发（[RELAY.md](RELAY.md)）。签发二维码要先打开局域网入口：没有网络时 409 `native-no-lan`；入口在 iPhone 的数据线热点上时回执带 `cable: true`（[RELAY.md](RELAY.md#同一网络怎样判断)）；桌面端配对在完全访问会话运行期间可继续并在系统确认单附带 L3 警告，匿名/未受邀登记仍返回 409 `presence-blocked` |
 | `/native/pairing`、`/native/verification…`、`/native/revocation…`、`/native/address-book`、`/native/proximity`、`/native/bulk`、`/native/bulk-upload` | 原生连接上的设备 | 手机 App 的验证窗口、撤销通知、地址簿、文件传输与附件上传 |
 | `GET`/`DELETE /confirmations/:id` | 发起确认的设备 | 查询或取消本机确认 |
@@ -1274,11 +1275,11 @@ Latch 不再提供个人助手、助手群聊与它们的定时任务，数据�
 | 项目 | 原因 |
 | --- | --- |
 | `host.sock` 对端进程身份检查、按会话标记识别进程 | 需要签名的原生扩展 |
-| 浏览器里的多台电脑、桌面端经原生链路或中继连接其他电脑（直连与中继竞速）、跨电脑会话 | 不提供或尚未实现：浏览器保持严格同源；桌面端只走运营者证书的 HTTPS，还没有接入 link-client |
+| 浏览器里的多台电脑、桌面端经原生链路或中继连接其他电脑（直连与中继竞速）、跨电脑会话 | 不提供或尚未实现：浏览器保持严格同源；桌面端走运营者证书的 HTTPS 或托管 SSH 隧道，还没有接入 link-client |
 | 回环请求的额外绑定值或设备签名 | 未实现（见「不防御的情况」） |
-| Linux（polkit）与 Windows（Windows Hello）本机确认 | 未实现；这些系统上本机确认不可用，可用离线连接码登记桌面端，回环与 HTTPS 上的登记无法完成 |
+| Linux（polkit 图形弹窗）与 Windows（Windows Hello）系统级弹窗确认 | 未实现；Linux 提供交互终端 `latch confirm` 命令行本机确认与 SSH 单步密钥绑定配对，Windows 尚无本机确认 |
 | 在 macOS 以外从桌面端打开浏览器 | 未实现；改用 `pnpm latch device invite --loopback` |
-| 无界面服务器的确认通道（独立系统用户、命令行确认） | 未实现，`policy.json` 的 `operators` 被忽略；Linux 服务器建议用独立系统用户运行 Host |
+| 独立系统用户的操作员委托确认（`policy.json` 的 `operators`） | 未实现，`policy.json` 的 `operators` 被忽略；Linux 服务器建议用独立系统用户运行 Host，并在 SSH 终端用 `latch confirm` 完成确认 |
 | 正式安装包 | 本机 ARM64 Latch.app 使用 ad-hoc 签名；`--release` 的 Developer ID 签名与公证路径尚未实际运行，发布下载尚未提供，登录项只登记应用包 |
 | asar 完整性、桌面设备的 Secure Enclave 密钥 | 打包已验证 RunAsNode、NodeOptions 和 NodeCliInspect 关闭。发行包的 asar 校验与桌面硬件密钥仍待实现 |
 | 系统 Keychain 保存 Host 身份与密钥 | 需要签名的 Host 程序；目前为数据目录内的 0600 文件 |

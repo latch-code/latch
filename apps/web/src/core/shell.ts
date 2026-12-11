@@ -254,13 +254,24 @@ export type { ComputerState } from '@latch-code/protocol'
 /** A computer as the desktop app's pages see it (`ComputerSummary` in @latch-code/protocol). */
 export type ComputerView = ComputerSummary
 
+export type SshPromptView =
+  | { id: string; kind: 'host-key'; keyFingerprint: string }
+  | { id: string; kind: 'password' | 'passphrase' | 'otp'; retry?: boolean; canBootstrapKey?: boolean }
+
 export interface ComputersView {
   computers: ComputerView[]
   /**
    * Only on this Mac's own page: an addition in progress, and the code to compare once it waits on the other computer.
-   * Over SSH (`alias`) it first fetches that computer's link (`ssh`, no address yet).
+   * Over SSH (`alias` or `sshTarget`) it first fetches that computer's link (`ssh`, no address yet).
    */
-  adding?: { stage: 'ssh' | 'checking' | 'waiting'; origin?: string; alias?: string; fingerprint?: string } | null
+  adding?: {
+    stage: 'ssh' | 'checking' | 'waiting'
+    origin?: string
+    alias?: string
+    sshTarget?: string
+    fingerprint?: string
+    prompt?: SshPromptView
+  } | null
   /** Only on this Mac's own page: another computer's credentials could not be opened, so the list is read-only. */
   problem?: 'credentials'
 }
@@ -314,8 +325,10 @@ export interface ShellComputers {
   cancelAdd?(): Promise<ComputerResult>
   /** This Mac's page: the SSH aliases main read from ~/.ssh/config (never a key path or another setting). */
   sshHosts?(): Promise<SshHostView[]>
-  /** This Mac's page: main runs ssh to that alias, gets a one-time link there and adds it as it adds a copied one. */
-  addOverSsh?(alias: string): Promise<ComputerResult>
+  /** This Mac's page: main runs ssh to that alias or `user@host[:port]`, gets a one-time link and connects via HTTPS or SSH tunnel. */
+  addOverSsh?(target: string): Promise<ComputerResult>
+  /** This Mac's page: answers an interactive SSH prompt (unknown host key, password, passphrase or 2FA OTP) during `addOverSsh`. */
+  answerSshPrompt?(promptId: string, input: { accept?: boolean; secret?: string; installKey?: boolean }): Promise<ComputerResult>
   trustCertificate?(hostId: string): Promise<ComputerResult>
   remove?(hostId: string): Promise<ComputerResult>
 }

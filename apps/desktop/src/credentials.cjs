@@ -11,6 +11,8 @@ const DEVICE_ID = /^dev_[A-Za-z0-9_-]{22}$/
 const CREDENTIAL = /^ldc1\.dev_[A-Za-z0-9_-]{22}\.[A-Za-z0-9_-]{43}$/
 const NO_SECURE_STORAGE = '此系统没有可用的安全存储，Latch 桌面端拒绝保存设备凭据。'
 const FINGERPRINT = /^(?:[0-9A-F]{2}:){31}[0-9A-F]{2}$/u
+const SSH_TARGET_TEXT =
+  /^(?:[A-Za-z0-9._][A-Za-z0-9._-]{0,63}@)?(?:\[[0-9a-fA-F:]+\]|[A-Za-z0-9][A-Za-z0-9._-]{0,252})(?::[1-9][0-9]{0,4})?$/u
 
 /** Exactly an HTTPS origin, as `URL.origin` writes it. */
 function isHttpsOrigin(value) {
@@ -23,24 +25,84 @@ function isHttpsOrigin(value) {
   }
 }
 
+/** Exactly a Host's loopback origin `http://h-<hostId>.localhost:<port>`, used only inside a managed SSH tunnel. */
+function isSshLoopbackOrigin(value, hostId) {
+  if (typeof value !== 'string' || value.length > 512) return false
+  try {
+    const url = new URL(value)
+    const port = Number(url.port)
+    return (
+      url.protocol === 'http:'
+      && url.origin === value
+      && url.hostname === `h-${hostId}.localhost`
+      && Number.isInteger(port)
+      && port >= 1
+      && port <= 65535
+    )
+  } catch {
+    return false
+  }
+}
+
+function isValidSshTargetText(value) {
+  if (typeof value !== 'string' || value.length === 0 || value.length > 256 || !SSH_TARGET_TEXT.test(value)) return false
+  const portMatch = /:(\d+)$/u.exec(value)
+  if (portMatch && !value.endsWith(']')) {
+    const bracketClose = value.lastIndexOf(']')
+    const colon = value.lastIndexOf(':')
+    if (bracketClose < 0 || colon > bracketClose) {
+      const port = Number(portMatch[1])
+      if (port < 1 || port > 65535) return false
+    }
+  }
+  return true
+}
+
 /**
- * Where another computer's credential may go: its HTTPS origin and the SHA-256 of its certificate. Kept inside the
- * encrypted record and tied to the device key by an HMAC, so neither `computers.json` nor a changed ciphertext can
- * redirect the credential.
+ * Where another computer's credential may go: either its HTTPS origin and the SHA-256 of its certificate, or its
+ * SSH target and loopback origin for a managed SSH tunnel. Kept inside the encrypted record and tied to the device key
+ * by an HMAC, so neither `computers.json` nor a changed ciphertext can redirect the credential.
  */
 function bindingMac(privatePem, hostId, binding) {
   const key = crypto.createHash('sha256').update(privatePem).digest()
-  return crypto.createHmac('sha256', key).update(`latch-binding-v1|${hostId}|${binding.origin}|${binding.certificate}`).digest('base64url')
+  const payload =
+    binding.kind === 'ssh'
+      ? `latch-binding-ssh-v1|${hostId}|${binding.sshTarget}|${binding.origin}${binding.managedKey === true ? '|managed-key' : ''}`
+      : `latch-binding-v1|${hostId}|${binding.origin}|${binding.certificate}`
+  return crypto.createHmac('sha256', key).update(payload).digest('base64url')
 }
 
-function validBinding(value) {
-  return Boolean(
-    value
-    && typeof value === 'object'
-    && isHttpsOrigin(value.origin)
-    && typeof value.certificate === 'string'
-    && FINGERPRINT.test(value.certificate),
+function validBinding(value, hostId) {
+  if (!value || typeof value !== 'object') return false
+  if (value.kind === 'ssh') {
+    return (
+      isValidSshTargetText(value.sshTarget)
+      && (hostId === undefined ? typeof value.origin === 'string' : isSshLoopbackOrigin(value.origin, hostId))
+      && (value.managedKey === undefined || typeof value.managedKey === 'boolean')
+    )
+  }
+  return (
+    value.kind === undefined && isHttpsOrigin(value.origin) && typeof value.certificate === 'string' && FINGERPRINT.test(value.certificate)
   )
+}
+
+/** @typedef {{ origin: string, certificate: string } | { kind: 'ssh', sshTarget: string, origin: string, managedKey?: boolean }} CredentialBinding */
+
+/**
+ * @param {any} value
+ * @returns {CredentialBinding | undefined}
+ */
+function normalizeBinding(value) {
+  if (!value || typeof value !== 'object') return undefined
+  if (value.kind === 'ssh') {
+    return {
+      kind: /** @type {const} */ ('ssh'),
+      sshTarget: String(value.sshTarget),
+      origin: String(value.origin),
+      ...(value.managedKey === true ? { managedKey: true } : {}),
+    }
+  }
+  return { origin: String(value.origin), certificate: String(value.certificate) }
 }
 
 function base32(bytes) {
@@ -171,7 +233,7 @@ async function openCredentialStore({
   if (!HOST_ID.test(hostId)) throw new Error('hostId 格式不正确')
   await ensurePrivateDirectory(directory, uid)
   const file = join(directory, `${hostId}.json`)
-  /** @typedef {{ key: ReturnType<typeof deviceKeyFrom>, deviceId?: string, credential?: string, binding?: { origin: string, certificate: string } }} StoredRecord */
+  /** @typedef {{ key: ReturnType<typeof deviceKeyFrom>, deviceId?: string, credential?: string, binding?: CredentialBinding }} StoredRecord */
   /** @type {StoredRecord | undefined} */
   let record = await load()
   let writes = Promise.resolve()
@@ -202,8 +264,8 @@ async function openCredentialStore({
       if (value.binding !== undefined) {
         try {
           const parsed = JSON.parse(safeStorage.decryptString(Buffer.from(String(value.binding), 'base64')))
-          const candidate = { origin: parsed?.origin, certificate: parsed?.certificate }
-          if (validBinding(candidate) && parsed.mac === bindingMac(pem, hostId, candidate)) binding = candidate
+          const candidate = normalizeBinding(parsed)
+          if (candidate && validBinding(candidate, hostId) && parsed.mac === bindingMac(pem, hostId, candidate)) binding = candidate
           else log('另一台电脑的地址与证书记录无法核对，已忽略')
         } catch {
           log('另一台电脑的地址与证书记录无法读取，已忽略')
@@ -289,18 +351,18 @@ async function openCredentialStore({
       return record?.binding === undefined ? undefined : { ...record.binding }
     },
     /** Replaces key and credential after a completed enrollment (each enrollment uses a fresh key), with the binding. */
-    /** @param {{ key: ReturnType<typeof deviceKeyFrom>, deviceId: string, credential: string, binding?: { origin: string, certificate: string } }} input */
+    /** @param {{ key: ReturnType<typeof deviceKeyFrom>, deviceId: string, credential: string, binding?: CredentialBinding }} input */
     commit({ key, deviceId, credential, binding }) {
       if (!DEVICE_ID.test(deviceId) || !CREDENTIAL.test(credential) || !credential.startsWith(`ldc1.${deviceId}.`)) {
         return Promise.reject(new Error('Host 返回的设备凭据格式不正确'))
       }
-      if (binding !== undefined && !validBinding(binding)) return Promise.reject(new Error('电脑地址或证书格式不正确'))
+      if (binding !== undefined && !validBinding(binding, hostId)) return Promise.reject(new Error('电脑地址或证书格式不正确'))
       return serialized(async () => {
         const next = {
           key,
           deviceId,
           credential,
-          ...(binding ? { binding: { origin: binding.origin, certificate: binding.certificate } } : {}),
+          ...(binding ? { binding: normalizeBinding(binding) } : {}),
         }
         await persist(next)
         record = next
@@ -324,8 +386,8 @@ async function openCredentialStore({
     setBinding(binding) {
       return serialized(async () => {
         const current = requireCredential()
-        if (!validBinding(binding)) throw new Error('电脑地址或证书格式不正确')
-        const next = { ...current, binding: { origin: binding.origin, certificate: binding.certificate } }
+        if (!validBinding(binding, hostId)) throw new Error('电脑地址或证书格式不正确')
+        const next = { ...current, binding: normalizeBinding(binding) }
         await persist(next)
         record = next
       })

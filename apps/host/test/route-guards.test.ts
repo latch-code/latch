@@ -338,6 +338,42 @@ describe('route guards', () => {
         },
       ],
       [
+        'POST',
+        'pairings',
+        { target: 'ssh' },
+        {
+          desktop: [403, 'cli-only'],
+          browser: [403, 'local-only'],
+          anonymous: [201],
+        },
+      ],
+      [
+        'GET',
+        'presence/pending',
+        undefined,
+        {
+          anonymous: [200],
+          desktop: [403, 'cli-only'],
+          member: [403, 'cli-only'],
+          loopback: [401, 'unauthorized'],
+          browser: [404, 'not-found'],
+          phone: [404, 'not-found'],
+        },
+      ],
+      [
+        'POST',
+        'presence/decide',
+        { nonce: 'n'.repeat(22), previewHash: '0'.repeat(64), decision: 'approve' },
+        {
+          anonymous: [409, 'presence-unavailable'],
+          desktop: [403, 'cli-only'],
+          member: [403, 'cli-only'],
+          loopback: [401, 'unauthorized'],
+          browser: [404, 'not-found'],
+          phone: [404, 'not-found'],
+        },
+      ],
+      [
         'GET',
         'native/info',
         undefined,

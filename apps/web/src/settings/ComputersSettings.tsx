@@ -1,10 +1,17 @@
-import { useEffect, useId, useState, type ReactNode } from 'react'
+import { Fragment, useEffect, useId, useState, type ReactNode } from 'react'
 
 import { Button, Collapse, CopyGlyph, FileGlyph, InlineNotice, StatusWord, LaptopGlyph, TerminalGlyph, Tooltip } from '@latch-code/ui'
 import { ConfirmDialog } from '../components/overlays.tsx'
 import { describeAddFailure, describeFailure } from '../core/securityCopy.ts'
 import { computerState } from '../core/computers.ts'
-import { shellComputers, type ComputersView, type ComputerView, type ShellComputers, type SshHostView } from '../core/shell.ts'
+import {
+  shellComputers,
+  type ComputersView,
+  type ComputerView,
+  type ShellComputers,
+  type SshHostView,
+  type SshPromptView,
+} from '../core/shell.ts'
 import { IconTile, NavRow, NoteLine, ObjectRow, SettingsGroup, SettingsRow, SkeletonRows } from './common.tsx'
 import { useSectionRead } from './sectionMemory.ts'
 import { MessageError } from '../core/api.ts'
@@ -45,8 +52,24 @@ const COPY = defineCopy(
     removeTitle: (name: string) => `移除 ${name}？`,
     removeThere: (name: string) => `在 ${name} 的 设置 › 设备 里移除这台设备。`,
     sshHosts: 'SSH 主机',
+    sshCustomTitle: 'SSH 地址',
+    sshCustomPlaceholder: 'user@host 或别名（可选 :端口）',
+    sshConnect: '连接',
     sshAdd: '添加',
     showAll: '显示全部',
+    sshLabel: (target: string) => `SSH · ${target}`,
+    sshPasswordNeeded: '需要输入 SSH 密码',
+    sshPassphraseNeeded: '需要输入私钥口令',
+    sshOtpNeeded: '需要输入动态验证码',
+    sshAuthRetry: '认证未通过，请重新输入',
+    sshHostKeyPending: '首次连接，请核对主机指纹',
+    sshPasswordPlaceholder: '输入 SSH 登录密码',
+    sshPassphrasePlaceholder: '输入 SSH 私钥口令',
+    sshOtpPlaceholder: '输入动态验证码（2FA / OTP）',
+    sshContinue: '继续',
+    sshBootstrapKey: '同时配置免密公钥，用于后台隧道与断线自动重连（不保存密码）',
+    sshHostKeyLead: '这台 Mac 尚未记录该主机密钥，确认指纹无误后再继续：',
+    sshTrustHost: '信任并继续',
   },
   {
     removed: 'That computer removed this device. Remove the connection to add it again.',
@@ -82,8 +105,24 @@ const COPY = defineCopy(
     removeTitle: (name: string) => `Remove ${name}?`,
     removeThere: (name: string) => `On ${name}, remove this device in Settings › Devices.`,
     sshHosts: 'SSH hosts',
+    sshCustomTitle: 'SSH address',
+    sshCustomPlaceholder: 'user@host or alias (optional :port)',
+    sshConnect: 'Connect',
     sshAdd: 'Add',
     showAll: 'Show all',
+    sshLabel: (target: string) => `SSH · ${target}`,
+    sshPasswordNeeded: 'SSH password needed',
+    sshPassphraseNeeded: 'Key passphrase needed',
+    sshOtpNeeded: 'Verification code needed',
+    sshAuthRetry: 'Authentication failed, try again',
+    sshHostKeyPending: 'First connection — check host key',
+    sshPasswordPlaceholder: 'Enter SSH password',
+    sshPassphrasePlaceholder: 'Enter SSH key passphrase',
+    sshOtpPlaceholder: 'Enter verification code (2FA / OTP)',
+    sshContinue: 'Continue',
+    sshBootstrapKey: 'Also install a passwordless SSH key for background tunnel reconnects (password isn’t saved)',
+    sshHostKeyLead: 'This Mac hasn’t recorded that computer’s host key yet. Verify its fingerprint before continuing:',
+    sshTrustHost: 'Trust & continue',
   },
 )
 
@@ -97,8 +136,8 @@ function host(origin: string): string {
 }
 
 type Adding = NonNullable<ComputersView['adding']>
-/** Where an add started: 粘贴链接, 选择文件… or an SSH host's 添加. */
-type Source = 'clipboard' | 'file' | `ssh:${string}`
+/** Where an add started: 粘贴链接, 选择文件…, the custom SSH address field or an SSH host's 添加. */
+type Source = 'clipboard' | 'file' | 'ssh-custom' | `ssh:${string}`
 /** How an add that started on a row ended, shown on that row until the next add there. */
 type Outcome = { kind: 'added' } | { kind: 'failed'; code: string }
 
@@ -122,11 +161,34 @@ function AddStatus({ adding, outcome }: { adding: Adding | null; outcome: Outcom
         )}
       </>
     )
+  if (adding?.prompt) {
+    if (adding.prompt.kind === 'host-key') {
+      return <StatusWord tone="waiting">{COPY.sshHostKeyPending}</StatusWord>
+    }
+    if (adding.prompt.retry) {
+      return (
+        <StatusWord tone="failed" role="alert">
+          {COPY.sshAuthRetry}
+        </StatusWord>
+      )
+    }
+    const text =
+      adding.prompt.kind === 'passphrase'
+        ? COPY.sshPassphraseNeeded
+        : adding.prompt.kind === 'otp'
+          ? COPY.sshOtpNeeded
+          : COPY.sshPasswordNeeded
+    return <StatusWord tone="waiting">{text}</StatusWord>
+  }
   if (adding)
     return (
       <>
         <StatusWord tone="running">{COPY.connecting}</StatusWord>
-        {adding.origin && <span> · {host(adding.origin)}</span>}
+        {adding.origin ? (
+          <span> · {host(adding.origin)}</span>
+        ) : adding.sshTarget ? (
+          <span> · {COPY.sshLabel(adding.sshTarget)}</span>
+        ) : null}
       </>
     )
   if (outcome?.kind === 'added') return <StatusWord tone="done">{COPY.added}</StatusWord>
@@ -143,6 +205,90 @@ function AddStatus({ adding, outcome }: { adding: Adding | null; outcome: Outcom
   return null
 }
 
+function SshPromptPanel({ prompt, api }: { prompt: SshPromptView; api: ShellComputers }) {
+  const [secret, setSecret] = useState('')
+  const [installKey, setInstallKey] = useState(true)
+  const [submitting, setSubmitting] = useState(false)
+
+  if (prompt.kind === 'host-key') {
+    const accept = () => {
+      if (submitting || !api.answerSshPrompt) return
+      setSubmitting(true)
+      void api.answerSshPrompt(prompt.id, { accept: true })
+    }
+    return (
+      <div className="computers-ssh-prompt" data-ssh-prompt="host-key">
+        <div className="computers-ssh-host-key">
+          <span>{COPY.sshHostKeyLead}</span>
+          <code className="computers-code">{prompt.keyFingerprint}</code>
+        </div>
+        <div className="computers-ssh-prompt-actions">
+          <Button size="sm" variant="primary" data-ssh-trust-host="" disabled={submitting} onClick={accept}>
+            {COPY.sshTrustHost}
+          </Button>
+        </div>
+      </div>
+    )
+  }
+
+  const placeholder =
+    prompt.kind === 'passphrase'
+      ? COPY.sshPassphrasePlaceholder
+      : prompt.kind === 'otp'
+        ? COPY.sshOtpPlaceholder
+        : COPY.sshPasswordPlaceholder
+  const submit = () => {
+    if (submitting || secret.length === 0 || !api.answerSshPrompt) return
+    const value = secret
+    setSecret('')
+    setSubmitting(true)
+    void api.answerSshPrompt(prompt.id, {
+      secret: value,
+      ...(prompt.kind === 'password' && prompt.canBootstrapKey ? { installKey } : {}),
+    })
+  }
+
+  return (
+    <div className="computers-ssh-prompt" data-ssh-prompt={prompt.kind}>
+      <div className="computers-ssh-prompt-row">
+        <input
+          type={prompt.kind === 'otp' ? 'text' : 'password'}
+          inputMode={prompt.kind === 'otp' ? 'numeric' : undefined}
+          className="ui-input computers-ssh-secret"
+          aria-label={placeholder}
+          placeholder={placeholder}
+          value={secret}
+          autoFocus
+          autoComplete="off"
+          spellCheck={false}
+          disabled={submitting}
+          onChange={event => setSecret(event.currentTarget.value)}
+          onKeyDown={event => {
+            if (event.key === 'Enter') {
+              event.preventDefault()
+              submit()
+            }
+          }}
+        />
+        <Button size="sm" variant="primary" data-ssh-auth-submit="" disabled={submitting || secret.length === 0} onClick={submit}>
+          {COPY.sshContinue}
+        </Button>
+      </div>
+      {prompt.kind === 'password' && prompt.canBootstrapKey && (
+        <label className="computers-ssh-bootstrap">
+          <input
+            type="checkbox"
+            checked={installKey}
+            disabled={submitting}
+            onChange={event => setInstallKey(event.currentTarget.checked)}
+          />
+          <span>{COPY.sshBootstrapKey}</span>
+        </label>
+      )}
+    </div>
+  )
+}
+
 /** An SSH host's target under its alias: `user@host` when the config makes it differ from the alias. */
 function sshTarget(item: SshHostView): string | undefined {
   if (!item.user && !item.hostName) return undefined
@@ -150,9 +296,9 @@ function sshTarget(item: SshHostView): string | undefined {
 }
 
 /**
- * The SSH aliases main read from ~/.ssh/config, resolved with `ssh -G`: 添加 makes main sign in over ssh, get a one-time
- * link from that computer's own `latch` and add it as it adds a copied link. Hosts that look like code-hosting services
- * wait behind 显示全部. Absent when there are no aliases. Read when the panel first opens.
+ * Direct `user@host[:port]` connection row and the SSH aliases main read from `~/.ssh/config` (resolved and cached with
+ * `ssh -G`). Adding signs in over ssh, mints a key-bound link on that computer and connects over HTTPS when configured
+ * and reachable, otherwise over a managed SSH tunnel. Hosts that look like code-hosting services wait behind 显示全部.
  */
 function SshHosts({
   api,
@@ -166,6 +312,7 @@ function SshHosts({
   start: (source: Source, run: () => Promise<{ ok: boolean; error?: string }>) => void
 }) {
   const [hosts, setHosts] = useState<SshHostView[]>([])
+  const [customTarget, setCustomTarget] = useState('')
   const [showAll, setShowAll] = useState(false)
   const hiddenId = useId()
   useEffect(() => {
@@ -181,42 +328,99 @@ function SshHosts({
       active = false
     }
   }, [api])
-  if (!api.addOverSsh || hosts.length === 0) return null
+  if (!api.addOverSsh) return null
   const addOverSsh = api.addOverSsh
+  const activeTarget = adding?.sshTarget ?? adding?.alias
+  const matchesAlias = activeTarget !== undefined && hosts.some(item => item.alias === activeTarget)
+  const customRunning = adding && activeTarget !== undefined && !matchesAlias ? adding : null
+  const trimmedCustom = customTarget.trim()
+  const submitCustom = () => {
+    if (!trimmedCustom || adding !== null) return
+    start('ssh-custom', () => addOverSsh(trimmedCustom))
+  }
   const row = (item: SshHostView) => {
     const source: Source = `ssh:${item.alias}`
-    const running = adding?.alias === item.alias ? adding : null
+    const running = activeTarget === item.alias ? adding : null
     const status = <AddStatus adding={running} outcome={outcomes[source]} />
     const target = sshTarget(item)
     return (
-      <ObjectRow
-        key={item.alias}
-        data={{ 'data-ssh-host': item.alias }}
-        leading={<IconTile icon={TerminalGlyph} />}
-        title={item.alias}
-        description={running || outcomes[source] ? status : target}
-        dim={item.hidden}
-        label={item.alias}
-        trailing={
-          running ? (
-            <Button size="sm" variant="ghost" onClick={() => void api.cancelAdd?.()}>
-              {COPY.cancel}
-            </Button>
-          ) : (
-            <Button size="sm" variant="secondary" disabled={adding !== null} onClick={() => start(source, () => addOverSsh(item.alias))}>
-              {COPY.sshAdd}
-            </Button>
-          )
-        }
-      />
+      <Fragment key={item.alias}>
+        <ObjectRow
+          data={{ 'data-ssh-host': item.alias }}
+          leading={<IconTile icon={TerminalGlyph} />}
+          title={item.alias}
+          description={running || outcomes[source] ? status : target}
+          dim={item.hidden}
+          label={item.alias}
+          trailing={
+            running ? (
+              <Button size="sm" variant="ghost" onClick={() => void api.cancelAdd?.()}>
+                {COPY.cancel}
+              </Button>
+            ) : (
+              <Button size="sm" variant="secondary" disabled={adding !== null} onClick={() => start(source, () => addOverSsh(item.alias))}>
+                {COPY.sshAdd}
+              </Button>
+            )
+          }
+        />
+        {running?.prompt && api.answerSshPrompt && <SshPromptPanel key={running.prompt.id} prompt={running.prompt} api={api} />}
+      </Fragment>
     )
   }
   const shown = hosts.filter(item => !item.hidden)
   const hidden = hosts.filter(item => item.hidden)
   // A hidden host that is being added stays in sight.
-  const open = showAll || hidden.some(item => item.alias === adding?.alias)
+  const open = showAll || hidden.some(item => item.alias === activeTarget)
   return (
     <SettingsGroup title={COPY.sshHosts}>
+      <SettingsRow
+        className="computers-ssh-custom"
+        leading={<IconTile icon={TerminalGlyph} />}
+        title={COPY.sshCustomTitle}
+        description={
+          customRunning || outcomes['ssh-custom'] ? <AddStatus adding={customRunning} outcome={outcomes['ssh-custom']} /> : undefined
+        }
+        trailing={
+          <div className="computers-ssh-input-row">
+            <input
+              type="text"
+              className="ui-input computers-ssh-field"
+              aria-label={COPY.sshCustomTitle}
+              value={customTarget}
+              placeholder={COPY.sshCustomPlaceholder}
+              spellCheck={false}
+              autoCapitalize="off"
+              autoCorrect="off"
+              disabled={adding !== null}
+              onChange={event => setCustomTarget(event.currentTarget.value)}
+              onKeyDown={event => {
+                if (event.key === 'Enter') {
+                  event.preventDefault()
+                  submitCustom()
+                }
+              }}
+            />
+            {customRunning ? (
+              <Button size="sm" variant="ghost" onClick={() => void api.cancelAdd?.()}>
+                {COPY.cancel}
+              </Button>
+            ) : (
+              <Button
+                size="sm"
+                variant="secondary"
+                data-ssh-custom-connect=""
+                disabled={adding !== null || trimmedCustom.length === 0}
+                onClick={submitCustom}>
+                {COPY.sshConnect}
+              </Button>
+            )}
+          </div>
+        }
+      />
+      {customRunning?.prompt && api.answerSshPrompt && (
+        <SshPromptPanel key={customRunning.prompt.id} prompt={customRunning.prompt} api={api} />
+      )}
       {shown.map(row)}
       {hidden.length > 0 && (
         <>
@@ -303,14 +507,14 @@ export function ComputersSettings() {
             ? { kind: 'added' }
             : QUIET.has(result.error ?? '')
               ? undefined
-              : { kind: 'failed', code: result.error || (source.startsWith('ssh:') ? 'ssh-failed' : 'add-failed') },
+              : { kind: 'failed', code: result.error || (source.startsWith('ssh') ? 'ssh-failed' : 'add-failed') },
         ),
-      () => settle({ kind: 'failed', code: source.startsWith('ssh:') ? 'ssh-failed' : 'add-failed' }),
+      () => settle({ kind: 'failed', code: source.startsWith('ssh') ? 'ssh-failed' : 'add-failed' }),
     )
   }
   const adding = view?.adding ?? null
   // An add of a link or file in progress: on the row it started on, or 粘贴链接's after a reload.
-  const linkAdding = adding && !adding.alias ? adding : null
+  const linkAdding = adding && !adding.alias && !adding.sshTarget ? adding : null
   const linkRow = linkAdding ? (started ?? 'clipboard') : started
   const panelOpen = panel || adding !== null
   const remote = view?.computers.filter(computer => !computer.local) ?? []
@@ -366,7 +570,10 @@ export function ComputersSettings() {
           const state = computerState(computer)
           const parts = computer.local
             ? [COPY.updateWithApp]
-            : [computer.origin ? host(computer.origin) : undefined, computer.version].filter((part): part is string => Boolean(part))
+            : [
+                computer.origin ? host(computer.origin) : computer.sshTarget ? COPY.sshLabel(computer.sshTarget) : undefined,
+                computer.version,
+              ].filter((part): part is string => Boolean(part))
           const trustFailure = trustFailures[computer.hostId]
           return (
             <ObjectRow

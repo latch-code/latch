@@ -2563,6 +2563,111 @@
   font-weight: 400;
 }
 
+.computers-ssh-input-row {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--sp-8);
+  max-width: 100%;
+}
+
+.computers-ssh-field {
+  width: min(240px, 46vw);
+  font-family: var(--mono);
+  font-size: var(--fs-caption);
+}
+
+.computers-ssh-prompt {
+  position: relative;
+  display: grid;
+  gap: var(--sp-8);
+  padding: 0 0 var(--sp-12) calc(32px + var(--sp-12));
+}
+
+.computers-ssh-prompt + .settings-row::before {
+  content: '';
+  position: absolute;
+  top: 0;
+  inset-inline: var(--row-rule-inset, 0);
+  height: 1px;
+  background: var(--line);
+}
+
+.computers-ssh-prompt-row {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-8);
+  min-width: 0;
+}
+
+.computers-ssh-secret {
+  flex: 1;
+  min-width: 0;
+  font-size: var(--fs-ui);
+}
+
+.computers-ssh-bootstrap {
+  display: inline-flex;
+  align-items: flex-start;
+  gap: var(--sp-8);
+  color: var(--muted);
+  font-size: var(--fs-caption);
+  line-height: var(--lh-caption-para);
+  cursor: pointer;
+}
+
+.computers-ssh-bootstrap > input {
+  margin-top: 2px;
+  flex-shrink: 0;
+  accent-color: var(--accent);
+}
+
+.computers-ssh-host-key {
+  display: grid;
+  gap: var(--sp-4);
+  color: var(--ink-2);
+  font-size: var(--fs-caption);
+  line-height: var(--lh-caption-para);
+  overflow-wrap: anywhere;
+}
+
+.computers-ssh-host-key > code {
+  padding: var(--sp-4) var(--sp-8);
+  border-radius: var(--r-6);
+  background: var(--surface-2, var(--hover));
+  color: var(--ink);
+  font-size: var(--fs-caption);
+  overflow-wrap: anywhere;
+}
+
+.computers-ssh-prompt-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: var(--sp-8);
+}
+
+@media (max-width: 599px) {
+  .computers-ssh-custom {
+    flex-wrap: wrap;
+  }
+  .computers-ssh-custom > .settings-row-end {
+    flex: 1 0 100%;
+    margin-inline-start: 0;
+  }
+  .computers-ssh-input-row {
+    display: flex;
+    flex: 1;
+    width: 100%;
+  }
+  .computers-ssh-field {
+    flex: 1;
+    width: auto;
+    min-width: 0;
+  }
+  .computers-ssh-prompt {
+    padding-inline-start: 0;
+  }
+}
+
 /* 关于: 导出诊断 with its outcome beside the button. */
 .about-diagnostics {
   display: inline-flex;

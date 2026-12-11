@@ -417,10 +417,42 @@ const COMPUTER_STATES = new Set([
 ])
 const HOST_STATE_REASONS = new Set(['restart', 'update', 'sleep', 'shutdown'])
 const ADD_STAGES = new Set(['ssh', 'checking', 'waiting'])
+const SSH_PROMPT_ID = /^ask_[1-9][0-9]{0,5}$/
+const SSH_KEY_FINGERPRINT = /^(?:[A-Z0-9-]+ )?(?:SHA256:[A-Za-z0-9+/=]{20,64}|(?:MD5:)?[0-9a-fA-F]{2}(?::[0-9a-fA-F]{2}){15})$/
+const SSH_AUTH_KINDS = new Set(['password', 'passphrase', 'otp'])
+function sshPromptView(value) {
+  if (!value || typeof value !== 'object' || typeof value.id !== 'string' || !SSH_PROMPT_ID.test(value.id)) return undefined
+  if (value.kind === 'host-key') {
+    if (typeof value.keyFingerprint !== 'string' || !SSH_KEY_FINGERPRINT.test(value.keyFingerprint)) return undefined
+    return { id: value.id, kind: 'host-key', keyFingerprint: value.keyFingerprint }
+  }
+  if (!SSH_AUTH_KINDS.has(value.kind)) return undefined
+  if (value.retry !== undefined && typeof value.retry !== 'boolean') return undefined
+  if (value.canBootstrapKey !== undefined && typeof value.canBootstrapKey !== 'boolean') return undefined
+  return {
+    id: value.id,
+    kind: value.kind,
+    ...(value.retry === true ? { retry: true } : {}),
+    ...(value.canBootstrapKey === true ? { canBootstrapKey: true } : {}),
+  }
+}
 /** An SSH alias as main offers it (ALIAS in ssh-computers.cjs), and the user and host name shown under it. */
 const SSH_ALIAS = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/
 const SSH_HOST_NAME = /^[A-Za-z0-9._:-]{1,253}$/
 const SSH_USER = /^[A-Za-z0-9._][A-Za-z0-9._-]{0,63}$/
+const SSH_TARGET = /^(?:[A-Za-z0-9._][A-Za-z0-9._-]{0,63}@)?(?:\[[0-9a-fA-F:]+\]|[A-Za-z0-9][A-Za-z0-9._-]{0,252})(?::[1-9][0-9]{0,4})?$/
+function sshTargetText(value) {
+  if (!shortText(value, 256) || value.startsWith('-') || !SSH_TARGET.test(value)) return false
+  const bracketClose = value.lastIndexOf(']')
+  const colon = value.lastIndexOf(':')
+  if (colon > 0 && (bracketClose < 0 || colon > bracketClose)) {
+    const portText = value.slice(colon + 1)
+    if (!/^\d{1,5}$/.test(portText)) return false
+    const port = Number(portText)
+    if (port < 1 || port > 65535) return false
+  }
+  return true
+}
 const SSH_HOST_LIMIT = 64
 const FINGERPRINT = /^[A-Z2-7]{4}(?: [A-Z2-7]{4}){4}$/
 const ATTENTION_KINDS = new Set(['approval', 'question', 'stuck'])
@@ -479,6 +511,10 @@ function computerItem(value) {
     if (!httpsOriginText(value.origin)) return undefined
     item.origin = value.origin
   }
+  if (value.sshTarget !== undefined) {
+    if (!sshTargetText(value.sshTarget)) return undefined
+    item.sshTarget = value.sshTarget
+  }
   // What waits there comes from that computer's Host: anything malformed drops it for that computer alone, never the list.
   const waiting =
     !value.local && Array.isArray(value.waiting) && value.waiting.length <= ATTENTION_LIMIT
@@ -502,6 +538,7 @@ function computersView(value, full) {
   // Another computer's page never holds what waits elsewhere, whatever arrives.
   if (!full)
     for (const item of computers) {
+      delete item.sshTarget
       delete item.waiting
       delete item.running
       delete item.sessions
@@ -518,19 +555,27 @@ function computersView(value, full) {
       adding
       && typeof adding === 'object'
       && ADD_STAGES.has(adding.stage)
-      // Over SSH there is no address until that computer's link arrives; afterwards there always is.
-      && (adding.stage === 'ssh' ? adding.origin === undefined : httpsOriginText(adding.origin))
       && (adding.alias === undefined || (typeof adding.alias === 'string' && SSH_ALIAS.test(adding.alias)))
-      && (adding.stage !== 'ssh' || adding.alias !== undefined)
+      && (adding.sshTarget === undefined || sshTargetText(adding.sshTarget))
+      // Over SSH there is no address while ssh runs; afterwards there is an HTTPS address or an SSH target.
+      && (adding.stage === 'ssh'
+        ? adding.origin === undefined && (adding.alias !== undefined || adding.sshTarget !== undefined)
+        : adding.origin !== undefined
+          ? httpsOriginText(adding.origin)
+          : adding.alias !== undefined || adding.sshTarget !== undefined)
       && (adding.fingerprint === undefined || (typeof adding.fingerprint === 'string' && FINGERPRINT.test(adding.fingerprint)))
-    )
+      && (adding.prompt === undefined || (adding.stage === 'ssh' && sshPromptView(adding.prompt) !== undefined))
+    ) {
+      const prompt = adding.prompt !== undefined ? sshPromptView(adding.prompt) : undefined
       view.adding = {
         stage: adding.stage,
         ...(adding.origin ? { origin: adding.origin } : {}),
         ...(adding.alias ? { alias: adding.alias } : {}),
+        ...(adding.sshTarget ? { sshTarget: adding.sshTarget } : {}),
         ...(adding.fingerprint ? { fingerprint: adding.fingerprint } : {}),
+        ...(prompt ? { prompt } : {}),
       }
-    else return undefined
+    } else return undefined
   }
   return view
 }
@@ -681,11 +726,32 @@ function computersApi(full) {
     api.cancelAdd = () => ipcRenderer.invoke('latch:computers:cancel-add').then(computerResult)
     /** The SSH aliases main read from ~/.ssh/config, resolved with ssh -G: names, users and host names only. */
     api.sshHosts = () => ipcRenderer.invoke('latch:computers:ssh-hosts').then(sshHostsView)
-    /** Adds that alias's computer: main runs ssh, gets an invitation there and adds it as it adds a copied link. */
-    api.addOverSsh = alias =>
-      typeof alias === 'string' && SSH_ALIAS.test(alias)
-        ? ipcRenderer.invoke('latch:computers:add-ssh', alias).then(computerResult)
-        : Promise.resolve(computerResult(undefined))
+    /** Adds that SSH computer (alias or user@host[:port]): main runs ssh, gets a key-bound link and connects via HTTPS or SSH tunnel. */
+    api.addOverSsh = target => {
+      const trimmed = typeof target === 'string' ? target.trim() : ''
+      return sshTargetText(trimmed)
+        ? ipcRenderer.invoke('latch:computers:add-ssh', trimmed).then(computerResult)
+        : Promise.resolve(computerResult({ ok: false, error: 'ssh-target-invalid', message: '' }))
+    }
+    api.answerSshPrompt = (promptId, input) => {
+      if (typeof promptId !== 'string' || !SSH_PROMPT_ID.test(promptId) || !input || typeof input !== 'object') {
+        return Promise.resolve(computerResult(undefined))
+      }
+      const payload = {}
+      if (input.accept !== undefined) {
+        if (typeof input.accept !== 'boolean') return Promise.resolve(computerResult(undefined))
+        payload.accept = input.accept
+      }
+      if (input.secret !== undefined) {
+        if (typeof input.secret !== 'string' || input.secret.length > 1024) return Promise.resolve(computerResult(undefined))
+        payload.secret = input.secret
+      }
+      if (input.installKey !== undefined) {
+        if (typeof input.installKey !== 'boolean') return Promise.resolve(computerResult(undefined))
+        payload.installKey = input.installKey
+      }
+      return ipcRenderer.invoke('latch:computers:ssh-prompt', promptId, payload).then(computerResult)
+    }
     /** 信任新证书 of a computer whose certificate changed: main pins it only when that Host proves it serves it. */
     api.trustCertificate = hostId =>
       typeof hostId === 'string' && HOST_ID.test(hostId)

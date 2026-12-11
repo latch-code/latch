@@ -1366,7 +1366,7 @@ describe('enrollment', () => {
     expect(context.presence.requests).toHaveLength(2)
   })
 
-  it('requires target-local presence to enroll a new HTTPS work computer even with a valid invitation on Linux', async () => {
+  it('enrolls an HTTPS or SSH-tunneled work computer on Linux via CLI confirmation or key-bound SSH pairing, and fails closed when disabled', async () => {
     const dataDir = tempDir()
     const directory = join(dataDir, 'auth')
     const audit = await AuditLog.open(join(dataDir, 'audit'))
@@ -1374,21 +1374,90 @@ describe('enrollment', () => {
     const policy = await PolicyStore.open({ dataDir, audit, platform: 'linux' })
     const devices = await DeviceStore.open({ directory, hostId, audit })
     cleanups.push(() => devices.close())
+    let blocking: BlockingTask[] = []
     const backend = createPresenceBackend({ platform: 'linux', policy, codeRoot: dataDir })
-    const presence = new PresenceService({ hostId, audit, backend, blockingTasks: async () => [] })
+    const presence = new PresenceService({ hostId, audit, backend, blockingTasks: async () => blocking })
     const enrollments = new EnrollmentService({ hostId, devices, audit, presence, directory })
-    const key = testDeviceKey()
-    const invitation = await enrollments.createInvitation({ origin: tls.origin, listener: tls.listener, scopes: ['view', 'run'] }, actor)
-    expect(await backend.availability()).toMatchObject({ status: 'unavailable', reason: 'platform' })
+
+    expect(await backend.availability()).toEqual({ status: 'available', backend: 'cli' })
     expect(await enrollments.info(tls)).toMatchObject({
-      presence: { status: 'unavailable' },
+      presence: { status: 'available' },
       offlineCodeAccepted: false,
     })
-    await expect(enrollments.create({ publicKey: key.spki, name: 'Source Mac', invitation: invitation.code }, tls)).rejects.toMatchObject({
+
+    // 1. Standard HTTPS invitation on Linux waits for `latch confirm` (`decideCliConfirmation`).
+    const httpsKey = testDeviceKey()
+    const invitation = await enrollments.createInvitation({ origin: tls.origin, listener: tls.listener, scopes: ['view', 'run'] }, actor)
+    const pendingView = await enrollments.create({ publicKey: httpsKey.spki, name: 'Source Mac', invitation: invitation.code }, tls)
+    expect(pendingView.status).toBe('pending')
+    const pendingCli = presence.pendingCliConfirmation()!
+    expect(pendingCli).toBeDefined()
+    expect(
+      presence.decideCliConfirmation({
+        nonce: pendingCli.preview.nonce,
+        previewHash: pendingCli.previewHash,
+        decision: 'approve',
+      }),
+    ).toBe('approved')
+    await vi.waitFor(() => expect(enrollments.status(pendingView.id, tls).status).toBe('approved'))
+    const completedHttps = await enrollments.complete(
+      pendingView.id,
+      httpsKey.sign(enrollSigningText(hostId, pendingView.id, pendingView.nonce!)),
+      tls,
+    )
+    expect(completedHttps.device.name).toBe('Source Mac')
+
+    // 2. Key-bound SSH pairing completes in one step (`stepup: 'shell-local'`), and refuses during active L3 (`409 presence-blocked`).
+    const sshKey = testDeviceKey()
+    const preapproved = await enrollments.createInvitation(
+      {
+        origin: loopback.origin,
+        listener: loopback.listener,
+        scopes: ['view', 'run', 'approve:standard', 'approve:elevated'],
+        publicKey: sshKey.spki,
+      },
+      actor,
+    )
+    const sshView = await enrollments.create(
+      { publicKey: sshKey.spki, name: 'SSH Mac', dataScope: 'all', invitation: preapproved.code },
+      loopback,
+    )
+    expect(sshView.status).toBe('approved')
+    const completedSsh = await enrollments.complete(
+      sshView.id,
+      sshKey.sign(enrollSigningText(hostId, sshView.id, sshView.nonce!)),
+      loopback,
+    )
+    expect(completedSsh.device.dataScope).toBe('all')
+
+    blocking = [{ id: 'l3-1', title: '运行中', harnessId: 'codex' }]
+    await expect(
+      enrollments.createInvitation(
+        {
+          origin: loopback.origin,
+          listener: loopback.listener,
+          publicKey: testDeviceKey().spki,
+        },
+        actor,
+      ),
+    ).rejects.toMatchObject({ status: 409, code: 'presence-blocked' })
+    blocking = []
+
+    // 3. Unsupported platform (`win32`) or disabled policy (`backend: 'none'`) still fails closed with 503 `presence-unavailable`.
+    const winBackend = createPresenceBackend({ platform: 'win32', policy, codeRoot: dataDir })
+    const winPresence = new PresenceService({ hostId, audit, backend: winBackend, blockingTasks: async () => [] })
+    const winEnrollments = new EnrollmentService({ hostId, devices, audit, presence: winPresence, directory })
+    expect(await winBackend.availability()).toMatchObject({ status: 'unavailable', reason: 'platform' })
+    const unconfirmedInvite = await winEnrollments.createInvitation(
+      { origin: tls.origin, listener: tls.listener, scopes: ['view', 'run'] },
+      actor,
+    )
+    await expect(
+      winEnrollments.create({ publicKey: testDeviceKey().spki, name: 'Blocked Mac', invitation: unconfirmedInvite.code }, tls),
+    ).rejects.toMatchObject({
       status: 503,
       code: 'presence-unavailable',
     })
-    expect(devices.list()).toHaveLength(0)
   })
 
   it('accepts a one-time offline code on host.sock only, and never uses it up elsewhere', async () => {

@@ -716,6 +716,8 @@ const ANONYMOUS_UNIX = new Set([
   'GET /link/api/devices',
   'DELETE /link/api/devices/:id',
   'POST /link/api/pairings',
+  'GET /link/api/presence/pending',
+  'POST /link/api/presence/decide',
   'GET /link/api/native/info',
   'POST /link/api/native/relays/:id/test',
   'GET /link/api/traffic',
@@ -723,6 +725,12 @@ const ANONYMOUS_UNIX = new Set([
   'GET /link/api/customization',
   'POST /link/api/customization/reset',
 ])
+
+const presenceDecisionSchema = z.strictObject({
+  nonce: z.string().min(1).max(128),
+  previewHash: z.string().regex(/^[0-9a-f]{64}$/u),
+  decision: z.enum(['approve', 'deny']),
+})
 
 const httpURL = z
   .string()
@@ -20010,6 +20018,21 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
         if (hub!.agentPrivate(taskId)) agentAccess(caller)
       }
       if (await routes.route(authenticated)) return
+      if ((path === '/link/api/presence/pending' && method === 'GET') || (path === '/link/api/presence/decide' && method === 'POST')) {
+        if (!isLocalListener(listener.listener)) throw new AppError(404, 'not-found', '接口不存在')
+        if (caller.device) throw new AppError(403, 'cli-only', '本机确认命令只能从本机终端调用')
+        if (method === 'GET') {
+          json(res, { pending: presence.pendingCliConfirmation() ?? null })
+          return
+        }
+        const input = presenceDecisionSchema.parse(await jsonBody(req))
+        const result = presence.decideCliConfirmation(input)
+        if (result === 'unsupported') throw new AppError(409, 'presence-unavailable', '当前 Host 不使用命令行本机确认')
+        if (result === 'none') throw new AppError(404, 'confirmation-not-found', '当前没有等待确认的请求')
+        if (result === 'mismatch') throw new AppError(409, 'confirmation-mismatch', '确认内容已变化或已过期，请重新运行 latch confirm')
+        json(res, { result })
+        return
+      }
       if (
         (path === '/link/api/native/attention-subscription'
           || path === '/link/api/native/attention-activity'

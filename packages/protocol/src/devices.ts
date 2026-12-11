@@ -275,11 +275,11 @@ export interface PresencePreview {
 
 /** A presence backend's state and results, inside the Host; clients only get `presence: { status, message }`. */
 export type PresenceAvailability =
-  | { status: 'available'; backend: 'macos-helper' | 'test' }
+  | { status: 'available'; backend: 'macos-helper' | 'cli' | 'test' }
   | { status: 'unavailable'; reason: 'platform' | 'helper-missing' | 'helper-signature' | 'cdhash-mismatch' | 'disabled'; message: string }
 
 export type PresenceOutcome =
-  | { result: 'approved'; method: 'biometric' | 'password'; nonce: string; previewHash: string }
+  | { result: 'approved'; method: 'biometric' | 'password' | 'cli'; nonce: string; previewHash: string }
   | { result: 'denied' | 'cancelled' | 'timeout'; message?: string }
   | { result: 'error'; message?: string; failure?: 'biometry-lockout' }
 

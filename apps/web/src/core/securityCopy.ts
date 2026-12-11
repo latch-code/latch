@@ -2648,14 +2648,17 @@ const ADD_FAILURES = defineCopy<AddFailureCopy>(
     'add-denied': { label: '对方拒绝', detail: '那台电脑拒绝了这台设备。' },
     'presence-unavailable': {
       label: '不能确认新设备',
-      detail: '那台电脑上没有确认组件（目前只有 macOS 有），无法在那里确认新设备。这样的电脑暂时还不能添加。',
+      detail: '那台电脑没有启用确认功能。在那台电脑上启用确认，或直接通过下方的 SSH 主机添加。',
     },
     'presence-busy': { label: '那边正在确认', detail: '那台电脑上另一个确认还没完成。先在那里完成或取消它，再试一次。' },
     'presence-blocked': { label: '那边暂时不能确认', detail: '那台电脑上有外部 Harness 的会话正在运行或等你处理，结束后再试。' },
     'presence-cooldown': { label: '稍后再试', detail: '那台电脑上连续取消了确认，过几分钟再试。' },
     'rate-limited': { label: '请求太频繁', detail: '稍后再试。' },
     'add-failed': { label: '没有添加', detail: '在那台电脑上重新复制链接后再试。' },
-    'ssh-login': { label: '需要登录', detail: '这台 Mac 不能免密码登录那台电脑。把密钥载入 ssh-agent，或先在终端里用 ssh 登录一次。' },
+    'ssh-login': {
+      label: '需要登录',
+      detail: '那台电脑拒绝了这次 SSH 登录。检查密码或密钥口令后再试，或将密钥载入 ssh-agent。',
+    },
     'ssh-host-key-unknown': {
       label: '主机密钥未知',
       detail: '这台 Mac 还没有记下那台电脑的主机密钥。先在终端里用 ssh 连接它一次，核对并接受密钥。',
@@ -2665,6 +2668,14 @@ const ADD_FAILURES = defineCopy<AddFailureCopy>(
       detail: '那台电脑的主机密钥和这台 Mac 记下的不同：可能重装过，也可能有人冒充。先在终端里查明原因，不要直接删掉旧记录。',
     },
     'ssh-unreachable': { label: '连不上', detail: '经 SSH 连不上那台电脑。检查它是否开机、在同一网络，以及 SSH 配置里的地址。' },
+    'ssh-forward-failed': {
+      label: 'SSH 转发被拒绝',
+      detail: '那台电脑的 SSH 服务关闭了端口转发（AllowTcpForwarding）。在它的 sshd_config 里开启转发，或为那台电脑的 Latch 配置 HTTPS。',
+    },
+    'ssh-target-invalid': {
+      label: 'SSH 地址无效',
+      detail: '填写主机别名或 user@host（指定端口时写成 user@host:2222）。',
+    },
     'ssh-timeout': { label: '没有回应', detail: '那台电脑 30 秒内没有回应。' },
     'ssh-latch-missing': {
       label: '找不到 latch',
@@ -2728,8 +2739,7 @@ const ADD_FAILURES = defineCopy<AddFailureCopy>(
     'add-denied': { label: 'Declined', detail: 'That computer declined this device.' },
     'presence-unavailable': {
       label: 'Can’t confirm devices',
-      detail:
-        'That computer has no confirmation component (only macOS has one today), so new devices can’t be confirmed there. Computers like it can’t be added yet.',
+      detail: 'Device confirmation is turned off on that computer. Enable confirmation there, or add it directly over SSH below.',
     },
     'presence-busy': {
       label: 'Confirming another',
@@ -2747,8 +2757,7 @@ const ADD_FAILURES = defineCopy<AddFailureCopy>(
     'add-failed': { label: 'Not added', detail: 'Copy a new link on that computer and try again.' },
     'ssh-login': {
       label: 'Sign-in needed',
-      detail:
-        'This Mac can’t sign in to that computer without a prompt. Load the key into ssh-agent, or sign in once with ssh in Terminal.',
+      detail: 'That computer refused the SSH sign-in. Check the password or key passphrase and try again, or load the key into ssh-agent.',
     },
     'ssh-host-key-unknown': {
       label: 'Unknown host key',
@@ -2763,6 +2772,15 @@ const ADD_FAILURES = defineCopy<AddFailureCopy>(
     'ssh-unreachable': {
       label: 'Unreachable',
       detail: 'Couldn’t reach that computer over SSH. Check that it’s on, on the same network, and the address in your SSH config.',
+    },
+    'ssh-forward-failed': {
+      label: 'SSH forwarding refused',
+      detail:
+        'That computer’s SSH server refused port forwarding (AllowTcpForwarding). Enable forwarding in sshd_config there, or set up HTTPS on its Latch.',
+    },
+    'ssh-target-invalid': {
+      label: 'Invalid SSH address',
+      detail: 'Enter a host alias or user@host (or user@host:2222 for a custom port).',
     },
     'ssh-timeout': { label: 'No response', detail: 'That computer didn’t answer within 30 seconds.' },
     'ssh-latch-missing': {

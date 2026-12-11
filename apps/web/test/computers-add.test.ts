@@ -41,6 +41,8 @@ const MAIN_CODES = [
   'ssh-host-unavailable',
   'ssh-no-https',
   'ssh-invite-failed',
+  'ssh-forward-failed',
+  'ssh-target-invalid',
   'ssh-failed',
   'ssh-host-unknown',
 ]
@@ -77,10 +79,10 @@ describe('why adding a computer did not work', () => {
       expect(describeAddFailure(code).detail).not.toBe(describeFailure(0, code))
       expect(describeAddFailure(code).detail).toContain('那台电脑')
     }
-    // A computer that cannot confirm new devices is said plainly not to be addable yet.
-    expect(describeAddFailure('presence-unavailable').detail).toMatch(/暂时还不能添加/u)
+    // A computer with confirmation turned off explains how to enable it or add via SSH.
+    expect(describeAddFailure('presence-unavailable').detail).toMatch(/启用确认.*SSH/u)
     setLocale('en')
-    expect(describeAddFailure('presence-unavailable').detail).toMatch(/can’t be added yet/u)
+    expect(describeAddFailure('presence-unavailable').detail).toMatch(/Enable confirmation.*SSH/u)
   })
 
   it('falls back to the general sentence for a code it does not know, and has words for no code main never sends', () => {

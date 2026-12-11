@@ -80,8 +80,10 @@ const deviceScopesSchema = z
   .refine(value => value.scopes !== undefined || value.dataScope !== undefined, '没有要修改的内容')
 export const invitationSchema = z.object({
   scopes: z.array(scopeSchema).max(6).optional(),
-  /** `tls` (default): a phone or another computer; `loopback`: a browser on this computer. */
-  target: z.enum(['tls', 'loopback']).optional(),
+  /** `tls` (default): HTTPS entry; `loopback`: browser on this computer; `ssh`: HTTPS when configured, plus loopback for SSH tunnel. */
+  target: z.enum(['tls', 'loopback', 'ssh']).optional(),
+  /** P-256 SPKI (base64url) pinned and pre-approved over `host.sock` for single-step SSH desktop pairing. */
+  publicKey: z.string().min(1).max(1024).optional(),
 })
 
 /** What the device routes need from the Host beyond the route context. */
@@ -507,8 +509,41 @@ export function createDeviceRoutes(context: RouteContext, deps: DeviceRouteDeps)
       if (caller.device) requireScope(caller, 'admin')
       const input = invitationSchema.parse(await optionalJsonBody(req))
       recheck(caller, 'admin')
-      // `loopback`: a browser on this computer, which the desktop app opens with the invitation in the fragment.
+      if ((input.target === 'ssh' || input.publicKey !== undefined) && caller.device) {
+        throw new AppError(403, 'cli-only', 'SSH 配对邀请只能从本机命令行签发')
+      }
+      const recordIssued = (inv: { code: string; expiresAt: string }, listener: ListenerClass) => {
+        pruneInvitations()
+        // The enrollment service caps live invitations; this bound only keeps the map small if that cap ever changes.
+        if (issuedInvitations.size >= MAX_ISSUED_INVITATIONS) issuedInvitations.delete(issuedInvitations.keys().next().value!)
+        issuedInvitations.set(sha256Hex(inv.code), { expiresAt: Date.parse(inv.expiresAt), listener })
+      }
+      const common = {
+        ...(caller.device ? { inviter: caller.device } : {}),
+        ...(input.scopes ? { scopes: input.scopes } : {}),
+        ...(input.publicKey ? { publicKey: input.publicKey } : {}),
+      }
       const tlsOrigin = deps.tlsOrigin()
+      if (input.target === 'ssh') {
+        const loopbackInvitation = await enrollments.createInvitation(
+          { ...common, listener: 'loopback-tcp', origin: deps.loopbackOrigin() },
+          actorOf(caller),
+        )
+        recordIssued(loopbackInvitation, 'loopback-tcp')
+        if (tls && tlsOrigin) {
+          const tlsInvitation = await enrollments.createInvitation(
+            { ...common, listener: tls.listener, origin: tlsOrigin },
+            actorOf(caller),
+          )
+          recordIssued(tlsInvitation, tls.listener)
+          enrollments.linkSiblingInvitations(tlsInvitation.id, loopbackInvitation.id)
+          json(res, { invitation: tlsInvitation, sshTunnelInvitation: loopbackInvitation }, 201)
+          return true
+        }
+        json(res, { invitation: loopbackInvitation }, 201)
+        return true
+      }
+      // `loopback`: a browser on this computer, which the desktop app opens with the invitation in the fragment.
       const target: { listener: ListenerClass; origin: string } | undefined =
         input.target === 'loopback'
           ? { listener: 'loopback-tcp', origin: deps.loopbackOrigin() }
@@ -516,14 +551,8 @@ export function createDeviceRoutes(context: RouteContext, deps: DeviceRouteDeps)
             ? { listener: tls.listener, origin: tlsOrigin }
             : undefined
       if (!target) throw new AppError(409, 'tls-not-configured', '尚未配置 HTTPS 入口，无法生成手机配对码')
-      const invitation = await enrollments.createInvitation(
-        { ...(caller.device ? { inviter: caller.device } : {}), ...(input.scopes ? { scopes: input.scopes } : {}), ...target },
-        actorOf(caller),
-      )
-      pruneInvitations()
-      // The enrollment service caps live invitations; this bound only keeps the map small if that cap ever changes.
-      if (issuedInvitations.size >= MAX_ISSUED_INVITATIONS) issuedInvitations.delete(issuedInvitations.keys().next().value!)
-      issuedInvitations.set(sha256Hex(invitation.code), { expiresAt: Date.parse(invitation.expiresAt), listener: target.listener })
+      const invitation = await enrollments.createInvitation({ ...common, ...target }, actorOf(caller))
+      recordIssued(invitation, target.listener)
       json(res, { invitation }, 201)
       return true
     }

@@ -618,6 +618,8 @@ function classifyRoute(method, pathname) {
   if (lower === '/link/api/browser-provider' || lower.startsWith('/link/api/browser-provider/')) return { kind: 'browser-provider' }
   // Sleep, wake and coming stops are reported by main itself (lifecycle.cjs), never on the page's behalf.
   if (lower === '/link/api/host/state' || lower.startsWith('/link/api/host/state/')) return { kind: 'host-state' }
+  // Headless CLI confirmation (`latch confirm`) runs only in an interactive terminal over host.sock, never from a page.
+  if (lower === '/link/api/presence' || lower.startsWith('/link/api/presence/')) return { kind: 'cli-presence' }
   // The install window is main's alone (updater.cjs): the page can ask main to install, never hold the Host's starts.
   if (lower === '/link/api/host/update-window' || lower.startsWith('/link/api/host/update-window/')) return { kind: 'host-update' }
   // 诊断导出 is main's: it asks the Host and writes the file the person chose in a save panel; the page only asks main.
@@ -1460,6 +1462,10 @@ function createShellProxy(options) {
       if (route.kind === 'host-state') {
         await discardRequestBody(request)
         return errorResponse(403, 'shell-managed', '电脑的运行状态由 Latch 桌面端报告')
+      }
+      if (route.kind === 'cli-presence') {
+        await discardRequestBody(request)
+        return errorResponse(403, 'shell-managed', '本机确认命令只能从终端调用')
       }
       if (route.kind === 'work-receipt') {
         if (origin !== 'shell') {
