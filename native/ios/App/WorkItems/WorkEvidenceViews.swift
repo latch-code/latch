@@ -82,8 +82,14 @@ struct WorkCommitView: View {
         }
     }
     private func read(_ destination: PhoneWorkDestination) async throws -> PhoneWorkCommit {
+        let cacheKey = "\(sessionId)|\(sha)"
+        if let hit = model.windowCache.commit(key: cacheKey, windowKey: model.currentWindowKey) {
+            return try PhoneWorkCommit(hit, sha: sha)
+        }
         let raw = try await model.readWork(.commit(sessionId, sha: sha, file: nil), itemId: itemId, stamp: stamp, destination: destination)
-        return try PhoneWorkCommit(raw, sha: sha)
+        let parsed = try PhoneWorkCommit(raw, sha: sha)
+        model.windowCache.storeCommit(raw, key: cacheKey, windowKey: model.currentWindowKey)
+        return parsed
     }
 }
 
@@ -106,8 +112,14 @@ struct WorkCommitFileView: View {
         }
     }
     private func read(_ destination: PhoneWorkDestination) async throws -> (lines: [PhoneReviewLine], hidden: String?) {
+        let cacheKey = "\(sessionId)|\(sha)|\(path)"
+        if let hit = model.windowCache.commit(key: cacheKey, windowKey: model.currentWindowKey) {
+            return try PhoneWorkCommit.file(hit, sha: sha, path: path)
+        }
         let raw = try await model.readWork(.commit(sessionId, sha: sha, file: path), itemId: itemId, stamp: stamp, destination: destination)
-        return try PhoneWorkCommit.file(raw, sha: sha, path: path)
+        let parsed = try PhoneWorkCommit.file(raw, sha: sha, path: path)
+        model.windowCache.storeCommit(raw, key: cacheKey, windowKey: model.currentWindowKey)
+        return parsed
     }
 }
 
@@ -182,9 +194,10 @@ struct WorkPullRequestView: View {
     }
 
     private func read(_ destination: PhoneWorkDestination) async throws -> WorkPRRead {
-        let local = try await model.readWork(.delivery([sessionId]), itemId: itemId, stamp: stamp, destination: destination)
+        async let localTask = model.readWork(.delivery([sessionId]), itemId: itemId, stamp: stamp, destination: destination)
+        async let rawTask = model.readWork(.pullRequest(sessionId), itemId: itemId, stamp: stamp, destination: destination)
+        let (local, raw) = try await (localTask, rawTask)
         let head = try PhoneWorkEvidence.read(local, sessions: [sessionId]).first?.head
-        let raw = try await model.readWork(.pullRequest(sessionId), itemId: itemId, stamp: stamp, destination: destination)
         guard let pr = PhoneWorkPullRequest(raw), pr.number == number else { throw PhoneWorkReadFailure.versionChanged }
         let discussion = PhoneWorkPRDiscussion(raw)
         return WorkPRRead(pr: pr, head: head, comments: discussion.comments, capped: discussion.capped)

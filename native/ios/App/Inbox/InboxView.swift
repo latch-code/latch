@@ -102,7 +102,7 @@ struct InboxView: View {
         }
         .onChange(of: model.privateSnapshot.epoch) { _, _ in query = ""; sideQuestionRecipient = nil }
         .onChange(of: width == .regular && model.tab == .code && !reviewing
-            && (model.workItemsShown ? model.workItemId == nil : model.sessionId == nil),
+            && (model.workItemsShown ? (model.workItemId == nil && model.boardSessionId == nil) : model.sessionId == nil),
             initial: true) { _, showingCodeList in
             if showingCodeList { visibility = .all }
         }

@@ -79,8 +79,24 @@ function boundary(value: string, index: number): number {
   return unit >= 0xdc00 && unit <= 0xdfff && previous >= 0xd800 && previous <= 0xdbff ? index + 1 : index
 }
 
+const FROZEN_BYTES = new WeakMap<object, number>()
+
 /** Sizes as the phone measures them: its own re-encoding, against the same cap. */
-const bytes = (value: unknown) => Buffer.byteLength(JSON.stringify(value) ?? '') + nativeJsonGrowth(value)
+function bytes(value: unknown): number {
+  if (value !== null && typeof value === 'object' && isDeepFrozen(value)) {
+    const cached = FROZEN_BYTES.get(value)
+    if (cached !== undefined) return cached
+    let json = FROZEN_MESSAGE_JSON.get(value)
+    if (json === undefined) {
+      json = JSON.stringify(value) ?? ''
+      FROZEN_MESSAGE_JSON.set(value, json)
+    }
+    const total = Buffer.byteLength(json) + nativeJsonGrowth(value)
+    FROZEN_BYTES.set(value, total)
+    return total
+  }
+  return Buffer.byteLength(JSON.stringify(value) ?? '') + nativeJsonGrowth(value)
+}
 const wellFormed = (value: string) => value.replace(/\p{Surrogate}/gu, '�')
 
 function wellFormedDeep(value: unknown): unknown {
@@ -112,9 +128,20 @@ export function transcriptRow(query: URLSearchParams): number | 'latest' | undef
  */
 const keyFits = (key: string) => Buffer.byteLength(key) <= NATIVE_JSON.keyBytes && !/\p{Surrogate}/u.test(key)
 
+const FROZEN_SENT_MESSAGE = new WeakMap<Message, { value: Message; size: number }>()
+
 function sentMessage(message: Message, budget: number): { value: Message; size: number } {
+  const cacheable = budget === MESSAGE_BYTES && isDeepFrozen(message)
+  if (cacheable) {
+    const hit = FROZEN_SENT_MESSAGE.get(message)
+    if (hit !== undefined) return hit
+  }
   const size = bytes(message)
-  if (size <= budget && nativeJsonFits(message, 2)) return { value: message, size }
+  if (size <= budget && nativeJsonFits(message, 2)) {
+    const whole = { value: message, size }
+    if (cacheable) FROZEN_SENT_MESSAGE.set(message, whole)
+    return whole
+  }
   for (const units of [16_384, 4_096, 1_024, 256]) {
     const marks = new Set<MessageClip>()
     const fit = (text: string, mark: MessageClip) => {
@@ -322,6 +349,7 @@ interface CachedDetailEntity {
   messages: readonly unknown[]
   content: string
   etag: string
+  nativeWholeFits?: boolean
 }
 
 const ENTITY_CACHE = new Map<string, CachedDetailEntity>()
@@ -342,7 +370,7 @@ function appendSyncWithEtag(
   payloadWithoutSync: Record<string, unknown>,
   sync: { instanceId: string; revision: number; hostTime?: string },
   variant = '',
-): { body: string; etag: string } {
+): { body: string; etag: string; cachedEntry?: CachedDetailEntity } {
   const rawMessages = payloadWithoutSync.messages
   const summary = payloadWithoutSync.summary
   const sessionId =
@@ -372,7 +400,7 @@ function appendSyncWithEtag(
       if (cached && cached.prefix === prefix && cached.suffix === suffix && sameMessageRefs(cached.messages, rawMessages)) {
         ENTITY_CACHE.delete(cacheKey)
         ENTITY_CACHE.set(cacheKey, cached)
-        return { body: appendSyncField(cached.content, sync), etag: cached.etag }
+        return { body: appendSyncField(cached.content, sync), etag: cached.etag, cachedEntry: cached }
       }
       let allFrozen = true
       const serializedMessages = new Array<string>(rawMessages.length)
@@ -392,16 +420,18 @@ function appendSyncWithEtag(
       }
       const content = `${prefix}${serializedMessages.join(',')}${suffix}`
       const etag = `"${createHash('sha256').update(sync.instanceId).update('\0').update(content).digest('hex').slice(0, 32)}"`
+      let cachedEntry: CachedDetailEntity | undefined
       if (allFrozen) {
+        cachedEntry = { prefix, suffix, messages: rawMessages.slice(), content, etag }
         ENTITY_CACHE.delete(cacheKey)
-        ENTITY_CACHE.set(cacheKey, { prefix, suffix, messages: rawMessages.slice(), content, etag })
+        ENTITY_CACHE.set(cacheKey, cachedEntry)
         while (ENTITY_CACHE.size > ENTITY_CACHE_LIMIT) {
           const oldest = ENTITY_CACHE.keys().next().value
           if (oldest === undefined) break
           ENTITY_CACHE.delete(oldest)
         }
       }
-      return { body: appendSyncField(content, sync), etag }
+      return { body: appendSyncField(content, sync), etag, cachedEntry }
     }
   }
   const content = JSON.stringify(payloadWithoutSync)
@@ -547,9 +577,14 @@ export function transcriptResponseEntity(
     const shown = project(detail)
     if (tail === null && count <= NATIVE_JSON.items && !taskTextExceeds(shown, NATIVE_JSON.body - SLACK_BYTES)) {
       const { sync: _ignoredSync, ...withoutSync } = shown
-      const whole = { ...withoutSync, sync }
       const entity = appendSyncWithEtag(withoutSync, sync)
-      if (Buffer.byteLength(entity.body) + nativeJsonGrowth(whole) <= NATIVE_JSON.body - SLACK_BYTES && nativeJsonFits(whole)) return entity
+      let fits = entity.cachedEntry?.nativeWholeFits
+      if (fits === undefined) {
+        const whole = { ...withoutSync, sync }
+        fits = Buffer.byteLength(entity.body) + nativeJsonGrowth(whole) <= NATIVE_JSON.body - SLACK_BYTES && nativeJsonFits(whole)
+        if (entity.cachedEntry) entity.cachedEntry.nativeWholeFits = fits
+      }
+      if (fits) return { body: entity.body, etag: entity.etag }
     }
     return tailWindowEntity(shown, sync)
   }

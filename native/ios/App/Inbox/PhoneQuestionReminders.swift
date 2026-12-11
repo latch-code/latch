@@ -16,6 +16,7 @@ struct PhoneQuestionReminders: ViewModifier {
     @ObservedObject private var ledger = PhoneNotificationLedger.shared
     @Environment(\.scenePhase) private var phase
     @Environment(\.accessibilityVoiceOverEnabled) private var voiceOver
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @AppStorage(Self.enabledKey) private var enabled = true
     @State private var drawerSession: String?
     @State private var feed = PhoneForegroundFeed()
@@ -38,7 +39,7 @@ struct PhoneQuestionReminders: ViewModifier {
 
     private func reconcile() {
         let computerId = model.selectedHost?.id
-        let summary = ledger.summary(computer: computerId, snapshot: model.snapshot)
+        let summary = ledger.summary(computer: computerId, snapshot: model.snapshot, privateConfirmed: model.hasContentWindow && model.privateSnapshot.confirmed)
         PhonePush.shared.syncBadge(count: summary.urgentBadgeCount)
         if phase == .active {
             PhonePush.shared.retractDeliveredIfNeeded(activeCount: summary.urgentBadgeCount, host: model.selectedHost)
@@ -86,7 +87,7 @@ struct PhoneQuestionReminders: ViewModifier {
             .onChange(of: model.tab) { _, _ in reconcile() }
             .onChange(of: model.hasContentWindow) { _, _ in reconcile() }
             .onChange(of: ledger.revision) { _, _ in
-                let summary = ledger.summary(computer: model.selectedHost?.id, snapshot: model.snapshot)
+                let summary = ledger.summary(computer: model.selectedHost?.id, snapshot: model.snapshot, privateConfirmed: model.hasContentWindow && model.privateSnapshot.confirmed)
                 PhonePush.shared.syncBadge(count: summary.urgentBadgeCount)
             }
             .onChange(of: phase) { _, _ in reconcile() }
@@ -97,6 +98,7 @@ struct PhoneQuestionReminders: ViewModifier {
             .overlay(alignment: .top) {
                 if enabled, phase == .active, let reminder, reminder.session != activeVisibleSession {
                     banner(reminder, remainingCount: max(0, bannerQueue.count - 1))
+                        .transition(PhoneMotion.rise(reduce: reduceMotion))
                         .task(id: reminder.eventId) {
                             if voiceOver {
                                 UIAccessibility.post(notification: .announcement, argument: copy(for: reminder).title)
@@ -107,6 +109,7 @@ struct PhoneQuestionReminders: ViewModifier {
                         }
                 }
             }
+            .animation(PhoneMotion.moving(.panel, reduce: reduceMotion), value: reminder?.eventId)
     }
 
     private func copy(for target: PhoneForegroundFeed.Banner) -> (icon: String, tint: Color, title: String, action: String, closeLabel: String) {
@@ -218,6 +221,6 @@ struct PhoneQuestionReminders: ViewModifier {
         .background {
             RoundedRectangle(cornerRadius: 16).fill(PhoneTheme.raised).shadow(color: .black.opacity(0.14), radius: 8, y: 2)
         }
-        .frame(maxWidth: 460).padding(.horizontal, 12).padding(.top, 4)
+        .frame(maxWidth: 460).padding(.horizontal, 12).padding(.top, 52)
     }
 }

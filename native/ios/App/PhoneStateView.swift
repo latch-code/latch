@@ -20,18 +20,22 @@ struct PhoneStateView: View {
     var tone: Tone = .plain
     /** The fine print, behind ⓘ beside the title rather than under it. */
     var hint: String? = nil
+    /** Skips the 300 ms debounce when an explicit user retry or foreground resume needs immediate calm feedback. */
+    var immediate = false
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.dynamicTypeSize) private var typeSize
     /** The symbol grows with the text, so it stays in proportion at large type. */
     @ScaledMetric(relativeTo: .headline) private var symbolSize: CGFloat = 28
     @State private var waited = false
 
-    static func loading(_ words: String? = nil, fill: Bool = true) -> PhoneStateView { PhoneStateView(title: words, loading: true, fill: fill) }
+    static func loading(_ words: String? = nil, fill: Bool = true, immediate: Bool = false) -> PhoneStateView {
+        PhoneStateView(title: words, loading: true, fill: fill, immediate: immediate)
+    }
 
     var body: some View {
         Group {
             if loading {
-                if waited {
+                if waited || immediate || reduceMotion {
                     HStack(spacing: 8) {
                         ProgressView().controlSize(.small).tint(PhoneTheme.muted).accessibilityHidden(true)
                         if let title { Text(title).font(.subheadline).foregroundStyle(PhoneTheme.muted) }
@@ -39,8 +43,11 @@ struct PhoneStateView: View {
                     .accessibilityElement(children: .combine).accessibilityLabel(title ?? "正在读取")
                     .transition(.opacity)
                 } else {
-                    // Holds the place (and keeps this view, and any task on it, alive) until the spinner is due.
+                    // Holds the place (and keeps this view, and any task on it, alive) until the spinner is due,
+                    // while exposing the loading state to VoiceOver immediately from 0 ms.
                     Color.clear.frame(height: fill ? nil : 20)
+                        .accessibilityElement(children: .ignore)
+                        .accessibilityLabel(title ?? "正在读取")
                 }
             } else {
                 VStack(spacing: PhoneSpace.m) {
@@ -74,9 +81,35 @@ struct PhoneStateView: View {
         .padding(.bottom, fill ? 40 : 0)
         .task(id: loading) {
             guard loading else { waited = false; return }
+            if immediate || reduceMotion { waited = true; return }
             waited = false
             do { try await Task.sleep(for: .milliseconds(300)) } catch { return }
             withAnimation(PhoneMotion.fading(.enter, reduce: reduceMotion)) { waited = true }
+        }
+    }
+}
+
+/** Compact fixed-height inline status row for bottom docks and cards, avoiding full-page 48 pt top padding jumps. */
+struct PhoneInlineLoadingRow: View {
+    let title: String
+    var immediate = false
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var shown = false
+
+    var body: some View {
+        HStack(spacing: 8) {
+            if shown || immediate || reduceMotion {
+                ProgressView().controlSize(.small).tint(PhoneTheme.muted).accessibilityHidden(true)
+                Text(title).font(PhoneTheme.caption).foregroundStyle(PhoneTheme.muted)
+            }
+        }
+        .frame(maxWidth: .infinity, minHeight: 36)
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(title)
+        .task {
+            if immediate || reduceMotion { shown = true; return }
+            do { try await Task.sleep(for: .milliseconds(250)) } catch { return }
+            withAnimation(PhoneMotion.fading(.enter, reduce: reduceMotion)) { shown = true }
         }
     }
 }
@@ -86,13 +119,14 @@ struct PhoneLoadingSkeleton: View {
     enum Style { case list, conversation }
     let style: Style
     var label: String? = nil
+    var immediate = false
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var shown = false
     @State private var pulsing = false
 
     var body: some View {
         Group {
-            if shown {
+            if shown || immediate || reduceMotion {
                 VStack(alignment: .leading, spacing: style == .list ? 18 : 20) {
                     if let label {
                         HStack(spacing: 8) {
@@ -146,9 +180,12 @@ struct PhoneLoadingSkeleton: View {
                 .accessibilityLabel(label ?? "正在读取")
             } else {
                 Color.clear.frame(maxWidth: .infinity, maxHeight: .infinity)
+                    .accessibilityElement(children: .ignore)
+                    .accessibilityLabel(label ?? "正在读取")
             }
         }
         .task {
+            if immediate || reduceMotion { shown = true; return }
             do { try await Task.sleep(for: .milliseconds(300)) } catch { return }
             withAnimation(PhoneMotion.fading(.enter, reduce: reduceMotion)) { shown = true }
         }

@@ -71,15 +71,19 @@ public struct NativeReadOffer<Value: Sendable>: Sendable {
 
 /** Only Workspace constructs updates. A pure TaskStreamProjection candidate cannot be submitted directly to a publication. */
 public struct NativeBodyUpdate: Sendable {
-    public var detail: NativeJSON { candidate.detail }
+    public var detail: NativeJSON { candidate?.detail ?? .null }
     public let checkpoint: NativeListCheckpoint?
     public var snapshot: NativeJSON? { checkpoint?.value }
     let evidence: NativeBodyEvidence
-    fileprivate let candidate: NativeTaskCandidate
+    fileprivate let candidate: NativeTaskCandidate?
     fileprivate let streamed: Bool
 
     init(http candidate: NativeTaskCandidate, checkpoint: NativeListCheckpoint? = nil, evidence: NativeBodyEvidence) {
         self.candidate = candidate; self.checkpoint = checkpoint; self.evidence = evidence; self.streamed = false
+    }
+
+    init(checkpointOnly checkpoint: NativeListCheckpoint, evidence: NativeBodyEvidence) {
+        self.candidate = nil; self.checkpoint = checkpoint; self.evidence = evidence; self.streamed = false
     }
 
     init(stream candidate: NativeTaskCandidate, evidence: NativeBodyEvidence) {
@@ -130,7 +134,12 @@ public struct NativeBodyValue: Sendable {
         // A refused App assignment must not commit the proposed revision/source floor.
         var next = gate
         let ticket = next.capture()
-        let accepted = update.streamed ? next.acceptStream(update.candidate, ticket: ticket) : next.acceptHTTP(update.candidate, ticket: ticket)
+        let accepted: NativeJSON?
+        if let candidate = update.candidate {
+            accepted = update.streamed ? next.acceptStream(candidate, ticket: ticket) : next.acceptHTTP(candidate, ticket: ticket)
+        } else {
+            accepted = nil
+        }
         var checkpoint: NativeListCheckpoint?
         var nextSnapshotFloor = snapshotFloor
         if let list = update.checkpoint {

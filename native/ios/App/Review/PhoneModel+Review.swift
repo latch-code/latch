@@ -33,6 +33,7 @@ enum PhoneWriteOutcome {
 
 extension PhoneModel {
     func resetReview() {
+        turnBatchTask?.cancel(); turnBatchTask = nil; turnBatchQueue.removeAll()
         reviewTarget = nil; reviewShortcuts = [:]; turnRecords = [:]; turnReads = []; seenState = nil; hostNotice = nil; lostSessions = []; historyCloser = PhoneHistoryCloser()
         sessionHandoffs = nil; handoffSignature = ""; handoffDraft = nil; editPaths = [:]
     }
@@ -257,39 +258,72 @@ extension PhoneModel {
         let candidates = PhoneReview.candidates(snapshot) { unread($0) }
         let reads = PhoneReview.readsTurns(snapshot) && verifiedUntil != nil
         var next: [String: String] = [:]
+        var missing: [(id: String, key: String)] = []
         for task in candidates {
             guard let id = task["id"].string else { continue }
             let key = id + "\n" + (task["updatedAt"].string ?? "")
-            if reads, turnRecords[key] == nil { readTurns(id, key: key); continue }
+            if reads, turnRecords[key] == nil {
+                if turnReads.insert(key).inserted { missing.append((id, key)) }
+                continue
+            }
             if let label = PhoneReview.shortcut(task, unread: unread(task), turns: reads ? turnRecords[key] ?? nil : nil, counts: PhoneReview.counts(snapshot, id)) {
                 next[id] = label
             }
         }
         if next != reviewShortcuts { reviewShortcuts = next }
+        if !missing.isEmpty { enqueueTurnReads(missing) }
     }
-    private func readTurns(_ id: String, key: String, attempt: Int = 0) {
-        guard attempt > 0 || turnReads.insert(key).inserted, let workspace else { return }
+    private func enqueueTurnReads(_ items: [(id: String, key: String)]) {
+        turnBatchQueue.append(contentsOf: items)
+        guard turnBatchTask == nil, let workspace else { return }
         let current = generation
-        Task {
-            await BackgroundStreamGate.shared.acquire()
-            defer { Task { await BackgroundStreamGate.shared.release() } }
-            guard current == generation else { return }
-            do {
-                let value = try await workspace.read(try PhoneReview.turnsPath(id), body: true)
-                guard current == generation else { return }
-                let turns = Array(value["turns"].array.prefix(64))
-                // A run just settled may not be recorded yet: ask again shortly, a bounded number of times.
-                if turns.last?["state"].string == "running" && attempt < 20 {
-                    try await Task.sleep(for: .milliseconds(1500))
-                    guard current == generation else { return }
-                    readTurns(id, key: key, attempt: attempt + 1); return
+        turnBatchTask = Task { [weak self] in
+            defer { if self?.generation == current { self?.turnBatchTask = nil } }
+            while let self, !Task.isCancelled, self.generation == current, !self.turnBatchQueue.isEmpty {
+                let batch = Array(self.turnBatchQueue.prefix(4))
+                self.turnBatchQueue.removeFirst(batch.count)
+                var settledAny = false
+                for item in batch {
+                    guard !Task.isCancelled, self.generation == current else { return }
+                    let settled = await self.fetchSingleTurnRecord(item.id, key: item.key, workspace: workspace, current: current)
+                    if settled { settledAny = true }
                 }
-                turnRecords[key] = .some(turns)
-            } catch {
-                guard current == generation else { return }
-                turnRecords[key] = .some(nil)
+                if settledAny, self.generation == current, !Task.isCancelled {
+                    self.refreshReviewShortcuts()
+                }
             }
-            refreshReviewShortcuts()
+        }
+    }
+    private func fetchSingleTurnRecord(_ id: String, key: String, workspace: NativeWorkspace, current: UUID, attempt: Int = 0) async -> Bool {
+        await BackgroundStreamGate.shared.acquire()
+        let result: Result<[NativeJSON]?, Error>
+        do {
+            let value = try await workspace.read(try PhoneReview.turnsPath(id), body: true)
+            await BackgroundStreamGate.shared.release()
+            let turns = Array(value["turns"].array.prefix(64))
+            result = .success(turns)
+        } catch {
+            await BackgroundStreamGate.shared.release()
+            result = .failure(error)
+        }
+        guard current == generation, !Task.isCancelled else { return false }
+        switch result {
+        case let .success(turns):
+            if turns?.last?["state"].string == "running", attempt < 20 {
+                Task { [weak self] in
+                    try? await Task.sleep(for: .milliseconds(1500))
+                    guard let self, self.generation == current, !Task.isCancelled else { return }
+                    if await self.fetchSingleTurnRecord(id, key: key, workspace: workspace, current: current, attempt: attempt + 1) {
+                        self.refreshReviewShortcuts()
+                    }
+                }
+                return false
+            }
+            turnRecords[key] = .some(turns)
+            return true
+        case .failure:
+            turnRecords[key] = .some(nil)
+            return true
         }
     }
     func openReview(_ id: String, fromConversation: Bool = false) {

@@ -2004,6 +2004,193 @@ describe.skipIf(process.platform !== 'darwin')('Swift native core interoperabili
     }
   })
 
+  it('projects delta-v2 task-messages frames in Swift with prefix reuse, bounds checks and protocol consistency', async () => {
+    const baseSummary = {
+      id: 'ses_v2',
+      harnessId: 'standard',
+      title: 'Delta v2',
+      status: 'running',
+      runId: 'run-1',
+      updatedAt: '2026-12-10T00:00:00.000Z',
+      live: {
+        activity: 'model',
+        runId: 'run-1',
+        since: '2026-12-10T00:00:00.000Z',
+        lastEventAt: '2026-12-10T00:00:01.000Z',
+        lastOutputAt: '2026-12-10T00:00:01.000Z',
+      },
+    }
+    const m0 = { id: 'u1', role: 'user', text: 'First prompt', createdAt: '2026-12-10T00:00:00.000Z' }
+    const m1 = { id: 'a1', role: 'assistant', text: 'First answer', createdAt: '2026-12-10T00:00:00.500Z' }
+    const m1Updated = { id: 'a1', role: 'assistant', text: 'First answer (annotated)', createdAt: '2026-12-10T00:00:00.500Z' }
+    const m2 = { id: 'u2', role: 'user', text: 'Second prompt', createdAt: '2026-12-10T00:00:01.000Z' }
+    const m3 = { id: 'a2', role: 'assistant', text: 'Streamed reply done', createdAt: '2026-12-10T00:00:02.000Z' }
+
+    const result = await invoke({
+      operation: 'taskStreamProjection',
+      strings: [],
+      streams: [
+        {
+          name: 'delta-v2-happy-and-guards',
+          instanceId: 'host-v2',
+          sessionId: 'ses_v2',
+          actions: [
+            {
+              frame: {
+                type: 'task-state',
+                instanceId: 'host-v2',
+                sessionId: 'ses_v2',
+                revision: 10,
+                hostTime: '2026-12-10T00:00:01.000Z',
+                stream: { protocol: 'delta-v2', subscriptionId: 'subscription-v2-a', stateSeq: 1 },
+                detail: {
+                  summary: baseSummary,
+                  messages: [m0, m1, m2],
+                  approvals: [],
+                  questions: [],
+                  queue: [],
+                  cursor: 2,
+                  liveMessageId: 'a2',
+                  liveText: 'Streamed ',
+                  lastOutputAt: '2026-12-10T00:00:01.000Z',
+                },
+              },
+            },
+            {
+              frame: {
+                type: 'task-delta',
+                instanceId: 'host-v2',
+                sessionId: 'ses_v2',
+                revision: 11,
+                hostTime: '2026-12-10T00:00:01.500Z',
+                baseSeq: 1,
+                stream: { protocol: 'delta-v2', subscriptionId: 'subscription-v2-a', stateSeq: 2 },
+                runId: 'run-1',
+                liveMessageId: 'a2',
+                text: { offset: 9, append: 'reply done' },
+                reasoning: null,
+                cursor: 3,
+                updatedAt: '2026-12-10T00:00:01.500Z',
+                lastOutputAt: '2026-12-10T00:00:01.500Z',
+                live: {
+                  lastEventAt: '2026-12-10T00:00:01.500Z',
+                  lastOutputAt: '2026-12-10T00:00:01.500Z',
+                },
+              },
+            },
+            {
+              frame: {
+                type: 'task-messages',
+                instanceId: 'host-v2',
+                sessionId: 'ses_v2',
+                revision: 12,
+                hostTime: '2026-12-10T00:00:02.000Z',
+                baseSeq: 2,
+                stream: { protocol: 'delta-v2', subscriptionId: 'subscription-v2-a', stateSeq: 3 },
+                set: {
+                  summary: {
+                    id: 'ses_v2',
+                    harnessId: 'standard',
+                    title: 'Delta v2',
+                    status: 'idle',
+                    updatedAt: '2026-12-10T00:00:02.000Z',
+                  },
+                  liveText: '',
+                  cursor: 4,
+                },
+                unset: ['liveMessageId', 'lastOutputAt'],
+                messages: {
+                  from: 3,
+                  keep: 3,
+                  update: [{ index: 1, message: m1Updated }],
+                  append: [m3],
+                },
+              },
+            },
+            {
+              // Out-of-range `from` (!= shadow.messages.count) must trigger repair without mutating prior candidate.
+              frame: {
+                type: 'task-messages',
+                instanceId: 'host-v2',
+                sessionId: 'ses_v2',
+                revision: 13,
+                hostTime: '2026-12-10T00:00:03.000Z',
+                baseSeq: 3,
+                stream: { protocol: 'delta-v2', subscriptionId: 'subscription-v2-a', stateSeq: 4 },
+                set: {},
+                unset: [],
+                messages: {
+                  from: 9,
+                  keep: 3,
+                  update: [],
+                  append: [],
+                },
+              },
+            },
+          ],
+        },
+        {
+          name: 'delta-v2-protocol-mismatch-repairs',
+          instanceId: 'host-v2',
+          sessionId: 'ses_v2',
+          actions: [
+            {
+              frame: {
+                type: 'task-state',
+                instanceId: 'host-v2',
+                sessionId: 'ses_v2',
+                revision: 10,
+                hostTime: '2026-12-10T00:00:01.000Z',
+                stream: { protocol: 'delta-v1', subscriptionId: 'subscription-v2-b', stateSeq: 1 },
+                detail: {
+                  summary: baseSummary,
+                  messages: [m0],
+                  approvals: [],
+                  liveText: '',
+                },
+              },
+            },
+            {
+              // A delta-v1 baseline must refuse a task-messages frame claiming delta-v2.
+              frame: {
+                type: 'task-messages',
+                instanceId: 'host-v2',
+                sessionId: 'ses_v2',
+                revision: 11,
+                hostTime: '2026-12-10T00:00:02.000Z',
+                baseSeq: 1,
+                stream: { protocol: 'delta-v2', subscriptionId: 'subscription-v2-b', stateSeq: 2 },
+                set: {},
+                unset: [],
+                messages: {
+                  from: 1,
+                  keep: 1,
+                  update: [],
+                  append: [m1],
+                },
+              },
+            },
+          ],
+        },
+      ],
+    })
+    expect(result.priorValuesUnchanged).toBe(true)
+    const streams = result.streams as Array<{ name: string; steps: Array<Record<string, unknown>> }>
+    expect(streams[0]!.steps[0]).toMatchObject({ kind: 'detail', detail: { liveText: 'Streamed ' } })
+    expect(streams[0]!.steps[1]).toMatchObject({ kind: 'detail', detail: { liveText: 'Streamed reply done' } })
+    expect(streams[0]!.steps[2]).toMatchObject({
+      kind: 'detail',
+      detail: {
+        summary: { status: 'idle' },
+        liveText: '',
+        messages: [m0, m1Updated, m2, m3],
+      },
+    })
+    expect(streams[0]!.steps[3]).toMatchObject({ kind: 'repair' })
+    expect(streams[1]!.steps[0]).toMatchObject({ kind: 'detail' })
+    expect(streams[1]!.steps[1]).toMatchObject({ kind: 'repair' })
+  })
+
   it('keeps native task candidates inside one MiB and rejects old connection tickets without resetting the revision floor', async () => {
     const vectors = JSON.parse(await readFile(join(root, 'packages/testkit/vectors/task-delta-v1.json'), 'utf8')) as {
       streams: Array<{ actions: Array<{ frame: unknown }> }>

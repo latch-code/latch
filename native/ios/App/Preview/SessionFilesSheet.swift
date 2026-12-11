@@ -40,6 +40,7 @@ extension PhoneModel {
         let result = try await workspace.fileDirectory(session: context.session, folder: folder, access: access)
         try Task.checkCancellation()
         guard filesContext(context.session) == context else { throw NativeFailure.contextChanged }
+        windowCache.storeSessionDirectory(result, session: context.session, folder: folder, key: currentWindowKey)
         return result
     }
 }
@@ -118,7 +119,9 @@ private struct SessionFilePage: View {
                 }
                 if matchesMode { return loaded.content }
             }
-            if query.isEmpty, let hit = cache.directories[folder] { return .directory(hit) }
+            if query.isEmpty, let hit = cache.directories[folder] ?? model.windowCache.sessionDirectory(session: context.session, folder: folder, key: model.currentWindowKey) {
+                return .directory(hit)
+            }
             return nil
         }()
         List {
@@ -160,7 +163,9 @@ private struct SessionFilePage: View {
         // Keep the request on the list. Replacing its loading row or scrolling a result into view must not restart it.
         .task(id: request) {
             guard loaded?.request != request, query.utf16.count <= 512, !query.isEmpty || context.tree else { return }
-            if query.isEmpty, retry == 0, let hit = cache.directories[folder] {
+            if query.isEmpty, retry == 0,
+               let hit = cache.directories[folder] ?? model.windowCache.sessionDirectory(session: context.session, folder: folder, key: model.currentWindowKey) {
+                cache.directories[folder] = hit
                 loaded = (request, .directory(hit))
                 return
             }

@@ -47,9 +47,21 @@ private struct WorkBoardSurface: View {
     let forceColumns: Bool
     let onToggleColumns: (() -> Void)?
 
-    @State private var filter = PhoneBoardFilter()
+    private var filter: PhoneBoardFilter {
+        get { model.workBoardFilter }
+        nonmutating set { model.workBoardFilter = newValue }
+    }
+    private var filterBinding: Binding<PhoneBoardFilter> {
+        Binding(get: { model.workBoardFilter }, set: { model.workBoardFilter = $0 })
+    }
     /** Nil means "全部" (all columns); non-nil focuses a single status column in list mode. */
-    @State private var focusedGroup: PhoneWorkGroup? = nil
+    private var focusedGroup: PhoneWorkGroup? {
+        get { model.workBoardFocusedGroup }
+        nonmutating set {
+            model.workBoardFocusInitialized = true
+            model.workBoardFocusedGroup = newValue
+        }
+    }
     @State private var startingItem: (item: PhoneWorkItemSummary, stamp: PhoneWorkReadStamp)?
     @State private var editingItem: (item: PhoneWorkItemSummary, stamp: PhoneWorkReadStamp)?
     @State private var joiningItem: (item: PhoneWorkItemSummary, stamp: PhoneWorkReadStamp)?
@@ -101,10 +113,10 @@ private struct WorkBoardSurface: View {
         }
         .background(PhoneTheme.canvas)
         .sensoryFeedback(.selection, trigger: swiped)
-        .onChange(of: board.projects) { _, available in filter.projects.formIntersection(available) }
-        .onChange(of: board.tags) { _, available in filter.tags.formIntersection(available) }
+        .onChange(of: board.projects) { _, available in model.workBoardFilter.projects.formIntersection(available) }
+        .onChange(of: board.tags) { _, available in model.workBoardFilter.tags.formIntersection(available) }
         .onChange(of: model.privateSnapshot.epoch) { _, _ in
-            filter.clearAll(); focusedGroup = nil
+            model.workBoardFilter.clearAll(); model.workBoardFocusedGroup = nil; model.workBoardFocusInitialized = false
             startingItem = nil; editingItem = nil; joiningItem = nil; deletingItem = nil
             reviewingProposal = nil; joiningSession = nil; editingSession = nil; actionError = nil
         }
@@ -187,7 +199,7 @@ private struct WorkBoardSurface: View {
                 ? AnyLayout(VStackLayout(alignment: .leading, spacing: 6))
                 : AnyLayout(HStackLayout(spacing: 8))
             rowLayout {
-                InboxSearchField(query: $filter.query, prompt: "搜索看板", identifier: "work.search")
+                InboxSearchField(query: filterBinding.query, prompt: "搜索看板", identifier: "work.search")
                 HStack(spacing: 6) {
                     filterMenu
                     if !forceColumns {

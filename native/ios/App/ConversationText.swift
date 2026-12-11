@@ -37,14 +37,27 @@ extension EnvironmentValues {
         let size: CGSize
         init(rich: NSAttributedString, size: CGSize) { self.rich = rich; self.size = size }
     }
+    private final class PlainEntry: NSObject {
+        let text: String
+        let size: CGSize
+        init(text: String, size: CGSize) { self.text = text; self.size = size }
+    }
     private static let cache: NSCache<NSString, Entry> = {
         let store = NSCache<NSString, Entry>()
         store.countLimit = 1024
         return store
     }()
+    private static let plainCache: NSCache<NSString, PlainEntry> = {
+        let store = NSCache<NSString, PlainEntry>()
+        store.countLimit = 512
+        return store
+    }()
     private static var lastCategory: UIContentSizeCategory?
 
-    static func clear() { cache.removeAllObjects() }
+    static func clear() {
+        cache.removeAllObjects()
+        plainCache.removeAllObjects()
+    }
 
     private static func key(rich: NSAttributedString, width: CGFloat, wraps: Bool) -> NSString {
         let bucket = wraps ? Int((width * 2).rounded()) : -1
@@ -56,7 +69,7 @@ extension EnvironmentValues {
         let category = UIApplication.shared.preferredContentSizeCategory
         if lastCategory != category {
             lastCategory = category
-            cache.removeAllObjects()
+            clear()
             return nil
         }
         guard let hit = cache.object(forKey: key(rich: rich, width: width, wraps: wraps)),
@@ -68,24 +81,56 @@ extension EnvironmentValues {
         let category = UIApplication.shared.preferredContentSizeCategory
         if lastCategory != category {
             lastCategory = category
-            cache.removeAllObjects()
+            clear()
         }
         cache.setObject(Entry(rich: rich, size: size), forKey: key(rich: rich, width: width, wraps: wraps))
+    }
+
+    private static func plainKey(text: String, fontSize: CGFloat, monospaced: Bool, width: CGFloat, wraps: Bool) -> NSString {
+        let bucket = wraps ? Int((width * 2).rounded()) : -1
+        var hasher = Hasher()
+        hasher.combine(text)
+        return "p:\(hasher.finalize()):\(text.utf16.count):\(Int((fontSize * 10).rounded())):\(monospaced ? 1 : 0):\(bucket):\(wraps ? 1 : 0)" as NSString
+    }
+
+    static func lookupPlain(text: String, fontSize: CGFloat, monospaced: Bool, width: CGFloat, wraps: Bool) -> CGSize? {
+        guard text.utf16.count <= 8192 else { return nil }
+        let category = UIApplication.shared.preferredContentSizeCategory
+        if lastCategory != category {
+            lastCategory = category
+            clear()
+            return nil
+        }
+        let cacheKey = plainKey(text: text, fontSize: fontSize, monospaced: monospaced, width: width, wraps: wraps)
+        guard let hit = plainCache.object(forKey: cacheKey), hit.text == text else { return nil }
+        return hit.size
+    }
+
+    static func storePlain(_ size: CGSize, text: String, fontSize: CGFloat, monospaced: Bool, width: CGFloat, wraps: Bool) {
+        guard text.utf16.count <= 8192 else { return }
+        let category = UIApplication.shared.preferredContentSizeCategory
+        if lastCategory != category {
+            lastCategory = category
+            clear()
+        }
+        let cacheKey = plainKey(text: text, fontSize: fontSize, monospaced: monospaced, width: width, wraps: wraps)
+        plainCache.setObject(PlainEntry(text: text, size: size), forKey: cacheKey)
     }
 }
 
 struct ConversationText: UIViewRepresentable {
     @Environment(\.replyCitation) private var replyCitation
     @Environment(\.codeSideTextSelection) private var sideSelection
-    init(text: String = "", monospaced: Bool = false, size: CGFloat = 16, rich: NSAttributedString? = nil,
+    init(text: String = "", monospaced: Bool = false, size: CGFloat = 16, ink: UIColor = .label, rich: NSAttributedString? = nil,
          links: [PhoneRichText.LinkTarget] = [], onLink: ((PhoneRichText.LinkTarget) -> Void)? = nil, wraps: Bool = true,
          cachesSize: Bool = true) {
-        self.text = text; self.monospaced = monospaced; self.size = size; self.rich = rich; self.links = links; self.onLink = onLink; self.wraps = wraps
-        self.cachesSize = cachesSize
+        self.text = text; self.monospaced = monospaced; self.size = size; self.ink = ink; self.rich = rich
+        self.links = links; self.onLink = onLink; self.wraps = wraps; self.cachesSize = cachesSize
     }
     var text: String = ""
     var monospaced = false
     var size: CGFloat = 16
+    var ink: UIColor = .label
     /** Drawn as given instead of `text`; its `.link` values are `latch-link:<index>` into `links`. */
     var rich: NSAttributedString? = nil
     var links: [PhoneRichText.LinkTarget] = []
@@ -120,11 +165,11 @@ struct ConversationText: UIViewRepresentable {
             view.display(rich)
             return
         }
-        guard coordinator.shown != text || coordinator.category != trait else { return }
-        coordinator.shown = text; coordinator.shownRich = nil; coordinator.category = trait
+        guard coordinator.shown != text || coordinator.category != trait || coordinator.shownInk.map({ !$0.isEqual(ink) }) ?? true else { return }
+        coordinator.shown = text; coordinator.shownRich = nil; coordinator.shownInk = ink; coordinator.category = trait
         let scaled = UIFontMetrics(forTextStyle: .body).scaledValue(for: size)
         let font = monospaced ? UIFont.monospacedSystemFont(ofSize: scaled - 2, weight: .regular) : UIFont.systemFont(ofSize: scaled)
-        view.display(NSAttributedString(string: text, attributes: [.font: font, .foregroundColor: UIColor.label]))
+        view.display(NSAttributedString(string: text, attributes: [.font: font, .foregroundColor: ink]))
     }
     func sizeThatFits(_ proposal: ProposedViewSize, uiView: MarkdownTextView, context: Context) -> CGSize? {
         let width: CGFloat
@@ -136,6 +181,8 @@ struct ConversationText: UIViewRepresentable {
             if cachesSize, let hit = ConversationTextSizeCache.lookup(rich: rich, width: width, wraps: wraps) { return hit }
             // Text still arriving keeps only its own last measure, outside the shared cache.
             if !cachesSize, let last = context.coordinator.measured, last.rich === rich, last.width == width { return last.size }
+        } else if cachesSize, let hit = ConversationTextSizeCache.lookupPlain(text: text, fontSize: size, monospaced: monospaced, width: width, wraps: wraps) {
+            return hit
         }
         let result: CGSize
         if !wraps {
@@ -148,6 +195,8 @@ struct ConversationText: UIViewRepresentable {
         if let rich {
             if cachesSize { ConversationTextSizeCache.store(result, rich: rich, width: width, wraps: wraps) }
             else { context.coordinator.measured = (rich, width, result) }
+        } else if cachesSize {
+            ConversationTextSizeCache.storePlain(result, text: text, fontSize: size, monospaced: monospaced, width: width, wraps: wraps)
         }
         return result
     }
@@ -181,6 +230,7 @@ struct ConversationText: UIViewRepresentable {
         }
         var shown: String?
         var shownRich: NSAttributedString?
+        var shownInk: UIColor?
         var category: ContentSizeCategory?
         var links: [PhoneRichText.LinkTarget] = []
         var onLink: ((PhoneRichText.LinkTarget) -> Void)?

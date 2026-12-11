@@ -36,8 +36,19 @@ struct SourceReplyTopicEntry: ViewModifier {
         model.snapshot["sourceReplyAttention"].array.filter { $0["sessionId"].string == session }
             .map { "\($0.id):\($0["revision"].integer ?? 0)" }.joined(separator: "|")
     }
+    private var resolvedIndex: Index? {
+        if visible, let index, index.host == model.generation, index.window == model.privateSnapshot.epoch, index.session == session {
+            return index
+        }
+        guard visible, let path = PhoneSourceReply.listPath(session), let cached = model.cachedAgentPart(path) else { return nil }
+        let rows = cached["replies"].array.compactMap { PhoneSourceReply.Summary($0, session: session) }
+        let larkTurns = rows.reduce(into: [String: PhoneSourceReply.Summary]()) { turns, row in
+            if row.lark { turns[row.target.turn] = row }
+        }
+        return Index(session: session, host: model.generation, window: model.privateSnapshot.epoch, rows: rows, larkTurns: larkTurns)
+    }
     func body(content: Content) -> some View {
-        let current = visible && index?.host == model.generation && index?.window == model.privateSnapshot.epoch && index?.session == session ? index : nil
+        let current = resolvedIndex
         content
             .environment(\.larkReplyTurns, current?.larkTurns ?? [:])
             .safeAreaInset(edge: .top, spacing: 0) {
@@ -57,7 +68,7 @@ struct SourceReplyTopicEntry: ViewModifier {
                 let host = model.generation, window = model.privateSnapshot.epoch
                 let next = await model.readAgentPart(path)
                 guard !Task.isCancelled, host == model.generation, model.privateSnapshot.accepts(window), visible else { return }
-                guard case let .ready(value) = next else { index = nil; return }
+                guard case let .ready(value) = next else { if index == nil { index = nil }; return }
                 let rows = value["replies"].array.compactMap { PhoneSourceReply.Summary($0, session: session) }
                 let larkTurns = rows.reduce(into: [String: PhoneSourceReply.Summary]()) { turns, row in
                     if row.lark { turns[row.target.turn] = row }
@@ -105,14 +116,30 @@ private struct LarkTurnReceiptReader: ViewModifier {
 
     func body(content: Content) -> some View {
         let target = row.target
-        let current = window.open && window.epoch == loadedWindow && reply?.target == target && (reply?.revision ?? 0) >= row.revision
+        let resolvedReply: PhoneSourceReply? = {
+            if window.open, window.epoch == loadedWindow, reply?.target == target, (reply?.revision ?? 0) >= row.revision {
+                return reply
+            }
+            guard window.open, window.session == target.session, let model = phone.model,
+                  let cached = model.cachedAgentPart(target.path),
+                  let received = PhoneSourceReply(cached["reply"], session: target.session),
+                  received.lark, received.target == target, received.revision >= row.revision else { return nil }
+            return received
+        }()
         content
-            .environment(\.larkTurnRead, LarkTurnRead(reply: current ? reply : nil, failed: window.open && failed, reload: { attempt += 1 }))
+            .environment(\.larkTurnRead, LarkTurnRead(reply: resolvedReply, failed: window.open && failed && resolvedReply == nil, reload: { attempt += 1 }))
             .task(id: [target.id, row.status.rawValue, String(row.revision), window.epoch?.uuidString ?? "", String(window.open), String(attempt)]) {
                 failed = false
                 guard window.open, window.session == target.session, let model = phone.model, let epoch = window.epoch,
                       model.tab == .agents, model.generation == window.host, model.privateSnapshot.accepts(epoch),
                       PhoneSourceReply.visibleSession(model.snapshot, session: target.session) else { reply = nil; return }
+                if attempt == 0, let cached = model.cachedAgentPart(target.path),
+                   let received = PhoneSourceReply(cached["reply"], session: target.session),
+                   received.lark, received.target == target, received.revision >= row.revision {
+                    loadedWindow = epoch
+                    reply = received
+                    return
+                }
                 let next = await model.readAgentPart(target.path)
                 guard !Task.isCancelled, model.privateSnapshot.accepts(epoch), model.sessionId == target.session else { return }
                 if case let .ready(value) = next, let received = PhoneSourceReply(value["reply"], session: target.session),
@@ -313,6 +340,12 @@ struct SourceReplySheet: View {
         .task(id: [String(refreshId), latestRevision, model.snapshot["sourceReplyRevision"].string ?? "", String(visible), model.privateSnapshot.epoch.uuidString, model.generation.uuidString]) {
             guard visible else { reply = nil; read = .closed; return }
             let host = model.generation, window = model.privateSnapshot.epoch
+            if reply == nil, let cached = model.cachedAgentPart(target.path),
+               let seeded = PhoneSourceReply(cached["reply"], session: target.session),
+               seeded.target == target {
+                read = .ready(.null)
+                reply = seeded
+            }
             let next = await model.readAgentPart(target.path)
             guard !Task.isCancelled, host == model.generation, model.privateSnapshot.accepts(window), visible else { return }
             if case let .ready(value) = next {

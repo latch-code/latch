@@ -111,14 +111,14 @@ Provider.stream             Standard Runtime             Host                   
 
 - Host 每 15 秒发注释心跳。每次推送与心跳前检查打开这条流的凭据是否仍被接受，不被接受就结束这条流。
 - 某个会话的 detail 读取失败时，本轮只向各连接发一次 `refresh`。
-- 网页选中会话的正文独立于原生重放的单帧容量。即使历史超过 1 MiB，网页仍接收当前设备有权查看的完整状态，之后可以协商正文追加。协商了 `delta-v1` 的原生流遇到超限长会话时，Host 按尾窗裁剪为符合原生 JSON 界限的 `task-state` 基线，随后在同一流上继续发送增量 `task-delta`；无法裁剪的降级 `refresh` 按流节流合并。
-- 网页事件流的待写数据超过 256 KiB、原生流超过 512 KiB 时，Host 给读者 2 秒、总待写不超过 2 MiB 的排空窗口，只在累计待写超过 2 MiB 或超过 2 秒仍未降回阈值以下时才断开连接，避免通过分块代理或客户端接收缓冲读取大帧的连接被中途掐断。单个合法帧可以超过阈值。同一批同步广播中，刚跨越阈值后的紧随小通知另有合计 16 KiB 的余量，让正常读者能按顺序收到两者。协商了 `delta-v2` 的网页在基线之后只收变化。
+- 网页选中会话的正文独立于原生重放的单帧容量。即使历史超过 1 MiB，网页仍接收当前设备有权查看的完整状态，之后可以协商正文追加。协商了 `delta-v1` 或 `delta-v2` 的原生流遇到超限长会话时，Host 按尾窗裁剪为符合原生 JSON 界限的 `task-state` 基线，随后在同一流上继续发送增量帧；无法裁剪的降级 `refresh` 按流节流合并。
+- 网页事件流的待写数据超过 256 KiB、原生流超过 512 KiB 时，Host 给读者 2 秒、总待写不超过 2 MiB 的排空窗口，只在累计待写超过 2 MiB 或超过 2 秒仍未降回阈值以下时才断开连接，避免通过分块代理或客户端接收缓冲读取大帧的连接被中途掐断。单个合法帧可以超过阈值。同一批同步广播中，刚跨越阈值后的紧随小通知另有合计 16 KiB 的余量，让正常读者能按顺序收到两者。协商了 `delta-v2` 的流在基线之后只收变化。
 
 ### 协商后的正文追加
 
-源码：[task-delta.ts](../packages/protocol/src/task-delta.ts)、[task-delta.ts](../apps/host/src/task-delta.ts)、[taskStream.ts](../apps/web/src/core/taskStream.ts)。
+源码：[task-delta.ts](../packages/protocol/src/task-delta.ts)、[task-delta.ts](../apps/host/src/task-delta.ts)、[taskStream.ts](../apps/web/src/core/taskStream.ts)、`native/ios/Sources/LatchNativeCore/TaskStreamProjection.swift`。
 
-**协商。** 选中会话的请求带固定头 `x-latch-state`，值为 `delta-v1` 或 `delta-v2`；Host 只在有 `sessionId` 且值精确匹配时接受，`delta-v2` 另限非原生入口。Swift App 的选中会话发 `delta-v1`；浏览器与本机 Electron 的页面发 `delta-v2`（见[协商后的消息变化](#协商后的消息变化)），它包含这里的全部规则；列表流、Node 原生客户端与其他电脑的 Electron 页面不发，只收完整帧。未识别的值按未协商处理，回执的 `protocol` 是协商到的值。
+**协商。** 选中会话的请求带固定头 `x-latch-state`，值为 `delta-v1` 或 `delta-v2`；Host 只在有 `sessionId` 且值精确匹配时接受。Swift App、浏览器与本机 Electron 页面的选中会话发 `delta-v2`（见[协商后的消息变化](#协商后的消息变化)），它包含这里的全部规则；显式传 `delta-v1` 的原生读者仍收 `delta-v1`；列表流、Node 原生客户端与其他电脑的 Electron 页面不发，只收完整帧。未识别的值按未协商处理，回执的 `protocol` 是协商到的值。
 
 **基线。** 新连接的第一个正文帧是完整 `task-state`，带 `stream: { protocol: 'delta-v1', subscriptionId, stateSeq }`。`subscriptionId` 每个网络连接随机生成；`stateSeq` 从 1 开始，只数这条连接实际发出的正文帧，与 revision、cursor、原生重放序号互相独立。不带这个回执的完整帧按原协议显示，客户端不能用 HTTP 响应当追加基线。
 
@@ -149,9 +149,9 @@ Provider.stream             Standard Runtime             Host                   
 
 ### 协商后的消息变化
 
-源码同上，另有 [taskStream.ts](../apps/web/src/core/taskStream.ts) 的 `task-messages` 应用。
+源码同上，另有 [taskStream.ts](../apps/web/src/core/taskStream.ts) 与 `TaskStreamProjection.swift` 的 `task-messages` 应用。
 
-**协商与兼容。** 只有网页（浏览器与本机 Electron）在选中会话的非原生流上发 `x-latch-state: delta-v2`。它是 `delta-v1` 的超集：基线、`stateSeq`、`baseSeq`、正文追加与修复都相同，回执的 `protocol` 为 `delta-v2`。原生入口收到 `delta-v2` 时按未协商处理（原生重放日志只保存完整事件）。发 `delta-v1` 或不发的读者（Swift App、旧网页与旧桌面端）收到的帧与以前逐字节相同。
+**协商与兼容。** 网页（浏览器与本机 Electron）和 Swift App 在选中会话的流上发 `x-latch-state: delta-v2`。它是 `delta-v1` 的超集：基线、`stateSeq`、`baseSeq`、正文追加与修复都相同，回执的 `protocol` 为 `delta-v2`。原生流上的 `task-messages` 另经 `native-json.ts` 的大小与结构界限校验，超限时在同一订阅回退为完整 `task-state`（再超则按既有规则尾窗整形或降为 `refresh`）；原生重放日志仍只保存不可变的 canonical 完整事件。发 `delta-v1` 或不发的读者（旧 Swift 核心、旧网页与旧桌面端）收到的帧与以前逐字节相同。
 
 **何时发。** 只有正文与思考变长时仍发 `task-delta`。其他变化（工具、历史、审批、计划、状态、终态等）可以用 `task-messages` 发送，前提是能用下面的操作表达，变动的消息不超过新列表的一半加 8 条，且符合增量协议的字段和长度限制。否则 Host 在同一订阅发送带回执的完整 `task-state`。例如，工具行 ID 加上回合前缀后超长时，该行的新增或修改随完整帧送达，之后符合条件的变化仍可增量发送。
 
@@ -334,7 +334,7 @@ Host 从启动起在内存里计数自己发出的字节（[traffic.ts](../apps/
 
 - **独立序号。** 原生业务 SSE 在 Host 运行代次内有自己的连续序号与有界的重放日志（数量与字节分别封顶），保存不可变的 canonical 完整事件。它与 revision 分开：一个批次可以有多个事件。
 - **SSE `id`。** 完整帧与追加帧的 `id` 都是该事件的 canonical 游标，不用 revision 或订阅序号代替；心跳与 `resumed` 注释帧也带游标。
-- **续接。** 请求带 `resumeEpoch` 与 `resumeAfter`（不合法时 400 `invalid-resume`），在同样的设备与正文窗口校验下接续；单会话积压超过 8 帧或 256 KiB 时合并只发最新一条 `task-state`，超过 400 KiB 且协商 `delta-v1` 的原生流直接发整形后的尾窗，避免触发流控断链循环。日志已淘汰或 Host 重启时要求重新同步快照与详情。
+- **续接。** 请求带 `resumeEpoch` 与 `resumeAfter`（不合法时 400 `invalid-resume`），在同样的设备与正文窗口校验下接续；先剔除当前窄范围读者不可见的私有事件，再将连续的 `tasks-invalidated` 或非正文 `refresh` 合并为该段最后一条（保留原事件身份与 canonical 游标）；单会话积压超过 8 帧或 256 KiB 时合并只发最新一条 `task-state`，超过 400 KiB 且协商了增量协议的原生流直接发整形后的尾窗，避免触发流控断链循环。日志已淘汰或 Host 重启时要求重新同步快照与详情。
 - **只为可能续接的会话留正文。** 日志只保存有原生流正在读、或最后一条原生流关闭后 90 秒内（App 后台保留加重连退避）的会话的 `task-state`；其他会话的正文不序列化也不入日志。过了这段时间第一次略过的正文在日志里记一条该会话的 `refresh`，从更早游标续接的手机重放它后重读该会话。游标早于该会话这次记录的开始、不早于那条 `refresh`（之后该会话没有开过流，这个游标来自别处，之后略过的正文不在日志里），或会话没有记录时，返回 checkpoint。至多同时为 64 个会话留正文，最久没有原生流的先让出，让出前同样记一条 `refresh`。
 - **响应压缩与中继帧。** 非鉴权、非凭据/配对/设备/模型/MCP 路由且 ≥ 1 KiB 的 JSON 与文本文件响应按 `accept-encoding` 协商 `br` 或 `gzip`；Swift 客户端按单响应预算逐块流式解压并校验 gzip 尾部，超限即拒。外层中继 3 s cover 结束后不再拆分 12 KiB 帧。
 - **未入日志的事件。** 即时 checkpoint 带 `resumeRequired`，并清掉追加基线。超过单帧上限的正文在原生日志中记作 `refresh`，只送给选中该会话且仍有权限的读者。通用刷新仍发给所有可见范围内的读者。
@@ -347,7 +347,7 @@ Host 从启动起在内存里计数自己发出的字节（[traffic.ts](../apps/
 
 ### 正文阅读与发布
 
-Swift 的选中会话经独立的正文阅读接口接收追加帧；列表流保持完整模式，`events(for:incremental:)` 只在显式传 `true` 时协商。
+Swift 的选中会话经独立的正文阅读接口接收增量帧；列表流保持完整模式，`events(for:incremental:messages:)` 只在显式传 `incremental: true` 时协商 `delta-v1`，同时传 `messages: true` 时协商 `delta-v2`。
 
 iPhone 和 iPad 对当前会话的详情读取协商 `reader-v1`。不带 `row` 的读取总是回普通详情，手机总是按对话显示、可回复；Host 不再为它回 `transcript-v1`，旧 Host 回 `transcript-v1` 时手机显示普通的读取失败与重试。完整详情（投影后）按手机重新编码的大小（Swift 把 `1e-7` 写成 `1e-07`，`nativeJsonGrowth`）不超过 1 MiB、10,000 条消息，且通过原生 JSON 的结构检查（`native-json.ts`：深度 48、对象 512 键、键 256 字节、字符串 1 MiB、整数绝对值 2^53−1、无孤立代理项）时原样返回。否则 Host 整形后回最新的一段，带 `messageWindow: { start, total, clipped? }`；`start` 为 0 时也带，复制为 Markdown、「复制到这里为止」、查找标轮次与每秒一次的重读节流都以它为准。大小只按投影后的内容计。客户端按 Host 的拼写计大小与缓存（`/` 不转义）。旧手机的 `window=tail`（以及 `row=state`、`row=latest`）仍收；`window=tail` 总是回整形后带 `messageWindow` 的一段。
 
@@ -390,15 +390,15 @@ iPhone 和 iPad 对当前会话的详情读取协商 `reader-v1`。不带 `row` 
 
 **App 的使用。**
 
-- `openSession` 与 `refresh` 走同一条 `readBody` 与发布路径，HTTP 详情不直接覆盖已发布的较新的流。
-- 每帧先 `receive`，100ms 内只合并已校验的候选；元数据 notice 独立读取与发布。真正赋值后才提交 `applied` 回执；范围变化使 `adoptSnapshot` 撤下内容时，本次赋值停止且不出回执。
+- `openSession` 在同一 HTTP/2 连接上并发打开选中会话的事件流与首次 `readBody`，与 `refresh` 共用同一条发布门，HTTP 详情不直接覆盖已发布的较新的流。
+- 每帧先 `receive`，首帧零延迟前缘发布，随后在 24ms 尾随窗口内合并已校验的候选；元数据 notice 独立读取与发布，仅点名其他会话的 `tasks-invalidated` 只推进列表屏障而不重拉当前会话正文。真正赋值后才提交 `applied` 回执；范围变化使 `adoptSnapshot` 撤下内容时，本次赋值停止且不出回执。
 - 摘要取哪一份：同实例、同会话、非缓存且正文的 `sync.revision` 不低于快照的 `revision` 时用正文，否则用列表。两个版本都来自 Host 的全局计数，不用 Driver 的 `cursor`。已接受的正文摘要只替换快照里已有的同 ID 行。
 - 切会话、换 Host、窗口与权限撤下时同步清掉待发布状态；替换连接保留发布地板，旧的网络证据失效。离线缓存的展示没有应用回执。
 
 **编码边界。**
 
 - 身份按 UTF-8 字节精确比较，长度按 UTF-16 单元与网页对齐。`JSONDecoder` 拒绝非法 UTF-8 与未配对的 surrogate。
-- 原生输入与重建出的候选都受 `NativeJSON` 的 1 MiB、深度、数组与对象宽度限制；候选编码后再读回以确认，成本随历史增长。
+- 原生输入与重建出的候选都受 `NativeJSON` 的 1 MiB、深度、数组与对象宽度限制；已通过网络层解析校验的完整输入在单遍内携带字节界限，增量重建的候选按编码增长界限复核。
 - 原生时钟只接受完整的 ISO 时间，网页的 `Date.parse` 还接受只有日期的写法；共享向量 `packages/testkit/vectors/task-delta-v1.json` 写明这一区别，以及原生表示不了含非法 surrogate 的完整正文。
 - 完整帧里的未知事实保留，追加帧里的未知字段拒绝。
 
@@ -422,7 +422,7 @@ Face ID 关闭时，前台原阅读意图的正文窗口到期后沿原验证入
 - 我的 Agent 列表与人物话题都先验证并刷新私有快照，再沿 `refresh` 读仍选中的话题。单个话题的 detail 不能把 `PhonePrivateSnapshot.confirmed` 置为真，也不靠恢复流下一次碰巧的通知补齐快照。
 - 恢复开始时固定 Host 代次、页面、Agent 路径、会话与阅读代次；验证晚回后不为已切换的意图读私有内容。
 - 恢复频率限制、后台撤下与未知写入的回执不变。
-- **短暂后台。** 进后台立即撤下正文与预览，但连接、工作区与内存里的窗口令牌最多留 30 s（`beginBackgroundTask`），期间不拨号、不开流、不轮询。回到前台时由 Host 经 `verification/resume` 在原连接上复核窗口，不延长到期时间；复核不过则只剩列表。锁屏、保护数据不可用、撤销、连接断开、网络变化、切换电脑或到时立即全部拆除。
+- **短暂后台。** 进后台立即落盘待写入的正文缓存并撤下内存正文、页面窗口缓存与预览，但连接、工作区与内存里的窗口令牌最多留 30 s（`beginBackgroundTask`），期间不拨号、不开流、不轮询。30 s 内回到前台时保持加载占位，不闪锁定页；Host 经 `verification/resume` 在原连接上复核窗口通过后（不延长到期时间），立即恢复原导航路径并先行展示本机加密缓存，同时刷新快照与事件流；复核不过则只剩列表。锁屏、保护数据不可用、撤销、连接断开、网络变化、切换电脑或到时立即全部拆除。
 
 ### 原生待办
 

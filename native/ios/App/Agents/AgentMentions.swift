@@ -18,6 +18,10 @@ struct AgentMentionVisit: Hashable {
         guard let path = PhoneAgentMentions.path(owner), model.agentAccess == .ready,
               PhoneAgentMentions.supports(model.snapshot, owner: owner), model.connected, model.tab == .agents else { return }
         let window = model.privateSnapshot.epoch, host = model.generation
+        if rows.isEmpty, let cached = model.cachedAgentPart(path), case let .array(items) = cached["mentions"] {
+            let seeded = items.compactMap { PhoneAgentConsultation($0, owner: owner) }
+            if !seeded.isEmpty { rows = seeded }
+        }
         repeat {
             let read = await model.readAgentPart(path)
             guard !Task.isCancelled, model.privateSnapshot.accepts(window), model.generation == host, model.agentAccess == .ready,
@@ -32,7 +36,7 @@ struct AgentMentionVisit: Hashable {
                 return
             }
             let active = rows.contains { ["sending", "running", "waiting-approval"].contains($0.status) }
-            do { try await Task.sleep(for: .seconds(active ? 2 : 10)) } catch { return }
+            do { try await Task.sleep(for: .seconds(active ? 2 : 25)) } catch { return }
         } while !Task.isCancelled
     }
 }
@@ -128,7 +132,7 @@ struct AgentMentionVisitPage: View {
                                 case .chat: EmptyView()
                                 }
                             } else { Text("这条消息或审批已不可用").foregroundStyle(PhoneTheme.muted) }
-                        case .loading: ProgressView()
+                        case .loading: PhoneStateView.loading("正在读取原回合", fill: false)
                         default:
                             Text("暂时无法读取原回合").foregroundStyle(PhoneTheme.muted)
                             Button("重试") { revision += 1 }.buttonStyle(PhoneActionStyle(.secondary))
@@ -141,9 +145,15 @@ struct AgentMentionVisitPage: View {
         }
         .task(id: [model.privateSnapshot.epoch.uuidString, model.generation.uuidString, String(accessible), String(revision)]) {
             let window = model.privateSnapshot.epoch
-            detail = .loading; observedWindow = window
+            observedWindow = window
+            let path = "/link/api/tasks/" + destination.session
+            if let cached = model.cachedAgentPart(path) {
+                detail = .ready(cached)
+            } else {
+                detail = .loading
+            }
             guard accessible, destination.focus != .chat else { return }
-            let result = await model.readAgentPart("/link/api/tasks/" + destination.session)
+            let result = await model.readAgentPart(path)
             guard accessible, model.privateSnapshot.accepts(window), !Task.isCancelled else { return }
             detail = result
         }

@@ -67,6 +67,7 @@ struct NativeBodyOffer {
     let snapshotRevision: UInt64?
     var etag: String? = nil
     var from304: Bool = false
+    var storedBound: Int? = nil
     var applied = false
 }
 
@@ -139,12 +140,22 @@ final class NativeBodyState {
         pruneOffers()
     }
 
-    func offer(_ update: NativeBodyUpdate, priority: Int, etag: String? = nil, from304: Bool = false) throws -> NativeBodyUpdate {
+    func offer(_ update: NativeBodyUpdate, priority: Int, etag: String? = nil, from304: Bool = false, storedBound: Int? = nil) throws -> NativeBodyUpdate {
         pruneOffers()
-        guard offers.count < Self.pendingLimit, let revision = update.detail["sync"]["revision"].integer else { throw NativeFailure.eventOverflow }
-        offers[update.evidence.id] = NativeBodyOffer(evidence: update.evidence, bodyRevision: revision, priority: priority,
+        guard offers.count < Self.pendingLimit else { throw NativeFailure.eventOverflow }
+        let revision: UInt64
+        if update.detail != .null {
+            guard let bodyRev = update.detail["sync"]["revision"].integer else { throw NativeFailure.eventOverflow }
+            revision = bodyRev
+            latest = update
+        } else {
+            guard update.snapshot?["revision"].integer != nil else { throw NativeFailure.eventOverflow }
+            revision = bodyRevision ?? 0
+        }
+        var entry = NativeBodyOffer(evidence: update.evidence, bodyRevision: revision, priority: priority,
             snapshotRevision: update.snapshot?["revision"].integer, etag: etag, from304: from304)
-        latest = update
+        entry.storedBound = storedBound
+        offers[update.evidence.id] = entry
         return update
     }
 

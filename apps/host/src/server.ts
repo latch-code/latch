@@ -576,6 +576,7 @@ import { TrafficMeter, type FrameKind, type StreamMeter } from './traffic.ts'
 import { type TaskDeltaBatch, TaskDeltaCache, TaskDeltaStream } from './task-delta.ts'
 import { historyPage, historyTail } from './task-history.ts'
 import { shapeNativeTaskDetail, taskDetailEntity, transcriptResponseEntity, transcriptRow } from './transcript-page.ts'
+import { NATIVE_JSON, nativeJsonFits, nativeJsonGrowth } from './native-json.ts'
 import {
   allApproval,
   allTaskContent,
@@ -14217,6 +14218,12 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
         // Changes are counted against the complete history, so a paged reader's indexes are the session's own.
         let projected = stream.delta.encode(event, batch)
         let source = event
+        if (stream.nativeOpening && projected.type === 'task-messages') {
+          const payload = projectedJson(source, projected)
+          if (Buffer.byteLength(payload) + nativeJsonGrowth(projected) > NATIVE_JSON.body - 16_384 || !nativeJsonFits(projected)) {
+            projected = { ...source, stream: projected.stream }
+          }
+        }
         if (stream.historyTail && projected.type === 'task-state') {
           source = tailEventOf(event, canonical as TaskStateEvent)
           projected = { ...source, ...(projected.stream ? { stream: projected.stream } : {}) }
@@ -20288,8 +20295,7 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
           ...(sessionId && !nativeOpening && query.get(TASK_HISTORY_QUERY) === TASK_HISTORY_TAIL ? { historyTail: true as const } : {}),
           ...(sessionId && req.headers[TASK_DELTA_HEADER] === TASK_DELTA_PROTOCOL
             ? { delta: new TaskDeltaStream(randomUUID(), deltaCache) }
-            : // Message changes have no place in the native replay log, so only a page's stream may ask for them.
-              sessionId && !nativeOpening && req.headers[TASK_DELTA_HEADER] === TASK_MESSAGES_PROTOCOL
+            : sessionId && req.headers[TASK_DELTA_HEADER] === TASK_MESSAGES_PROTOCOL
               ? { delta: new TaskDeltaStream(randomUUID(), deltaCache, TASK_MESSAGES_PROTOCOL) }
               : {}),
         })
@@ -20300,12 +20306,33 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
         res.once('close', cleanupStream)
         res.once('error', cleanupStream)
         if (resume?.kind === 'events') {
-          // Coalesce runs of identical-session body refreshes; when a burst replay carries many or heavy task-state
-          // snapshots for the same session (>8 frames or >256 KiB), coalesce to the latest so reconnecting never floods
-          // Relay or hits the 512 KiB writableLimit disconnect loop while preserving canonical small-window replays.
+          // Filter out private events hidden from narrow-scope readers first so coalescing never replaces a visible
+          // invalidation with a hidden private one, then coalesce burst task-states and contiguous metadata invalidations.
+          const stream = streams.get(res)
+          const replayScope = stream ? devices.get(stream.deviceId)?.dataScope : caller.device.dataScope
+          const replayNarrow = replayScope !== 'all'
+          let floorRevision = 0
+          const visibleReplay = resume.events.filter(event => {
+            if (event.revision < floorRevision) return false
+            if (replayNarrow) {
+              if (event.type === 'task-state' && (privateSession(event.detail.summary) || hub!.agentPrivate(event.sessionId))) return false
+              if (
+                event.type === 'tasks-invalidated'
+                && event.sessionId !== undefined
+                && (privateHints.has(event) || hub!.agentPrivate(event.sessionId))
+              )
+                return false
+              if (event.type === 'refresh') {
+                const body = nativeReplay.bodyRefreshSession(event)
+                if (privateHints.has(event) || (body !== undefined && hub!.agentPrivate(body))) return false
+              }
+            }
+            floorRevision = event.revision
+            return true
+          })
           const sessionStats = new Map<string, { count: number; bytes: number; latestIndex: number }>()
-          for (let i = 0; i < resume.events.length; i++) {
-            const event = resume.events[i]!
+          for (let i = 0; i < visibleReplay.length; i++) {
+            const event = visibleReplay[i]!
             if (event.type !== 'task-state') continue
             const prev = sessionStats.get(event.sessionId)
             const bytes = nativeReplay.frameBytes(event) ?? 0
@@ -20318,8 +20345,8 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
             }
           }
           const compact: Array<ChangeEvent | TaskStateEvent> = []
-          for (let i = 0; i < resume.events.length; i++) {
-            const event = resume.events[i]!
+          for (let i = 0; i < visibleReplay.length; i++) {
+            const event = visibleReplay[i]!
             if (event.type === 'task-state') {
               const stats = sessionStats.get(event.sessionId)
               if (stats && (stats.count > 8 || stats.bytes > 262_144) && stats.latestIndex !== i) continue
@@ -20328,9 +20355,15 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
             const previous = compact.at(-1)
             const prevBodySession = previous?.type === 'refresh' ? nativeReplay.bodyRefreshSession(previous) : undefined
             if (bodySession !== undefined && bodySession === prevBodySession) compact[compact.length - 1] = event
+            else if (
+              bodySession === undefined
+              && prevBodySession === undefined
+              && ((previous?.type === 'tasks-invalidated' && (event.type === 'tasks-invalidated' || event.type === 'refresh'))
+                || (previous?.type === 'refresh' && event.type === 'refresh'))
+            )
+              compact[compact.length - 1] = event
             else compact.push(event)
           }
-          const stream = streams.get(res)
           for (const event of compact) {
             if (stream?.nativeOpening && stream.delta && event.type === 'task-state' && (nativeReplay.frameBytes(event) ?? 0) > 400_000) {
               const cursor = nativeReplay.cursorOf(event)

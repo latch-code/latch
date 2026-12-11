@@ -17,6 +17,33 @@ extension PhoneModel {
         try? await workspace.refreshQuota(retry: retry)
     }
 
+    func cachedUsage(period: String, group: String) -> PhoneUsageSummary? {
+        windowCache.usage(period: period, group: group, key: currentWindowKey)
+    }
+
+    /** Pre-warms default 30d usage silently in the background once per verified window so opening 用量 renders in 0ms. */
+    func warmDefaultUsageIfNeeded(lease: BodyLease) {
+        #if LATCH_SCREENS
+        if staged { return }
+        #endif
+        guard usageOffered, connected, transportReady, hasContentWindow, lease.valid,
+              usageWarmupLease?.sameWindow(as: lease) != true else { return }
+        usageWarmupLease = lease
+        let current = generation
+        Task { [weak self] in
+            try? await Task.sleep(for: .milliseconds(450))
+            guard let self, !Task.isCancelled, self.generation == current,
+                  self.connected, self.transportReady, self.hasContentWindow,
+                  self.bodyLease?.sameWindow(as: lease) == true, lease.valid,
+                  self.cachedUsage(period: "30", group: "harness") == nil else { return }
+            await BackgroundStreamGate.shared.acquire()
+            defer { Task { await BackgroundStreamGate.shared.release() } }
+            guard !Task.isCancelled, self.generation == current,
+                  self.bodyLease?.sameWindow(as: lease) == true, lease.valid else { return }
+            _ = try? await self.readUsage(period: "30", group: "harness")
+        }
+    }
+
     /** One read of 用量 inside the open window; a late answer from another connection or window is dropped. */
     func readUsage(period: String, group: String) async throws -> PhoneUsageSummary {
         let value: NativeJSON
@@ -34,6 +61,7 @@ extension PhoneModel {
         guard current == generation, installedTransport === transport, transport.valid, bodyLease?.sameWindow(as: lease) == true,
               !Task.isCancelled else { throw CancellationError() }
         guard let summary = PhoneUsage.summary(value, catalog: snapshot["catalog"]) else { throw NativeFailure.invalidRecord }
+        windowCache.storeUsage(summary, period: period, group: group, key: currentWindowKey)
         return summary
     }
 

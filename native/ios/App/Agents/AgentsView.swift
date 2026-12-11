@@ -132,8 +132,14 @@ private struct AgentList: View {
                         Text("等你处理").font(.headline).foregroundStyle(PhoneTheme.ink).textCase(nil)
                     }.listSectionSeparator(.hidden)
                 }
-                if readsInbox, let larkInbox, larkInbox.host == model.generation, larkInbox.window == model.privateSnapshot.epoch {
-                    LarkConversationList(topics: PhoneSourceReply.conversations(larkInbox.response, snapshot: model.snapshot))
+                let shownLarkInbox: NativeJSON? = {
+                    if let larkInbox, larkInbox.host == model.generation, larkInbox.window == model.privateSnapshot.epoch {
+                        return larkInbox.response
+                    }
+                    return model.cachedAgentPart("/link/api/lark-conversations")
+                }()
+                if readsInbox, let shownLarkInbox {
+                    LarkConversationList(topics: PhoneSourceReply.conversations(shownLarkInbox, snapshot: model.snapshot))
                 }
                 if entries.isEmpty && !bare { NoAgents(creating: $creating, fill: false).plainAgentRow() }
                 ForEach(entries) { entry in
@@ -185,9 +191,12 @@ private struct AgentList: View {
                    model.snapshot["sourceReplyRevision"].string ?? ""] + inboxKeys) {
             guard readsInbox else { larkInbox = nil; return }
             let generation = model.generation, window = model.privateSnapshot.epoch
+            if larkInbox == nil, let cached = model.cachedAgentPart("/link/api/lark-conversations") {
+                larkInbox = (generation, window, cached)
+            }
             let next = await model.readAgentPart("/link/api/lark-conversations")
             guard !Task.isCancelled, generation == model.generation, model.privateSnapshot.accepts(window) else { return }
-            if case let .ready(value) = next { larkInbox = (generation, window, value) } else { larkInbox = nil }
+            if case let .ready(value) = next { larkInbox = (generation, window, value) } else if larkInbox == nil { larkInbox = nil }
         }
         .refreshable {
             if model.agentAccess == .closed && model.connected { await model.openAgents() }
@@ -359,7 +368,7 @@ struct AgentReadState: View {
     var body: some View {
         Group {
             switch read {
-            case .loading, .ready: ProgressView().controlSize(.small).tint(PhoneTheme.muted)
+            case .loading, .ready: PhoneStateView.loading(fill: false)
             case .locked: LockedAgents()
             case .confirming: ConfirmingAgents()
             case .offline: Text("\(model.currentComputerName) 不在线，连上后可以查看").font(PhoneTheme.body).foregroundStyle(PhoneTheme.muted)
@@ -568,7 +577,15 @@ struct AutomationRuns: View {
             }
         }
         .navigationTitle(name).navigationBarTitleDisplayMode(.inline)
-        .task(id: reading) { read = .loading; read = await model.readAutomation(id) }
+        .task(id: reading) {
+            if case .ready = read {} else if let cached = model.cachedAgentPart("/link/api/automations/" + id) {
+                read = .ready(cached)
+            } else {
+                read = .loading
+            }
+            let next = await model.readAutomation(id)
+            if next != .loading, !Task.isCancelled { read = next }
+        }
     }
 }
 

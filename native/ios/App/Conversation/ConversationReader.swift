@@ -177,7 +177,7 @@ private struct ModernConversationReader<Content: View>: View {
     let openIndex: () -> Void
     @ViewBuilder let content: () -> Content
     private let initialAway: Bool
-    private let initialSavedTop: CGFloat?
+    private let initialSavedPosition: ConversationScrollMemory.Saved?
     /** True when scrolled far enough away to display the floating 「回到最新」 control. */
     @State private var showsReturnPill: Bool
     /** The joins whose height the stabilizer has accounted for. */
@@ -203,7 +203,7 @@ private struct ModernConversationReader<Content: View>: View {
         let saved = ConversationScrollMemory.shared.restore(session: session)
         let restoredAway = saved?.away == true
         self.initialAway = restoredAway
-        self.initialSavedTop = restoredAway ? saved?.top : nil
+        self.initialSavedPosition = restoredAway ? saved : nil
         self._showsReturnPill = State(initialValue: restoredAway)
         self._keptPrepends = State(initialValue: prepends)
     }
@@ -227,20 +227,27 @@ private struct ModernConversationReader<Content: View>: View {
             .onAppear {
                 keptPrepends = prepends
                 scrollActivity.away = initialAway
-                stabilizer.configure(initialAway: initialAway, restoreTop: initialSavedTop)
                 stabilizer.onStateChanged = { isAway, showPill in
                     if scrollActivity.away != isAway { scrollActivity.away = isAway }
                     if showsReturnPill != showPill { showsReturnPill = showPill }
                 }
+                stabilizer.configure(initialAway: initialAway, restorePosition: initialSavedPosition)
             }
             .onDisappear {
                 model.readerCoasting = false
                 scrollActivity.scrolling = false
                 let savedAway = stabilizer.isAway
                 let savedTop = stabilizer.currentTop ?? movement.lastTop
+                let savedAnchor = stabilizer.currentSavedAnchor()
                 stabilizer.teardown()
                 if let top = savedTop {
-                    ConversationScrollMemory.shared.save(session: session, away: savedAway, top: max(0, top))
+                    ConversationScrollMemory.shared.save(
+                        session: session,
+                        away: savedAway,
+                        top: max(0, top),
+                        anchorId: savedAnchor?.id,
+                        anchorScreenY: savedAnchor?.screenY
+                    )
                 }
             }
             .onChange(of: prepends) { _, next in
@@ -283,10 +290,14 @@ private struct ModernConversationReader<Content: View>: View {
                     return
                 }
                 // Predictive prefetch ~2.5 screens ahead and splice seamlessly well before hitting the top wall.
-                // Guard against firing while a prepend compensation is still settling.
-                if new.top < old.top, !stabilizer.hasPendingPrepend {
-                    if new.top < max(new.viewport * 2.5, 1600) { prefetchEarlier?() }
-                    if new.top < max(new.viewport * 0.85, 480) { nearStart?() }
+                // Also auto-fill when the initial latest slice does not yet fill the viewport (DESIGN.md:811).
+                if !stabilizer.hasPendingPrepend {
+                    if new.viewport > 0, new.height > 0, new.height <= new.viewport + 96 {
+                        nearStart?()
+                    } else if new.top < old.top {
+                        if new.top < max(new.viewport * 2.5, 1600) { prefetchEarlier?() }
+                        if new.top < max(new.viewport * 0.85, 480) { nearStart?() }
+                    }
                 }
                 movement.last = new.frame
                 if movement.jumpingToLatest, new.frame.isAtEnd {
@@ -322,14 +333,21 @@ private struct ModernConversationReader<Content: View>: View {
     }
 
     private func jumpToLatest(animated: Bool) {
-        let token = movement.beginJumpToLatest()
+        let shouldAnimate = animated && !reduceMotion
         showsReturnPill = false
         scrollActivity.away = false
         stabilizer.setAway(false)
+        if !shouldAnimate {
+            movement.jumpingToLatest = false
+            stabilizer.endProgrammaticJump()
+            stabilizer.scrollToBottom(animated: false)
+            return
+        }
+        let token = movement.beginJumpToLatest()
         stabilizer.suspendForProgrammaticJump()
-        stabilizer.scrollToBottom(animated: animated && !reduceMotion)
+        stabilizer.scrollToBottom(animated: true)
         Task { @MainActor in
-            try? await Task.sleep(for: .milliseconds(animated && !reduceMotion ? 320 : 120))
+            try? await Task.sleep(for: .milliseconds(320))
             guard movement.jumpToken == token, movement.jumpingToLatest else { return }
             movement.jumpingToLatest = false
             stabilizer.endProgrammaticJump()
@@ -377,12 +395,15 @@ private struct ModernConversationReader<Content: View>: View {
     private var pendingPrepends = 0
     private var prependBaselineHeight: CGFloat?
     private var pendingRestoreTop: CGFloat?
+    private var pendingRestoreAnchor: (id: String, screenY: CGFloat)?
     private var didInitialPin = false
     private var isAdjustingOffset = false
     private var isReconciling = false
     private var needsReconcile = false
     private var lastContentHeight: CGFloat = 0
     private var lastViewportHeight: CGFloat = 0
+    private var lastInsetTop: CGFloat = 0
+    private var lastInsetBottom: CGFloat = 0
     private var lastOffsetY: CGFloat = 0
     private var reportedAway = false
     private var reportedPill = false
@@ -398,14 +419,45 @@ private struct ModernConversationReader<Content: View>: View {
         !isProgrammaticJump && (isAway || isInteracting || pendingPrepends > 0)
     }
 
-    func configure(initialAway: Bool, restoreTop: CGFloat?) {
+    func configure(initialAway: Bool, restorePosition: ConversationScrollMemory.Saved?) {
         isAway = initialAway
         reportedAway = initialAway
         reportedPill = initialAway
-        pendingRestoreTop = restoreTop
-        if let sv = scrollView, let top = pendingRestoreTop, sv.contentSize.height > 0 {
-            applyRestoreTop(top, to: sv)
+        pendingRestoreTop = restorePosition?.top
+        if let anchorId = restorePosition?.anchorId, let screenY = restorePosition?.anchorScreenY {
+            pendingRestoreAnchor = (anchorId, screenY)
+        } else {
+            pendingRestoreAnchor = nil
         }
+        if !initialAway {
+            anchor = nil
+            didInitialPin = false
+        }
+        if let sv = scrollView {
+            lastInsetTop = sv.adjustedContentInset.top
+            lastInsetBottom = sv.adjustedContentInset.bottom
+            if let top = pendingRestoreTop, sv.contentSize.height > 0 {
+                applyRestoreTop(top, to: sv)
+            } else if !isAway, sv.contentSize.height > 0, sv.bounds.height > 0 {
+                pinToBottom(sv)
+                didInitialPin = true
+                lastContentHeight = sv.contentSize.height
+                lastViewportHeight = sv.bounds.height
+                lastOffsetY = sv.contentOffset.y
+            }
+            reportStateIfNeeded(in: sv)
+        }
+    }
+
+    func currentSavedAnchor() -> (id: String, screenY: CGFloat)? {
+        guard isAway, let sv = scrollView else { return nil }
+        if anchor == nil { captureBestAnchor(in: sv) }
+        guard let current = anchor else { return nil }
+        if let view = markers[current.turnId]?.view, view.window != nil, view.bounds.height > 0.5 {
+            let frame = view.convert(view.bounds, to: sv)
+            return (current.turnId, frame.minY - sv.contentOffset.y)
+        }
+        return (current.turnId, current.contentY - sv.contentOffset.y)
     }
 
     func attach(scrollView: UIScrollView, contentView: UIView) {
@@ -414,6 +466,8 @@ private struct ModernConversationReader<Content: View>: View {
         self.scrollView = scrollView
         lastContentHeight = scrollView.contentSize.height
         lastViewportHeight = scrollView.bounds.height
+        lastInsetTop = scrollView.adjustedContentInset.top
+        lastInsetBottom = scrollView.adjustedContentInset.bottom
         lastOffsetY = scrollView.contentOffset.y
 
         if let top = pendingRestoreTop, scrollView.contentSize.height > 0 {
@@ -453,7 +507,7 @@ private struct ModernConversationReader<Content: View>: View {
 
     func register(turnId: String, view: UIView) {
         markers[turnId] = WeakView(view: view)
-        if pendingRefine?.turnId == turnId {
+        if pendingRestoreAnchor?.id == turnId || pendingRefine?.turnId == turnId {
             scheduleReconcile(immediate: false)
         } else if shouldStabilize, anchor == nil {
             scheduleReconcile(immediate: false)
@@ -480,6 +534,7 @@ private struct ModernConversationReader<Content: View>: View {
         let wasInteracting = isInteracting
         isInteracting = interacting
         if interacting {
+            pendingRestoreAnchor = nil
             if let sv = scrollView { captureBestAnchor(in: sv) }
         } else {
             if wasInteracting, !isProgrammaticJump, let sv = scrollView, sv.bounds.height > 0 {
@@ -600,6 +655,8 @@ private struct ModernConversationReader<Content: View>: View {
             captureBestAnchor(in: sv)
         }
         let viewportChanged = abs(sv.bounds.height - lastViewportHeight) > 0.5
+        let insetChanged = abs(sv.adjustedContentInset.top - lastInsetTop) > 0.5
+            || abs(sv.adjustedContentInset.bottom - lastInsetBottom) > 0.5
         let newY = sv.contentOffset.y
         let curHeight = sv.contentSize.height
         let contentHeightStable = abs(curHeight - lastContentHeight) < 1.0
@@ -607,9 +664,11 @@ private struct ModernConversationReader<Content: View>: View {
         let gap = max(0, maxY - newY)
         let overflow = maxY - (-sv.adjustedContentInset.top)
 
-        if viewportChanged {
+        if viewportChanged || insetChanged {
             lastViewportHeight = sv.bounds.height
-            // Keep bottom pinned when keyboard opens/closes in follow mode.
+            lastInsetTop = sv.adjustedContentInset.top
+            lastInsetBottom = sv.adjustedContentInset.bottom
+            // Keep bottom pinned when safe-area insets or keyboard open/close in follow mode.
             if !isAway && !isInteracting && overflow > 1 && gap > 1 {
                 pinToBottom(sv)
             }
@@ -684,6 +743,24 @@ private struct ModernConversationReader<Content: View>: View {
             return
         }
 
+        if let restore = pendingRestoreAnchor,
+           let view = markers[restore.id]?.view,
+           view.window != nil, view.bounds.height > 0.5 {
+            let frameInScroll = view.convert(view.bounds, to: sv)
+            let curScreenY = frameInScroll.minY - sv.contentOffset.y
+            let delta = curScreenY - restore.screenY
+            if abs(delta) > 0.5 && abs(delta) < 12_000 {
+                applyOffsetCompensation(delta, to: sv)
+            }
+            anchor = Anchor(turnId: restore.id, contentY: frameInScroll.minY)
+            pendingRestoreAnchor = nil
+            lastContentHeight = sv.contentSize.height
+            lastViewportHeight = sv.bounds.height
+            lastOffsetY = sv.contentOffset.y
+            reportStateIfNeeded(in: sv)
+            return
+        }
+
         if isProgrammaticJump {
             lastContentHeight = curHeight
             lastOffsetY = sv.contentOffset.y
@@ -694,12 +771,16 @@ private struct ModernConversationReader<Content: View>: View {
         if !shouldStabilize {
             anchor = nil
             prependBaselineHeight = nil
-            if !didInitialPin || abs(curHeight - lastContentHeight) > 0.5 || abs(sv.bounds.height - lastViewportHeight) > 0.5 {
+            let minY = -sv.adjustedContentInset.top
+            let maxY = max(minY, curHeight - sv.bounds.height + sv.adjustedContentInset.bottom)
+            if !didInitialPin || abs(curHeight - lastContentHeight) > 0.5 || abs(sv.bounds.height - lastViewportHeight) > 0.5 || maxY - sv.contentOffset.y > 0.5 {
                 pinToBottom(sv)
                 didInitialPin = true
             }
-            lastContentHeight = curHeight
+            lastContentHeight = sv.contentSize.height
             lastViewportHeight = sv.bounds.height
+            lastInsetTop = sv.adjustedContentInset.top
+            lastInsetBottom = sv.adjustedContentInset.bottom
             lastOffsetY = sv.contentOffset.y
             reportStateIfNeeded(in: sv)
             return
@@ -1075,15 +1156,20 @@ private enum TranscriptGeometry: PreferenceKey {
     static func reduce(value: inout PhoneTranscriptFrame?, nextValue: () -> PhoneTranscriptFrame?) { value = nextValue() ?? value }
 }
 
-/** Remembers per-session reading scroll offsets in memory across session switches (cleared on lock). */
+/** Remembers per-session reading scroll offsets and sub-turn anchors in memory across session switches (cleared on lock). */
 @MainActor final class ConversationScrollMemory {
     static let shared = ConversationScrollMemory()
-    struct Saved { let away: Bool; let top: CGFloat }
+    struct Saved {
+        let away: Bool
+        let top: CGFloat
+        let anchorId: String?
+        let anchorScreenY: CGFloat?
+    }
     private var entries: [String: Saved] = [:]
     private var order: [String] = []
-    func save(session: String, away: Bool, top: CGFloat) {
+    func save(session: String, away: Bool, top: CGFloat, anchorId: String? = nil, anchorScreenY: CGFloat? = nil) {
         if !away { entries.removeValue(forKey: session); order.removeAll { $0 == session }; return }
-        entries[session] = Saved(away: true, top: top)
+        entries[session] = Saved(away: true, top: top, anchorId: anchorId, anchorScreenY: anchorScreenY)
         order.removeAll { $0 == session }; order.append(session)
         while order.count > 32 { entries.removeValue(forKey: order.removeFirst()) }
     }

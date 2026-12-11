@@ -274,9 +274,9 @@ public actor NativeHTTPConnection {
             throw NativeFailure.resultUnknown
         }
     }
-    public func events(sessionId: String? = nil, lease: BodyLease? = nil, cursor: NativeEventCursor? = nil, incremental: Bool = false) async throws -> NativeEventStream {
+    public func events(sessionId: String? = nil, lease: BodyLease? = nil, cursor: NativeEventCursor? = nil, incremental: Bool = false, messages: Bool = false) async throws -> NativeEventStream {
         guard !closed, channel.isActive, eventCount < 2 else { throw NativeFailure.unavailable }
-        guard !incremental || sessionId != nil else { throw NativeFailure.invalidRecord }
+        guard (!incremental && !messages) || sessionId != nil else { throw NativeFailure.invalidRecord }
         if let sessionId {
             guard LinkBytes.matches(sessionId, "[A-Za-z0-9_-]{1,160}"), let lease else { throw NativeFailure.invalidRecord }
             try lease.requireValid()
@@ -306,7 +306,7 @@ public actor NativeHTTPConnection {
             }
             let path = "/link/api/events" + (query.isEmpty ? "" : "?" + query.joined(separator: "&"))
             var fields = HTTPHeaders([("host", "native.latch.invalid"), ("accept", "text/event-stream")])
-            if incremental { fields.add(name: "x-latch-state", value: "delta-v1") }
+            if incremental { fields.add(name: "x-latch-state", value: messages ? "delta-v2" : "delta-v1") }
             stream.write(HTTPClientRequestPart.head(HTTPRequestHead(version: .http2, method: .GET, uri: path, headers: fields)), promise: nil)
             try await stream.writeAndFlush(HTTPClientRequestPart.end(nil)).get()
             try await opening.response.get()

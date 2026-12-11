@@ -76,16 +76,20 @@ struct ConversationView: View {
                     model.verifiedUntil != nil, model.detailFailed != id, !model.offline {
                 startingPreviewTranscript(preview)
             }
-            else if model.waitingForTappedSession && !model.offline {
-                PhoneLoadingSkeleton(style: .conversation, label: model.connected ? "正在读取会话列表" : "正在连接")
-            }
-            else if model.isLoadingSession(id) && !model.offline {
-                PhoneLoadingSkeleton(style: .conversation, label: model.connected ? "正在读取会话" : "正在连接")
+            else if !model.offline && (model.waitingForTappedSession || model.isLoadingSession(id)
+                || (model.verifiedUntil != nil && model.detailFailed != id && model.connected)) {
+                PhoneLoadingSkeleton(
+                    style: .conversation,
+                    label: model.resumingHold ? "正在重新连接…"
+                        : !model.connected ? "正在连接…"
+                        : model.waitingForTappedSession ? "正在同步会话列表…"
+                        : "正在读取会话…",
+                    immediate: model.resumingHold || model.retryInitiated
+                )
             }
             else if model.verifiedUntil == nil { locked }
             else if model.detailFailed == id { unreadable }
-            else if !model.connected { macAway }
-            else { PhoneLoadingSkeleton(style: .conversation, label: "正在读取会话") }
+            else { macAway }
         }
         // Without content there is no field to type in, so the dock stays on the bottom edge even if a keyboard lingers.
         .conversationDock(followsKeyboard: hasContent) { if let work { workDock(work) } else { dock } }
@@ -363,7 +367,6 @@ struct ConversationView: View {
             .frame(maxWidth: 760, alignment: .leading).frame(maxWidth: .infinity)
         }
         .id(id)
-        .id(model.privateSnapshot.epoch)
         .onChange(of: warmKey, initial: true) { _, _ in
             if hasContent && model.hasContentWindow {
                 model.conversationPrefetcher.warmSession(session: id, turns: model.transcriptTurns.turns, model: model, dark: colorScheme == .dark)
@@ -373,7 +376,7 @@ struct ConversationView: View {
     }
     private func startingPreviewTranscript(_ preview: PhoneStartingSessionPreview) -> some View {
         ScrollView {
-            LazyVStack(alignment: .leading, spacing: 14) {
+            LazyVStack(alignment: .leading, spacing: 20) {
                 if !preview.prompt.isEmpty {
                     UserBubble(message: .object(["text": .string(preview.prompt)]), delivery: nil)
                 }
@@ -449,7 +452,7 @@ struct ConversationView: View {
             PendingWritesBar()
             if hasContent, let decision = work.source.decision {
                 if model.revalidatingDetail {
-                    PhoneStateView.loading("正在同步状态", fill: false)
+                    PhoneInlineLoadingRow(title: "正在同步状态")
                 } else if let record = work.source.currentDecision(detail: model.detail, summary: summary), !model.detailCached {
                     switch decision.kind {
                     case .question:
@@ -489,7 +492,7 @@ struct ConversationView: View {
                 }
                 if let focus = model.decisionFocus, focus.target.session == id {
                     if model.revalidatingDetail {
-                        PhoneStateView.loading("正在同步提醒", fill: false)
+                        PhoneInlineLoadingRow(title: "正在同步提醒")
                     } else if !model.connected || model.detailCached || !model.hasContentWindow {
                         Text("连接并验证电脑后才能处理这条提醒。").font(PhoneTheme.caption)
                     } else if let record = focus.target.record(in: model.detail) {
@@ -561,20 +564,18 @@ struct ConversationView: View {
                 .padding(.horizontal, 12).padding(.bottom, 8)
             } else {
                 QuotaLimitLine(harnessId: model.runningEngine(summary) ?? "")
-                // While actively opening/resuming a session over Relay, never flash "查看内容后可以回复" at the bottom.
+                // Keep PromptComposer mounted with stable height across loading so the bottom dock never pops 0 -> 68 pt,
+                // while keeping Stop in reach for running sessions and avoiding flashing "查看内容后可以回复".
                 let composerGate: String? = rebuiltInto != nil ? "已按文字重建为新会话 · 这个会话只能查看"
                     : hasContent || !model.connected ? inputReason
-                    : model.isLoadingSession(id) ? nil
+                    : model.isLoadingSession(id) ? (inputReason ?? "正在读取会话…")
                     : PromptComposer.closedWindow
-                if hasContent || !model.isLoadingSession(id) || !model.connected {
-                    // A stop needs no window, so it stays in reach while the content is closed.
-                    PromptComposer(drafts: model.heldDrafts, dictation: dictation, draftId: id, placeholder: frame.map { PhoneAgentChat.placeholder($0.entry.name) },
-                        gate: composerGate,
-                        editsOffline: !model.connected && rebuiltInto == nil && frame == nil && model.tab == .code && !model.workItemsShown
-                            && PhoneConversation.keepsOfflineEditor(summary: summary, permission: model.detail["permission"], device: model.snapshot["device"], bodyOpen: hasContent && model.hasContentWindow),
-                        engine: engine, person: frame != nil, agent: frame,
-                        openChanges: openChanges, focusRequest: composerFocusRequest)
-                }
+                PromptComposer(drafts: model.heldDrafts, dictation: dictation, draftId: id, placeholder: frame.map { PhoneAgentChat.placeholder($0.entry.name) },
+                    gate: composerGate,
+                    editsOffline: !model.connected && rebuiltInto == nil && frame == nil && model.tab == .code && !model.workItemsShown
+                        && PhoneConversation.keepsOfflineEditor(summary: summary, permission: model.detail["permission"], device: model.snapshot["device"], bodyOpen: hasContent && model.hasContentWindow),
+                    engine: engine, person: frame != nil, agent: frame,
+                    openChanges: openChanges, focusRequest: composerFocusRequest)
             }
         }
         // Only what the Host put there moves, and only while no approval card is up: that card never shifts.

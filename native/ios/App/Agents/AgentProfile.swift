@@ -37,7 +37,11 @@ struct AgentProfileSheet: View {
         // A reload keeps what is shown until the answer comes, so the memory editor pushed over it stays alive.
         .task(id: reading) {
             guard model.agentAccess == .ready, model.verifiedUntil != nil else { read = .closed; return }
-            if case .ready = read {} else { read = .loading }
+            if case .ready = read {} else if PhoneAgents.validId(id), let cached = model.cachedAgentPart("/link/api/custom-agents/" + id) {
+                read = .ready(cached)
+            } else {
+                read = .loading
+            }
             let next = await model.readAgent(id)
             if next != .loading { read = next }
         }

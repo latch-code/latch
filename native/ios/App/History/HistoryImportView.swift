@@ -40,6 +40,8 @@ struct HistoryImportView: View {
     let onOpen: (String) -> Void
     @State private var sourceId = ""
     @State private var list: PhoneHistoryList?
+    @State private var cachedBySource: [String: PhoneHistoryList] = [:]
+    @State private var lastNonce = 0
     @State private var loading = false
     @State private var refusal: NativeHostRefusal?
     @State private var failure: String?
@@ -69,22 +71,43 @@ struct HistoryImportView: View {
         }
         .task(id: "\(sourceId)\n\(nonce)") { await load() }
         // A closed window takes the content with it.
-        .onChange(of: model.verifiedUntil) { _, value in if value == nil { dismiss() } }
+        .onChange(of: model.verifiedUntil) { _, value in
+            if value == nil {
+                cachedBySource.removeAll()
+                list = nil
+                dismiss()
+            }
+        }
     }
     private func load() async {
         guard !sourceId.isEmpty, let projectId = project["id"].string else { return }
-        // Keep the previous source's rows softly dimmed while switching instead of collapsing into a spinner.
+        let askedSource = sourceId
+        let forced = nonce != lastNonce
+        if forced { lastNonce = nonce }
+        let cacheKey = "\(projectId)|\(askedSource)"
+        if !forced, let cached = cachedBySource[askedSource] ?? model.windowCache.history(source: cacheKey, key: model.currentWindowKey).flatMap(PhoneHistory.list) {
+            cachedBySource[askedSource] = cached
+            list = cached
+            loading = false; refusal = nil; failure = nil
+            return
+        }
+        // Never keep a different Harness's rows visible under the newly selected Harness's header.
+        if !forced { list = cachedBySource[askedSource] }
         loading = true; refusal = nil; failure = nil
-        defer { loading = false }
+        defer { if sourceId == askedSource { loading = false } }
         do {
-            let value = try await model.historyRead(PhoneHistory.listRead(projectId: projectId, harnessId: sourceId))
-            guard !Task.isCancelled else { return }
-            if let found = PhoneHistory.list(value) { list = found } else { list = nil; failure = "没有读到会话" }
+            let value = try await model.historyRead(PhoneHistory.listRead(projectId: projectId, harnessId: askedSource))
+            guard !Task.isCancelled, sourceId == askedSource else { return }
+            if let found = PhoneHistory.list(value) {
+                cachedBySource[askedSource] = found
+                model.windowCache.storeHistory(value, source: cacheKey, key: model.currentWindowKey)
+                list = found
+            } else { list = nil; failure = "没有读到会话" }
         } catch PhoneHistoryReadFailure.refused(let value) {
-            if !Task.isCancelled { list = nil; refusal = value }
+            if !Task.isCancelled, sourceId == askedSource { list = nil; refusal = value }
         } catch PhoneHistoryReadFailure.failed(let words) {
-            if !Task.isCancelled { list = nil; failure = words }
-        } catch { if !Task.isCancelled { list = nil; failure = "没有读到会话" } }
+            if !Task.isCancelled, sourceId == askedSource { list = nil; failure = words }
+        } catch { if !Task.isCancelled, sourceId == askedSource { list = nil; failure = "没有读到会话" } }
     }
     /** Which project, and which Harness lists it: the scope of every row below. */
     private var scope: some View {

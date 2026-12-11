@@ -39,14 +39,14 @@ import SwiftUI
         revision += 1
     }
 
-    func summary(computer id: String?, snapshot: NativeJSON) -> PhoneNotificationSummary {
+    func summary(computer id: String?, snapshot: NativeJSON, privateConfirmed: Bool = false) -> PhoneNotificationSummary {
         load(computer: id)
         guard let id else { return .empty }
         let seq = snapshot["notifications"]["sequence"].integer ?? 0
         let activeCount = snapshot["notifications"]["activeIds"].array.count
         let approvalCount = snapshot["approvals"].array.count
         let taskCount = snapshot["tasks"].array.count
-        let key = "\(id):\(seq):\(activeCount):\(approvalCount):\(taskCount):\(revision)"
+        let key = "\(id):\(seq):\(activeCount):\(approvalCount):\(taskCount):\(privateConfirmed ? 1 : 0):\(revision)"
         if cachedKey == key { return cachedSummary }
         let next = PhoneNotificationInbox.build(snapshot: snapshot, readIds: readSet, dismissedIds: dismissedSet)
         cachedKey = key
@@ -117,7 +117,7 @@ struct PhoneNotificationBellButton: View {
     @ObservedObject private var ledger = PhoneNotificationLedger.shared
 
     var body: some View {
-        let summary = ledger.summary(computer: model.selectedHost?.id, snapshot: model.snapshot)
+        let summary = ledger.summary(computer: model.selectedHost?.id, snapshot: model.snapshot, privateConfirmed: model.hasContentWindow && model.privateSnapshot.confirmed)
         let count = summary.badgeCount
         let urgent = summary.decisionCount > 0 || summary.problemCount > 0
         Button {
@@ -171,7 +171,7 @@ struct PhoneNotificationCenterSheet: View {
     @State private var filter: PhoneNotificationFilter = .all
 
     private var summary: PhoneNotificationSummary {
-        ledger.summary(computer: model.selectedHost?.id, snapshot: model.snapshot)
+        ledger.summary(computer: model.selectedHost?.id, snapshot: model.snapshot, privateConfirmed: model.hasContentWindow && model.privateSnapshot.confirmed)
     }
 
     private var filtered: [PhoneNotificationEntry] {

@@ -325,6 +325,11 @@ struct ScheduleProposalForm: View {
     let parse: (NativeJSON) -> [Row]
     init(parse: @escaping (NativeJSON) -> [Row]) { self.parse = parse }
     func load(_ model: PhoneModel, owner: String, part: String) async {
+        if !read.loaded, let path = try? PhoneActivity.path(owner: owner, part: part, before: nil),
+           let cached = model.cachedAgentPart(path) {
+            let seedToken = read.begin()
+            _ = read.finish(seedToken, rows: parse(cached), next: cached["next"].string, more: false, windowOpen: model.verifiedUntil != nil)
+        }
         let token = read.begin()
         let answer = await model.readAgentPage(owner: owner, part: part, before: nil)
         if case let .ready(value) = answer {

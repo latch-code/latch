@@ -5,15 +5,27 @@ public enum NativePaddingWire {
     public static func cell(_ payload: Data, large: Bool = false) throws -> Data {
         let size = large ? 16_384 : 1024
         guard payload.count <= size - 3 else { throw NativeFailure.invalidRecord }
-        return Data([(large ? 128 : 0) | (payload.isEmpty ? 1 : 0)]) + (try LinkBytes.integer(UInt64(payload.count), size: 2)) + payload + Data(repeating: 0, count: size - 3 - payload.count)
+        var buffer = Data(count: size)
+        buffer[0] = (large ? 128 : 0) | (payload.isEmpty ? 1 : 0)
+        buffer[1] = UInt8((payload.count >> 8) & 0xFF)
+        buffer[2] = UInt8(payload.count & 0xFF)
+        if !payload.isEmpty { buffer.replaceSubrange(3..<(3 + payload.count), with: payload) }
+        return buffer
     }
     public struct Decoder: Sendable {
         private var pending = Data()
+        private var readOffset = 0
         public init() {}
         public mutating func feed(_ data: Data) throws -> [Data] {
             guard data.count <= 65_536 else { throw NativeFailure.invalidRecord }
+            let unread = pending.count - readOffset
+            if readOffset > 0, (unread == 0 || readOffset >= 32_768) {
+                if unread == 0 { pending.removeAll(keepingCapacity: true) }
+                else { pending = Data(pending.dropFirst(readOffset)) }
+                readOffset = 0
+            }
             pending.append(data)
-            var output: [Data] = [], offset = 0
+            var output: [Data] = [], offset = readOffset
             while pending.count - offset >= 3 {
                 let kind = pending[offset], size = kind & 128 == 0 ? 1024 : 16_384,
                     length = Int(pending[offset + 1]) * 256 + Int(pending[offset + 2])
@@ -23,8 +35,16 @@ public enum NativePaddingWire {
                 if length > 0 { output.append(Data(pending[(offset + 3)..<(offset + 3 + length)])) }
                 offset += size
             }
-            pending = Data(pending.dropFirst(offset))
-            guard pending.count < 16_384 else { throw NativeFailure.invalidRecord }
+            readOffset = offset
+            let remaining = pending.count - readOffset
+            if remaining == 0 {
+                pending.removeAll(keepingCapacity: true)
+                readOffset = 0
+            } else if readOffset >= 32_768 {
+                pending = Data(pending.dropFirst(readOffset))
+                readOffset = 0
+            }
+            guard remaining < 16_384 else { throw NativeFailure.invalidRecord }
             return output
         }
     }

@@ -33,6 +33,7 @@ private struct MermaidPreview: View {
     @State private var saveRequest: MermaidImageSave?
     @State private var choosingFolder = false
     @State private var selectedFolder: URL?
+    @State private var containerWidth: CGFloat = 340
 
     private var available: Bool { phase == .active && window.open }
     private var isDark: Bool { scheme == .dark }
@@ -48,7 +49,7 @@ private struct MermaidPreview: View {
         if let known = phone.model?.cachedMermaidSize(source: source, dark: isDark)
             ?? phone.model?.cachedMermaidSize(source: source, dark: !isDark),
            known.width > 0, known.height > 0 {
-            let fitted = known.height * min(1, 340 / known.width)
+            let fitted = known.height * min(1, max(120, containerWidth) / known.width)
             return min(360, max(60, ceil(fitted))) + 96
         }
         return 180
@@ -136,6 +137,11 @@ private struct MermaidPreview: View {
             } catch {
                 if !Task.isCancelled, available, matches(request) { report("图像未能存储，请重选文件夹。") }
             }
+        }
+        .onGeometryChange(for: CGFloat.self) { geometry in
+            geometry.size.width
+        } action: { width in
+            if width > 40, abs(width - containerWidth) > 0.5 { containerWidth = width }
         }
         .onGeometryChange(for: Bool.self) { geometry in
             guard !geometry.size.equalTo(.zero) else { return false }

@@ -33,6 +33,10 @@ extension PhoneModel {
         otherOpening = nil
         agentPath = [target]
     }
+    func cachedAgentPart(_ path: String) -> NativeJSON? {
+        windowCache.agentPart(path, key: currentWindowKey)
+    }
+
     func readAgentPart(_ path: String) async -> PhoneAgentRead {
         #if LATCH_SCREENS
         if staged { return ScreensStage.read(path) }
@@ -46,6 +50,7 @@ extension PhoneModel {
             let value = try await workspace.read(path, body: true)
             guard current == generation, privateSnapshot.accepts(content), !Task.isCancelled else { return .loading }
             guard lease.valid, verifiedUntil != nil else { return .closed }
+            windowCache.storeAgentPart(value, for: path, key: currentWindowKey)
             return .ready(value)
         } catch {
             // A read superseded by a newer one (its task cancelled) says nothing about the Host: the newer one answers.
@@ -61,16 +66,20 @@ extension PhoneModel {
         if staged { return }
         #endif
         let host = generation
-        guard workspace != nil, connected, !verifying, (prearmed || openingAgentsFor != host) else {
+        guard workspace != nil, connected, (prearmed || (!verifying && openingAgentsFor != host)) else {
             if prearmed && openingAgentsFor == host { openingAgentsFor = nil }
             return
         }
         openingAgentsFor = host
         defer { if openingAgentsFor == host { openingAgentsFor = nil } }
         do {
+            if let opening = teamListOpening, opening.transport === installedTransport {
+                try? await opening.task.value
+            }
+            guard host == generation, !Task.isCancelled else { return }
             try await ensureVerified()
             guard host == generation, !Task.isCancelled else { return }
-            _ = await refresh()
+            _ = await refresh(includeSelectedBody: !agentPath.isEmpty && sessionId != nil)
             if agentsReadFailed == host { agentsReadFailed = nil }
         } catch {
             guard host == generation, !Task.isCancelled, !(error is CancellationError), (error as? NativeFailure) != .declined else { return }
@@ -116,6 +125,7 @@ extension PhoneModel {
             let response = try await workspace.submit(write, explain: true, retryAnswered: PhoneAgentWrites.retryAnswered(write))
             guard current == generation else { return .done }
             pending.removeAll { $0.requestId == write.requestId }
+            windowCache.invalidateAgentParts()
             _ = await refresh()
             // Only the actual creation receipt supplies this identity; a retry away from the form never navigates.
             if current == generation, privateSnapshot.accepts(content), lease?.valid == true,
@@ -171,6 +181,7 @@ extension PhoneModel {
         do { try await workspace.settlePending(write.requestId) } catch { return nil }
         guard current == generation, privateSnapshot.accepts(content) else { return nil }
         pending.removeAll { $0.requestId == write.requestId }
+        windowCache.invalidateAgentParts()
         _ = await refresh()
         guard current == generation, privateSnapshot.accepts(content) else { return nil }
         if let owner = PhoneAgentWrites.owner(write) ?? PhoneAgentWrites.decisionOwner(write) { await loadProposals(owner) }

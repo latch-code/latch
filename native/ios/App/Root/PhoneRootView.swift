@@ -24,7 +24,7 @@ struct PhoneRootView: View {
             case .opening:
                 if model.reopening {
                     // Back after a lock: the outline of where the person was, not a blank screen; the session reopens itself.
-                    PhoneLoadingSkeleton(style: model.resumingSessionAfterLock ? .conversation : .list, label: "正在重新连接…")
+                    PhoneLoadingSkeleton(style: model.resumingSessionAfterLock ? .conversation : .list, label: "正在重新连接…", immediate: true)
                         .background(PhoneTheme.canvas)
                 } else {
                     PhoneStateView.loading("正在打开 Latch").background(PhoneTheme.canvas)
@@ -136,6 +136,7 @@ private struct PushOpeningBanner: View {
     @ObservedObject var push: PhonePush
     @State private var waitedLong = false
     @Environment(\.dynamicTypeSize) private var typeSize
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     private var computer: String {
         let host = push.hint.flatMap { hint in model.hosts.first { push.route($0) == hint.route } }
         return host.map(model.computerName) ?? model.currentComputerName
@@ -157,8 +158,9 @@ private struct PushOpeningBanner: View {
             RoundedRectangle(cornerRadius: 16).fill(PhoneTheme.raised).shadow(color: .black.opacity(0.14), radius: 8, y: 2)
                 .overlay { RoundedRectangle(cornerRadius: 16).strokeBorder(PhoneTheme.lineStrong, lineWidth: 0.5) }
         }
-        .frame(maxWidth: 460).padding(.horizontal, 16).padding(.top, 4)
+        .frame(maxWidth: 460).padding(.horizontal, 16).padding(.top, 52)
         .opacity(waitedLong ? 0.9 : 1)
+        .transition(PhoneMotion.rise(reduce: reduceMotion))
         .accessibilityElement(children: .contain)
         .task(id: push.hint) {
             waitedLong = false
@@ -195,7 +197,9 @@ private struct RootTabs: View {
         let dot = PhoneTabs.codeDot(model.snapshot, current: shown), agentsDot = PhoneTabs.agentsDot(model.snapshot, current: shown)
         TabView(selection: Binding(get: { shown }, set: { next in
             // Code shows Code's sessions: a topic of 我的 Agent left open there is closed on the way back, as the web's switch does.
-            if next != .code && model.workItemsShown { model.setWorkPath([]) }
+            if next != .code, model.workItemsShown, model.workPath.contains(where: { $0.openedSession != nil }) {
+                model.setWorkPath(model.workPath.filter { $0.openedSession == nil })
+            }
             if next == .code, PhoneSpaces.belongsElsewhere(model.snapshot, sessionId: model.sessionId, from: .code) { model.closeSession() }
             model.tab = next
         })) {
@@ -259,12 +263,24 @@ private struct RootTabs: View {
         return image
     }()
 
-    /** The tab's symbol in the bar's unselected ink with an amber dot at its corner; drawn, since a tab item takes one image. */
-    private static func dotted(_ symbol: String, scheme: ColorScheme) -> Image {
-        dotted(UIImage(systemName: symbol, withConfiguration: barSymbol) ?? UIImage(), scheme: scheme)
+    /** The tab's symbol in the bar's unselected ink with an amber dot at its corner; cached per scheme to avoid per-render bitmap allocation. */
+    private static let dottedAgentsLight = renderDotted(agentsImage, dark: false)
+    private static let dottedAgentsDark = renderDotted(agentsImage, dark: true)
+    @MainActor private static var dottedSymbolCache: [String: Image] = [:]
+
+    @MainActor private static func dotted(_ symbol: String, scheme: ColorScheme) -> Image {
+        let key = "\(symbol)|\(scheme == .dark ? "d" : "l")"
+        if let hit = dottedSymbolCache[key] { return hit }
+        let rendered = renderDotted(UIImage(systemName: symbol, withConfiguration: barSymbol) ?? UIImage(), dark: scheme == .dark)
+        dottedSymbolCache[key] = rendered
+        return rendered
     }
     private static func dotted(_ base: UIImage, scheme: ColorScheme) -> Image {
-        let traits = UITraitCollection(userInterfaceStyle: scheme == .dark ? .dark : .light)
+        if base === agentsImage { return scheme == .dark ? dottedAgentsDark : dottedAgentsLight }
+        return renderDotted(base, dark: scheme == .dark)
+    }
+    private static func renderDotted(_ base: UIImage, dark: Bool) -> Image {
+        let traits = UITraitCollection(userInterfaceStyle: dark ? .dark : .light)
         let ink = UIColor.label.resolvedColor(with: traits), amber = UIColor(PhoneTheme.amberIcon).resolvedColor(with: traits)
         let dot: CGFloat = 7, size = CGSize(width: base.size.width + dot / 2, height: base.size.height + dot / 2)
         let image = UIGraphicsImageRenderer(size: size).image { _ in

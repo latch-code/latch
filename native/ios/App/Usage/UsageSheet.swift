@@ -222,8 +222,9 @@ private struct SpendTab: View {
                     }
                     .font(PhoneTheme.caption)
                 }
-                if let summary = cache[key] ?? shown?.summary {
-                    let activeKey = cache[key] != nil ? key : (shown?.key ?? key)
+                if let summary = cache[key] ?? model.cachedUsage(period: period, group: group) ?? shown?.summary {
+                    let hasExact = cache[key] != nil || model.cachedUsage(period: period, group: group) != nil
+                    let activeKey = hasExact ? key : (shown?.key ?? key)
                     SpendSummary(summary: summary, period: activeKey.split(separator: ":").first.map(String.init) ?? period, group: $group)
                         .opacity(activeKey == key ? 1 : 0.55)
                 } else if failed == nil {
@@ -237,12 +238,14 @@ private struct SpendTab: View {
     }
     private func load() async {
         guard model.hasContentWindow else { shown = nil; cache = [:]; return }
-        if reload != lastReload {
+        let forceReload = reload != lastReload
+        if forceReload {
             lastReload = reload
             cache = [:]
         }
         let asked = key
-        if attempt == 0, let cached = cache[asked] {
+        if !forceReload, attempt == 0, let cached = cache[asked] ?? model.cachedUsage(period: period, group: group) {
+            cache[asked] = cached
             shown = (asked, cached); failed = nil
             return
         }

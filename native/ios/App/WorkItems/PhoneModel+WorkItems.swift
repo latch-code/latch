@@ -113,8 +113,9 @@ extension PhoneModel {
             selectBoardSession(nil)
         }
         workItemsShown = show
-        if show, connected, workTransportReady, !hasContentWindow, !PhoneFaceID.isOn, !verifying, !openingWorkWindow {
-            Task { await openWorkWindow() }
+        if show, connected, workTransportReady, (!hasContentWindow || !privateSnapshot.confirmed), !PhoneFaceID.isOn, !openingWorkWindow {
+            openingWorkWindow = true
+            Task { await openWorkWindow(prearmed: true) }
         }
     }
 
@@ -172,6 +173,9 @@ extension PhoneModel {
 
     func clearWorkContent() {
         clearWorkItemCache()
+        workBoardFilter.clearAll()
+        workBoardFocusedGroup = nil
+        workBoardFocusInitialized = false
         if withdrawWorkSessionBody() { sessionId = nil }
         workPath = []
     }
@@ -179,6 +183,8 @@ extension PhoneModel {
     func clearWorkItemCache() {
         workItemPrefetchTask?.cancel()
         workItemPrefetchTask = nil
+        for (_, inflight) in inflightWorkItemLoads { inflight.task.cancel() }
+        inflightWorkItemLoads.removeAll()
         workItemReadCache.removeAll()
         workItemReadOrder.removeAll()
     }
@@ -212,13 +218,48 @@ extension PhoneModel {
         }
     }
 
+    /** Singleflights initial WorkItem + posts fetches across predictive board prefetch and explicit user taps. */
+    func fetchWorkItemAndPosts(_ itemId: String, stamp: PhoneWorkReadStamp, forItemView: Bool) async throws -> (PhoneWorkItemDetail, PhoneWorkPostPage) {
+        if let existing = inflightWorkItemLoads[itemId], existing.stamp == stamp {
+            return try await existing.task.value
+        }
+        let task = Task<(PhoneWorkItemDetail, PhoneWorkPostPage), Error> { @MainActor in
+            defer {
+                if self.inflightWorkItemLoads[itemId]?.stamp == stamp {
+                    self.inflightWorkItemLoads.removeValue(forKey: itemId)
+                }
+            }
+            if forItemView {
+                async let itemJSON = self.readWork(.item(itemId), itemId: itemId, stamp: stamp)
+                async let postsJSON = self.readWork(.posts(itemId, before: nil), itemId: itemId, stamp: stamp)
+                let (rawItem, rawPosts) = try await (itemJSON, postsJSON)
+                let detail = try PhoneWorkItemDetail(rawItem, itemId: itemId, privateAllowed: self.mayReadPrivateWork)
+                let page = try PhoneWorkPostPage(rawPosts)
+                return (detail, page)
+            } else {
+                guard let workspace = self.workspace, let transport = stamp.transport, transport.valid else {
+                    throw NativeFailure.unavailable
+                }
+                async let itemJSON = workspace.readWork(.item(itemId), on: transport)
+                async let postsJSON = workspace.readWork(.posts(itemId, before: nil), on: transport)
+                let (rawItem, rawPosts) = try await (itemJSON, postsJSON)
+                guard !Task.isCancelled, self.boardListStamp == stamp else { throw CancellationError() }
+                let detail = try PhoneWorkItemDetail(rawItem, itemId: itemId, privateAllowed: self.mayReadPrivateWork)
+                let page = try PhoneWorkPostPage(rawPosts)
+                return (detail, page)
+            }
+        }
+        inflightWorkItemLoads[itemId] = (stamp, task)
+        return try await task.value
+    }
+
     /** Opportunistically pre-warms top visible WorkItems in the current verified window so tapping opens in 0ms. */
     func prefetchWorkItems(_ itemIds: [String]) {
         #if LATCH_SCREENS
         if staged { return }
         #endif
         guard tab == .code, workItemsShown, workWindowOpen, !busy, !verifying,
-              let workspace, let transport = installedTransport, transport.valid,
+              installedTransport?.valid == true,
               let stamp = boardListStamp else { return }
         let candidates = Array(itemIds.prefix(3)).filter { id in
             guard let summary = workItem(id) else { return false }
@@ -238,12 +279,8 @@ extension PhoneModel {
             for id in candidates {
                 guard !Task.isCancelled, self.boardListStamp == stamp, !self.busy else { return }
                 do {
-                    async let itemJSON = workspace.readWork(.item(id), on: transport)
-                    async let postsJSON = workspace.readWork(.posts(id, before: nil), on: transport)
-                    let (rawItem, rawPosts) = try await (itemJSON, postsJSON)
+                    let (detail, page) = try await self.fetchWorkItemAndPosts(id, stamp: stamp, forItemView: false)
                     guard !Task.isCancelled, self.boardListStamp == stamp else { return }
-                    let detail = try PhoneWorkItemDetail(rawItem, itemId: id, privateAllowed: self.mayReadPrivateWork)
-                    let page = try PhoneWorkPostPage(rawPosts)
                     let posts = page.posts.map { $0.projectingSource(self.snapshot) }
                     self.storeCachedWorkItem(
                         id, stamp: stamp, detail: detail, posts: posts,
@@ -295,10 +332,18 @@ extension PhoneModel {
     }
 
     /** Opening the window is a separate intent. Content reads never sign or reopen it. */
-    func openWorkWindow() async {
-        guard tab == .code, workItemsShown, offersWorkItems, connected, workTransportReady, !verifying else { return }
+    func openWorkWindow(prearmed: Bool = false) async {
+        guard tab == .code, workItemsShown, offersWorkItems, connected, workTransportReady,
+              prearmed || !verifying else {
+            if prearmed { openingWorkWindow = false }
+            return
+        }
         #if LATCH_SCREENS
-        if staged { ScreensStage.openWorkWindow(self); return }
+        if staged {
+            if prearmed { openingWorkWindow = false }
+            ScreensStage.openWorkWindow(self)
+            return
+        }
         #endif
         let host = generation, selection = workSelection, connection = workConnection, transport = installedTransport
         func current() -> Bool {
@@ -308,9 +353,15 @@ extension PhoneModel {
         openingWorkWindow = true
         defer { if host == generation { openingWorkWindow = false } }
         do {
+            if let opening = teamListOpening, opening.transport === installedTransport {
+                try? await opening.task.value
+            }
+            guard current() else { return }
             try await ensureVerified()
             guard current() else { return }
-            await refresh()
+            if !privateSnapshot.confirmed || sessionId != nil {
+                await refresh(includeSelectedBody: sessionId != nil)
+            }
         } catch {
             guard current() else { return }
             if (error as? NativeFailure) != .declined, !wentAway(error) { report(error, retry: { @MainActor [weak self] in await self?.openWorkWindow() }) }

@@ -79,6 +79,8 @@ function containerShape(value: object): Shape {
   return { fits: true, height }
 }
 
+const frozenGrowth = new WeakMap<object, number>()
+
 /**
  * Bytes the phone's re-encoding adds to JSON.stringify's: Swift writes a one-digit negative exponent with two digits
  * (`1e-7` as `1e-07`). The phone measures that re-encoding against the same 1 MiB.
@@ -86,7 +88,18 @@ function containerShape(value: object): Shape {
 export function nativeJsonGrowth(value: unknown): number {
   if (typeof value === 'number') return Number.isFinite(value) && /e-[1-9]$/u.test(String(value)) ? 1 : 0
   if (value === null || typeof value !== 'object') return 0
+  const frozen = isDeepFrozen(value)
+  if (frozen) {
+    const cached = frozenGrowth.get(value)
+    if (cached !== undefined) return cached
+  }
   let growth = 0
-  for (const item of Array.isArray(value) ? value : Object.values(value as object)) growth += nativeJsonGrowth(item)
+  if (Array.isArray(value)) {
+    for (let i = 0; i < value.length; i++) growth += nativeJsonGrowth(value[i])
+  } else {
+    const record = value as Record<string, unknown>
+    for (const key in record) if (Object.hasOwn(record, key)) growth += nativeJsonGrowth(record[key])
+  }
+  if (frozen) frozenGrowth.set(value, growth)
   return growth
 }

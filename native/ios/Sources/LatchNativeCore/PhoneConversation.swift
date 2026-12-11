@@ -174,8 +174,17 @@ public struct PhoneTranscriptTurns: Sendable {
         let sameNext = Self.shared(next, messages) || Self.equalMessages(next, messages)
         let sameHeld = Self.shared(held, earlier) || Self.equalMessages(held, earlier)
         if !sameNext || !sameHeld {
+            let previousSettled = settled
             messages = next; earlier = held
-            settled = PhoneConversation.turns(held.isEmpty ? next : held + next)
+            var rebuilt = PhoneConversation.turns(held.isEmpty ? next : held + next)
+            let common = min(previousSettled.count, rebuilt.count)
+            for index in 0..<common {
+                if previousSettled[index].id == rebuilt[index].id, previousSettled[index] == rebuilt[index] {
+                    // Keep the previous turn's backing `[NativeJSON]` buffer so SwiftUI `TurnView.==` short-circuits in O(1).
+                    rebuilt[index] = previousSettled[index]
+                }
+            }
+            settled = rebuilt
             settledGeneration += 1
             // The streamed reply has no model of its own, so it never moves a switch.
             switches = PhoneConversation.switches(settled)

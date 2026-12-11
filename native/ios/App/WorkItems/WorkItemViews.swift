@@ -381,13 +381,9 @@ private struct WorkItemContents: View {
 
     private var refreshKey: [String] {
         guard let item else { return [] }
-        let members = item.sessionIds.flatMap { id -> [String] in
-            let task = model.summary(of: id)
-            return [id, task["runId"].string ?? "", task["status"].string ?? ""]
-        }
         return [model.connected ? "online" : "offline", item.id, String(item.revision), String(item.threadRevision ?? 0),
-                item.group?.rawValue ?? "", item.reason?.rawValue ?? "", item.postId ?? "", stamp.network.uuidString]
-            + members + unreadableSources
+                item.group?.rawValue ?? "", item.reason?.rawValue ?? "", item.postId ?? ""]
+            + item.sessionIds + unreadableSources
     }
 
     private var decisionRead: WorkDecisionRead? {
@@ -742,8 +738,10 @@ private struct WorkItemContents: View {
         } else {
             actionNotice = workChangeFailure(result)
         }
+        let keyBefore = refreshKey
         await model.refresh(includeSelectedBody: false)
-        if stamp == model.workStamp(itemId) { await load() }
+        // Avoid double-fetching when `refresh` already bumped `item.revision` / `threadRevision` and scheduled `.task(id: refreshKey)`.
+        if stamp == model.workStamp(itemId), refreshKey == keyBefore { await load() }
         return result
     }
 
@@ -752,12 +750,8 @@ private struct WorkItemContents: View {
         hydrateFromCacheIfNeeded()
         let mine = UUID(); ticket = mine; loadingMore = false; pageFailure = nil
         do {
-            // Parallelize item detail and latest discussion posts to cut load latency in half.
-            async let rawTask = model.readWork(.item(itemId), itemId: itemId, stamp: stamp)
-            async let postsTask = model.readWork(.posts(itemId, before: nil), itemId: itemId, stamp: stamp)
-            let (raw, rawPosts) = try await (rawTask, postsTask)
-            let detail = try PhoneWorkItemDetail(raw, itemId: itemId, privateAllowed: model.mayReadPrivateWork)
-            let latest = try PhoneWorkPostPage(rawPosts)
+            // Singleflight with predictive board prefetch and parallelize item detail + latest discussion posts.
+            let (detail, latest) = try await model.fetchWorkItemAndPosts(itemId, stamp: stamp, forItemView: true)
             let focus: PhoneWorkPost?
             if let postId = detail.item.postId, !latest.posts.contains(where: { $0.id == postId }) {
                 do {

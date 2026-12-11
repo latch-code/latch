@@ -72,9 +72,14 @@ struct NativeSnapshotWrite: Sendable {
     let order: UInt64
     let instance: String
     let revision: UInt64
-    let bytes: Data
+    var bytes: Data? = nil
+    var projection: NativeJSON = .null
     /** The projection without `hostTime`, which every read changes: equal content means the stored copy still holds. */
     var content: NativeJSON = .null
+    func encodedBytes() throws -> Data {
+        if let bytes { return bytes }
+        return try projection.encoded()
+    }
 }
 
 /** Authenticated ciphertext only. Body reads require the original, live App-opening lease, including offline reads. */
@@ -165,7 +170,7 @@ public actor EncryptedVault {
            floor.instance == write.instance, floor.revision == write.revision,
            stored.at.duration(to: .now) < Self.snapshotRefreshInterval, stored.content == write.content { return }
         do {
-            try store(write.bytes, name: "snapshot", body: false)
+            try store(write.encodedBytes(), name: "snapshot", body: false)
         } catch {
             // A known superseded public projection must not serve as the fallback for a failed save.
             storedSnapshot = nil

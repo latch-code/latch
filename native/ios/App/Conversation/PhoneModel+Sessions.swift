@@ -123,11 +123,13 @@ extension PhoneModel {
             applyCachedDetail(cached)
         }
         do {
+            // Start the multiplexed HTTP/2 SSE stream in parallel with the initial body HTTP read so both finish in 1 RTT.
+            startEvents()
             let applied = try await readSelectedBody(id, workspace: workspace)
             guard stillReading() else { return }
             try lease.requireValid()
-            if applied {
-                startEvents()
+            if applied || (!detailCached && detail["summary"]["id"].string == id) {
+                if eventTask == nil { startEvents() }
                 let summary = detail["summary"]
                 let status = summary["status"].string
                 let failed = status == "failed" || (status == "idle" && summary["runOutcome"].string == "failed")

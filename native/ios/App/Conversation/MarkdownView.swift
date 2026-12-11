@@ -52,8 +52,7 @@ struct MarkdownView: View {
                     if cacheParsedText { MarkdownCache.store(parsed) }
                     return
                 }
-                // While a long reply arrives, one parse per pause rather than per word.
-                if streaming && parsed != nil { try? await Task.sleep(for: .milliseconds(150)) }
+                // Incremental tail parsing runs off the main thread in <1 ms; superseded tasks cancel automatically via `.task(id:)`.
                 guard !Task.isCancelled else { return }
                 let next = streaming && cacheParsedText ? await MarkdownCache.parseStreaming(text) : await MarkdownCache.parse(text, storeResult: cacheParsedText)
                 guard !Task.isCancelled else { return }
@@ -70,11 +69,11 @@ struct MarkdownView: View {
         } else if parse != nil {
             VStack(alignment: .leading, spacing: 6) {
                 if text.utf8.count <= PhoneRichText.limit { Text("结构过深，按纯文本显示").font(PhoneTheme.caption).foregroundStyle(PhoneTheme.muted) }
-                ConversationText(text: text, size: size)
+                ConversationText(text: text, size: size, ink: ink, cachesSize: !streaming)
             }
         } else {
             // A long reply's first parse is still running: its words, until their layout is ready.
-            ConversationText(text: text, size: size)
+            ConversationText(text: text, size: size, ink: ink, cachesSize: !streaming)
         }
     }
     private var inlineStyle: MarkdownStyle.Links {
@@ -270,14 +269,37 @@ private struct MarkdownPieceView: View, Equatable {
         let settled = !(streaming && last)
         switch piece.kind {
         case let .prose(lines):
-            #if LATCH_SCREENS
-            let probeStart = RenderProbe.now
-            #endif
-            let (rich, links) = MarkdownStyle.prose(lines, size: size, style: style, ink: ink, cached: settled)
-            #if LATCH_SCREENS
-            let _ = RenderProbe.spent(streaming ? "prose.live" : "prose.settled", since: probeStart)
-            #endif
-            ConversationText(rich: rich, links: links, onLink: follow, cachesSize: settled).frame(maxWidth: .infinity, alignment: .leading)
+            if !settled && lines.count > 1 {
+                // While streaming a multi-paragraph prose block, keep all preceding lines cached (O(1) pointer hit in both
+                // ProseCache and ConversationTextSizeCache) and run TextKit 2 layout ONLY on the single active tail line.
+                // Once settled, the whole prose run coalesces back into one continuous selectable UITextView.
+                let prefixLines = Array(lines.dropLast())
+                let tailLine = lines[lines.count - 1]
+                let gap = MarkdownStyle.proseGap(after: prefixLines[prefixLines.count - 1], before: tailLine)
+                #if LATCH_SCREENS
+                let probeStart = RenderProbe.now
+                #endif
+                let (prefixRich, prefixLinks) = MarkdownStyle.prose(prefixLines, size: size, style: style, ink: ink, cached: true)
+                let (tailRich, tailLinks) = MarkdownStyle.prose([tailLine], size: size, style: style, ink: ink, cached: false)
+                #if LATCH_SCREENS
+                let _ = RenderProbe.spent("prose.live", since: probeStart)
+                #endif
+                VStack(alignment: .leading, spacing: gap) {
+                    ConversationText(rich: prefixRich, links: prefixLinks, onLink: follow, cachesSize: true)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                    ConversationText(rich: tailRich, links: tailLinks, onLink: follow, cachesSize: false)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                }
+            } else {
+                #if LATCH_SCREENS
+                let probeStart = RenderProbe.now
+                #endif
+                let (rich, links) = MarkdownStyle.prose(lines, size: size, style: style, ink: ink, cached: settled)
+                #if LATCH_SCREENS
+                let _ = RenderProbe.spent(streaming ? "prose.live" : "prose.settled", since: probeStart)
+                #endif
+                ConversationText(rich: rich, links: links, onLink: follow, cachesSize: settled).frame(maxWidth: .infinity, alignment: .leading)
+            }
         case let .code(language, code, open):
             if language?.lowercased() == "mermaid", !open, !inert {
                 MermaidDiagramView(source: code)
@@ -648,6 +670,12 @@ enum MarkdownStyle {
         }
         return (header, rows, widths)
     }
+    /** Exact vertical gap between two consecutive prose paragraphs, matching `paragraphStyle.paragraphSpacing`. */
+    static func proseGap(after first: PhoneRichLine, before second: PhoneRichLine) -> CGFloat {
+        if case .heading = first.kind { return 8 }
+        if case .heading = second.kind { return 18 }
+        return first.depth > 0 && second.depth > 0 ? 5 : 11
+    }
     @MainActor static func prose(_ lines: [PhoneRichLine], size: CGFloat, style linksStyle: Links, ink: UIColor,
                                  cached: Bool = true) -> (NSAttributedString, [PhoneRichText.LinkTarget]) {
         let cacheKey: NSString? = {
@@ -952,7 +980,7 @@ struct MarkdownCode: View {
         let lines = code.isEmpty ? 0 : Self.lineCount(code)
         let long = lines > Self.fold, tail = long && arriving, collapsed = long && !expanded && !arriving
         let shown: String = {
-            if tail { return Self.sliceLines(code, count: Self.fold - 1, fromEnd: true) }
+            if tail { return Self.sliceLines(code, count: Self.fold, fromEnd: true) }
             if collapsed { return Self.sliceLines(code, count: Self.fold, fromEnd: false) }
             return code
         }()
@@ -973,13 +1001,17 @@ struct MarkdownCode: View {
                 }.buttonStyle(.plain).disabled(code.isEmpty).accessibilityLabel(copied ? "已复制" : "复制代码")
                     .sensoryFeedback(.success, trigger: copied) { _, now in now }
             }.padding(.leading, 12).padding(.trailing, 2).frame(minHeight: 44)
-            if tail { Text("前 \(lines - Self.fold + 1) 行已收起").font(.caption).foregroundStyle(PhoneTheme.muted).padding(.horizontal, 12).padding(.bottom, 2) }
             ScrollView(.horizontal, showsIndicators: false) {
                 ConversationText(rich: CodeHighlight.attributed(visible, language: language, size: fontSize, cached: cached), wraps: false,
                     cachesSize: cached)
                     .padding(.horizontal, 12).padding(.top, 2).padding(.bottom, 12)
             }.scrollBounceBehavior(.basedOnSize, axes: .horizontal).mask(EdgeFade())
-            if long && !arriving {
+            if tail {
+                Text("前 \(lines - Self.fold) 行已收起")
+                    .font(.caption).foregroundStyle(PhoneTheme.muted)
+                    .frame(maxWidth: .infinity, minHeight: 44)
+                    .overlay(alignment: .top) { Rectangle().fill(PhoneTheme.line).frame(height: 1) }
+            } else if long {
                 Button { withAnimation(PhoneMotion.moving(.panel, reduce: reduceMotion)) { expanded.toggle() } } label: {
                     HStack(spacing: 6) {
                         Text(expanded ? "收起代码" : "展开全部 \(lines) 行")

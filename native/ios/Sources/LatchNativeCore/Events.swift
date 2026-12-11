@@ -47,6 +47,37 @@ public struct NativeEventParser: Sendable {
     private var cursor: NativeEventCursor?
     private var control: String?
     public init() {}
+    private static func isValidUTF8(_ raw: UnsafeRawBufferPointer) -> Bool {
+        let count = raw.count
+        var i = 0
+        while i < count {
+            let b0 = raw[i]
+            if b0 < 0x80 {
+                i += 1
+            } else if b0 >= 0xC2 && b0 <= 0xDF {
+                guard i + 1 < count, (raw[i + 1] & 0xC0) == 0x80 else { return false }
+                i += 2
+            } else if b0 >= 0xE0 && b0 <= 0xEF {
+                guard i + 2 < count else { return false }
+                let b1 = raw[i + 1], b2 = raw[i + 2]
+                guard (b1 & 0xC0) == 0x80, (b2 & 0xC0) == 0x80 else { return false }
+                if b0 == 0xE0 && b1 < 0xA0 { return false }
+                if b0 == 0xED && b1 >= 0xA0 { return false }
+                i += 3
+            } else if b0 >= 0xF0 && b0 <= 0xF4 {
+                guard i + 3 < count else { return false }
+                let b1 = raw[i + 1], b2 = raw[i + 2], b3 = raw[i + 3]
+                guard (b1 & 0xC0) == 0x80, (b2 & 0xC0) == 0x80, (b3 & 0xC0) == 0x80 else { return false }
+                if b0 == 0xF0 && b1 < 0x90 { return false }
+                if b0 == 0xF4 && b1 > 0x8F { return false }
+                i += 4
+            } else {
+                return false
+            }
+        }
+        return true
+    }
+
     public mutating func feed(_ chunk: Data) throws -> [NativeEvent] {
         let unread = pending.count - offset
         guard chunk.count <= 1_048_576, unread + chunk.count <= 2_097_152 else { throw NativeFailure.invalidRecord }
@@ -59,14 +90,16 @@ public struct NativeEventParser: Sendable {
         var events: [NativeEvent] = []
         while offset < pending.count {
             guard let end = pending[offset...].firstIndex(of: 10) else { break }
-            let lineEnd = end > offset && pending[end - 1] == 13 ? end - 1 : end
-            let lineCount = lineEnd - offset
+            let lineStart = offset
+            let lineEnd = end > lineStart && pending[end - 1] == 13 ? end - 1 : end
+            let lineCount = lineEnd - lineStart
             guard lineCount <= 1_048_576 else { throw NativeFailure.invalidRecord }
             bytes += lineCount + 1
             lines += 1
-            let lineSlice = pending[offset..<lineEnd]
+            let lineSlice = pending[lineStart..<lineEnd]
             offset = end + 1
-            guard bytes <= 1_048_576, lines <= 128, let text = String(data: lineSlice, encoding: .utf8) else { throw NativeFailure.invalidRecord }
+            guard bytes <= 1_048_576, lines <= 128,
+                  lineSlice.withUnsafeBytes({ Self.isValidUTF8($0) }) else { throw NativeFailure.invalidRecord }
             if lineCount == 0 {
                 if !data.isEmpty {
                     data.removeLast()
@@ -77,18 +110,30 @@ public struct NativeEventParser: Sendable {
                 type = "message"; data = Data(); bytes = 0; lines = 0; cursor = nil; control = nil
                 continue
             }
-            if text.hasPrefix(":") {
-                let value = text.dropFirst().trimmingCharacters(in: .whitespaces)
-                if value == "heartbeat" || value == "resumed" { control = value }
+            if pending[lineStart] == 0x3A {
+                let comment = String(decoding: pending[(lineStart + 1)..<lineEnd], as: UTF8.self).trimmingCharacters(in: .whitespaces)
+                if comment == "heartbeat" || comment == "resumed" { control = comment }
                 continue
             }
-            let pieces = text.split(separator: ":", maxSplits: 1, omittingEmptySubsequences: false)
-            let field = String(pieces[0]); var value = pieces.count == 2 ? String(pieces[1]) : ""
-            if value.hasPrefix(" ") { value.removeFirst() }
+            if lineCount >= 4, pending[lineStart] == 0x64, pending[lineStart + 1] == 0x61,
+               pending[lineStart + 2] == 0x74, pending[lineStart + 3] == 0x61,
+               lineCount == 4 || pending[lineStart + 4] == 0x3A {
+                var valueStart = lineCount == 4 ? lineEnd : lineStart + 5
+                if valueStart < lineEnd, pending[valueStart] == 0x20 { valueStart += 1 }
+                if valueStart < lineEnd { data.append(pending[valueStart..<lineEnd]) }
+                data.append(10)
+                continue
+            }
+            let colon = lineSlice.firstIndex(of: 0x3A)
+            let field = String(decoding: pending[lineStart..<(colon ?? lineEnd)], as: UTF8.self)
+            var valueStart = colon.map { $0 + 1 } ?? lineEnd
+            if valueStart < lineEnd, pending[valueStart] == 0x20 { valueStart += 1 }
+            let value = String(decoding: pending[valueStart..<lineEnd], as: UTF8.self)
             if field == "event" {
                 guard LinkBytes.matches(value, "[A-Za-z0-9_-]{1,64}") else { throw NativeFailure.invalidRecord }; type = value
-            } else if field == "data" { data.append(Data(value.utf8)); data.append(10) }
-            else if field == "id" { cursor = try NativeEventCursor.parse(value) }
+            } else if field == "id" {
+                cursor = try NativeEventCursor.parse(value)
+            }
         }
         let remaining = pending.count - offset
         if remaining == 0 {

@@ -102,56 +102,61 @@ struct TurnView: View, Equatable {
             }
             // By what each block shows, so a settling turn's rows keep their own state (`WorkRow.expanded`).
             ForEach(PhoneConversation.keyed(blocks, key: \.key)) { entry in
-                switch entry.element {
-                case let .work(_, items):
-                    if !folds || unfolded {
-                        let gathered = PhoneSubagents.gather(items)
-                        VStack(alignment: .leading, spacing: 0) {
-                            ForEach(PhoneConversation.keyed(gathered, key: \.key)) { row in
-                                switch row.element {
-                                case let .group(messages):
-                                    SubagentGroupView(messages: messages, frozen: frozen)
-                                case let .work(item):
-                                    WorkRow(session: session, item: item, frozen: frozen, person: helper != nil, open: open, scope: fileScope)
+                Group {
+                    switch entry.element {
+                    case let .work(_, items):
+                        if !folds || unfolded {
+                            let gathered = PhoneSubagents.gather(items)
+                            VStack(alignment: .leading, spacing: 0) {
+                                ForEach(PhoneConversation.keyed(gathered, key: \.key)) { row in
+                                    switch row.element {
+                                    case let .group(messages):
+                                        SubagentGroupView(messages: messages, frozen: frozen)
+                                    case let .work(item):
+                                        WorkRow(session: session, item: item, frozen: frozen, person: helper != nil, open: open, scope: fileScope)
+                                    }
                                 }
+                                ClippedWorkButtons(session: session, items: items)
                             }
-                            ClippedWorkButtons(session: session, items: items)
                         }
-                    }
-                case let .prose(message):
-                    VStack(alignment: .leading, spacing: 10) {
-                        if let delivered, message["id"].string == deliveredAnchor {
-                            DeliveredLarkReply(target: delivered, original: message["text"].string).id(delivered)
-                        } else if running && message["state"].string == "streaming" {
-                            LiveProseMarkdown(session: session, messageId: message["id"].string,
-                                initialText: message["text"].string ?? "", open: open)
-                                .environment(\.replyCitation, citation(for: message))
-                                .environment(\.codeSideTextSelection, messageSelection(message))
-                                .frame(maxWidth: .infinity, alignment: .leading)
-                        } else if !(message["text"].string ?? "").isEmpty {
-                            ReplyMarkdown(session: session, text: message["text"].string ?? "", streaming: running, open: open)
-                                .environment(\.replyCitation, citation(for: message))
-                                .environment(\.codeSideTextSelection, messageSelection(message))
-                                .frame(maxWidth: .infinity, alignment: .leading)
+                    case let .prose(message):
+                        VStack(alignment: .leading, spacing: 10) {
+                            if let delivered, message["id"].string == deliveredAnchor {
+                                DeliveredLarkReply(target: delivered, original: message["text"].string).id(delivered)
+                            } else if running && message["state"].string == "streaming" {
+                                LiveProseMarkdown(session: session, messageId: message["id"].string,
+                                    initialText: message["text"].string ?? "", open: open)
+                                    .environment(\.replyCitation, citation(for: message))
+                                    .environment(\.codeSideTextSelection, messageSelection(message))
+                                    .frame(maxWidth: .infinity, alignment: .leading)
+                            } else if !(message["text"].string ?? "").isEmpty {
+                                ReplyMarkdown(session: session, text: message["text"].string ?? "", streaming: running, open: open)
+                                    .environment(\.replyCitation, citation(for: message))
+                                    .environment(\.codeSideTextSelection, messageSelection(message))
+                                    .frame(maxWidth: .infinity, alignment: .leading)
+                            }
+                            messageCards(message)
+                            ReplyAttachments(message: message, open: open)
                         }
-                        messageCards(message)
-                        ReplyAttachments(message: message, open: open)
-                    }
-                case let .note(message) where message["steered"].bool:
-                    VStack(alignment: .trailing, spacing: 4) {
-                        Text("已追加到本轮").font(PhoneTheme.caption).foregroundStyle(PhoneTheme.muted)
-                        UserBubble(message: message, delivery: nil, open: open)
-                            .environment(\.codeSideTextSelection, messageSelection(message))
-                        messageCards(message)
-                    }.frame(maxWidth: .infinity, alignment: .trailing)
-                case let .note(message):
-                    Text(message["text"].string ?? "").font(PhoneTheme.caption).foregroundStyle(message["state"].string == "failed" ? PhoneTheme.red : PhoneTheme.muted)
-                    if !running, let id = message["id"].string, reseedNote == id {
-                        Button("带文字记录重新开始") { Task { await phone.model?.reseedSession() } }
-                            .buttonStyle(PhoneActionStyle(.secondary))
-                            .disabled(reseedBlocked)
+                    case let .note(message) where message["steered"].bool:
+                        VStack(alignment: .trailing, spacing: 4) {
+                            Text("已追加到本轮").font(PhoneTheme.caption).foregroundStyle(PhoneTheme.muted)
+                            UserBubble(message: message, delivery: nil, open: open)
+                                .environment(\.codeSideTextSelection, messageSelection(message))
+                            messageCards(message)
+                        }.frame(maxWidth: .infinity, alignment: .trailing)
+                    case let .note(message):
+                        VStack(alignment: .leading, spacing: 8) {
+                            Text(message["text"].string ?? "").font(PhoneTheme.caption).foregroundStyle(message["state"].string == "failed" ? PhoneTheme.red : PhoneTheme.muted)
+                            if !running, let id = message["id"].string, reseedNote == id {
+                                Button("带文字记录重新开始") { Task { await phone.model?.reseedSession() } }
+                                    .buttonStyle(PhoneActionStyle(.secondary))
+                                    .disabled(reseedBlocked)
+                            }
+                        }
                     }
                 }
+                .background(TurnAnchorMarker(turnId: "\(turn.id)#\(entry.id)"))
             }
             if let delivered, deliveredAnchor == nil {
                 DeliveredLarkReply(target: delivered, original: nil).id(delivered)
@@ -783,15 +788,16 @@ private struct ThinkingRowView: View {
             if expanded && !rawReasoning.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                 let bodyContent = VStack(alignment: .leading, spacing: 8) {
                     if sections.contains(where: { $0.title != nil }) {
-                        ForEach(sections) { section in
+                        ForEach(Array(sections.enumerated()), id: \.element.id) { index, section in
+                            let sectionLive = live && index == sections.count - 1
                             if let title = section.title {
                                 Text(PhoneConversation.visible(title))
                                     .font(.caption.weight(.semibold))
                                     .foregroundStyle(PhoneTheme.ink2)
                             }
                             if !section.body.isEmpty {
-                                MarkdownView(text: section.body, streaming: live, size: 13.5, inert: true,
-                                    ink: UIColor(PhoneTheme.muted), cacheParsedText: !live)
+                                MarkdownView(text: section.body, streaming: sectionLive, size: 13.5, inert: true,
+                                    ink: UIColor(PhoneTheme.muted), cacheParsedText: !sectionLive)
                             }
                         }
                     } else {
@@ -841,6 +847,7 @@ private struct CommandRowView: View {
     @State private var expanded = false
     @State private var copiedCommand = false
     @State private var copiedOutput = false
+    @State private var runningLongEnough = false
 
     private var state: String { message["state"].string ?? "" }
     private var running: Bool { state == "running" && !frozen }
@@ -908,8 +915,8 @@ private struct CommandRowView: View {
             .buttonStyle(.plain)
             .accessibilityValue(expanded ? "已展开" : "已收起")
 
-            // Live 4-line terminal tail while running even when collapsed.
-            if running && !expanded && hasOutput {
+            // Live 4-line terminal tail while running >= ~1 s even when collapsed (avoids sub-second pop-and-snap jumps).
+            if running && runningLongEnough && !expanded && hasOutput {
                 let tailLines = cleanOutput.components(separatedBy: "\n").filter { !$0.isEmpty }.suffix(4).joined(separator: "\n")
                 if !tailLines.isEmpty {
                     Text(PhoneConversation.visible(tailLines))
@@ -1007,6 +1014,16 @@ private struct CommandRowView: View {
                 CodeSideQuestionTurns(rows: side.rows.filter { $0["anchor"]["kind"].string == "tool"
                     && $0["anchor"]["messageId"].string == id }, session: side.session)
             }
+        }
+        .task(id: running) {
+            guard running else { runningLongEnough = false; return }
+            if let started = PhoneTime.parse(message["createdAt"]), Date().timeIntervalSince(started) >= 0.85 {
+                runningLongEnough = true
+                return
+            }
+            runningLongEnough = false
+            do { try await Task.sleep(for: .milliseconds(850)) } catch { return }
+            if !Task.isCancelled { runningLongEnough = true }
         }
     }
 }
