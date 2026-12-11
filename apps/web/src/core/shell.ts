@@ -378,13 +378,47 @@ export interface BrowserRect {
   height: number
 }
 
-/** The element 标注 found: what the page presents there, never form values. */
+/** Margin and padding quads (top, right, bottom, left) in the panel's CSS pixels. */
+export interface BrowserBoxModel {
+  margin: readonly [number, number, number, number]
+  padding: readonly [number, number, number, number]
+}
+
+/** Read-only component and source-file location hint from DOM attributes or loopback dev runtimes. */
+export interface BrowserSourceHint {
+  framework: 'react' | 'vue' | 'svelte' | 'astro' | 'dom'
+  components?: readonly string[]
+  file?: string
+  line?: number
+  column?: number
+}
+
+/** What `hitTest` reports for the element under the pointer: tag, compact HUD label, rect and box model. */
+export interface BrowserHitTarget {
+  tag: string
+  label?: string
+  rect: BrowserRect
+  box?: BrowserBoxModel
+}
+
+/** The element 标注 found: what the page presents there, never form values or sensitive fields. */
 export interface BrowserTarget {
   url: string
   tag: string
+  label?: string
   selector: string
   text: string
   rect: BrowserRect
+  classes?: string
+  attributes?: Readonly<Record<string, string>>
+  styles?: Readonly<Record<string, string>>
+  box?: BrowserBoxModel
+  html?: string
+  sensitive?: boolean
+  depth?: number
+  step?: number
+  ancestors?: readonly string[]
+  source?: BrowserSourceHint
   image: BrowserImage | null
 }
 
@@ -445,8 +479,12 @@ export interface ShellBrowser {
   occlude(tabId: string, occluded: boolean): Promise<BrowserResult<{ image: BrowserImage | null }>>
   focus(tabId: string): Promise<BrowserResult>
   capture(tabId: string): Promise<BrowserResult<{ image: BrowserImage }>>
-  annotate(tabId: string, point: { x: number; y: number }): Promise<BrowserResult<{ target: BrowserTarget }>>
-  hitTest(tabId: string, point: { x: number; y: number }): Promise<BrowserResult<{ target: { tag: string; rect: BrowserRect } }>>
+  annotate(
+    tabId: string,
+    point: { x: number; y: number },
+    options?: { ancestorStep?: number },
+  ): Promise<BrowserResult<{ target: BrowserTarget }>>
+  hitTest(tabId: string, point: { x: number; y: number }): Promise<BrowserResult<{ target: BrowserHitTarget }>>
   setViewport(tabId: string, preset: BrowserPreset, rotated: boolean): Promise<BrowserResult>
   setColorScheme(tabId: string, scheme: BrowserColorScheme): Promise<BrowserResult>
   logs(tabId: string): Promise<BrowserResult<{ console: BrowserConsoleEntry[]; network: BrowserNetworkEntry[] }>>

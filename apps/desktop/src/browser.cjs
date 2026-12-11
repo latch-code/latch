@@ -14,7 +14,7 @@ const { randomBytes } = require('node:crypto')
 const { isIP } = require('node:net')
 const { createExternalGesture } = require('./proxy.cjs')
 
-const PROTOCOL_VERSION = 3
+const PROTOCOL_VERSION = 4
 /** The IPC channels. preload.cjs names them literally: a sandboxed preload cannot load this file. */
 const CHANNELS = Object.freeze({
   open: 'latch:browser:open',
@@ -108,9 +108,80 @@ const CROP_LIMITS = Object.freeze({ edge: 1600, bytes: 2 * 1024 * 1024 })
 const CROP_PADDING = 8
 const TEXT_LIMIT = 200
 const SELECTOR_LIMIT = 512
+const LABEL_LIMIT = 80
+const CLASSES_LIMIT = 512
+const HTML_LIMIT = 1200
+const ATTR_LIMIT = 12
+const ATTR_VALUE_LIMIT = 160
+const STYLE_VALUE_LIMIT = 120
+const SOURCE_FILE_LIMIT = 240
+const SOURCE_COMPONENT_LIMIT = 6
+const ANCESTOR_STEP_LIMIT = 16
+const ANCESTOR_LIST_LIMIT = 6
+/** Computed CSS properties extracted during element inspection (default/noise values are omitted). */
+const STYLE_KEYS = Object.freeze([
+  'display',
+  'position',
+  'flexDirection',
+  'justifyContent',
+  'alignItems',
+  'gap',
+  'gridTemplateColumns',
+  'boxSizing',
+  'padding',
+  'margin',
+  'border',
+  'borderRadius',
+  'fontFamily',
+  'fontSize',
+  'fontWeight',
+  'lineHeight',
+  'letterSpacing',
+  'textAlign',
+  'color',
+  'backgroundColor',
+  'opacity',
+  'boxShadow',
+  'overflow',
+  'zIndex',
+])
+const STYLE_KEY_SET = new Set(STYLE_KEYS)
+/** Semantic attributes allowed in element inspection: never form values, event handlers or credentials. */
+const ATTR_KEYS = Object.freeze([
+  'id',
+  'role',
+  'type',
+  'name',
+  'href',
+  'src',
+  'aria-label',
+  'aria-expanded',
+  'aria-selected',
+  'aria-checked',
+  'aria-disabled',
+  'aria-current',
+  'data-testid',
+  'data-test',
+  'data-cy',
+  'data-slot',
+  'data-state',
+  'data-variant',
+  'data-size',
+  'data-component',
+  'data-source-loc',
+  'data-source-file',
+  'data-astro-source-file',
+  'data-astro-source-loc',
+  'data-locatorjs-id',
+])
+const ATTR_KEY_SET = new Set(ATTR_KEYS)
+const SOURCE_FRAMEWORKS = new Set(['react', 'vue', 'svelte', 'astro', 'dom'])
+const COMPONENT_NAME = /^[A-Za-z_$][A-Za-z0-9_$.-]{0,63}$/u
 /** The isolated world 标注 runs in: neither the page's own (0) nor the one Electron keeps for itself (999). */
 const ANNOTATION_WORLD = 1037
 const SCRIPT_TIMEOUT_MS = 3_000
+/** Tight timeout for the loopback-only, data-descriptor-only dev framework source probe. */
+const DEV_SOURCE_TIMEOUT_MS = 250
 const STATE_DELAY_MS = 32
 /** After an Agent action, how long its effects still count as the Agent's: no click of the person's, no leaving this Mac. */
 const AGENT_AFTERMATH_MS = 1_000
@@ -437,6 +508,20 @@ function pointInput(input) {
   return finite(x, 0, PANEL_LIMIT) && finite(y, 0, PANEL_LIMIT) ? { tabId: input.tabId, point: { x, y } } : undefined
 }
 
+/** `annotate` accepts a point and an optional ancestor step (0..16) to step up the DOM tree from that point. */
+function annotateInput(input) {
+  if (!isPlainObject(input) || !isTabId(input.tabId) || !hasOnlyKeys(input.point, ['x', 'y'])) return undefined
+  const own = Reflect.ownKeys(input)
+  const hasStep = own.includes('ancestorStep')
+  if (own.length !== (hasStep ? 3 : 2) || !own.includes('tabId') || !own.includes('point')) return undefined
+  const { x, y } = input.point
+  if (!finite(x, 0, PANEL_LIMIT) || !finite(y, 0, PANEL_LIMIT)) return undefined
+  if (!hasStep) return { tabId: input.tabId, point: { x, y } }
+  const step = input.ancestorStep
+  if (!Number.isInteger(step) || step < 0 || step > ANCESTOR_STEP_LIMIT) return undefined
+  return { tabId: input.tabId, point: { x, y }, ancestorStep: step }
+}
+
 function rectInput(value) {
   if (!hasOnlyKeys(value, ['x', 'y', 'width', 'height'])) return undefined
   const { x, y, width, height } = value
@@ -472,7 +557,7 @@ const INPUTS = Object.freeze({
     hasOnlyKeys(input, ['tabId', 'occluded']) && isTabId(input.tabId) && typeof input.occluded === 'boolean'
       ? { tabId: input.tabId, occluded: input.occluded }
       : undefined,
-  annotate: pointInput,
+  annotate: annotateInput,
   hitTest: pointInput,
   viewport: input =>
     hasOnlyKeys(input, ['tabId', 'preset', 'rotated'])
@@ -675,12 +760,113 @@ function cleanText(value, limit) {
   return typeof value === 'string' ? value.replace(UNPRINTABLE_ALL, ' ').replace(/\s+/gu, ' ').trim().slice(0, limit) : ''
 }
 
+/** Four finite box-model insets (top, right, bottom, left) in CSS pixels. */
+function edgeQuad(value, min, max) {
+  if (!Array.isArray(value) || value.length !== 4) return undefined
+  const out = value.map(item => (finite(item, min, max) ? Math.round(item * 10) / 10 : undefined))
+  return out.every(item => item !== undefined) ? /** @type {[number, number, number, number]} */ (out) : undefined
+}
+
+/** Margin and padding quads from the isolated world, in the guest's CSS pixels. */
+function boxModelOf(raw) {
+  if (!hasOnlyKeys(raw, ['margin', 'padding'])) return undefined
+  const margin = edgeQuad(raw.margin, -1e5, 1e5)
+  const padding = edgeQuad(raw.padding, 0, 1e5)
+  return margin && padding ? { margin, padding } : undefined
+}
+
+/** Scales a box model's quads from guest CSS pixels into the panel's CSS pixels. */
+function scaleBox(box, scale) {
+  const fit = quad => /** @type {[number, number, number, number]} */ (quad.map(value => Math.round((value / scale) * 10) / 10))
+  return { margin: fit(box.margin), padding: fit(box.padding) }
+}
+
 /**
- * The isolated world's answer, checked again: a tag, a selector and up to 200 characters of text, and the element's box
- * in the guest's CSS pixels. Anything else is undefined.
+ * Normalizes a dev-mode source file hint into a short project-relative path: strips URL origins, queries, hashes,
+ * drive/home prefixes and control characters so machine usernames or unrelated directories are never exposed.
+ */
+function normalizeSourceFile(raw) {
+  if (typeof raw !== 'string' || raw.length === 0 || raw.length > SOURCE_FILE_LIMIT * 4) return undefined
+  let value = cleanText(raw, SOURCE_FILE_LIMIT * 2)
+  if (!value) return undefined
+  value = value.replace(/^(?:webpack(?:-internal)?:\/\/\/?|file:\/\/|https?:\/\/[^/]+)\/?/iu, '')
+  value = value.replace(/[?#].*$/u, '').replace(/\\/gu, '/')
+  value = value.replace(/^(?:\(\w+\)|@fs)\//u, '')
+  if (/^(?:\/|[A-Za-z]:\/)/u.test(value)) {
+    const marker = /\/((?:apps|packages|src|components|pages|app|lib|routes|modules|views|features)\/.+)$/u.exec(value)
+    if (marker && marker[1]) value = marker[1]
+    else {
+      const parts = value.split('/').filter(Boolean)
+      value = parts.slice(-4).join('/')
+    }
+  }
+  value = value.replace(/^\/+/u, '')
+  if (!value || value.includes('..')) return undefined
+  return cleanText(value, SOURCE_FILE_LIMIT) || undefined
+}
+
+/** A read-only dev framework component and source location hint; anything else is undefined. */
+function sourceHintOf(raw) {
+  if (!isPlainObject(raw)) return undefined
+  const allowed = new Set(['framework', 'components', 'file', 'line', 'column'])
+  for (const key of Reflect.ownKeys(raw)) if (typeof key !== 'string' || !allowed.has(key)) return undefined
+  if (typeof raw.framework !== 'string' || !SOURCE_FRAMEWORKS.has(raw.framework)) return undefined
+  /** @type {string[]} */
+  const components = []
+  if (raw.components !== undefined) {
+    if (!Array.isArray(raw.components) || raw.components.length > SOURCE_COMPONENT_LIMIT) return undefined
+    for (const item of raw.components) {
+      if (typeof item !== 'string' || !COMPONENT_NAME.test(item)) return undefined
+      components.push(item)
+    }
+  }
+  const file = raw.file === undefined || raw.file === null ? undefined : normalizeSourceFile(raw.file)
+  if (raw.file !== undefined && raw.file !== null && !file) return undefined
+  let line
+  if (raw.line !== undefined && raw.line !== null) {
+    if (!Number.isInteger(raw.line) || raw.line < 1 || raw.line > 1_000_000) return undefined
+    line = raw.line
+  }
+  let column
+  if (raw.column !== undefined && raw.column !== null) {
+    if (!Number.isInteger(raw.column) || raw.column < 1 || raw.column > 1_000_000) return undefined
+    column = raw.column
+  }
+  if (components.length === 0 && !file) return undefined
+  return {
+    framework: raw.framework,
+    ...(components.length > 0 ? { components } : {}),
+    ...(file ? { file } : {}),
+    ...(line !== undefined ? { line } : {}),
+    ...(column !== undefined ? { column } : {}),
+  }
+}
+
+/**
+ * The isolated world's answer, checked again: required tag, selector, text and box, plus optional inspect metadata
+ * (classes, allowlisted semantic attributes, filtered computed styles, box model, compact sanitized HTML, ancestor
+ * stepper metadata and dev source hints). Any unknown key or malformed value is rejected as undefined.
  */
 function annotationOf(raw) {
-  if (!hasOnlyKeys(raw, ['tag', 'selector', 'text', 'rect']) || !hasOnlyKeys(raw.rect, ['x', 'y', 'width', 'height'])) return undefined
+  if (!isPlainObject(raw) || !hasOnlyKeys(raw.rect, ['x', 'y', 'width', 'height'])) return undefined
+  const allowed = new Set([
+    'tag',
+    'selector',
+    'text',
+    'rect',
+    'label',
+    'classes',
+    'attributes',
+    'styles',
+    'box',
+    'html',
+    'sensitive',
+    'depth',
+    'step',
+    'ancestors',
+    'source',
+  ])
+  for (const key of Reflect.ownKeys(raw)) if (typeof key !== 'string' || !allowed.has(key)) return undefined
   const { tag, selector, text } = raw
   const { x, y, width, height } = raw.rect
   if (typeof tag !== 'string' || !/^[A-Za-z][A-Za-z0-9._-]{0,63}$/u.test(tag)) return undefined
@@ -688,41 +874,212 @@ function annotationOf(raw) {
     return undefined
   if (typeof text !== 'string' || text.length > TEXT_LIMIT * 4) return undefined
   if (![x, y].every(value => finite(value, -1e7, 1e7)) || ![width, height].every(value => finite(value, 0, 1e7))) return undefined
-  return { tag: tag.toLowerCase(), selector, text: cleanText(text, TEXT_LIMIT), rect: { x, y, width, height } }
+  /** @type {Record<string, unknown>} */
+  const out = { tag: tag.toLowerCase(), selector, text: cleanText(text, TEXT_LIMIT), rect: { x, y, width, height } }
+  if (raw.label !== undefined) {
+    if (typeof raw.label !== 'string' || raw.label.length > LABEL_LIMIT * 2) return undefined
+    const label = cleanText(raw.label, LABEL_LIMIT)
+    if (label) out.label = label
+  }
+  if (raw.classes !== undefined) {
+    if (typeof raw.classes !== 'string' || raw.classes.length > CLASSES_LIMIT * 2) return undefined
+    const classes = cleanText(raw.classes, CLASSES_LIMIT)
+    if (classes) out.classes = classes
+  }
+  if (raw.attributes !== undefined) {
+    if (!isPlainObject(raw.attributes)) return undefined
+    const entries = Object.entries(raw.attributes)
+    if (entries.length > ATTR_LIMIT) return undefined
+    /** @type {Record<string, string>} */
+    const attributes = {}
+    for (const [key, value] of entries) {
+      if (!ATTR_KEY_SET.has(key) || typeof value !== 'string' || value.length > ATTR_VALUE_LIMIT * 2) return undefined
+      const clean = cleanText(value, ATTR_VALUE_LIMIT)
+      if (clean) attributes[key] = clean
+    }
+    if (Object.keys(attributes).length > 0) out.attributes = attributes
+  }
+  if (raw.styles !== undefined) {
+    if (!isPlainObject(raw.styles)) return undefined
+    /** @type {Record<string, string>} */
+    const styles = {}
+    for (const [key, value] of Object.entries(raw.styles)) {
+      if (!STYLE_KEY_SET.has(key) || typeof value !== 'string' || value.length > STYLE_VALUE_LIMIT * 2) return undefined
+      const clean = cleanText(value, STYLE_VALUE_LIMIT)
+      if (clean) styles[key] = clean
+    }
+    if (Object.keys(styles).length > 0) out.styles = styles
+  }
+  if (raw.box !== undefined) {
+    const box = boxModelOf(raw.box)
+    if (!box) return undefined
+    out.box = box
+  }
+  if (raw.html !== undefined) {
+    if (typeof raw.html !== 'string' || raw.html.length > HTML_LIMIT * 2) return undefined
+    const html = raw.html
+      .slice(0, HTML_LIMIT * 2)
+      .split(/\r\n?|\n/u)
+      .map(line => line.replace(UNPRINTABLE_ALL, ' ').trimEnd())
+      .join('\n')
+      .trim()
+      .slice(0, HTML_LIMIT)
+    if (html) out.html = html
+  }
+  if (raw.sensitive !== undefined) {
+    if (typeof raw.sensitive !== 'boolean') return undefined
+    if (raw.sensitive) out.sensitive = true
+  }
+  if (raw.depth !== undefined) {
+    if (!Number.isInteger(raw.depth) || raw.depth < 0 || raw.depth > ANCESTOR_STEP_LIMIT) return undefined
+    out.depth = raw.depth
+  }
+  if (raw.step !== undefined) {
+    if (!Number.isInteger(raw.step) || raw.step < 0 || raw.step > ANCESTOR_STEP_LIMIT) return undefined
+    out.step = raw.step
+  }
+  if (raw.ancestors !== undefined) {
+    if (!Array.isArray(raw.ancestors) || raw.ancestors.length > ANCESTOR_LIST_LIMIT) return undefined
+    /** @type {string[]} */
+    const ancestors = []
+    for (const item of raw.ancestors) {
+      if (typeof item !== 'string' || item.length > LABEL_LIMIT * 2) return undefined
+      const clean = cleanText(item, LABEL_LIMIT)
+      if (clean) ancestors.push(clean)
+    }
+    if (ancestors.length > 0) out.ancestors = ancestors
+  }
+  if (raw.source !== undefined && raw.source !== null) {
+    const source = sourceHintOf(raw.source)
+    if (!source) return undefined
+    out.source = source
+  }
+  return /** @type {any} */ (out)
 }
 
 /**
- * The script 标注 runs in the guest's isolated world: the element at a point of the viewport, a CSS selector for it
- * (an id it alone has, else tags with up to two classes and :nth-of-type, at most eight levels), its visible words or
- * label, and its box. It reads the page and changes nothing, and never reads form values. The page's scripts run in
- * another world and cannot replace what it calls, but a named form control shadows members of its form in that world
- * too (the DOM's named properties can also apply to `document`), so it calls DOM members through this world's prototypes.
+ * The script 标注 runs in the guest's isolated world: resolves the element at a point (piercing open shadow roots and
+ * stepping up `ancestorStep` parents), builds its CSS selector, semantic attributes, noise-filtered computed styles,
+ * box model, compact sanitized HTML snippet and DOM-attribute source hints. It reads the page and changes nothing,
+ * never reads form values or textarea contents, and skips password/hidden/OTP/card fields. All DOM members are called
+ * through this world's prototypes to resist named-form-control shadowing.
  */
-function annotationScript(x, y) {
-  const args = JSON.stringify({ x, y, textLimit: TEXT_LIMIT, selectorLimit: SELECTOR_LIMIT })
+function annotationScript(x, y, ancestorStep = 0) {
+  const args = JSON.stringify({
+    x,
+    y,
+    ancestorStep,
+    textLimit: TEXT_LIMIT,
+    selectorLimit: SELECTOR_LIMIT,
+    labelLimit: LABEL_LIMIT,
+    classesLimit: CLASSES_LIMIT,
+    htmlLimit: HTML_LIMIT,
+    attrLimit: ATTR_LIMIT,
+    attrValueLimit: ATTR_VALUE_LIMIT,
+    ancestorLimit: ANCESTOR_STEP_LIMIT,
+    ancestorListLimit: ANCESTOR_LIST_LIMIT,
+    attrKeys: ATTR_KEYS,
+  })
   return `((options) => {
   const method = (type, name) => {
     const run = type.prototype[name]
     return (target, ...args) => run.apply(target, args)
   }
+  const accessor = (type, name) => {
+    for (let proto = type.prototype; proto; proto = Object.getPrototypeOf(proto)) {
+      const found = Object.getOwnPropertyDescriptor(proto, name)
+      if (found) return found
+    }
+    return {}
+  }
   const getter = (type, name) => {
-    const read = Object.getOwnPropertyDescriptor(type.prototype, name).get
-    return target => read.call(target)
+    const read = accessor(type, name).get
+    return target => (read ? read.call(target) : undefined)
   }
   const elementFromPoint = method(Document, 'elementFromPoint')
   const querySelectorAll = method(Document, 'querySelectorAll')
   const createTreeWalker = method(Document, 'createTreeWalker')
   const getAttribute = method(Element, 'getAttribute')
+  const hasAttribute = method(Element, 'hasAttribute')
   const getBox = method(Element, 'getBoundingClientRect')
+  const getRootNode = method(Node, 'getRootNode')
   const localName = getter(Element, 'localName')
   const idOf = getter(Element, 'id')
   const classList = getter(Element, 'classList')
   const childrenOf = getter(Element, 'children')
+  const shadowOf = getter(Element, 'shadowRoot')
+  const childNodesOf = getter(Node, 'childNodes')
+  const nodeTypeOf = getter(Node, 'nodeType')
   const parentOf = getter(Node, 'parentElement')
   const dataOf = getter(CharacterData, 'data')
+  const ownerOf = getter(Node, 'ownerDocument')
+  const viewOf = getter(Document, 'defaultView')
+  const inputTypeOf = getter(HTMLInputElement, 'type')
+  const hostOf = typeof ShadowRoot === 'function' ? getter(ShadowRoot, 'host') : () => undefined
   const escape = value => CSS.escape(value)
-  const element = elementFromPoint(document, options.x, options.y)
-  if (!(element instanceof Element)) return null
+  const parentAcrossShadow = node => {
+    const direct = parentOf(node)
+    if (direct) return direct
+    const root = getRootNode(node)
+    if (typeof ShadowRoot === 'function' && root instanceof ShadowRoot) {
+      const host = hostOf(root)
+      return host instanceof Element ? host : null
+    }
+    return null
+  }
+  const SENSITIVE_AUTOCOMPLETE = /(?:^|\\s)(?:current-password|new-password|one-time-code|cc-[a-z-]+)(?:\\s|$)/i
+  const isSensitive = node => {
+    if (!(node instanceof Element)) return false
+    const name = localName(node)
+    if (name !== 'input' && name !== 'textarea') return false
+    if (name === 'input') {
+      const kind = String(inputTypeOf(node) || '').toLowerCase()
+      if (kind === 'password' || kind === 'hidden') return true
+    }
+    return SENSITIVE_AUTOCOMPLETE.test(getAttribute(node, 'autocomplete') || '')
+  }
+  const hiddenCache = new WeakMap()
+  const isHidden = node => {
+    if (!(node instanceof Element)) return false
+    const cached = hiddenCache.get(node)
+    if (cached !== undefined) return cached
+    let result = false
+    if (hasAttribute(node, 'hidden') || getAttribute(node, 'aria-hidden') === 'true') result = true
+    else if (localName(node) === 'input' && String(inputTypeOf(node) || '').toLowerCase() === 'hidden') result = true
+    else {
+      const win = viewOf(ownerOf(node))
+      const style = win ? win.getComputedStyle(node) : null
+      result = !!style && (style.display === 'none' || style.visibility === 'hidden')
+    }
+    hiddenCache.set(node, result)
+    return result
+  }
+  const labelOf = node => {
+    const name = localName(node)
+    const id = idOf(node)
+    if (id && id.length <= 40) return (name + '#' + id).slice(0, options.labelLimit)
+    const classes = Array.from(classList(node)).filter(v => v && v.length <= 32).slice(0, 2)
+    return (classes.length ? name + '.' + classes.join('.') : name).slice(0, options.labelLimit)
+  }
+  let hit = elementFromPoint(document, options.x, options.y)
+  for (let depth = 0; hit instanceof Element && depth < 8; depth += 1) {
+    const shadow = shadowOf(hit)
+    if (!shadow || typeof shadow.elementFromPoint !== 'function') break
+    const inner = shadow.elementFromPoint(options.x, options.y)
+    if (!(inner instanceof Element) || inner === hit) break
+    hit = inner
+  }
+  if (!(hit instanceof Element)) return null
+  const chain = [hit]
+  for (let node = parentAcrossShadow(hit); node && chain.length <= options.ancestorLimit; node = parentAcrossShadow(node)) {
+    chain.push(node)
+    const name = localName(node)
+    if (name === 'body' || name === 'html') break
+  }
+  const step = Math.min(Math.max(0, options.ancestorStep || 0), chain.length - 1)
+  const element = chain[step]
+  const depth = chain.length - 1
+  const ancestors = chain.slice(step + 1, step + 1 + options.ancestorListLimit).map(labelOf)
   const partOf = node => {
     const name = localName(node)
     let part = escape(name)
@@ -741,7 +1098,7 @@ function annotationScript(x, y) {
     return part
   }
   const parts = []
-  for (let node = element, depth = 0; node && depth < 8; node = parentOf(node), depth += 1) {
+  for (let node = element, d = 0; node && d < 8; node = parentOf(node), d += 1) {
     const id = idOf(node)
     if (id && id.length <= 64) {
       const anchor = '#' + escape(id)
@@ -759,60 +1116,409 @@ function annotationScript(x, y) {
   while (parts.length > 1 && parts.join(' > ').length > options.selectorLimit) parts.shift()
   let selector = parts.join(' > ')
   if (selector.length > options.selectorLimit) selector = escape(localName(element))
-  const skipped = new Set(['script', 'style', 'noscript', 'template'])
-  const walker = createTreeWalker(document, element, NodeFilter.SHOW_TEXT)
+  const sensitive = isSensitive(element)
+  const skipped = new Set(['script', 'style', 'noscript', 'template', 'textarea'])
   let text = ''
-  for (let count = 0; count < 2000 && text.length < options.textLimit * 2; count += 1) {
-    const node = walker.nextNode()
-    if (!node) break
-    const parent = parentOf(node)
-    if (parent && skipped.has(localName(parent))) continue
-    text += ' ' + dataOf(node).slice(0, options.textLimit * 2)
+  if (!sensitive) {
+    const hasExcludedAncestor = node => {
+      for (let cur = node; cur && cur !== element; cur = parentOf(cur)) {
+        if (skipped.has(localName(cur)) || isSensitive(cur) || isHidden(cur)) return true
+      }
+      return skipped.has(localName(element))
+    }
+    const walker = createTreeWalker(document, element, NodeFilter.SHOW_TEXT)
+    for (let count = 0; count < 2000 && text.length < options.textLimit * 2; count += 1) {
+      const node = walker.nextNode()
+      if (!node) break
+      const parent = parentOf(node)
+      if (!parent || hasExcludedAncestor(parent)) continue
+      text += ' ' + dataOf(node).slice(0, options.textLimit * 2)
+    }
+    text = text.replace(/\\s+/g, ' ').trim()
+    if (!text) {
+      for (const name of ['aria-label', 'alt', 'title', 'placeholder']) {
+        const label = getAttribute(element, name)
+        if (label && label.trim()) {
+          text = label.replace(/\\s+/g, ' ').trim()
+          break
+        }
+      }
+    }
   }
-  text = text.replace(/\\s+/g, ' ').trim()
-  if (!text) {
-    for (const name of ['aria-label', 'alt', 'title', 'placeholder']) {
-      const label = getAttribute(element, name)
-      if (label && label.trim()) {
-        text = label.replace(/\\s+/g, ' ').trim()
+  const classes = Array.from(classList(element)).join(' ').slice(0, options.classesLimit)
+  const safeUrl = raw => {
+    if (!raw) return ''
+    try {
+      const parsed = new URL(raw, location.href)
+      if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return ''
+      return (parsed.origin + parsed.pathname).slice(0, options.attrValueLimit)
+    } catch {
+      return ''
+    }
+  }
+  const attributes = {}
+  if (!sensitive) {
+    let attrCount = 0
+    for (const key of options.attrKeys) {
+      if (attrCount >= options.attrLimit) break
+      const raw = getAttribute(element, key)
+      if (!raw || !raw.trim()) continue
+      const val = key === 'href' || key === 'src' ? safeUrl(raw) : raw.replace(/\\s+/g, ' ').trim().slice(0, options.attrValueLimit)
+      if (!val) continue
+      attributes[key] = val
+      attrCount += 1
+    }
+  }
+  const win = viewOf(ownerOf(element))
+  const computed = win ? win.getComputedStyle(element) : null
+  const num = raw => {
+    const parsed = Number.parseFloat(raw)
+    return Number.isFinite(parsed) ? Math.round(parsed * 10) / 10 : 0
+  }
+  const box = computed
+    ? {
+        margin: [num(computed.marginTop), num(computed.marginRight), num(computed.marginBottom), num(computed.marginLeft)],
+        padding: [
+          Math.max(0, num(computed.paddingTop)),
+          Math.max(0, num(computed.paddingRight)),
+          Math.max(0, num(computed.paddingBottom)),
+          Math.max(0, num(computed.paddingLeft)),
+        ],
+      }
+    : undefined
+  const styles = {}
+  if (computed) {
+    const display = computed.display || ''
+    if (display) styles.display = display
+    const pos = computed.position || ''
+    if (pos && pos !== 'static') styles.position = pos
+    const isFlex = display.includes('flex')
+    const isGrid = display.includes('grid')
+    if (isFlex && computed.flexDirection && computed.flexDirection !== 'row') styles.flexDirection = computed.flexDirection
+    if ((isFlex || isGrid) && computed.justifyContent && computed.justifyContent !== 'normal' && computed.justifyContent !== 'flex-start')
+      styles.justifyContent = computed.justifyContent
+    if ((isFlex || isGrid) && computed.alignItems && computed.alignItems !== 'normal' && computed.alignItems !== 'stretch')
+      styles.alignItems = computed.alignItems
+    if ((isFlex || isGrid) && computed.gap && computed.gap !== 'normal' && computed.gap !== '0px') styles.gap = computed.gap
+    if (isGrid && computed.gridTemplateColumns && computed.gridTemplateColumns !== 'none')
+      styles.gridTemplateColumns = computed.gridTemplateColumns.slice(0, 100)
+    if (computed.padding && computed.padding !== '0px') styles.padding = computed.padding
+    if (computed.margin && computed.margin !== '0px') styles.margin = computed.margin
+    const bw = num(computed.borderTopWidth) + num(computed.borderRightWidth) + num(computed.borderBottomWidth) + num(computed.borderLeftWidth)
+    if (bw > 0 && computed.border && !computed.border.startsWith('0px ')) styles.border = computed.border.slice(0, 100)
+    if (computed.borderRadius && computed.borderRadius !== '0px') styles.borderRadius = computed.borderRadius
+    const ff = (computed.fontFamily || '').split(',')[0]
+    if (ff) styles.fontFamily = ff.replace(/^["']|["']$/g, '').trim().slice(0, 64)
+    if (computed.fontSize) styles.fontSize = computed.fontSize
+    if (computed.fontWeight && computed.fontWeight !== '400') styles.fontWeight = computed.fontWeight
+    if (computed.lineHeight && computed.lineHeight !== 'normal') styles.lineHeight = computed.lineHeight
+    if (computed.letterSpacing && computed.letterSpacing !== 'normal') styles.letterSpacing = computed.letterSpacing
+    if (computed.textAlign && computed.textAlign !== 'start' && computed.textAlign !== 'left') styles.textAlign = computed.textAlign
+    if (computed.color) styles.color = computed.color
+    const bg = computed.backgroundColor || ''
+    if (bg && bg !== 'rgba(0, 0, 0, 0)' && bg !== 'transparent') styles.backgroundColor = bg
+    if (computed.opacity && computed.opacity !== '1') styles.opacity = computed.opacity
+    if (computed.boxShadow && computed.boxShadow !== 'none') styles.boxShadow = computed.boxShadow.slice(0, 100)
+    if (computed.overflow && computed.overflow !== 'visible') styles.overflow = computed.overflow
+    if (computed.zIndex && computed.zIndex !== 'auto') styles.zIndex = computed.zIndex
+  }
+  const htmlAttrAllow = new Set(['id', 'class', 'role', 'type', 'name', 'aria-label', 'data-testid', 'data-slot', 'data-state', 'data-variant', 'data-size'])
+  const escAttr = value => value.replace(/"/g, '&quot;').replace(/\\s+/g, ' ').trim()
+  const serialize = (node, level) => {
+    const tag = localName(node)
+    if (skipped.has(tag)) return tag === 'textarea' ? '<textarea>…</textarea>' : ''
+    if (isSensitive(node)) return '<' + tag + ' type="password" [redacted]>'
+    const attrs = []
+    for (const key of htmlAttrAllow) {
+      const val = getAttribute(node, key)
+      if (!val || !val.trim()) continue
+      const trimmed = escAttr(val).slice(0, key === 'class' ? 120 : 60)
+      if (trimmed) attrs.push(key + '="' + trimmed + '"')
+    }
+    const open = '<' + tag + (attrs.length ? ' ' + attrs.join(' ') : '') + '>'
+    const voidTags = new Set(['area', 'base', 'br', 'col', 'embed', 'hr', 'img', 'input', 'link', 'meta', 'source', 'track', 'wbr'])
+    if (voidTags.has(tag)) return open
+    if (tag === 'svg') return open + '…</svg>'
+    if (level >= 2) return open + '…</' + tag + '>'
+    const pieces = []
+    let shown = 0
+    for (const child of childNodesOf(node)) {
+      if (shown >= 6) {
+        pieces.push('…')
+        break
+      }
+      const kind = nodeTypeOf(child)
+      if (kind === 3) {
+        const chunk = dataOf(child).replace(/\\s+/g, ' ').trim()
+        if (chunk) {
+          pieces.push(chunk.slice(0, 60) + (chunk.length > 60 ? '…' : ''))
+          shown += 1
+        }
+      } else if (kind === 1 && !isHidden(child)) {
+        const piece = serialize(child, level + 1)
+        if (piece) {
+          pieces.push(piece)
+          shown += 1
+        }
+      }
+    }
+    return open + pieces.join('') + '</' + tag + '>'
+  }
+  const html = sensitive ? '' : serialize(element, 0).slice(0, options.htmlLimit)
+  const parseLoc = raw => {
+    if (!raw) return null
+    const m = /^(.+?):(\\d+)(?::(\\d+))?$/.exec(raw.trim())
+    return m ? { file: m[1], line: Number(m[2]), ...(m[3] ? { column: Number(m[3]) } : {}) } : { file: raw.trim() }
+  }
+  let source = null
+  for (let idx = step; idx < Math.min(chain.length, step + 6) && !source; idx += 1) {
+    const node = chain[idx]
+    const astroFile = getAttribute(node, 'data-astro-source-file')
+    if (astroFile) {
+      const astroLoc = getAttribute(node, 'data-astro-source-loc')
+      const m = astroLoc ? /^(\\d+)(?::(\\d+))?$/.exec(astroLoc.trim()) : null
+      source = { framework: 'astro', file: astroFile, ...(m ? { line: Number(m[1]), ...(m[2] ? { column: Number(m[2]) } : {}) } : {}) }
+      break
+    }
+    for (const attr of ['data-source-loc', 'data-locatorjs-id', 'data-source-file']) {
+      const raw = getAttribute(node, attr)
+      const parsed = parseLoc(raw)
+      if (parsed && parsed.file) {
+        source = { framework: 'dom', ...parsed }
         break
       }
     }
   }
-  const box = getBox(element)
+  const rect = getBox(element)
   return {
     tag: localName(element),
+    label: labelOf(element),
     selector,
     text: text.slice(0, options.textLimit * 2),
-    rect: { x: box.x, y: box.y, width: box.width, height: box.height },
+    rect: { x: rect.x, y: rect.y, width: rect.width, height: rect.height },
+    ...(classes ? { classes } : {}),
+    ...(Object.keys(attributes).length > 0 ? { attributes } : {}),
+    ...(Object.keys(styles).length > 0 ? { styles } : {}),
+    ...(box ? { box } : {}),
+    ...(html ? { html } : {}),
+    ...(sensitive ? { sensitive: true } : {}),
+    depth,
+    step,
+    ...(ancestors.length > 0 ? { ancestors } : {}),
+    ...(source ? { source } : {}),
   }
 })(${args})`
 }
 
-/** What `hitTest` takes from the isolated world: a tag and a box. Anything else is undefined. */
+/**
+ * Loopback-only, read-only dev framework source probe (runs in main world 0 ONLY on localhost/127.0.0.1/::1).
+ * Reads ONLY own data property descriptors (`'value' in desc`), never invokes getters or proxies, and extracts at
+ * most component names and source file/line metadata from React, Vue or Svelte dev runtimes.
+ */
+function devSourceScript(x, y, ancestorStep = 0) {
+  const args = JSON.stringify({ x, y, ancestorStep, ancestorLimit: ANCESTOR_STEP_LIMIT, componentLimit: SOURCE_COMPONENT_LIMIT })
+  return `((options) => {
+  const ownData = (obj, key) => {
+    if (!obj || (typeof obj !== 'object' && typeof obj !== 'function')) return undefined
+    try {
+      const desc = Object.getOwnPropertyDescriptor(obj, key)
+      return desc && Object.prototype.hasOwnProperty.call(desc, 'value') ? desc.value : undefined
+    } catch {
+      return undefined
+    }
+  }
+  const parentAcrossShadow = node => {
+    const direct = node.parentElement
+    if (direct) return direct
+    const root = typeof node.getRootNode === 'function' ? node.getRootNode() : null
+    return typeof ShadowRoot === 'function' && root instanceof ShadowRoot && root.host instanceof Element ? root.host : null
+  }
+  let hit = document.elementFromPoint(options.x, options.y)
+  for (let depth = 0; hit instanceof Element && depth < 8; depth += 1) {
+    const shadow = hit.shadowRoot
+    if (!shadow || typeof shadow.elementFromPoint !== 'function') break
+    const inner = shadow.elementFromPoint(options.x, options.y)
+    if (!(inner instanceof Element) || inner === hit) break
+    hit = inner
+  }
+  if (!(hit instanceof Element)) return null
+  let element = hit
+  for (let i = 0; i < (options.ancestorStep || 0) && i < options.ancestorLimit; i += 1) {
+    const next = parentAcrossShadow(element)
+    if (!next) break
+    element = next
+    const name = (element.localName || '').toLowerCase()
+    if (name === 'body' || name === 'html') break
+  }
+  const cleanComp = raw => {
+    if (typeof raw !== 'string') return ''
+    const trimmed = raw.trim()
+    if (!/^[A-Za-z_$][A-Za-z0-9_$.-]{0,63}$/.test(trimmed)) return ''
+    if (trimmed === 'Anonymous' || trimmed === 'Component') return ''
+    return trimmed
+  }
+  const parseStack = stack => {
+    if (typeof stack !== 'string') return null
+    for (const rawLine of stack.split('\\n').slice(0, 12)) {
+      const line = rawLine.trim()
+      if (!line || line.includes('node_modules') || line.includes('react-dom') || line.includes('chunk-')) continue
+      const match = /(?:\\(|@|\\s)([^\\s()]+?):(\\d+):(\\d+)\\)?$/.exec(line)
+      if (match && match[1]) return { file: match[1], line: Number(match[2]), column: Number(match[3]) }
+    }
+    return null
+  }
+  const keys = Object.getOwnPropertyNames(element)
+  const fiberKey = keys.find(key => key.startsWith('__reactFiber$') || key.startsWith('__reactInternalInstance$'))
+  if (fiberKey) {
+    let fiber = ownData(element, fiberKey)
+    const components = []
+    let loc = null
+    for (let steps = 0; fiber && typeof fiber === 'object' && steps < 28; steps += 1) {
+      if (!loc) {
+        const src = ownData(fiber, '_debugSource')
+        const file = ownData(src, 'fileName')
+        if (typeof file === 'string' && file) {
+          const line = ownData(src, 'lineNumber')
+          const column = ownData(src, 'columnNumber')
+          loc = {
+            file,
+            ...(Number.isInteger(line) && line > 0 ? { line } : {}),
+            ...(Number.isInteger(column) && column > 0 ? { column } : {}),
+          }
+        } else {
+          const stackObj = ownData(fiber, '_debugStack')
+          const parsed = parseStack(ownData(stackObj, 'stack'))
+          if (parsed) loc = parsed
+        }
+      }
+      const type = ownData(fiber, 'type')
+      let name = ''
+      if (typeof type === 'function') name = cleanComp(ownData(type, 'displayName')) || cleanComp(ownData(type, 'name'))
+      else if (type && typeof type === 'object') {
+        name = cleanComp(ownData(type, 'displayName'))
+        if (!name) {
+          const inner = ownData(type, 'render') || ownData(type, 'type')
+          if (typeof inner === 'function') name = cleanComp(ownData(inner, 'displayName')) || cleanComp(ownData(inner, 'name'))
+        }
+      }
+      if (name && components[components.length - 1] !== name && components.length < options.componentLimit) components.push(name)
+      const owner = ownData(fiber, '_debugOwner')
+      const ret = ownData(fiber, 'return')
+      fiber = owner && typeof owner === 'object' ? owner : ret
+    }
+    if (components.length > 0 || loc) {
+      return { framework: 'react', ...(components.length ? { components: components.reverse() } : {}), ...(loc || {}) }
+    }
+  }
+  let vueComp = ownData(element, '__vueParentComponent')
+  if (vueComp && typeof vueComp === 'object') {
+    const components = []
+    let file
+    for (let steps = 0; vueComp && typeof vueComp === 'object' && steps < 12; steps += 1) {
+      const type = ownData(vueComp, 'type')
+      const name = cleanComp(ownData(type, 'name')) || cleanComp(ownData(type, '__name'))
+      if (name && components.length < options.componentLimit) components.push(name)
+      if (!file) {
+        const candidate = ownData(type, '__file')
+        if (typeof candidate === 'string' && candidate) file = candidate
+      }
+      vueComp = ownData(vueComp, 'parent')
+    }
+    if (components.length > 0 || file) {
+      return { framework: 'vue', ...(components.length ? { components: components.reverse() } : {}), ...(file ? { file } : {}) }
+    }
+  }
+  const svelte = ownData(element, '__svelte_meta')
+  if (svelte && typeof svelte === 'object') {
+    const loc = ownData(svelte, 'loc')
+    const file = ownData(loc, 'file')
+    if (typeof file === 'string' && file) {
+      const line = ownData(loc, 'line')
+      const column = ownData(loc, 'char')
+      return {
+        framework: 'svelte',
+        file,
+        ...(Number.isInteger(line) && line >= 0 ? { line: line + 1 } : {}),
+        ...(Number.isInteger(column) && column >= 0 ? { column: column + 1 } : {}),
+      }
+    }
+  }
+  return null
+})(${args})`
+}
+
+/** What `hitTest` takes from the isolated world: a tag, a box, and optional HUD label & box model. Anything else is undefined. */
 function hitOf(raw) {
-  if (!hasOnlyKeys(raw, ['tag', 'rect']) || !hasOnlyKeys(raw.rect, ['x', 'y', 'width', 'height'])) return undefined
+  if (!isPlainObject(raw) || !hasOnlyKeys(raw.rect, ['x', 'y', 'width', 'height'])) return undefined
+  const allowed = new Set(['tag', 'rect', 'label', 'box'])
+  for (const key of Reflect.ownKeys(raw)) if (typeof key !== 'string' || !allowed.has(key)) return undefined
   const { tag } = raw
   const { x, y, width, height } = raw.rect
   if (typeof tag !== 'string' || !/^[A-Za-z][A-Za-z0-9._-]{0,63}$/u.test(tag)) return undefined
   if (![x, y].every(value => finite(value, -1e7, 1e7)) || ![width, height].every(value => finite(value, 0, 1e7))) return undefined
-  return { tag: tag.toLowerCase(), rect: { x, y, width, height } }
+  /** @type {Record<string, unknown>} */
+  const out = { tag: tag.toLowerCase(), rect: { x, y, width, height } }
+  if (raw.label !== undefined) {
+    if (typeof raw.label !== 'string' || raw.label.length > LABEL_LIMIT * 2) return undefined
+    const label = cleanText(raw.label, LABEL_LIMIT)
+    if (label) out.label = label
+  }
+  if (raw.box !== undefined) {
+    const box = boxModelOf(raw.box)
+    if (!box) return undefined
+    out.box = box
+  }
+  return /** @type {any} */ (out)
 }
 
 /**
- * The script `hitTest` runs in the isolated world 标注 uses: only the element at a point of the viewport, its tag and its
- * box, through this world's prototypes. It reads nothing else and changes nothing.
+ * The script `hitTest` runs in the isolated world 标注 uses: only the element at a point of the viewport (piercing open
+ * shadow roots), its tag, compact HUD label, rect and box-model insets, through this world's prototypes. It reads no
+ * text or form values and changes nothing.
  */
 function hitTestScript(x, y) {
-  const args = JSON.stringify({ x, y })
+  const args = JSON.stringify({ x, y, labelLimit: LABEL_LIMIT })
   return `((options) => {
   const elementFromPoint = Document.prototype.elementFromPoint
   const localName = Object.getOwnPropertyDescriptor(Element.prototype, 'localName').get
+  const idOf = Object.getOwnPropertyDescriptor(Element.prototype, 'id').get
+  const classList = Object.getOwnPropertyDescriptor(Element.prototype, 'classList').get
+  const shadowOf = Object.getOwnPropertyDescriptor(Element.prototype, 'shadowRoot')?.get
+  const ownerOf = Object.getOwnPropertyDescriptor(Node.prototype, 'ownerDocument').get
+  const viewOf = Object.getOwnPropertyDescriptor(Document.prototype, 'defaultView').get
   const getBox = Element.prototype.getBoundingClientRect
-  const element = elementFromPoint.call(document, options.x, options.y)
+  let element = elementFromPoint.call(document, options.x, options.y)
+  for (let depth = 0; element instanceof Element && depth < 8 && shadowOf; depth += 1) {
+    const shadow = shadowOf.call(element)
+    if (!shadow || typeof shadow.elementFromPoint !== 'function') break
+    const inner = shadow.elementFromPoint(options.x, options.y)
+    if (!(inner instanceof Element) || inner === element) break
+    element = inner
+  }
   if (!(element instanceof Element)) return null
-  const box = getBox.call(element)
-  return { tag: localName.call(element), rect: { x: box.x, y: box.y, width: box.width, height: box.height } }
+  const name = localName.call(element)
+  const id = idOf.call(element)
+  const classes = Array.from(classList.call(element)).filter(v => v && v.length <= 32).slice(0, 2)
+  const label = (id && id.length <= 40 ? name + '#' + id : classes.length ? name + '.' + classes.join('.') : name).slice(0, options.labelLimit)
+  const rect = getBox.call(element)
+  const win = viewOf.call(ownerOf.call(element))
+  const computed = win ? win.getComputedStyle(element) : null
+  const num = raw => {
+    const parsed = Number.parseFloat(raw)
+    return Number.isFinite(parsed) ? Math.round(parsed * 10) / 10 : 0
+  }
+  const box = computed
+    ? {
+        margin: [num(computed.marginTop), num(computed.marginRight), num(computed.marginBottom), num(computed.marginLeft)],
+        padding: [
+          Math.max(0, num(computed.paddingTop)),
+          Math.max(0, num(computed.paddingRight)),
+          Math.max(0, num(computed.paddingBottom)),
+          Math.max(0, num(computed.paddingLeft)),
+        ],
+      }
+    : undefined
+  return { tag: name, label, rect: { x: rect.x, y: rect.y, width: rect.width, height: rect.height }, ...(box ? { box } : {}) }
 })(${args})`
 }
 
@@ -1899,8 +2605,9 @@ function createPreviewBrowser(options) {
       })
     },
     /**
-     * 标注: the element under a point of the tab (CSS pixels of the page, from the view's corner), as the isolated world
-     * reports it, with its box in the same units and a picture of it.
+     * 标注: the element under a point of the tab (CSS pixels of the page, from the view's corner), optionally stepped up
+     * `ancestorStep` parents, with computed styles, semantic attributes, box model, compact HTML, a cropped picture, and
+     * (on loopback dev pages only) a read-only dev framework component/source hint.
      */
     annotate(input) {
       const tab = tabFor(input)
@@ -1910,15 +2617,38 @@ function createPreviewBrowser(options) {
         // A guest CSS pixel is this many view pixels: its own zoom, and a preset's page scaled into the view.
         const guestZoom = tab.contents.getZoomFactor() * tab.scale
         const scale = pageZoom / guestZoom
+        const guestX = input.point.x * scale
+        const guestY = input.point.y * scale
+        const requestedStep = input.ancestorStep ?? 0
         let raw
         try {
-          const code = annotationScript(input.point.x * scale, input.point.y * scale)
+          const code = annotationScript(guestX, guestY, requestedStep)
           raw = await withTimeout(tab.contents.executeJavaScriptInIsolatedWorld(ANNOTATION_WORLD, [{ code }]), SCRIPT_TIMEOUT_MS)
         } catch {
           return failure('no-target')
         }
         const target = annotationOf(raw)
         if (!target || tabs.get(tab.id) !== tab || tab.contents.isDestroyed()) return failure('no-target')
+        let source = target.source
+        const mainUrl = tab.contents.mainFrame.url
+        let isLocalDev = false
+        try {
+          const parsedUrl = new URL(mainUrl)
+          isLocalDev = (parsedUrl.protocol === 'http:' || parsedUrl.protocol === 'https:') && agentLocalHost(parsedUrl.hostname)
+        } catch {
+          isLocalDev = false
+        }
+        if (isLocalDev && !target.sensitive && typeof tab.contents.executeJavaScript === 'function') {
+          try {
+            const devCode = devSourceScript(guestX, guestY, target.step ?? requestedStep)
+            const devRaw = await withTimeout(tab.contents.executeJavaScript(devCode, false), DEV_SOURCE_TIMEOUT_MS)
+            const devSource = sourceHintOf(devRaw)
+            if (devSource) source = devSource
+          } catch {
+            /* Best-effort dev source probe: never fails or delays element inspection. */
+          }
+        }
+        if (tabs.get(tab.id) !== tab || tab.contents.isDestroyed()) return failure('no-target')
         const crop = cropRect(target.rect, guestZoom, tab.view.getBounds())
         /** @type {ReturnType<typeof encodeImage> | null} */
         let image = null
@@ -1931,17 +2661,28 @@ function createPreviewBrowser(options) {
         return {
           ok: true,
           target: {
-            url: reportedUrl(tab.contents.mainFrame.url),
+            url: reportedUrl(mainUrl),
             tag: target.tag,
+            ...(target.label ? { label: target.label } : {}),
             selector: target.selector,
             text: target.text,
             rect: { x: x / scale, y: y / scale, width: width / scale, height: height / scale },
+            ...(target.classes ? { classes: target.classes } : {}),
+            ...(target.attributes ? { attributes: target.attributes } : {}),
+            ...(target.styles ? { styles: target.styles } : {}),
+            ...(target.box ? { box: scaleBox(target.box, scale) } : {}),
+            ...(target.html ? { html: target.html } : {}),
+            ...(target.sensitive ? { sensitive: true } : {}),
+            ...(target.depth !== undefined ? { depth: target.depth } : {}),
+            ...(target.step !== undefined ? { step: target.step } : {}),
+            ...(target.ancestors ? { ancestors: target.ancestors } : {}),
+            ...(source ? { source } : {}),
             image,
           },
         }
       })
     },
-    /** The element under a point as the person moves over a frozen frame: only its tag and its box. */
+    /** The element under a point as the person moves over a frozen frame: its tag, HUD label, rect and box model. */
     async hitTest(input) {
       const tab = tabFor(input)
       if (!tab) return NOT_FOUND
@@ -1960,7 +2701,15 @@ function createPreviewBrowser(options) {
         const hit = hitOf(raw)
         if (!hit || tabs.get(tab.id) !== tab) return failure('no-target')
         const { x, y, width, height } = hit.rect
-        return { ok: true, target: { tag: hit.tag, rect: { x: x / scale, y: y / scale, width: width / scale, height: height / scale } } }
+        return {
+          ok: true,
+          target: {
+            tag: hit.tag,
+            ...(hit.label ? { label: hit.label } : {}),
+            rect: { x: x / scale, y: y / scale, width: width / scale, height: height / scale },
+            ...(hit.box ? { box: scaleBox(hit.box, scale) } : {}),
+          },
+        }
       } finally {
         tab.hitting = false
       }
@@ -2100,8 +2849,12 @@ module.exports = {
   forwardedShortcut,
   encodeImage,
   withGuestPolicy,
+  boxModelOf,
+  normalizeSourceFile,
+  sourceHintOf,
   annotationOf,
   annotationScript,
+  devSourceScript,
   hitOf,
   hitTestScript,
   viewportSize,

@@ -371,7 +371,8 @@ describe.skipIf(!electronE2E || process.platform !== 'darwin')('native desktop s
       const shotName = `截图-127.0.0.1-${site.port}.png`
       await page.getByRole('button', { name: shotName, exact: true }).waitFor()
 
-      // 选取元素 freezes the frame (the view hides, the page shows the frame), and a click on Latch's own page picks.
+      // 选取元素 freezes the frame (the view hides, the page shows the frame): hover shows HUD + box model,
+      // click opens the in-place inspector popover with ancestor stepping, multi-pin staging and drag region capture.
       await panel.getByRole('button', { name: '选取元素', exact: true }).click()
       const frame = panel.locator('img.browser-frame')
       await frame.waitFor()
@@ -379,11 +380,40 @@ describe.skipIf(!electronE2E || process.platform !== 'darwin')('native desktop s
       const pick = panel.getByRole('application', { name: /^选取元素/u })
       await pick.hover({ position: { x: 100, y: 100 } })
       await panel.locator('.browser-pick-box').first().waitFor()
+      await expect.poll(() => panel.locator('.browser-hud-pill').innerText()).toContain('button#save')
       await captureThemes(app, page, 'picking--1440')
       await pick.click({ position: { x: 100, y: 100 } })
+      const popover = panel.locator('.browser-popover')
+      await popover.waitFor()
+      await expect.poll(() => popover.locator('.browser-popover-title').innerText()).toContain('button#save')
+      // Step up to parent (body) and step back down to button#save.
+      await popover.getByRole('button', { name: '选父元素 (↑)', exact: true }).click()
+      await expect.poll(() => popover.locator('.browser-popover-title').innerText()).toContain('body')
+      await popover.getByRole('button', { name: '选子元素 (↓)', exact: true }).click()
+      await expect.poll(() => popover.locator('.browser-popover-title').innerText()).toContain('button#save')
+      await popover.locator('.browser-popover-note').fill('把圆角调大到 8px')
+      await captureThemes(app, page, 'popover--1440')
+      // Pin #1 and drag a marquee region for #2, then commit both into the draft.
+      await popover.getByRole('button', { name: '记为锚点', exact: true }).click()
+      await panel.locator('.browser-pin-badge').first().waitFor()
+      const pickBox = (await pick.boundingBox())!
+      await page.mouse.move(pickBox.x + 20, pickBox.y + 150)
+      await page.mouse.down()
+      await page.mouse.move(pickBox.x + 180, pickBox.y + 230, { steps: 6 })
+      await page.mouse.up()
+      await popover.waitFor()
+      await popover.locator('.browser-popover-note').fill('这里间距对齐')
+      await popover.getByRole('button', { name: '加入对话 (2)', exact: true }).click()
       await expect.poll(() => promptValue(draft)).toContain('选择器：#save')
-      expect(await promptValue(draft)).toContain('元素 · button「保存设置」（页面提供的内容）')
+      const composed = await promptValue(draft)
+      expect(composed).toContain('元素 · #1 button「保存设置」（页面提供的内容）')
+      expect(composed).toContain('结构：<button id="save">保存设置</button>')
+      expect(composed).toContain('#1 把圆角调大到 8px')
+      expect(composed).toContain('页面区域 · #2 ')
+      expect(composed).toContain('#2 这里间距对齐')
+      await page.getByRole('button', { name: `标注总览-127.0.0.1-${site.port}.png`, exact: true }).waitFor()
       await page.getByRole('button', { name: `元素-127.0.0.1-${site.port}.png`, exact: true }).waitFor()
+      await page.getByRole('button', { name: `区域-127.0.0.1-${site.port}.png`, exact: true }).waitFor()
       await frame.waitFor({ state: 'detached' })
       await waitFor(async () => (await viewOf(guestId))?.visible === true)
       expect((await owner.json<TaskDetail>(`tasks/${sessionId}`)).messages.filter(message => message.role === 'user')).toHaveLength(1)

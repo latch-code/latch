@@ -30,7 +30,7 @@ function heading(line: string): Heading | undefined {
   if (line.endsWith('（页面提供的内容）')) {
     if (line.startsWith('浏览器控制台 · ')) return { kind: 'console', text: line }
     if (line.startsWith('浏览器网络 · ')) return { kind: 'network', text: line }
-    if (line.startsWith('元素 · ')) return { kind: 'element', text: line }
+    if (line.startsWith('元素 · ') || line.startsWith('页面区域 · ')) return { kind: 'element', text: line }
   }
   if (/^(?:提交钩子 .+，没有生成提交|推送前的钩子 .+，没有推送)：$/u.test(line)) return { kind: 'hook', text: line.slice(0, -1) }
   if (/^PR #\d+ 的检查 .+ 失败(?:（[^）]+）)?：?$/u.test(line)) return { kind: 'check', text: line.replace(/：$/u, '') }

@@ -4,6 +4,7 @@ import type {
   BrowserNetworkEntry,
   BrowserPreset,
   BrowserRect,
+  BrowserSourceHint,
   BrowserTabState,
   BrowserTarget,
   BrowserColorScheme,
@@ -437,29 +438,376 @@ export function logsDraft(input: {
   return { text: `${heading}\n\n\`\`\`text\n${text}\n\`\`\``, redacted }
 }
 
-/** 选取元素 in the draft: the page, the selector, the tag, its words and size, marked as what the page presents. */
-export function elementDraft(target: Pick<BrowserTarget, 'url' | 'tag' | 'selector' | 'text' | 'rect'>): {
+/** Formats `rgb(r, g, b)` or opaque `rgba(r, g, b, 1)` into compact `#rrggbb`; keeps translucent values as-is. */
+export function formatCssColor(raw: string): string {
+  const match = /^rgba?\(\s*(\d{1,3})\s*,\s*(\d{1,3})\s*,\s*(\d{1,3})(?:\s*,\s*([0-9.]+))?\s*\)$/u.exec(raw.trim())
+  if (!match) return raw
+  const alpha = match[4] === undefined ? 1 : Number(match[4])
+  if (!Number.isFinite(alpha) || alpha < 0.999) return raw
+  const hex = [match[1], match[2], match[3]]
+    .map(part =>
+      Math.min(255, Math.max(0, Number(part)))
+        .toString(16)
+        .padStart(2, '0'),
+    )
+    .join('')
+  return `#${hex}`
+}
+
+/** True CSS pixel size of an element or region box, undoing preview viewport down-scaling. */
+export function cssSizeOf(rect: BrowserRect, scale = 1): { width: number; height: number } {
+  const factor = Number.isFinite(scale) && scale > 0 ? scale : 1
+  return { width: Math.round(rect.width / factor), height: Math.round(rect.height / factor) }
+}
+
+/** Rounds noisy sub-pixel CSS measurements (e.g. `13.3333px` → `13.3px`, `14.0001px` → `14px`) for readability. */
+function formatCssValue(raw: string): string {
+  return raw.replace(/(-?\d+\.\d{2,})(px|rem|em|vh|vw|%)\b/gu, (_m, num: string, unit: string) => {
+    const rounded = Math.round(Number(num) * 10) / 10
+    return `${rounded}${unit}`
+  })
+}
+
+/** Compact one-line summary of the highest-signal computed styles for the floating inspector card. */
+export function styleSummary(styles: Readonly<Record<string, string>> | undefined): string {
+  if (!styles) return ''
+  const pills: string[] = []
+  if (styles.display) {
+    const dir = styles.flexDirection === 'column' ? ' col' : ''
+    pills.push(`${styles.display}${dir}`)
+  }
+  if (styles.gap) pills.push(`gap ${formatCssValue(styles.gap)}`)
+  if (styles.padding) pills.push(`pad ${formatCssValue(styles.padding)}`)
+  if (styles.fontSize) {
+    const size = formatCssValue(styles.fontSize)
+    pills.push(styles.fontWeight ? `${size}/${styles.fontWeight}` : size)
+  }
+  if (styles.borderRadius) pills.push(`r ${formatCssValue(styles.borderRadius)}`)
+  if (styles.color) pills.push(formatCssColor(styles.color))
+  if (styles.backgroundColor && pills.length < 6) pills.push(`bg ${formatCssColor(styles.backgroundColor)}`)
+  return pills.slice(0, 6).join(' · ')
+}
+
+/** Multi-line, low-noise computed style breakdown for agent prompts (layout, box model, typography & color). */
+export function formatStyles(styles: Readonly<Record<string, string>> | undefined): string[] {
+  if (!styles) return []
+  const layout: string[] = []
+  if (styles.display) layout.push(`display: ${styles.display}`)
+  if (styles.position) layout.push(`position: ${styles.position}`)
+  if (styles.flexDirection) layout.push(`flex-direction: ${styles.flexDirection}`)
+  if (styles.justifyContent) layout.push(`justify-content: ${styles.justifyContent}`)
+  if (styles.alignItems) layout.push(`align-items: ${styles.alignItems}`)
+  if (styles.gap) layout.push(`gap: ${formatCssValue(styles.gap)}`)
+  if (styles.gridTemplateColumns) layout.push(`grid-template-columns: ${formatCssValue(styles.gridTemplateColumns)}`)
+  if (styles.overflow) layout.push(`overflow: ${styles.overflow}`)
+  if (styles.zIndex) layout.push(`z-index: ${styles.zIndex}`)
+
+  const box: string[] = []
+  if (styles.padding) box.push(`padding: ${formatCssValue(styles.padding)}`)
+  if (styles.margin) box.push(`margin: ${formatCssValue(styles.margin)}`)
+  if (styles.border) box.push(`border: ${formatCssValue(styles.border)}`)
+  if (styles.borderRadius) box.push(`border-radius: ${formatCssValue(styles.borderRadius)}`)
+
+  const visual: string[] = []
+  if (styles.fontFamily || styles.fontSize || styles.fontWeight) {
+    const parts = [styles.fontFamily, styles.fontSize ? formatCssValue(styles.fontSize) : undefined, styles.fontWeight].filter(Boolean)
+    visual.push(`font: ${parts.join(' ')}`)
+  }
+  if (styles.lineHeight) visual.push(`line-height: ${formatCssValue(styles.lineHeight)}`)
+  if (styles.letterSpacing) visual.push(`letter-spacing: ${formatCssValue(styles.letterSpacing)}`)
+  if (styles.textAlign) visual.push(`text-align: ${styles.textAlign}`)
+  if (styles.color) visual.push(`color: ${formatCssColor(styles.color)}`)
+  if (styles.backgroundColor) visual.push(`background: ${formatCssColor(styles.backgroundColor)}`)
+  if (styles.opacity) visual.push(`opacity: ${styles.opacity}`)
+  if (styles.boxShadow) visual.push(`shadow: ${styles.boxShadow}`)
+
+  const lines: string[] = []
+  if (layout.length > 0) lines.push(`布局：${layout.join('; ')}`)
+  if (box.length > 0) lines.push(`盒模型：${box.join('; ')}`)
+  if (visual.length > 0) lines.push(`外观：${visual.join('; ')}`)
+  return lines
+}
+
+/** Formats a dev component/source hint into a concise line for agent prompts. */
+export function formatSourceHint(source: BrowserSourceHint | undefined): string {
+  if (!source) return ''
+  const fw = source.framework !== 'dom' ? source.framework[0]!.toUpperCase() + source.framework.slice(1) : ''
+  const chain = source.components?.length ? source.components.join(' > ') : ''
+  const loc = source.file ? `${source.file}${source.line ? `:${source.line}${source.column ? `:${source.column}` : ''}` : ''}` : ''
+  const body = chain && loc ? `${chain} (${loc})` : chain || loc
+  if (!body) return ''
+  return fw ? `${fw} · ${body}` : body
+}
+
+/** Compact source badge for the floating HUD: prefers leaf component + basename:line. */
+export function sourceBadge(source: BrowserSourceHint | undefined): string {
+  if (!source) return ''
+  const leaf = source.components?.at(-1) ?? ''
+  const shortFile = source.file ? (source.file.split('/').at(-1) ?? source.file) : ''
+  const loc = shortFile ? `${shortFile}${source.line ? `:${source.line}` : ''}` : ''
+  return leaf && loc ? `${leaf} · ${loc}` : leaf || loc
+}
+
+/** A single measurement line drawn between two elements when holding Option over the frozen frame. */
+export interface DistanceGuide {
+  axis: 'x' | 'y'
+  x1: number
+  y1: number
+  x2: number
+  y2: number
+  /** Distance in true guest CSS pixels. */
+  distance: number
+}
+
+/**
+ * Computes horizontal and vertical distance guides between a locked element (`from`) and a hovered element (`to`) in
+ * panel CSS pixels, reporting distances in true guest CSS pixels (`scale`). Handles separated and nested boxes.
+ */
+export function measureDistance(from: BrowserRect, to: BrowserRect, scale = 1): DistanceGuide[] {
+  const factor = Number.isFinite(scale) && scale > 0 ? scale : 1
+  const aRight = from.x + from.width
+  const aBottom = from.y + from.height
+  const bRight = to.x + to.width
+  const bBottom = to.y + to.height
+  const guides: DistanceGuide[] = []
+  const push = (axis: 'x' | 'y', x1: number, y1: number, x2: number, y2: number) => {
+    const raw = axis === 'x' ? Math.abs(x2 - x1) : Math.abs(y2 - y1)
+    const distance = Math.round(raw / factor)
+    if (distance > 0) guides.push({ axis, x1, y1, x2, y2, distance })
+  }
+
+  // Nested: inner box inside outer box → show up to 4 inset distances.
+  const toInsideFrom = to.x >= from.x && to.y >= from.y && bRight <= aRight && bBottom <= aBottom
+  const fromInsideTo = from.x >= to.x && from.y >= to.y && aRight <= bRight && aBottom <= bBottom
+  if (toInsideFrom || fromInsideTo) {
+    const inner = toInsideFrom ? to : from
+    const outer = toInsideFrom ? from : to
+    const midX = inner.x + inner.width / 2
+    const midY = inner.y + inner.height / 2
+    push('y', midX, outer.y, midX, inner.y)
+    push('y', midX, inner.y + inner.height, midX, outer.y + outer.height)
+    push('x', outer.x, midY, inner.x, midY)
+    push('x', inner.x + inner.width, midY, outer.x + outer.width, midY)
+    return guides
+  }
+
+  // Separated or partially overlapping boxes → show horizontal and/or vertical gap.
+  const overlapYStart = Math.max(from.y, to.y)
+  const overlapYEnd = Math.min(aBottom, bBottom)
+  const midY = overlapYEnd > overlapYStart ? (overlapYStart + overlapYEnd) / 2 : from.y + from.height / 2
+  if (bRight < from.x) push('x', bRight, midY, from.x, midY)
+  else if (aRight < to.x) push('x', aRight, midY, to.x, midY)
+
+  const overlapXStart = Math.max(from.x, to.x)
+  const overlapXEnd = Math.min(aRight, bRight)
+  const midX = overlapXEnd > overlapXStart ? (overlapXStart + overlapXEnd) / 2 : from.x + from.width / 2
+  if (bBottom < from.y) push('y', midX, bBottom, midX, from.y)
+  else if (aBottom < to.y) push('y', midX, aBottom, midX, to.y)
+
+  return guides
+}
+
+/** Places a floating annotation card beside `anchor` inside `canvas`, preferring below, then above, then clamped inside. */
+export function placePopover(
+  anchor: BrowserRect,
+  canvas: { width: number; height: number },
+  popover: { width: number; height: number },
+  gap = 8,
+  pad = 8,
+): { x: number; y: number } {
+  const maxX = Math.max(pad, canvas.width - popover.width - pad)
+  const maxY = Math.max(pad, canvas.height - popover.height - pad)
+  const x = Math.min(maxX, Math.max(pad, anchor.x))
+  const below = anchor.y + anchor.height + gap
+  if (below + popover.height + pad <= canvas.height) return { x, y: below }
+  const above = anchor.y - popover.height - gap
+  if (above >= pad) return { x, y: above }
+  return { x, y: Math.min(maxY, Math.max(pad, below)) }
+}
+
+/** A staged element or region annotation in the browser panel before it is added to the composer draft. */
+export type DesignPin =
+  | {
+      id: number
+      kind: 'element'
+      point: { x: number; y: number }
+      target: BrowserTarget
+      note: string
+    }
+  | {
+      id: number
+      kind: 'region'
+      url: string
+      rect: BrowserRect
+      /** Optional element near the region center for additional DOM context. */
+      target?: BrowserTarget
+      note: string
+    }
+
+/** 选取元素 in the draft: page, source hint, selector, tag, classes, semantic attrs, styles, compact HTML and size. */
+export function elementDraft(
+  target: Pick<
+    BrowserTarget,
+    'url' | 'tag' | 'label' | 'selector' | 'text' | 'rect' | 'classes' | 'attributes' | 'styles' | 'html' | 'sensitive' | 'source'
+  >,
+  options?: { index?: number; scale?: number; note?: string },
+): {
   text: string
   redacted: boolean
 } {
-  const words = redactText(visibleLines(target.text.trim()))
-  const selector = redactText(escapeSecurityText(target.selector))
+  let redacted = false
+  const clean = (raw: string) => {
+    const out = redactText(visibleLines(raw))
+    if (out.redacted) redacted = true
+    return out.text
+  }
+  const cleanInline = (raw: string) => {
+    const out = redactText(escapeSecurityText(raw))
+    if (out.redacted) redacted = true
+    return out.text
+  }
+
+  const words = target.sensitive ? '' : clean(target.text.trim())
+  const selector = cleanInline(target.selector)
+  const source = formatSourceHint(target.source)
+  const sourceText = source ? cleanInline(source) : ''
+  const classes = target.classes ? cleanInline(target.classes) : ''
+  const attrs = target.attributes
+    ? Object.entries(target.attributes)
+        .map(([k, v]) => `${k}=${cleanInline(v)}`)
+        .join(' ')
+    : ''
+  const styleLines = formatStyles(target.styles).map(line => cleanInline(line))
+  const html = target.html && !target.sensitive ? clean(target.html) : ''
+  const size = cssSizeOf(target.rect, options?.scale)
+
   const facts = [
     `页面：${escapeSecurityText(pageLabel(target.url) || target.url)}`,
-    `选择器：${selector.text}`,
+    ...(sourceText ? [`源码：${sourceText}`] : []),
+    `选择器：${selector}`,
     `标签：${target.tag}`,
-    ...(words.text ? [`文字：${words.text}`] : []),
-    `尺寸：${Math.round(target.rect.width)} × ${Math.round(target.rect.height)}`,
+    ...(classes && classes !== target.tag ? [`类名：${classes}`] : []),
+    ...(attrs ? [`属性：${attrs}`] : []),
+    ...(target.sensitive ? ['文字：[敏感字段已省略]'] : words ? [`文字：${words}`] : []),
+    `尺寸：${size.width} × ${size.height}`,
+    ...styleLines,
+    ...(html ? [`结构：${html}`] : []),
   ]
-  // The heading's excerpt is escaped like the rest: 24 characters of what is already visible.
-  const points = [...words.text.replace(/\n/gu, ' ')]
-  const name = words.text ? `${target.tag}「${points.slice(0, 24).join('')}${points.length > 24 ? '…' : ''}」` : target.tag
-  const text = `元素 · ${name}（页面提供的内容）\n\n\`\`\`text\n${facts.join('\n').replaceAll('```', "'''")}\n\`\`\``
-  return { text, redacted: words.redacted || selector.redacted }
+  const points = [...words.replace(/\n/gu, ' ')]
+  const prefix = options?.index ? `#${options.index} ` : ''
+  const titleTag = target.source?.components?.at(-1) ? `${target.tag} (${cleanInline(target.source.components.at(-1)!)})` : target.tag
+  const name = words ? `${prefix}${titleTag}「${points.slice(0, 24).join('')}${points.length > 24 ? '…' : ''}」` : `${prefix}${titleTag}`
+  const fenced = `元素 · ${name}（页面提供的内容）\n\n\`\`\`text\n${facts.join('\n').replaceAll('```', "'''")}\n\`\`\``
+  const note = options?.note?.trim()
+  const text = note ? `${fenced}\n\n${options?.index ? `#${options.index} ` : ''}${note}` : fenced
+  return { text, redacted }
 }
 
-/** A file name for a screenshot or an element crop: what it shows, safe as a file name. */
-export function imageName(kind: '截图' | '元素', url: string): string {
+/** A dragged marquee region in the draft: page, true CSS size, position, optional anchor element and user note. */
+export function regionDraft(
+  pin: Extract<DesignPin, { kind: 'region' }>,
+  options?: { index?: number; scale?: number },
+): { text: string; redacted: boolean } {
+  let redacted = false
+  const cleanInline = (raw: string) => {
+    const out = redactText(escapeSecurityText(raw))
+    if (out.redacted) redacted = true
+    return out.text
+  }
+  const size = cssSizeOf(pin.rect, options?.scale)
+  const pos = cssSizeOf({ x: 0, y: 0, width: pin.rect.x, height: pin.rect.y }, options?.scale)
+  const source = pin.target ? formatSourceHint(pin.target.source) : ''
+  const facts = [
+    `页面：${escapeSecurityText(pageLabel(pin.url) || pin.url)}`,
+    `区域：${size.width} × ${size.height}（位置 ${pos.width}, ${pos.height}）`,
+    ...(source ? [`源码：${cleanInline(source)}`] : []),
+    ...(pin.target ? [`区域内元素：${cleanInline(pin.target.selector)}`] : []),
+  ]
+  const prefix = options?.index ? `#${options.index} ` : ''
+  const fenced = `页面区域 · ${prefix}${size.width} × ${size.height}（页面提供的内容）\n\n\`\`\`text\n${facts.join('\n').replaceAll('```', "'''")}\n\`\`\``
+  const note = pin.note.trim()
+  const text = note ? `${fenced}\n\n${options?.index ? `#${options.index} ` : ''}${note}` : fenced
+  return { text, redacted }
+}
+
+/** Serializes one or more staged pins into the composer draft cleanly, numbering multi-pin batches (`#1`, `#2`…). */
+export function designBatchDraft(pins: readonly DesignPin[], scale = 1): { text: string; redacted: boolean } | undefined {
+  if (pins.length === 0) return undefined
+  const numbered = pins.length > 1
+  let redacted = false
+  const blocks = pins.map((pin, idx) => {
+    const index = numbered ? idx + 1 : undefined
+    const built =
+      pin.kind === 'element'
+        ? elementDraft(pin.target, { ...(index ? { index } : {}), scale, note: pin.note })
+        : regionDraft(pin, { ...(index ? { index } : {}), scale })
+    if (built.redacted) redacted = true
+    return built.text
+  })
+  return { text: blocks.join('\n\n'), redacted }
+}
+
+/** 2D drawing subset for compositing monochrome numbered pins onto a frozen frame image (testable without a canvas). */
+export interface OverviewPen {
+  lineWidth: number
+  strokeStyle: string | object
+  fillStyle: string | object
+  font: string
+  textAlign: string
+  textBaseline: string
+  strokeRect(x: number, y: number, width: number, height: number): void
+  beginPath(): void
+  arc(x: number, y: number, radius: number, startAngle: number, endAngle: number): void
+  fill(): void
+  stroke(): void
+  fillText(text: string, x: number, y: number): void
+}
+
+/** Draws crisp monochrome numbered pin boxes (`1`..`5`) onto a frozen frame in image pixels. */
+export function drawDesignOverview(
+  pen: OverviewPen,
+  rects: readonly BrowserRect[],
+  frame: { width: number; height: number },
+  viewWidth: number,
+): void {
+  if (viewWidth <= 0 || rects.length === 0) return
+  const ratio = frame.width / viewWidth
+  const stroke = Math.max(2, Math.round(2 * ratio))
+  const radius = Math.max(10, Math.round(11 * ratio))
+  const fontSize = Math.max(11, Math.round(12 * ratio))
+  pen.font = `600 ${fontSize}px -apple-system, BlinkMacSystemFont, sans-serif`
+  pen.textAlign = 'center'
+  pen.textBaseline = 'middle'
+
+  rects.forEach((rect, index) => {
+    const x = Math.max(0, Math.round(rect.x * ratio))
+    const y = Math.max(0, Math.round(rect.y * ratio))
+    const w = Math.max(2, Math.min(frame.width - x, Math.round(rect.width * ratio)))
+    const h = Math.max(2, Math.min(frame.height - y, Math.round(rect.height * ratio)))
+    // White halo keeps monochrome ink boxes crisp over both light and dark preview pages.
+    pen.strokeStyle = 'rgba(255, 255, 255, 0.92)'
+    pen.lineWidth = stroke + 2
+    pen.strokeRect(x, y, w, h)
+    pen.strokeStyle = '#111111'
+    pen.lineWidth = stroke
+    pen.strokeRect(x, y, w, h)
+
+    const cx = Math.min(frame.width - radius - 2, Math.max(radius + 2, x + radius * 0.4))
+    const cy = Math.min(frame.height - radius - 2, Math.max(radius + 2, y - radius * 0.4))
+    pen.beginPath()
+    pen.arc(cx, cy, radius, 0, Math.PI * 2)
+    pen.fillStyle = '#111111'
+    pen.fill()
+    pen.strokeStyle = '#ffffff'
+    pen.lineWidth = Math.max(1.5, Math.round(1.5 * ratio))
+    pen.stroke()
+    pen.fillStyle = '#ffffff'
+    pen.fillText(String(index + 1), cx, cy + 0.5)
+  })
+}
+
+/** A file name for a screenshot, element crop, region crop or numbered overview: safe as a file name. */
+export function imageName(kind: '截图' | '元素' | '区域' | '标注总览', url: string): string {
   const place = (pageLabel(url) || 'blank').replace(/[\\/:*?"<>|\s]+/gu, '-').replace(/-+$/u, '')
   return `${kind}-${place}`.slice(0, 96) + '.png'
 }

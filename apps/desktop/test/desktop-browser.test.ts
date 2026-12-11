@@ -40,7 +40,7 @@ interface Controller {
   occlude(input: { tabId: string; occluded: boolean }): Promise<Result>
   focus(input: { tabId: string }): Result
   capture(input: { tabId: string }): Promise<Result>
-  annotate(input: { tabId: string; point: { x: number; y: number } }): Promise<Result>
+  annotate(input: { tabId: string; point: { x: number; y: number }; ancestorStep?: number }): Promise<Result>
   zoom(input: { tabId: string; direction: string }): Result
   devTools(input: { tabId: string }): Result
   clearData(input: { projectId: string }): Promise<Result>
@@ -75,10 +75,14 @@ const browser = require('../src/browser.cjs') as {
   forwardedShortcut(input: Record<string, unknown>, platform: string): { keyCode: string; alt: boolean } | undefined
   encodeImage(image: FakeImage, limits: { edge: number; bytes: number }): Image | undefined
   withGuestPolicy(headers: Record<string, string | string[]> | undefined): Record<string, string | string[]>
-  annotationOf(raw: unknown): { tag: string; selector: string; text: string; rect: object } | undefined
-  annotationScript(x: number, y: number): string
+  boxModelOf(raw: unknown): { margin: number[]; padding: number[] } | undefined
+  normalizeSourceFile(raw: unknown): string | undefined
+  sourceHintOf(raw: unknown): { framework: string; components?: string[]; file?: string; line?: number; column?: number } | undefined
+  annotationOf(raw: unknown): Record<string, unknown> | undefined
+  annotationScript(x: number, y: number, ancestorStep?: number): string
+  devSourceScript(x: number, y: number, ancestorStep?: number): string
   nextZoom(current: number, direction: string): number
-  hitOf(raw: unknown): { tag: string; rect: object } | undefined
+  hitOf(raw: unknown): { tag: string; label?: string; rect: object; box?: { margin: number[]; padding: number[] } } | undefined
   hitTestScript(x: number, y: number): string
   viewportSize(viewport: { preset: string; rotated: boolean }): { width: number; height: number } | null
   emulationScale(size: { width: number; height: number } | null, bounds: { width: number; height: number } | null): number
@@ -111,7 +115,7 @@ interface PreloadBrowser {
   occlude(tabId: unknown, occluded: unknown): Promise<unknown>
   focus(tabId: unknown): Promise<unknown>
   capture(tabId: unknown): Promise<unknown>
-  annotate(tabId: unknown, point: unknown): Promise<unknown>
+  annotate(tabId: unknown, point: unknown, options?: unknown): Promise<unknown>
   zoom(tabId: unknown, direction: unknown): Promise<unknown>
   devTools(tabId: unknown): Promise<unknown>
   clearData(projectId: unknown): Promise<unknown>
@@ -345,6 +349,14 @@ class FakeContents extends EventEmitter {
   capturePage(rect?: unknown) {
     this.captures.push(rect)
     return Promise.resolve(this.captureImage)
+  }
+  mainWorld: Array<{ code: string; userGesture: boolean }> = []
+  mainWorldResult: unknown = null
+  executeJavaScript(code: string, userGesture = false) {
+    this.mainWorld.push({ code, userGesture })
+    return Promise.resolve(
+      typeof this.mainWorldResult === 'function' ? (this.mainWorldResult as (code: string) => unknown)(code) : this.mainWorldResult,
+    )
   }
   executeJavaScriptInIsolatedWorld(world: number, scripts: Array<{ code: string }>) {
     this.isolated.push({ world, code: scripts[0].code })
@@ -1470,6 +1482,224 @@ describe('preview browser, version 2', () => {
     expect(marked).toMatchObject({ ok: true, target: { selector: '#save', rect: { x: 10, y: 20, width: 50, height: 10 } } })
   })
 
+  it('extracts enriched box model, styles, sanitized HTML, ancestor stepping and loopback-only dev source hints safely', async () => {
+    // Pure descriptor & source path normalization validation.
+    expect(browser.normalizeSourceFile('/Users/alice/secret-workspace/apps/web/src/App.tsx')).toBe('apps/web/src/App.tsx')
+    expect(browser.normalizeSourceFile('http://localhost:5173/src/Button.tsx?t=123#L4')).toBe('src/Button.tsx')
+    expect(browser.normalizeSourceFile('../../../etc/passwd')).toBeUndefined()
+    expect(browser.sourceHintOf({ framework: 'react', components: ['App', 'SaveButton'], file: '/Users/x/src/App.tsx', line: 42 })).toEqual(
+      {
+        framework: 'react',
+        components: ['App', 'SaveButton'],
+        file: 'src/App.tsx',
+        line: 42,
+      },
+    )
+    expect(browser.sourceHintOf({ framework: 'unknown', file: 'src/App.tsx' })).toBeUndefined()
+    expect(browser.sourceHintOf({ framework: 'react', components: ['<script>'] })).toBeUndefined()
+
+    // Rejects unknown attributes, unknown style properties and unknown top-level keys.
+    expect(
+      browser.annotationOf({
+        tag: 'button',
+        selector: '#save',
+        text: 'Save',
+        rect: { x: 0, y: 0, width: 80, height: 32 },
+        attributes: { value: 'secret-form-value' },
+      }),
+    ).toBeUndefined()
+    expect(
+      browser.annotationOf({
+        tag: 'button',
+        selector: '#save',
+        text: 'Save',
+        rect: { x: 0, y: 0, width: 80, height: 32 },
+        styles: { content: '"injected"' },
+      }),
+    ).toBeUndefined()
+    expect(
+      browser.hitOf({
+        tag: 'button',
+        label: 'button#save',
+        rect: { x: 0, y: 0, width: 80, height: 32 },
+        box: { margin: [4, 0, 4, 0], padding: [6, 12, 6, 12] },
+      }),
+    ).toEqual({
+      tag: 'button',
+      label: 'button#save',
+      rect: { x: 0, y: 0, width: 80, height: 32 },
+      box: { margin: [4, 0, 4, 0], padding: [6, 12, 6, 12] },
+    })
+
+    // annotationScript explicitly excludes textarea and sensitive input fields.
+    const script = browser.annotationScript(10, 20, 2)
+    expect(script).toContain('"ancestorStep":2')
+    expect(script).toContain('textarea')
+    expect(script).toContain('one-time-code')
+
+    // Loopback-only main-world dev source probe: runs on localhost, NEVER on public/LAN or sensitive fields.
+    const { controller, open, window } = setup()
+    const { tabId, contents } = open()
+    window.webContents.zoom = 1
+    controller.viewport({ tabId, preset: 'phone', rotated: false })
+    controller.setBounds({ tabId, bounds: { x: 0, y: 0, width: 195, height: 422 } })
+    contents.isolatedResult = {
+      tag: 'button',
+      label: 'button#save',
+      selector: '#save',
+      text: 'Save',
+      rect: { x: 20, y: 40, width: 100, height: 32 },
+      classes: 'flex items-center gap-2 px-4 py-2',
+      attributes: { 'data-testid': 'save-btn', role: 'button' },
+      styles: { display: 'flex', gap: '8px', padding: '8px 16px', color: 'rgb(17, 17, 17)' },
+      box: { margin: [8, 0, 8, 0], padding: [8, 16, 8, 16] },
+      html: '<button id="save">Save</button>',
+      depth: 4,
+      step: 1,
+      ancestors: ['div.actions', 'form'],
+    }
+    contents.mainWorldResult = {
+      framework: 'react',
+      components: ['SettingsForm', 'SaveButton'],
+      file: '/Users/alice/dev/apps/web/src/SaveButton.tsx',
+      line: 19,
+      column: 5,
+    }
+    const localMarked = await controller.annotate({ tabId, point: { x: 10, y: 20 }, ancestorStep: 1 })
+    expect(contents.mainWorld).toHaveLength(1)
+    expect(contents.mainWorld[0]!.userGesture).toBe(false)
+    expect(localMarked).toMatchObject({
+      ok: true,
+      target: {
+        label: 'button#save',
+        classes: 'flex items-center gap-2 px-4 py-2',
+        attributes: { 'data-testid': 'save-btn', role: 'button' },
+        styles: { display: 'flex', gap: '8px', padding: '8px 16px', color: 'rgb(17, 17, 17)' },
+        box: { margin: [4, 0, 4, 0], padding: [4, 8, 4, 8] },
+        depth: 4,
+        step: 1,
+        source: {
+          framework: 'react',
+          components: ['SettingsForm', 'SaveButton'],
+          file: 'apps/web/src/SaveButton.tsx',
+          line: 19,
+          column: 5,
+        },
+      },
+    })
+
+    // Sensitive target on localhost must NOT invoke main-world probe.
+    contents.mainWorld = []
+    contents.isolatedResult = {
+      tag: 'input',
+      selector: '#pw',
+      text: '',
+      rect: { x: 20, y: 40, width: 100, height: 32 },
+      sensitive: true,
+    }
+    const sensitiveMarked = await controller.annotate({ tabId, point: { x: 10, y: 20 } })
+    expect(sensitiveMarked).toMatchObject({ ok: true, target: { sensitive: true, text: '' } })
+    expect(contents.mainWorld).toHaveLength(0)
+
+    // Public internet & private LAN origins must NEVER invoke main-world probe.
+    contents.isolatedResult = { tag: 'button', selector: '#go', text: 'Go', rect: { x: 20, y: 40, width: 80, height: 24 } }
+    for (const remoteUrl of ['https://example.com/app', 'http://192.168.1.50:3000/']) {
+      contents.url = remoteUrl
+      contents.mainFrame.url = remoteUrl
+      contents.mainWorld = []
+      const res = await controller.annotate({ tabId, point: { x: 10, y: 20 } })
+      expect(res).toMatchObject({ ok: true })
+      expect(contents.mainWorld).toHaveLength(0)
+    }
+
+    // Execute devSourceScript directly in a sandboxed VM to prove zero getter invocation and React/Vue/Svelte extraction.
+    let getterTriggered = false
+    const makeNode = (props: Record<string, unknown>) => {
+      class FakeElement {
+        localName = 'button'
+        parentElement = null
+        shadowRoot = null
+      }
+      const el = new FakeElement()
+      Object.assign(el, props)
+      return { Element: FakeElement, el }
+    }
+    const trapFiber = {}
+    Object.defineProperty(trapFiber, '_debugSource', {
+      enumerable: true,
+      get() {
+        getterTriggered = true
+        throw new Error('getter must not run')
+      },
+    })
+    const trapped = makeNode({ __reactFiber$trap: trapFiber })
+    expect(
+      runInNewContext(browser.devSourceScript(5, 5, 0), {
+        Element: trapped.Element,
+        document: { elementFromPoint: () => trapped.el },
+      }),
+    ).toBeNull()
+    expect(getterTriggered).toBe(false)
+
+    function SaveButton() {}
+    function SettingsForm() {}
+    const reactFiber = {
+      type: 'button',
+      _debugSource: { fileName: '/Users/dev/src/SaveButton.tsx', lineNumber: 12, columnNumber: 4 },
+      _debugOwner: {
+        type: SaveButton,
+        _debugOwner: { type: SettingsForm, _debugOwner: null, return: null },
+        return: null,
+      },
+      return: null,
+    }
+    const reactNode = makeNode({ __reactFiber$abc: reactFiber })
+    expect(
+      runInNewContext(browser.devSourceScript(5, 5, 0), {
+        Element: reactNode.Element,
+        document: { elementFromPoint: () => reactNode.el },
+      }),
+    ).toEqual({
+      framework: 'react',
+      components: ['SettingsForm', 'SaveButton'],
+      file: '/Users/dev/src/SaveButton.tsx',
+      line: 12,
+      column: 4,
+    })
+
+    const vueNode = makeNode({
+      __vueParentComponent: {
+        type: { __name: 'SubmitBtn', __file: '/Users/dev/src/SubmitBtn.vue' },
+        parent: { type: { name: 'EditorBar' }, parent: null },
+      },
+    })
+    expect(
+      runInNewContext(browser.devSourceScript(5, 5, 0), {
+        Element: vueNode.Element,
+        document: { elementFromPoint: () => vueNode.el },
+      }),
+    ).toEqual({
+      framework: 'vue',
+      components: ['EditorBar', 'SubmitBtn'],
+      file: '/Users/dev/src/SubmitBtn.vue',
+    })
+
+    const svelteNode = makeNode({
+      __svelte_meta: { loc: { file: 'src/Card.svelte', line: 9, char: 2 } },
+    })
+    expect(
+      runInNewContext(browser.devSourceScript(5, 5, 0), {
+        Element: svelteNode.Element,
+        document: { elementFromPoint: () => svelteNode.el },
+      }),
+    ).toEqual({
+      framework: 'svelte',
+      file: 'src/Card.svelte',
+      line: 10,
+      column: 3,
+    })
+  })
+
   it('emulates the color scheme through the tab’s own debugger only while one is chosen, and says when it cannot', async () => {
     const { controller, open } = setup()
     const { tabId, contents } = open()
@@ -1786,6 +2016,9 @@ describe('preview browser IPC', () => {
       api.occlude(tabId, 'yes'),
       api.annotate(tabId, { x: -1, y: 2 }),
       api.annotate(tabId, { x: 1, y: 2, z: 3 }),
+      api.annotate(tabId, { x: 1, y: 2 }, { ancestorStep: -1 }),
+      api.annotate(tabId, { x: 1, y: 2 }, { ancestorStep: 17 }),
+      api.annotate(tabId, { x: 1, y: 2 }, { extra: 1 }),
       api.zoom(tabId, 'huge'),
       api.clearData('../x'),
       api.back(7),
@@ -1802,6 +2035,7 @@ describe('preview browser IPC', () => {
     await api.setBounds(tabId, { x: 1, y: 2, width: 3, height: 4 })
     await api.setBounds(tabId, null)
     await api.annotate(tabId, { x: 5, y: 6 })
+    await api.annotate(tabId, { x: 5, y: 6 }, { ancestorStep: 2 })
     await api.reload(tabId)
     await api.zoom(tabId, 'out')
     await api.occlude(tabId, false)
@@ -1819,6 +2053,7 @@ describe('preview browser IPC', () => {
       ['latch:browser:bounds', { tabId, bounds: { x: 1, y: 2, width: 3, height: 4 } }],
       ['latch:browser:bounds', { tabId, bounds: null }],
       ['latch:browser:annotate', { tabId, point: { x: 5, y: 6 } }],
+      ['latch:browser:annotate', { tabId, point: { x: 5, y: 6 }, ancestorStep: 2 }],
       ['latch:browser:go', { tabId, action: 'reload' }],
       ['latch:browser:zoom', { tabId, direction: 'out' }],
       ['latch:browser:occlude', { tabId, occluded: false }],

@@ -294,6 +294,16 @@ const browserPoint = point =>
   && browserNumber(point.y, 0, 100_000)
     ? { x: point.x, y: point.y }
     : undefined
+/** Optional ancestor step for `annotate` (0..16), validated strictly on both preload and main sides. */
+const browserAnnotateOptions = options => {
+  if (options === undefined) return {}
+  if (!options || typeof options !== 'object' || Array.isArray(options)) return undefined
+  const keys = Object.keys(options)
+  if (keys.length === 0) return {}
+  if (keys.length !== 1 || keys[0] !== 'ancestorStep') return undefined
+  const step = options.ancestorStep
+  return Number.isInteger(step) && step >= 0 && step <= 16 ? { ancestorStep: step } : undefined
+}
 const browserCount = value => Number.isSafeInteger(value) && value >= 0 && value <= 100_000
 const browserAddress = url => (typeof url === 'string' && url.length > 0 && url.length <= 2048 ? url : undefined)
 const browserGo = action => tabId => {
@@ -1099,7 +1109,7 @@ if (!REMOTE)
       // The 浏览器 tab. Main lays each tab's page over the panel rectangle the page sends and keeps every way a guest page
       // could reach the shell or the Host shut.
       browser: Object.freeze({
-        protocolVersion: 3,
+        protocolVersion: 4,
         /**
          * A new tab of a session, in its project's own partition, empty or at an address as typed in the address field.
          */
@@ -1137,11 +1147,12 @@ if (!REMOTE)
         },
         focus: tabId => browserCall('latch:browser:focus', browserTab(tabId)),
         capture: tabId => browserCall('latch:browser:capture', browserTab(tabId)),
-        /** 标注: the element at a point of the tab, in CSS pixels of the page from the tab's top-left corner. */
-        annotate: (tabId, point) => {
+        /** 标注: the element at a point of the tab (optionally stepped up `ancestorStep` parents). */
+        annotate: (tabId, point, options) => {
           const tab = browserTab(tabId)
           const at = browserPoint(point)
-          return browserCall('latch:browser:annotate', tab && at ? { tabId: tab.tabId, point: at } : undefined)
+          const extra = browserAnnotateOptions(options)
+          return browserCall('latch:browser:annotate', tab && at && extra ? { tabId: tab.tabId, point: at, ...extra } : undefined)
         },
         /** 选取元素 over the frozen frame: the tag and box of the element at a point, nothing else. */
         hitTest: (tabId, point) => {

@@ -6,7 +6,15 @@ import {
   RETRY_FOR_MS,
   consoleLine,
   cropBox,
+  cssSizeOf,
+  designBatchDraft,
+  drawDesignOverview,
+  formatCssColor,
+  formatSourceHint,
+  formatStyles,
+  measureDistance,
   networkLine,
+  placePopover,
   pointInside,
   endedTabs,
   elementDraft,
@@ -17,14 +25,19 @@ import {
   placeView,
   presetCaption,
   redactText,
+  regionDraft,
   safeAreaHint,
+  sourceBadge,
+  styleSummary,
   refusalText,
   tabTitle,
   troubleOf,
   withEvent,
   withRecent,
   withState,
+  type DesignPin,
   type KnownTab,
+  type OverviewPen,
 } from '../src/panel/browser/model.ts'
 import { workbenchShortcut } from '../src/workbenchShortcuts.ts'
 
@@ -290,5 +303,145 @@ describe('tabs of sessions that ended', () => {
     expect(endedTabs(tabs, { tasks, tasksComplete: true }, true)).toEqual(['brw_2', 'brw_3'])
     expect(endedTabs(tabs, { tasks }, true)).toEqual(['brw_2'])
     expect(endedTabs(tabs, { tasks, tasksComplete: true }, false)).toEqual(['brw_2'])
+  })
+})
+
+describe('lightweight visual inspection helpers', () => {
+  it('formats colors, style summaries, source hints and true CSS dimensions cleanly', () => {
+    expect(formatCssColor('rgb(17, 17, 17)')).toBe('#111111')
+    expect(formatCssColor('rgba(255, 255, 255, 1)')).toBe('#ffffff')
+    expect(formatCssColor('rgba(0, 0, 0, 0.45)')).toBe('rgba(0, 0, 0, 0.45)')
+    expect(cssSizeOf({ x: 0, y: 0, width: 195, height: 22 }, 0.5)).toEqual({ width: 390, height: 44 })
+    const styles = {
+      display: 'flex',
+      flexDirection: 'column',
+      gap: '8px',
+      padding: '6px 12px',
+      borderRadius: '6px',
+      fontSize: '13px',
+      fontWeight: '500',
+      color: 'rgb(17, 17, 17)',
+      backgroundColor: 'rgb(255, 255, 255)',
+    }
+    expect(styleSummary(styles)).toBe('flex col · gap 8px · pad 6px 12px · 13px/500 · r 6px · #111111')
+    expect(formatStyles(styles)).toEqual([
+      '布局：display: flex; flex-direction: column; gap: 8px',
+      '盒模型：padding: 6px 12px; border-radius: 6px',
+      '外观：font: 13px 500; color: #111111; background: #ffffff',
+    ])
+    expect(styleSummary({ fontSize: '13.3333px', padding: '6.0001px 12.6667px' })).toBe('pad 6px 12.7px · 13.3px')
+    const hint = { framework: 'react' as const, components: ['Toolbar', 'SaveButton'], file: 'apps/web/src/Toolbar.tsx', line: 42 }
+    expect(formatSourceHint(hint)).toBe('React · Toolbar > SaveButton (apps/web/src/Toolbar.tsx:42)')
+    expect(sourceBadge(hint)).toBe('SaveButton · Toolbar.tsx:42')
+  })
+
+  it('measures spacing between separated and nested elements in true CSS pixels, and places popovers inside bounds', () => {
+    const a = { x: 10, y: 20, width: 100, height: 40 }
+    const b = { x: 126, y: 20, width: 80, height: 40 }
+    expect(measureDistance(a, b, 1)).toEqual([{ axis: 'x', x1: 110, y1: 40, x2: 126, y2: 40, distance: 16 }])
+    // At 0.5 preview scale, 16 panel px equals 32 true CSS px.
+    expect(measureDistance(a, b, 0.5)[0]?.distance).toBe(32)
+    const inner = { x: 20, y: 30, width: 60, height: 20 }
+    expect(measureDistance(a, inner, 1).map(g => g.distance)).toEqual([10, 10, 10, 30])
+    expect(placePopover({ x: 10, y: 20, width: 80, height: 30 }, { width: 400, height: 500 }, { width: 280, height: 180 })).toEqual({
+      x: 10,
+      y: 58,
+    })
+    // Near bottom edge: flips above the anchor.
+    expect(placePopover({ x: 200, y: 400, width: 80, height: 30 }, { width: 400, height: 500 }, { width: 280, height: 180 })).toEqual({
+      x: 112,
+      y: 212,
+    })
+  })
+
+  it('builds enriched element & multi-pin batch drafts with user notes outside the untrusted page fence and redacts secrets', () => {
+    const pin1: DesignPin = {
+      id: 1,
+      kind: 'element',
+      point: { x: 10, y: 10 },
+      note: '把按钮左右间距加大到 16px',
+      target: {
+        url: 'http://localhost:5173/settings',
+        tag: 'button',
+        label: 'button#save',
+        selector: '#save',
+        text: '保存',
+        rect: { x: 10, y: 20, width: 60, height: 16 },
+        classes: `btn ${KEY}`,
+        attributes: { 'data-testid': 'save-btn' },
+        styles: { display: 'inline-flex', padding: '6px 12px', color: 'rgb(17, 17, 17)' },
+        html: '<button id="save">保存</button>',
+        source: { framework: 'react', components: ['Settings', 'SaveBtn'], file: 'src/Settings.tsx', line: 18 },
+        image: null,
+      },
+    }
+    const pin2: DesignPin = {
+      id: 2,
+      kind: 'region',
+      url: 'http://localhost:5173/settings',
+      rect: { x: 100, y: 40, width: 120, height: 80 },
+      note: '这一块卡片间距不对称',
+    }
+    const batch = designBatchDraft([pin1, pin2], 0.5)!
+    expect(batch.redacted).toBe(true)
+    expect(batch.text).toContain('元素 · #1 button (SaveBtn)「保存」（页面提供的内容）')
+    expect(batch.text).toContain('源码：React · Settings > SaveBtn (src/Settings.tsx:18)')
+    expect(batch.text).toContain('类名：btn [已隐藏]')
+    expect(batch.text).toContain('尺寸：120 × 32')
+    expect(batch.text).toContain('布局：display: inline-flex')
+    expect(batch.text).toContain('结构：<button id="save">保存</button>')
+    expect(batch.text).toContain('```\n\n#1 把按钮左右间距加大到 16px')
+    expect(batch.text).toContain('页面区域 · #2 240 × 160（页面提供的内容）')
+    expect(batch.text).toContain('```\n\n#2 这一块卡片间距不对称')
+
+    // Sensitive target omits text & HTML completely.
+    const sensitive = elementDraft({
+      url: 'http://localhost:5173/login',
+      tag: 'input',
+      selector: '#password',
+      text: 'should-not-appear',
+      rect: { x: 0, y: 0, width: 200, height: 32 },
+      html: '<input value="nope">',
+      sensitive: true,
+    })
+    expect(sensitive.text).toContain('文字：[敏感字段已省略]')
+    expect(sensitive.text).not.toContain('should-not-appear')
+    expect(sensitive.text).not.toContain('结构：')
+    expect(regionDraft(pin2, { scale: 1 }).text).toContain('页面区域 · 120 × 80（页面提供的内容）')
+  })
+
+  it('draws monochrome numbered boxes onto an overview canvas clamped inside image bounds', () => {
+    const rects: Array<[number, number, number, number]> = []
+    const texts: Array<[string, number, number]> = []
+    const pen: OverviewPen = {
+      lineWidth: 1,
+      strokeStyle: '',
+      fillStyle: '',
+      font: '',
+      textAlign: '',
+      textBaseline: '',
+      strokeRect: (x, y, w, h) => rects.push([x, y, w, h]),
+      beginPath: () => {},
+      arc: () => {},
+      fill: () => {},
+      stroke: () => {},
+      fillText: (text, x, y) => texts.push([text, x, y]),
+    }
+    drawDesignOverview(
+      pen,
+      [
+        { x: 0, y: 0, width: 50, height: 20 },
+        { x: 100, y: 60, width: 80, height: 30 },
+      ],
+      { width: 800, height: 600 },
+      400,
+    )
+    // Two rects × (halo + ink border) = 4 strokeRect calls; badges 1 and 2 drawn inside frame.
+    expect(rects).toHaveLength(4)
+    expect(rects[0]).toEqual([0, 0, 100, 40])
+    expect(texts.map(([t]) => t)).toEqual(['1', '2'])
+    expect(texts[0]![1]).toBeGreaterThan(0)
+    expect(texts[0]![2]).toBeGreaterThan(0)
+    expect(imageName('标注总览', 'http://localhost:5173/app')).toBe('标注总览-localhost-5173-app.png')
   })
 })
