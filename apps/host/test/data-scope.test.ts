@@ -320,14 +320,59 @@ describe('private sessions for a `files` device', () => {
     hosts.push(t)
     const owner = await t.enroll({ listener: 'unix' })
     const browser = await t.enroll({ scopes: ['view', 'run'] })
-    const { sessionId } = await owner.json<{ sessionId: string }>('tasks', {
-      method: 'POST',
-      body: { prompt: 'Private plan', requestId: randomUUID(), customAgentId: 'general' },
-    })
-    await expect.poll(async () => (await owner.json<TaskDetail>(`tasks/${sessionId}`)).summary.status, SLOW).toBe('idle')
-    const alone = { owner: await owner.json<AppSnapshot>('snapshot'), browser: await browser.json<AppSnapshot>('snapshot') }
-    expect(alone.owner.tasks.map(task => task.id)).toContain(sessionId)
-    expect(alone.browser.tasks.map(task => task.id)).not.toContain(sessionId)
+    const setupListed = vi.spyOn(t.host.bridge, 'listTasksProven')
+    const controller = new AbortController()
+    const events = await owner.request('events', { signal: controller.signal })
+    let seenRevision = 0
+    const reading = (async () => {
+      const reader = events.body!.getReader()
+      const decoder = new TextDecoder()
+      let buffer = ''
+      for (;;) {
+        const next = await reader.read()
+        if (next.done) return
+        buffer += decoder.decode(next.value, { stream: true })
+        for (let end = buffer.indexOf('\n'); end >= 0; end = buffer.indexOf('\n')) {
+          const line = buffer.slice(0, end).trim()
+          buffer = buffer.slice(end + 1)
+          if (!line.startsWith('data:')) continue
+          try {
+            const parsed = JSON.parse(line.slice(5)) as { revision?: number }
+            if (typeof parsed.revision === 'number' && parsed.revision > seenRevision) seenRevision = parsed.revision
+          } catch {
+            /* ignore non-JSON frames */
+          }
+        }
+      }
+    })().catch(() => {})
+    let sessionId: string
+    let alone: { owner: AppSnapshot; browser: AppSnapshot }
+    try {
+      ;({ sessionId } = await owner.json<{ sessionId: string }>('tasks', {
+        method: 'POST',
+        body: { prompt: 'Private plan', requestId: randomUUID(), customAgentId: 'general' },
+      }))
+      await expect.poll(async () => (await owner.json<TaskDetail>(`tasks/${sessionId}`)).summary.status, SLOW).toBe('idle')
+      alone = { owner: await owner.json<AppSnapshot>('snapshot'), browser: await browser.json<AppSnapshot>('snapshot') }
+      expect(alone.owner.tasks.map(task => task.id)).toContain(sessionId)
+      expect(alone.browser.tasks.map(task => task.id)).not.toContain(sessionId)
+      // Wait for the setup turn's debounced flush and background notification reconcile so they cannot collide with the spy below.
+      expect(alone.owner.revision).toBeTypeOf('number')
+      await expect.poll(() => seenRevision, SLOW).toBeGreaterThanOrEqual(alone.owner.revision!)
+    } finally {
+      controller.abort()
+      await reading
+    }
+    try {
+      for (let index = 0; index < setupListed.mock.results.length;) {
+        const pending = setupListed.mock.results.slice(index)
+        index = setupListed.mock.results.length
+        await Promise.allSettled(pending.map(item => item.value))
+        await new Promise(resolve => setTimeout(resolve, 10))
+      }
+    } finally {
+      setupListed.mockRestore()
+    }
 
     // A listing that waits on its harnesses, as one reading sessions from disk or another process does: here until every
     // reader has asked for its own listing, or long enough for all of them to have arrived.

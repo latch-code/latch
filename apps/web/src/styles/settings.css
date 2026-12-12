@@ -2605,20 +2605,10 @@
   font-size: var(--fs-ui);
 }
 
-.computers-ssh-bootstrap {
-  display: inline-flex;
-  align-items: flex-start;
-  gap: var(--sp-8);
+.computers-ssh-bootstrap .ui-check-label {
   color: var(--muted);
   font-size: var(--fs-caption);
   line-height: var(--lh-caption-para);
-  cursor: pointer;
-}
-
-.computers-ssh-bootstrap > input {
-  margin-top: 2px;
-  flex-shrink: 0;
-  accent-color: var(--accent);
 }
 
 .computers-ssh-host-key {
@@ -2633,7 +2623,7 @@
 .computers-ssh-host-key > code {
   padding: var(--sp-4) var(--sp-8);
   border-radius: var(--r-6);
-  background: var(--surface-2, var(--hover));
+  background: var(--hover);
   color: var(--ink);
   font-size: var(--fs-caption);
   overflow-wrap: anywhere;

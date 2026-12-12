@@ -1,6 +1,17 @@
 import { Fragment, useEffect, useId, useState, type ReactNode } from 'react'
 
-import { Button, Collapse, CopyGlyph, FileGlyph, InlineNotice, StatusWord, LaptopGlyph, TerminalGlyph, Tooltip } from '@latch-code/ui'
+import {
+  Button,
+  Checkbox,
+  Collapse,
+  CopyGlyph,
+  FileGlyph,
+  InlineNotice,
+  StatusWord,
+  LaptopGlyph,
+  TerminalGlyph,
+  Tooltip,
+} from '@latch-code/ui'
 import { ConfirmDialog } from '../components/overlays.tsx'
 import { describeAddFailure, describeFailure } from '../core/securityCopy.ts'
 import { computerState } from '../core/computers.ts'
@@ -62,13 +73,13 @@ const COPY = defineCopy(
     sshPassphraseNeeded: '需要输入私钥口令',
     sshOtpNeeded: '需要输入动态验证码',
     sshAuthRetry: '认证未通过，请重新输入',
-    sshHostKeyPending: '首次连接，请核对主机指纹',
+    sshHostKeyPending: '首次连接，请核对主机密钥',
     sshPasswordPlaceholder: '输入 SSH 登录密码',
     sshPassphrasePlaceholder: '输入 SSH 私钥口令',
     sshOtpPlaceholder: '输入动态验证码（2FA / OTP）',
     sshContinue: '继续',
     sshBootstrapKey: '同时配置免密公钥，用于后台隧道与断线自动重连（不保存密码）',
-    sshHostKeyLead: '这台 Mac 尚未记录该主机密钥，确认指纹无误后再继续：',
+    sshHostKeyLead: '这台 Mac 尚未记录该主机密钥，核对无误后再继续：',
     sshTrustHost: '信任并继续',
   },
   {
@@ -275,15 +286,13 @@ function SshPromptPanel({ prompt, api }: { prompt: SshPromptView; api: ShellComp
         </Button>
       </div>
       {prompt.kind === 'password' && prompt.canBootstrapKey && (
-        <label className="computers-ssh-bootstrap">
-          <input
-            type="checkbox"
-            checked={installKey}
-            disabled={submitting}
-            onChange={event => setInstallKey(event.currentTarget.checked)}
-          />
-          <span>{COPY.sshBootstrapKey}</span>
-        </label>
+        <Checkbox
+          className="computers-ssh-bootstrap"
+          label={COPY.sshBootstrapKey}
+          checked={installKey}
+          disabled={submitting}
+          onChange={event => setInstallKey(event.currentTarget.checked)}
+        />
       )}
     </div>
   )

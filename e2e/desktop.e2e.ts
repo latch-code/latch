@@ -691,6 +691,7 @@ describe.skipIf(latchEnv(process.env, 'ELECTRON_E2E') !== '1' || process.platfor
           'cancelAdd',
           'sshHosts',
           'addOverSsh',
+          'answerSshPrompt',
           'trustCertificate',
           'remove',
         ],

@@ -4384,7 +4384,14 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
     type SnapshotReads = [Awaited<ReturnType<HarnessHub['listTasksProven']>>, HostView, Awaited<ReturnType<typeof appRoutes.summaries>>]
     /** The snapshot read in progress, if any: `touched` holds the sessions that changed alone since it began. */
     let snapshotReads:
-      | { revision: number; generation: number; asOf: string; touched: Set<string>; reads: Promise<SnapshotReads> }
+      | {
+          revision: number
+          generation: number
+          asOf: string
+          touched: Set<string>
+          listing: Promise<Awaited<ReturnType<HarnessHub['listTasksProven']>>>
+          reads: Promise<SnapshotReads>
+        }
       | undefined
     /** Moves on with every change that is not one session's alone, so a snapshot read that began before it is not shared. */
     let listGeneration = 0
@@ -12365,8 +12372,9 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
         }
       }
       const asOf = hostTime()
-      const reads = Promise.all([hub!.listTasksProven(), hostView(), appRoutes.summaries()])
-      const entry = { revision: at, generation: listGeneration, asOf, touched: new Set<string>(), reads }
+      const listing = hub!.listTasksProven()
+      const reads = Promise.all([listing, hostView(), appRoutes.summaries()])
+      const entry = { revision: at, generation: listGeneration, asOf, touched: new Set<string>(), listing, reads }
       snapshotReads = entry
       const done = () => {
         if (snapshotReads === entry) snapshotReads = undefined
@@ -14766,7 +14774,15 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
 
     async function reconcileNotifications(preloadedTasks?: readonly TaskSummary[]): Promise<boolean> {
       try {
-        const listedTasks = preloadedTasks ?? (await harnessHub.listTasksProven()).tasks.map(questionSummary)
+        if (closing) return false
+        const listedTasks =
+          preloadedTasks
+          ?? (
+            await (snapshotReads && snapshotReads.generation === listGeneration && snapshotReads.touched.size === 0
+              ? snapshotReads.listing
+              : harnessHub.listTasksProven())
+          ).tasks.map(questionSummary)
+        if (closing) return false
         const rawApprovals = [...harnessHub.approvals()]
         const reported = new Set(rawApprovals.map(approval => approval.sessionId))
         for (const task of listedTasks) {
