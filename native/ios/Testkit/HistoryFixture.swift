@@ -15,8 +15,8 @@ func phoneHistoryFixture(_ input: [String: Any]) throws -> [String: Any] {
     func view(_ view: PhoneHistoryListView) -> String {
         switch view {
         case .loading: "loading"
-        case let .empty(others): "empty \(others)"
-        case let .rows(rows, others, truncated): "rows \(rows.map(\.handle).joined(separator: ",")) \(others) \(truncated)"
+        case let .ready(list):
+            list.rows.isEmpty ? "empty \(list.otherFolders)" : "rows \(list.rows.map(\.handle).joined(separator: ",")) \(list.otherFolders) \(list.truncated)"
         case .notSupported: "not-supported"
         case .login: "login"
         case let .failed(words): "failed \(words)"
@@ -43,6 +43,13 @@ func phoneHistoryFixture(_ input: [String: Any]) throws -> [String: Any] {
     let project = value["project"]
     let message = value["message"]
     let fold = PhoneHistory.fold(message)
+    let summaries = value["moreLists"].array.map { raw -> [String] in
+        guard case let .ready(found) = PhoneHistory.listView(PhoneHistory.list(raw)) else { return [] }
+        return (found.rows.isEmpty ? [found.emptyTitle("Codex")] : []) + found.notices
+    }
+    func confirms(_ requestId: String, taskId: String) -> Bool {
+        PhoneHistory.confirmedTask(.object(["requestId": .string(requestId), "taskId": .string(taskId)]), for: first) != nil
+    }
     return [
         "entries": value["snapshots"].array.map { entry(PhoneHistory.entry($0, workspaceId: $0["choose"].string)) },
         "targets": targets(PhoneHistory.targets(catalog, sourceId: "codex")),
@@ -60,6 +67,9 @@ func phoneHistoryFixture(_ input: [String: Any]) throws -> [String: Any] {
         "folders": (list?.rows ?? []).map { PhoneHistory.folder($0, primary: PhoneHistory.primaryName(project)) },
         "imported": (list?.rows ?? []).map { $0.importedTaskId ?? "" },
         "others": [PhoneHistory.othersWords(0) ?? "", PhoneHistory.othersWords(2) ?? ""],
+        "summaries": summaries,
+        "useUnknown": preview?.useUnknown ?? false,
+        "confirmed": [confirms(first.requestId, taskId: "task-1"), confirms("another", taskId: "task-1"), confirms(first.requestId, taskId: "../task")],
         "preview": [preview?.meta ?? "", preview?.messages.map { $0.role == .tool ? $0.toolWords : $0.text + ($0.clipped ? " …" : "") } ?? [], preview?.truncated ?? false,
             PhoneHistory.preview(.object(["previewId": .string("hp_../x")])) == nil] as [Any],
         "previewFailures": ["history-session-busy", "history-handle-expired", "harness-unavailable"].map { code -> String in
@@ -87,7 +97,8 @@ func phoneHistoryFixture(_ input: [String: Any]) throws -> [String: Any] {
             let rebuild = PhoneHistory.retryAnswered((try? PhoneHistory.rebuildWrite(fromTaskId: "task-1", harnessId: "pi")) ?? first)
             return [preview(refusal("history-already-imported", .object(["taskId": .string("task-9")]))), preview(refusal("history-already-imported")),
                 preview(refusal("history-session-busy")), preview(refusal("history-handle-expired")), preview(refusal("task-deleted")),
-                rebuild(refusal("history-handle-expired")), rebuild(refusal("task-deleted"))]
+                rebuild(refusal("history-handle-expired")), rebuild(refusal("task-deleted")),
+                preview(refusal("history-already-imported", .object(["taskId": .string("../task")])))]
         }(),
         "outcomes": [outcome(PhoneHistory.outcome(refusal("history-already-imported", .object(["taskId": .string("task-9")])))),
             outcome(PhoneHistory.outcome(refusal("history-session-busy"))), outcome(PhoneHistory.outcome(refusal("history-handle-expired"))),

@@ -3,8 +3,7 @@ import Foundation
 /**
  * 接入已有会话 (docs/HARNESSES.md#接入已有会话), as the web's `history/model.ts` draws it: whether the new session offers it,
  * the list's and the preview's states, the Harness an import continues in, the write it sends and how its answer reads.
- * Display only: the Host checks every step again. Everything comes from the Harness's own ACP adapter; Latch never reads
- * a CLI's storage, and an imported session is private from the start.
+ * Display only: the Host checks every step again. An imported session is private from the start.
  */
 
 /** A Harness of the project that lists its own earlier sessions, ready to do it. */
@@ -48,12 +47,25 @@ public struct PhoneHistoryList: Equatable, Sendable {
     public let rows: [PhoneHistoryRow]
     public let otherFolders: Int
     public let truncated: Bool
+    public let matched: Int?
+    public let withheld: Int
+
+    public func emptyTitle(_ source: String) -> String {
+        truncated ? "最近读取的 \(source) 会话中没有匹配项" : "主文件夹里没有可接入的 \(source) 会话"
+    }
+    public var notices: [String] {
+        var words: [String] = []
+        if let matched, matched > rows.count { words.append("本次找到 \(matched) 个会话，只显示最近 \(rows.count) 个") }
+        if truncated { words.append("只读取了部分会话，可能还有更早的记录") }
+        if withheld > 0 { words.append("另有 \(withheld) 个带额外目录授权的会话未列出") }
+        if let others = PhoneHistory.othersWords(otherFolders) { words.append(others) }
+        return words
+    }
 }
 
 public enum PhoneHistoryListView: Equatable, Sendable {
     case loading
-    case empty(otherFolders: Int)
-    case rows([PhoneHistoryRow], otherFolders: Int, truncated: Bool)
+    case ready(PhoneHistoryList)
     case notSupported
     /** `agent-auth-required`: the Harness has to log in on the Mac first. */
     case login
@@ -80,6 +92,7 @@ public struct PhoneHistoryPreview: Equatable, Sendable {
     public let turns: Int
     public let messages: [PhoneHistoryMessage]
     public let truncated: Bool
+    public let useUnknown: Bool
     /** 「model · N 轮」 above the messages. */
     public var meta: String { [model, "\(turns) 轮"].compactMap { $0 }.joined(separator: " · ") }
 }
@@ -167,7 +180,7 @@ public struct PhoneHistoryRead: Equatable, Sendable {
 public enum PhoneHistory {
     public static let entryWords = "接入已有会话"
     public static func lockedWords(computer: String) -> String {
-        "接入的会话只对能看项目文件的设备可见。在 \(computer) 上的 Latch 里，为这台设备开启「可以看项目文件」后可用。"
+        "接入的会话只对能看私有内容的设备可见。在 \(computer) 上的 Latch 里，为这台设备开启「也能看私有内容」后可用。"
     }
     public static let busyWords = "这个会话正在别处使用"
     public static func busyDetail(_ from: String) -> String { "先在那里退出（例如终端里的 \(from)），再回来接入。Latch 不会接管正在使用的会话。" }
@@ -234,7 +247,8 @@ public enum PhoneHistory {
             return PhoneHistoryRow(handle: handle, title: String((row["title"].string ?? "").prefix(200)), updatedAt: row["updatedAt"].string,
                 subdir: String((row["subdir"].string ?? "").prefix(512)), importedTaskId: taskId)
         }
-        return PhoneHistoryList(rows: rows, otherFolders: Int(min(value["otherFolders"].integer ?? 0, 100_000)), truncated: value["truncated"].bool)
+        return PhoneHistoryList(rows: rows, otherFolders: Int(min(value["otherFolders"].integer ?? 0, 100_000)), truncated: value["truncated"].bool,
+            matched: value["matched"].integer.map { Int(min($0, 100_000)) }, withheld: Int(min(value["withheld"].integer ?? 0, 100_000)))
     }
     public static func listView(_ list: PhoneHistoryList?, failure: NativeHostRefusal? = nil, error: String? = nil) -> PhoneHistoryListView {
         if let failure {
@@ -244,8 +258,7 @@ public enum PhoneHistory {
         }
         if let error { return .failed(error) }
         guard let list else { return .loading }
-        if list.rows.isEmpty { return .empty(otherFolders: list.otherFolders) }
-        return .rows(list.rows, otherFolders: list.otherFolders, truncated: list.truncated)
+        return .ready(list)
     }
     /** Where a row's session started, relative to the primary folder; the folder's own name for the folder itself. */
     public static func folder(_ row: PhoneHistoryRow, primary: String) -> String {
@@ -258,11 +271,7 @@ public enum PhoneHistory {
         return path.split(separator: "/").last.map(String.init) ?? project["name"].string ?? ""
     }
     public static func othersWords(_ count: Int) -> String? { count > 0 ? "另有 \(count) 个在项目的其他文件夹里 · 尚未支持" : nil }
-    /** Codex's own listing is of its current model provider; no other Harness that lists has such a limit. */
-    public static func scopeDetail(_ source: PhoneHistorySource) -> String {
-        let scope = "只列出在这个项目主文件夹（或它下面）开始的会话，不加载内容。"
-        return source.mark == "codex" ? "\(scope)\(source.label) 只列出它当前模型服务下的会话。" : scope
-    }
+    public static let scopeDetail = "只列出在这个项目主文件夹或其子文件夹里开始的会话，不加载内容。"
 
     // MARK: the preview
 
@@ -273,7 +282,7 @@ public enum PhoneHistory {
             return PhoneHistoryMessage(role: role, text: String((message["text"].string ?? "").prefix(4096)), status: message["status"].string, clipped: message["clipped"].bool)
         }
         return PhoneHistoryPreview(previewId: id, title: String((value["title"].string ?? "").prefix(200)), model: value["model"].string,
-            turns: Int(min(value["turns"].integer ?? 0, 100_000)), messages: messages, truncated: value["truncated"].bool)
+            turns: Int(min(value["turns"].integer ?? 0, 100_000)), messages: messages, truncated: value["truncated"].bool, useUnknown: value["useUnknown"].bool)
     }
     public static func previewFailure(_ refusal: NativeHostRefusal) -> PhoneHistoryFailure {
         if refusal.code == "history-session-busy" { return .busy }
@@ -343,14 +352,14 @@ public enum PhoneHistory {
     public static func retryAnswered(_ write: NativePendingWrite) -> @Sendable (NativeHostRefusal) -> Bool {
         let preview = ((try? NativeJSON.decode(write.body))?["previewId"].string) != nil
         return { refusal in
-            if refusal.code == "history-already-imported" { return refusal.details["taskId"].string != nil }
+            if refusal.code == "history-already-imported" { return importedTask(refusal.details) != nil }
             if refusal.code == "task-deleted" { return true }
             return preview && refusal.code == "history-handle-expired"
         }
     }
     /** `retry`: the refused write had been sent before without an answer. */
     public static func outcome(_ refusal: NativeHostRefusal, retry: Bool = false) -> PhoneImportOutcome {
-        if refusal.code == "history-already-imported", let taskId = refusal.details["taskId"].string, LinkBytes.matches(taskId, "[A-Za-z0-9_-]{1,160}") {
+        if refusal.code == "history-already-imported", let taskId = importedTask(refusal.details) {
             return .open(taskId: taskId)
         }
         if retry && refusal.code == "task-deleted" { return .deletedSince }
@@ -366,6 +375,10 @@ public enum PhoneHistory {
     }
     public static func importedTask(_ value: NativeJSON) -> String? {
         value["taskId"].string.flatMap { LinkBytes.matches($0, "[A-Za-z0-9_-]{1,160}") ? $0 : nil }
+    }
+    public static func confirmedTask(_ value: NativeJSON, for write: NativePendingWrite) -> String? {
+        guard isImport(write), value["requestId"].string == write.requestId else { return nil }
+        return importedTask(value)
     }
 
     // MARK: the session

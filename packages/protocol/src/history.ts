@@ -26,6 +26,8 @@ export interface HistoryRow {
 /** `POST /history/list` `{ projectId, harnessId }`. */
 export interface HistoryList {
   rows: HistoryRow[]
+  /** Matches within the scan before the Host capped the visible rows. Present when more matched. */
+  matched?: number
   /** Sessions in the project's other folders, which cannot be brought in yet; never their titles. */
   otherFolders: number
   /**

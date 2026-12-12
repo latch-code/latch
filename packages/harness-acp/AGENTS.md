@@ -1,8 +1,8 @@
 # @latch-code/harness-acp
 
-`createAcpAgentPlugin` 注册 Driver。`src/runtime.ts` 管会话、启动指纹与权限；`wires/` 进程，`protocol.ts` ACP v1，`profiles/` 权限预设（`protocol/src/agent-presets.ts`）。
+`createAcpAgentPlugin` 注册 Driver。`src/runtime.ts` 管会话、指纹与权限，`wires/` 进程，`protocol.ts` ACP v1，`profiles/` 权限预设。
 
-node，依赖 `@latch-code/{protocol,sdk,core}`（core 只用 `./node-kit`、`./file-tracking` 与 `./run-end`）、`zod`；`@cursor/sdk` 只在运行器进程。仅 Host 经 `src/index.ts` 引用。
+Node，依赖 `@latch-code/{protocol,sdk,core}`（core 限 `./node-kit`、`./file-tracking`、`./run-end`）、`zod`。`@cursor/sdk` 限运行器进程。仅 Host 经 `src/index.ts` 引用。
 
 不变量：
 
@@ -16,7 +16,8 @@ node，依赖 `@latch-code/{protocol,sdk,core}`（core 只用 `./node-kit`、`./
 - 探测只做 initialize（`loginStatus`、`programVersion` 另跑，`loginRequest` 不开会话），同一命令、环境与指纹，20 秒内结束并等进程停止；不发提示词，authMethods 不算未登录证据（`test/probe.test.ts`）。
 - 终端登录只跑会话的程序；登录推送只读 `kind`、`label`（`test/auth.test.ts`）。
 - 新持久字段可选并入 `src/store.ts`。技能和扩展路径不存不发。Team 核父轮、父关系。
-- 绑定时只采用本次请求中匹配 ACP 会话的最新有效命令报告；空列表撤下旧命令。
+- 绑定只认本请求本会话最新有效命令报告，空表撤旧命令。
+- Codex 历史按时间归并去重后限量，逐条重放输入。
 - 上下文仅存白名单计数。
 - DSH 文字委托独占一轮进程，投递前核对模式、guard 版本与本次执行，先审计再投递。
 - 首轮材料、MCP 与查项目算外部来源。

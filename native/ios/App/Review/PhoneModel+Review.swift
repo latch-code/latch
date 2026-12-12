@@ -105,7 +105,9 @@ extension PhoneModel {
             return
         }
         if PhoneHistory.isImport(request) {
+            let current = historySelection()
             let (outcome, retry) = await importHistory(request)
+            guard current() else { return }
             switch outcome {
             case let .done(value): if let taskId = PhoneHistory.importedTask(value) { flushHistoryCloses(); await openImported(taskId) }
             case let .refused(refusal):

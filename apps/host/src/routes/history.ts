@@ -33,7 +33,7 @@ export function createHistoryRoutes(context: RouteContext, deps: HistoryRouteDep
         json(res, await history.list(caller, body))
       } else if (path === `${ROOT}/previews` && method === 'POST') {
         const body = await jsonBody(req, BODY_LIMIT)
-        json(res, await history.preview(caller, body), 201)
+        json(res, await history.preview(caller, body, res), 201)
       } else if (PREVIEW.test(path) && method === 'DELETE') {
         await history.closePreviewOf(caller, PREVIEW.exec(path)![1]!)
         res.writeHead(204).end()

@@ -56,10 +56,11 @@ const proposing: HarnessPlugin = {
 }
 
 async function fixture() {
-  const t = await startTestHost({ demo: false })
-  cleanups.push(() => t.close())
   const root = await mkdtemp(join(tmpdir(), 'latch-work-threads-'))
   cleanups.push(() => rm(root, { recursive: true, force: true }))
+  // Cleanups run in reverse. Stop the fake agent before removing its state file.
+  const t = await startTestHost({ demo: false })
+  cleanups.push(() => t.close())
   const owner = await t.enroll({ listener: 'unix' })
   await owner.confirmedJson('agents', {
     body: {

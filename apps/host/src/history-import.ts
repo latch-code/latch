@@ -30,6 +30,7 @@ const MAX_RECEIPTS = 10_000
 /** A row's handle and a preview's load live this long. */
 export const HISTORY_HANDLE_MS = 10 * 60_000
 export const HISTORY_ROWS = 50
+const DEVICE_LISTS = 8
 /** Directories of sessions a driver withholds that one listing counts; the driver sends at most as many. */
 const HISTORY_WITHHELD = 500
 export const PREVIEW_MESSAGES = 40
@@ -73,6 +74,7 @@ const receiptSchema = z.strictObject({
   mode: z.enum(['native', 'text']),
   state: z.enum(['pending', 'done']),
   workspaceId: projectIdText.optional(),
+  store: z.string().min(1).max(200).optional(),
   agentSessionId: z.string().min(1).max(512).optional(),
   cwd: z.string().min(1).max(4096).optional(),
   fromTaskId: z.string().min(1).max(256).optional(),
@@ -117,6 +119,15 @@ export class HistoryReceipts {
     return receipt && structuredClone(receipt)
   }
 
+  pendingFor(taskId: string, imported: ImportedMeta): Receipt | undefined {
+    for (const receipt of this.receipts.values()) {
+      if (receipt.state !== 'pending' || receipt.mode !== imported.mode) continue
+      if (receipt.mode === 'native' ? receipt.taskId === taskId : receipt.payloadHash === imported.payloadHash)
+        return structuredClone(receipt)
+    }
+    return undefined
+  }
+
   put(receipt: Receipt): Promise<void> {
     return this.change(next => {
       next.delete(receipt.requestId)
@@ -154,6 +165,7 @@ export class HistoryReceipts {
 interface Source {
   deviceId: string
   harnessId: string
+  store: string
   workspaceId: string
   agentSessionId: string
   /** As the harness listed it. */
@@ -165,6 +177,7 @@ interface Source {
 interface Preview {
   previewId: string
   source: Source
+  bridge: Bridge
   load: ExternalSessionLoad
   timer: NodeJS.Timeout
 }
@@ -176,6 +189,7 @@ export interface HistoryProject {
 
 export interface HistoryDeps {
   hasAccountDirectory(id: string): boolean
+  turnPending(sessionId: string): boolean
   /** A saved project, or undefined. */
   project(id: string): HistoryProject | undefined
   /** Refuses a project whose folders are gone or disabled, as a new session would be refused. */
@@ -186,7 +200,15 @@ export interface HistoryDeps {
    */
   startText(
     caller: DeviceCaller,
-    input: { requestId: string; seed: string; harnessId: string; workspaceId: string; title: string; privateFrom: string },
+    input: {
+      requestId: string
+      seed: string
+      harnessId: string
+      workspaceId: string
+      title: string
+      privateFrom: string
+      historyImport: ImportedMeta
+    },
     res: ServerResponse,
   ): Promise<{ sessionId: string }>
 }
@@ -233,9 +255,16 @@ export function textSeed(
   messages: readonly Message[],
   label: string,
 ): { text: string; prefixLength: number; truncated: boolean } | undefined {
+  // Cut before filtering: the boundary may be an attachment-only turn, and the first question also supplies the heading.
+  const start = messages.findLastIndex(message => message.role === 'user' && message.freshContext)
   const kept = messages
+    .slice(Math.max(0, start))
     .filter(message => (message.role === 'user' || message.role === 'assistant') && message.text.trim())
-    .map((message, index) => ({ id: `m${index}`, role: message.role, text: redactKnownSecrets(message.text) }))
+    .map((message, index) => ({
+      id: `m${index}`,
+      role: message.role,
+      text: redactKnownSecrets(message.accountSeed ? message.text.slice(message.accountSeed.prefixLength) : message.text),
+    }))
   if (!kept.length) return undefined
   const detail = { summary: { id: 'history', status: 'idle' }, messages: kept } as unknown as TaskDetail
   const seed = forkSeed(
@@ -247,8 +276,9 @@ export function textSeed(
 }
 
 export class HistoryImports {
-  private readonly sources = new Map<string, Source>()
+  private readonly listings = new Map<string, Array<{ expiresAt: number; sources: Map<string, Source> }>>()
   private readonly previews = new Map<string, Preview>()
+  private closed = false
   private readonly inflight = new Map<string, { payloadHash: string; promise: Promise<HistoryImportResult> }>()
   /** Imports of one external session run one after another. */
   private readonly serials = new Map<string, Promise<unknown>>()
@@ -272,6 +302,8 @@ export class HistoryImports {
   }
 
   close(): void {
+    this.closed = true
+    this.listings.clear()
     for (const preview of this.previews.values()) void this.closePreview(preview)
   }
 
@@ -323,16 +355,8 @@ export class HistoryImports {
   }
 
   /** The Latch session already brought in from this external session, if it still exists. */
-  private async importedBy(from: string, agentSessionId: string): Promise<string | undefined> {
-    const store = this.storeOf(from)
-    for (const { sessionId, imported } of this.hub.importedSessions()) {
-      if (!this.sameSource(imported, store, agentSessionId)) continue
-      const exists = await this.hub.harnessOf(sessionId).then(
-        () => true,
-        () => false,
-      )
-      if (exists) return sessionId
-    }
+  private importedBy(store: string, agentSessionId: string): string | undefined {
+    for (const [sessionId, imported] of this.hub.importedSessions()) if (this.sameSource(imported, store, agentSessionId)) return sessionId
     return undefined
   }
 
@@ -341,6 +365,7 @@ export class HistoryImports {
     const input = listBody.parse(body)
     const project = await this.usableProject(input.projectId)
     const bridge = this.bridge(input.harnessId)
+    const store = this.storeOf(input.harnessId)
     if (!bridge.listExternalSessions) throw new AppError(409, 'history-not-supported', '这个 Harness 不能接入已有会话。')
     await this.context.audited({
       action: 'history.list',
@@ -350,13 +375,22 @@ export class HistoryImports {
     })
     this.allData(caller)
     // One listing process per harness at a time.
-    const listed = await this.serial(`list\n${input.harnessId}`, () => bridge.listExternalSessions!())
+    const listed = await this.serial(`list\n${input.harnessId}`, () => {
+      this.allData(caller)
+      return bridge.listExternalSessions!()
+    })
     this.allData(caller)
     const own = this.ownSessions(input.harnessId)
     const imported = new Map<string, string>()
-    for (const { sessionId, imported: record } of this.hub.importedSessions())
-      if (record.agentSessionId && this.sameSource(record, this.storeOf(input.harnessId), record.agentSessionId))
-        imported.set(record.agentSessionId, sessionId)
+    for (const [sessionId, record] of this.hub.importedSessions())
+      if (record.agentSessionId && this.sameSource(record, store, record.agentSessionId)) imported.set(record.agentSessionId, sessionId)
+    // A listing often has hundreds of rows in the same directory. Recheck paths on the next request.
+    const paths = new Map<string, string | undefined>()
+    const resolveDirectory = async (cwd: string) => {
+      if (typeof cwd !== 'string' || !isAbsolute(cwd)) return undefined
+      if (!paths.has(cwd)) paths.set(cwd, await realpath(cwd).catch(() => undefined))
+      return paths.get(cwd)
+    }
     const main = await realpath(project.folders[0]!.path)
     const others = (await Promise.all(project.folders.slice(1).map(folder => realpath(folder.path).catch(() => undefined)))).filter(
       (path): path is string => path !== undefined,
@@ -366,7 +400,7 @@ export class HistoryImports {
     for (const session of listed.sessions) {
       // A session Latch started is Latch's to continue, not to bring in.
       if (own.has(session.agentSessionId)) continue
-      const real = isAbsolute(session.cwd) ? await realpath(session.cwd).catch(() => undefined) : undefined
+      const real = await resolveDirectory(session.cwd)
       if (!real) continue
       if (within(main, real)) {
         const at = session.updatedAt ? Date.parse(session.updatedAt) : Number.NaN
@@ -389,19 +423,20 @@ export class HistoryImports {
     // What the driver will not load, counted only where a listed session would have shown: in the primary folder.
     let withheld = 0
     for (const { cwd } of (listed.withheld ?? []).slice(0, HISTORY_WITHHELD)) {
-      const real = typeof cwd === 'string' && isAbsolute(cwd) ? await realpath(cwd).catch(() => undefined) : undefined
+      const real = await resolveDirectory(cwd)
       if (real && within(main, real)) withheld++
     }
     found.sort((a, b) => b.at - a.at)
-    // A device's handles are those of its latest listing.
-    for (const [handle, source] of this.sources) if (source.deviceId === caller.device.id) this.sources.delete(handle)
-    this.expire()
+    this.allData(caller)
+    this.assertStore(input.harnessId, store)
+    const sources = new Map<string, Source>()
     const expiresAt = this.context.now() + HISTORY_HANDLE_MS
     const rows = found.slice(0, HISTORY_ROWS).map(({ agentSessionId, cwd, at: _at, ...row }) => {
       const handle = `hh_${randomBytes(16).toString('hex')}`
-      this.sources.set(handle, {
+      sources.set(handle, {
         deviceId: caller.device.id,
         harnessId: input.harnessId,
+        store,
         workspaceId: project.id,
         agentSessionId,
         cwd,
@@ -410,25 +445,50 @@ export class HistoryImports {
       })
       return { handle, ...row }
     })
-    return { rows, otherFolders, ...(withheld ? { withheld } : {}), scanned: listed.sessions.length, truncated: listed.truncated }
+    // Keep a bounded window of lists, including those still in use in another tab.
+    const now = this.context.now()
+    for (const [id, lists] of this.listings) {
+      while (lists.length && lists[0]!.expiresAt <= now) lists.shift()
+      if (!lists.length) this.listings.delete(id)
+    }
+    if (sources.size) {
+      const lists = this.listings.get(caller.device.id) ?? []
+      lists.push({ expiresAt, sources })
+      if (lists.length > DEVICE_LISTS) lists.shift()
+      this.listings.set(caller.device.id, lists)
+    }
+    return {
+      rows,
+      ...(found.length > rows.length ? { matched: found.length } : {}),
+      otherFolders,
+      ...(withheld ? { withheld } : {}),
+      scanned: listed.sessions.length,
+      truncated: listed.truncated,
+    }
   }
 
-  private expire(): void {
-    const now = this.context.now()
-    for (const [handle, source] of this.sources) if (source.expiresAt <= now) this.sources.delete(handle)
+  private assertStore(from: string, store: string): void {
+    if (this.closed || this.storeOf(from) !== store) throw new AppError(410, 'history-handle-expired', '会话来源已变化，请重新打开列表。')
   }
 
   private sourceOf(caller: DeviceCaller, handle: string): Source {
-    this.expire()
-    const source = this.sources.get(handle)
-    if (!source || source.deviceId !== caller.device.id) throw new AppError(410, 'history-handle-expired', '列表已过期，请重新打开。')
-    return source
+    for (const list of this.listings.get(caller.device.id) ?? []) {
+      const source = list.sources.get(handle)
+      if (source && source.expiresAt > this.context.now()) return source
+    }
+    throw new AppError(410, 'history-handle-expired', '列表已过期，请重新打开。')
   }
 
-  async preview(caller: DeviceCaller, body: unknown): Promise<HistoryPreview> {
+  async preview(caller: DeviceCaller, body: unknown, res: ServerResponse): Promise<HistoryPreview> {
     this.allData(caller)
     const { handle } = previewBody.parse(body)
+    return this.serial(`preview\n${caller.device.id}`, () => this.openPreview(caller, handle, res))
+  }
+
+  private async openPreview(caller: DeviceCaller, handle: string, res: ServerResponse): Promise<HistoryPreview> {
+    this.allData(caller)
     const source = this.sourceOf(caller, handle)
+    if (res.destroyed) throw new AppError(410, 'history-handle-expired', '预览已关闭。')
     const project = await this.usableProject(source.workspaceId)
     const bridge = this.bridge(source.harnessId)
     if (!bridge.loadExternalSession) throw new AppError(409, 'history-not-supported', '这个 Harness 不能接入已有会话。')
@@ -441,6 +501,9 @@ export class HistoryImports {
     this.allData(caller)
     // One preview per device: the agent holds the session while a load has it open.
     for (const preview of this.previews.values()) if (preview.source.deviceId === caller.device.id) await this.closePreview(preview)
+    this.allData(caller)
+    this.assertStore(source.harnessId, source.store)
+    if (res.destroyed) throw new AppError(410, 'history-handle-expired', '预览已关闭。')
     const load = await bridge.loadExternalSession({
       agentSessionId: source.agentSessionId,
       cwd: source.cwd,
@@ -450,6 +513,7 @@ export class HistoryImports {
     const previewId = `hp_${randomBytes(16).toString('hex')}`
     const preview: Preview = {
       previewId,
+      bridge,
       source: { ...source, expiresAt: this.context.now() + HISTORY_HANDLE_MS },
       load,
       timer: setTimeout(() => void this.closePreview(preview), HISTORY_HANDLE_MS),
@@ -458,6 +522,8 @@ export class HistoryImports {
     this.previews.set(previewId, preview)
     try {
       this.allData(caller)
+      this.assertStore(source.harnessId, source.store)
+      if (res.destroyed) throw new AppError(410, 'history-handle-expired', '预览已关闭。')
     } catch (error) {
       await this.closePreview(preview)
       throw error
@@ -484,8 +550,30 @@ export class HistoryImports {
     if (this.previews.get(preview.previewId) !== preview) return
     this.previews.delete(preview.previewId)
     clearTimeout(preview.timer)
-    const driver = this.hub.historyDrivers().find(item => item.id === preview.source.harnessId)
-    await driver?.bridge?.closeExternalSession?.(preview.load.loadId).catch(() => {})
+    await preview.bridge.closeExternalSession?.(preview.load.loadId).catch(() => {})
+  }
+
+  // Only the final receipt write failed. A native start reserves a task ID, a text start records its request hash.
+  private recoveredTask(receipt: Receipt): string | undefined {
+    if (receipt.state !== 'pending') return undefined
+    const imports = this.hub.importedSessions()
+    if (receipt.mode === 'native') return receipt.taskId && imports.has(receipt.taskId) ? receipt.taskId : undefined
+    for (const [id, record] of imports) if (record.mode === 'text' && record.payloadHash === receipt.payloadHash) return id
+    return undefined
+  }
+
+  private async finish(receipt: Receipt, taskId: string): Promise<HistoryImportResult> {
+    const { title: _title, cwd: _cwd, store: _store, ...kept } = receipt
+    await this.receipts.put({ ...kept, state: 'done', taskId })
+    return { requestId: receipt.requestId, taskId, mode: receipt.mode }
+  }
+
+  /** Preserve proof of creation before deleting the task. A pending retry would otherwise bring it back. */
+  async beforeDelete(taskId: string): Promise<void> {
+    const imported = this.hub.importedSessions().get(taskId)
+    if (!imported) return
+    const pending = this.receipts.pendingFor(taskId, imported)
+    if (pending) await this.finish(pending, taskId)
   }
 
   async receipt(caller: DeviceCaller, requestId: string): Promise<HistoryImportResult | { requestId: string; state: 'pending' }> {
@@ -495,6 +583,11 @@ export class HistoryImports {
     // Accepted but not on record yet (still queued behind another import of the source, or writing its audit): running.
     if (!receipt && this.inflight.has(key)) return { requestId: key, state: 'pending' }
     if (!receipt) throw new AppError(404, 'history-import-not-found', '没有这次接入的记录。')
+    if (!this.inflight.has(key)) {
+      const recovered = this.recoveredTask(receipt)
+      // A disabled driver or an unreadable task may still have a private marker, but cannot confirm a pending start.
+      if (recovered && (await this.hub.runSummary(receipt.harnessId, recovered))) return this.finish(receipt, recovered)
+    }
     if (receipt.state === 'pending' || !receipt.taskId) return { requestId: receipt.requestId, state: 'pending' }
     return { requestId: receipt.requestId, taskId: receipt.taskId, mode: receipt.mode }
   }
@@ -525,18 +618,25 @@ export class HistoryImports {
     if (known) {
       if (known.payloadHash !== payloadHash) throw new AppError(409, 'request-conflict', '同一个请求标识不能用于不同的接入')
       if (known.state === 'done' && known.taskId) {
-        const exists = await this.hub.harnessOf(known.taskId).then(
-          () => true,
-          () => false,
-        )
-        if (!exists) throw new AppError(410, 'task-deleted', '接入的会话已删除。')
+        if (!this.hub.importedSessions().has(known.taskId)) throw new AppError(410, 'task-deleted', '接入的会话已删除。')
         return { requestId: known.requestId, taskId: known.taskId, mode: known.mode }
       }
     }
     let preview: Preview | undefined
     const receipt: Receipt = known ?? (await this.newReceipt(caller, input, payloadHash, found => (preview = found)))
-    const sourceKey = receipt.agentSessionId ? `${receipt.from}\n${receipt.agentSessionId}` : `task\n${receipt.fromTaskId}`
-    return this.serial(sourceKey, () => this.run(caller, input, receipt, !known, preview, res))
+    if (receipt.agentSessionId) receipt.store ??= this.storeOf(receipt.from)
+    const sourceKey = receipt.agentSessionId ? canonicalJson([receipt.store, receipt.agentSessionId]) : `task\n${receipt.fromTaskId}`
+    return this.serial(sourceKey, async () => {
+      this.allData(caller)
+      const recovered = known && this.recoveredTask(receipt)
+      if (recovered) {
+        if (!(await this.hub.runSummary(receipt.harnessId, recovered)))
+          throw new AppError(503, 'harness-unavailable', '暂时无法核对接入的会话，请在 Harness 可用后重试。')
+        return this.finish(receipt, recovered)
+      }
+      const run = () => this.run(caller, receipt, !known, preview, res)
+      return receipt.fromTaskId ? this.hub.rebuildImported(receipt.fromTaskId, run) : run()
+    })
   }
 
   private async newReceipt(
@@ -553,24 +653,24 @@ export class HistoryImports {
       at: new Date(this.context.now()).toISOString(),
     }
     if (input.fromTaskId) {
-      const detail = await this.hub.detail(input.fromTaskId)
-      const imported = detail.summary.imported
+      const summary = await this.hub.detailSummary(input.fromTaskId)
+      const imported = summary.imported
       if (!imported || imported.mode !== 'native') throw new AppError(409, 'history-not-imported', '这个会话不是接入的会话。')
-      const harnessId = input.harnessId ?? detail.summary.harnessId
+      const harnessId = input.harnessId ?? summary.harnessId
       return {
         ...base,
         from: imported.from,
         harnessId,
         mode: 'text',
-        fromTaskId: detail.summary.id,
-        ...(detail.summary.workspaceId ? { workspaceId: detail.summary.workspaceId } : {}),
-        title: redactKnownSecrets(detail.summary.title).slice(0, TITLE_LIMIT),
+        fromTaskId: summary.id,
+        ...(summary.workspaceId ? { workspaceId: summary.workspaceId } : {}),
+        title: redactKnownSecrets(summary.title).slice(0, TITLE_LIMIT),
       }
     }
     let source: Source
     if (input.previewId) {
       const found = this.previews.get(input.previewId)
-      if (!found || found.source.deviceId !== caller.device.id)
+      if (!found || found.source.deviceId !== caller.device.id || found.source.expiresAt <= this.context.now())
         throw new AppError(410, 'history-handle-expired', '预览已过期，请重新打开。')
       using(found)
       source = found.source
@@ -580,6 +680,7 @@ export class HistoryImports {
     return {
       ...base,
       from: source.harnessId,
+      store: source.store,
       harnessId,
       mode,
       workspaceId: source.workspaceId,
@@ -606,7 +707,6 @@ export class HistoryImports {
 
   private async run(
     caller: DeviceCaller,
-    input: z.infer<typeof importBody>,
     receipt: Receipt,
     fresh: boolean,
     preview: Preview | undefined,
@@ -614,7 +714,8 @@ export class HistoryImports {
   ): Promise<HistoryImportResult> {
     this.allData(caller)
     if (receipt.agentSessionId) {
-      const taken = await this.importedBy(receipt.from, receipt.agentSessionId)
+      this.assertStore(receipt.from, receipt.store!)
+      const taken = this.importedBy(receipt.store!, receipt.agentSessionId)
       if (taken && taken !== receipt.taskId)
         throw new AppError(409, 'history-already-imported', '这个会话已经接入过了。', { taskId: taken })
       if (this.ownSessions(receipt.from).has(receipt.agentSessionId))
@@ -646,15 +747,15 @@ export class HistoryImports {
     this.allData(caller)
     if (fresh) await this.receipts.put(receipt)
     try {
-      const taskId = receipt.mode === 'native' ? await this.native(receipt, preview) : await this.text(caller, input, receipt, preview, res)
-      const { title: _title, cwd: _cwd, ...kept } = receipt
-      await this.receipts.put({ ...kept, state: 'done', taskId })
+      this.allData(caller)
+      if (receipt.store) this.assertStore(receipt.from, receipt.store)
+      const taskId = receipt.mode === 'native' ? await this.native(receipt, preview) : await this.text(caller, receipt, preview, res)
       if (preview) await this.closePreview(preview)
-      return { requestId: receipt.requestId, taskId, mode: receipt.mode }
+      return await this.finish(receipt, taskId)
     } catch (error) {
+      if (receipt.mode === 'native' && receipt.taskId) await this.hub.forgetImported(receipt.taskId).catch(() => {})
       // Undone only when it surely did not happen; otherwise a retry with the same request finishes it.
       if (error instanceof AppError && error.status >= 400 && error.status < 500 && error.status !== 408) {
-        if (receipt.mode === 'native' && receipt.taskId) await this.hub.forgetImported(receipt.taskId).catch(() => {})
         await this.receipts.delete(receipt.requestId).catch(() => {})
       }
       throw error
@@ -667,9 +768,10 @@ export class HistoryImports {
     // Private from the moment it exists: the record comes first.
     await this.hub.recordImported(
       taskId,
-      { from: receipt.from, store: this.storeOf(receipt.from), mode: 'native', agentSessionId: receipt.agentSessionId! },
+      { from: receipt.from, store: receipt.store, mode: 'native', agentSessionId: receipt.agentSessionId! },
       project.id,
     )
+    this.assertStore(receipt.from, receipt.store!)
     await this.hub.adoptExternal(receipt.harnessId, {
       sessionId: taskId,
       agentSessionId: receipt.agentSessionId!,
@@ -682,19 +784,15 @@ export class HistoryImports {
     return taskId
   }
 
-  private async text(
-    caller: DeviceCaller,
-    input: z.infer<typeof importBody>,
-    receipt: Receipt,
-    preview: Preview | undefined,
-    res: ServerResponse,
-  ): Promise<string> {
+  private async text(caller: DeviceCaller, receipt: Receipt, preview: Preview | undefined, res: ServerResponse): Promise<string> {
     const label = this.hub.info(receipt.from)?.capabilities.display.label ?? receipt.from
     let messages: Message[]
     let workspaceId = receipt.workspaceId
     if (receipt.fromTaskId) {
       const detail = await this.hub.detail(receipt.fromTaskId)
-      messages = detail.messages
+      if (detail.summary.status === 'running' || detail.summary.status === 'waiting-approval' || this.deps.turnPending(receipt.fromTaskId))
+        throw new AppError(409, 'task-running', '请等这一轮结束后再重建。')
+      messages = detail.contextCleared ? [] : detail.messages
       workspaceId ??= detail.summary.workspaceId ?? 'default'
     } else if (preview && preview.source.agentSessionId === receipt.agentSessionId) messages = preview.load.messages
     else {
@@ -722,18 +820,19 @@ export class HistoryImports {
         workspaceId: workspaceId ?? 'default',
         title: receipt.title ?? '',
         privateFrom: receipt.fromTaskId ?? `history:${receipt.from}:${sha256Hex(receipt.agentSessionId ?? '')}`,
+        historyImport: {
+          from: receipt.from,
+          mode: 'text',
+          target: receipt.harnessId,
+          payloadHash: receipt.payloadHash,
+          ...(receipt.agentSessionId ? { store: receipt.store, agentSessionId: receipt.agentSessionId } : {}),
+          ...(receipt.fromTaskId ? { fromTaskId: receipt.fromTaskId } : {}),
+          prefixLength: seed.prefixLength,
+          ...(seed.truncated ? { truncated: true as const } : {}),
+        },
       },
       res,
     )
-    await this.hub.recordImported(created.sessionId, {
-      from: receipt.from,
-      ...(receipt.agentSessionId ? { store: this.storeOf(receipt.from) } : {}),
-      mode: 'text',
-      ...(receipt.agentSessionId ? { agentSessionId: receipt.agentSessionId } : {}),
-      ...(receipt.fromTaskId ? { fromTaskId: receipt.fromTaskId } : {}),
-      prefixLength: seed.prefixLength,
-      ...(seed.truncated ? { truncated: true as const } : {}),
-    })
     return created.sessionId
   }
 }

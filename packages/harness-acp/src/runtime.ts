@@ -1239,6 +1239,8 @@ export class AgentRuntime implements Bridge {
   private readonly previews = new Map<string, Previewed>()
   /** New sessions whose agent is started, to learn whether it takes their folders, before they are recorded. */
   private readonly creating = new Map<string, { payloadHash: string; promise: Promise<{ sessionId: string }> }>()
+  /** The store sees these for the first commit. Readers must not open them or send a turn until it succeeds. */
+  private readonly unpublishedImports = new Set<string>()
   private definitionLookup?: { at: number; hash: string | undefined }
   /** The catalogue read in progress; every request while it runs shares it. */
   private reading?: Promise<{ ran: boolean }>
@@ -1579,8 +1581,9 @@ export class AgentRuntime implements Bridge {
 
   async listTasks(): Promise<DriverTaskSummary[]> {
     await this.ready()
+    const tasks = Object.values(this.state.tasks)
     return structuredClone(
-      Object.values(this.state.tasks)
+      (this.unpublishedImports.size ? tasks.filter(task => !this.unpublishedImports.has(task.summary.id)) : tasks)
         .map(task => this.projected(task))
         .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt)),
     )
@@ -1588,6 +1591,7 @@ export class AgentRuntime implements Bridge {
 
   async taskSummary(sessionId: string): Promise<DriverTaskSummary | undefined> {
     await this.ready()
+    if (this.unpublishedImports.has(sessionId)) return undefined
     const task = Object.hasOwn(this.state.tasks, sessionId) ? this.state.tasks[sessionId] : undefined
     return task && structuredClone(this.projected(task))
   }
@@ -2800,7 +2804,7 @@ export class AgentRuntime implements Bridge {
     if (this.historyRule()?.grants !== 'refuse') return
     const deadline = Date.now() + LIST_MS
     let cursor: string | undefined
-    for (let seen = 0; seen < LIST_MAX;) {
+    for (let seen = 0, pages = 0; seen < LIST_MAX && pages < LIST_MAX; pages++) {
       const left = deadline - Date.now()
       if (left <= 0) break
       const page = sessionList.safeParse(
@@ -2818,8 +2822,8 @@ export class AgentRuntime implements Bridge {
         return
       }
       seen += page.data.sessions.length
-      cursor = page.data.nextCursor ?? undefined
-      if (!cursor) break
+      if (!page.data.nextCursor || cursor === page.data.nextCursor) break
+      cursor = page.data.nextCursor
     }
     throw sessionUnlisted(this.harnessName())
   }
@@ -2845,7 +2849,8 @@ export class AgentRuntime implements Bridge {
         const withheld: NonNullable<ExternalSessionList['withheld']> = []
         let cursor: string | undefined
         let truncated = false
-        for (;;) {
+        // Even pages containing only unreadable rows must not let a broken cursor spin until the deadline.
+        for (let pages = 1; ; pages++) {
           const left = deadline - Date.now()
           if (left <= 0) {
             truncated = true
@@ -2870,7 +2875,10 @@ export class AgentRuntime implements Bridge {
           const page = sessionList.safeParse(result)
           if (!page.success) throw new AppError(502, 'agent-protocol', `${this.agent.name} 的会话列表无效`)
           for (const row of page.data.sessions) {
-            if (sessions.length >= LIST_MAX) break
+            if (sessions.length >= LIST_MAX) {
+              truncated = true
+              break
+            }
             // Not offered: loading it would rewrite the grants it stores.
             if (skipGranted && rowGranted(row.additionalDirectories)) {
               if (withheld.length < LIST_MAX) withheld.push({ cwd: row.cwd })
@@ -2883,12 +2891,12 @@ export class AgentRuntime implements Bridge {
               ...(row.updatedAt ? { updatedAt: row.updatedAt } : {}),
             })
           }
-          cursor = page.data.nextCursor ?? undefined
-          if (!cursor) break
-          if (sessions.length >= LIST_MAX) {
+          if (!page.data.nextCursor) break
+          if (sessions.length >= LIST_MAX || pages >= LIST_MAX || page.data.nextCursor === cursor) {
             truncated = true
             break
           }
+          cursor = page.data.nextCursor
         }
         return { sessions, truncated, ...(withheld.length ? { withheld } : {}) }
       } catch (error) {
@@ -3054,6 +3062,11 @@ export class AgentRuntime implements Bridge {
     await this.ready()
     this.assertHistoryImport()
     if (typeof input.sessionId !== 'string' || !TASK_ID.test(input.sessionId)) throw new AppError(400, 'invalid-input', '会话标识无效。')
+    const pending = this.adopting.get(input.sessionId)
+    if (pending) {
+      if (pending.agentSessionId !== input.agentSessionId) throw new AppError(409, 'request-conflict', '同一个请求标识不能用于不同任务内容')
+      return pending.promise
+    }
     const existing = this.state.tasks[input.sessionId]
     if (existing) {
       if (existing.acp.imported?.agentSessionId !== input.agentSessionId)
@@ -3064,11 +3077,6 @@ export class AgentRuntime implements Bridge {
         messageCount: existing.messages.filter(message => message.imported).length,
         droppedBefore: 0,
       }
-    }
-    const pending = this.adopting.get(input.sessionId)
-    if (pending) {
-      if (pending.agentSessionId !== input.agentSessionId) throw new AppError(409, 'request-conflict', '同一个请求标识不能用于不同任务内容')
-      return pending.promise
     }
     const promise = this.adoptOnce(input).finally(() => this.adopting.delete(input.sessionId))
     this.adopting.set(input.sessionId, { agentSessionId: input.agentSessionId, promise })
@@ -3126,7 +3134,8 @@ export class AgentRuntime implements Bridge {
       ]
       // The agent holds the session while a load has it open: its own process lets go before the session is recorded.
       await this.closeExternalSession(entry.load.loadId)
-      this.state.tasks[input.sessionId] = {
+      this.assertOpen()
+      await this.commitImport({
         summary: {
           id: input.sessionId,
           title: clip(input.title.replace(/\s+/gu, ' ').trim() || this.harnessName(), 80),
@@ -3155,18 +3164,7 @@ export class AgentRuntime implements Bridge {
           imported: { agentSessionId: input.agentSessionId, cwd: real },
           sessionUnmeasuredOrigin: true,
         },
-      }
-      this.tools.set(input.sessionId, { seq: 0, calls: new Map() })
-      this.mark(input.sessionId)
-      this.notify(input.sessionId)
-      try {
-        await this.flush()
-      } catch (error) {
-        delete this.state.tasks[input.sessionId]
-        this.tools.delete(input.sessionId)
-        this.mark(input.sessionId)
-        throw error
-      }
+      })
       return { sessionId: input.sessionId, launchHash: launch.hash, messageCount: kept.messages.length, droppedBefore: kept.droppedBefore }
     } finally {
       await this.closeExternalSession(entry.load.loadId)
@@ -3624,7 +3622,7 @@ export class AgentRuntime implements Bridge {
         : {}),
       ...(route ? { route } : {}),
       ...(fork ? { fork } : {}),
-      ...(input.seed ? { seed: input.seed } : {}),
+      ...(input.seed ? { seed: input.seed, beforeSeededStart: input.beforeSeededStart } : {}),
       ...(input.turnGuide ? { turnGuide: input.turnGuide } : {}),
       ...(input.outsideContent ? { outsideContent: true as const } : {}),
       ...(input.teamLeadWait ? { teamLeadWait: true as const } : {}),
@@ -3675,6 +3673,7 @@ export class AgentRuntime implements Bridge {
     route?: ModelRoute
     fork?: NonNullable<AcpRecord['fork']>
     seed?: string
+    beforeSeededStart?: CreateTaskInput['beforeSeededStart']
     turnGuide?: string
     outsideContent?: true
     teamLeadWait?: true
@@ -3852,10 +3851,16 @@ export class AgentRuntime implements Bridge {
   /** A session recorded with no turn: its seed waits for the first message, so nothing is sent until the person sends. */
   private async recordSeeded(create: Parameters<AgentRuntime['record']>[0] & { seed: string }): Promise<{ sessionId: string }> {
     const { sessionId, cwd, launch, scope, agentContext, startConfig, route } = create
-    if (agentContext?.skillBodies?.length || this.proposing(agentContext) || create.workProposals)
-      await writeSessionSkills(skillsDirectory(this.options.dataDir, sessionId), agentContext?.skillBodies ?? [])
+    if (create.beforeSeededStart) {
+      await create.beforeSeededStart(sessionId)
+      this.assertOpen()
+    }
+    const skills =
+      agentContext?.skillBodies?.length || this.proposing(agentContext) || create.workProposals
+        ? skillsDirectory(this.options.dataDir, sessionId)
+        : undefined
     const at = this.now()
-    this.state.tasks[sessionId] = {
+    const task: AcpTask = {
       summary: {
         id: sessionId,
         title: create.title ?? (promptTitle(create.seed) || this.agent.name).slice(0, 80),
@@ -3898,22 +3903,40 @@ export class AgentRuntime implements Bridge {
         seed: create.seed,
       },
     }
-    this.changeReceipt(create.key, { taskId: sessionId, payloadHash: create.payloadHash, kind: 'create' })
-    this.tools.set(sessionId, { seq: 0, calls: new Map() })
-    this.mark(sessionId)
-    this.notify(sessionId)
     try {
-      await this.flush()
+      if (skills) {
+        await writeSessionSkills(skills, agentContext?.skillBodies ?? [])
+        this.assertOpen()
+      }
+      await this.commitImport(task, create)
     } catch (error) {
-      delete this.state.tasks[sessionId]
-      this.changeReceipt(create.key)
-      this.tools.delete(sessionId)
-      this.mark(sessionId)
+      if (skills) await removeSessionSkills(skills).catch(() => {})
       throw error
     }
     // A process started to learn whether it takes the folders is let go while the session waits.
     this.scheduleIdle(sessionId)
     return { sessionId }
+  }
+
+  /** Both kinds of import first become visible with a durable session. */
+  private async commitImport(task: AcpTask, create?: { key: string; payloadHash: string }): Promise<void> {
+    const id = task.summary.id
+    this.unpublishedImports.add(id)
+    this.state.tasks[id] = task
+    if (create) this.changeReceipt(create.key, { taskId: id, payloadHash: create.payloadHash, kind: 'create' })
+    this.mark(id)
+    try {
+      await this.flush(id)
+    } catch (error) {
+      delete this.state.tasks[id]
+      if (create) this.changeReceipt(create.key)
+      this.mark(id)
+      throw error
+    } finally {
+      this.unpublishedImports.delete(id)
+    }
+    this.tools.set(id, { seq: 0, calls: new Map() })
+    this.notify(id)
   }
 
   async prompt(sessionId: string, prompt: string, requestId: string, options: PromptOptions = {}): Promise<void> {
@@ -6035,7 +6058,7 @@ export class AgentRuntime implements Bridge {
 
   private task(id: string): AcpTask {
     const task = Object.hasOwn(this.state.tasks, id) ? this.state.tasks[id] : undefined
-    if (!task) throw new AppError(404, 'task-not-found', '找不到该任务')
+    if (!task || this.unpublishedImports.has(id)) throw new AppError(404, 'task-not-found', '找不到该任务')
     return task
   }
 

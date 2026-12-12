@@ -817,6 +817,7 @@ ACP 的 `ToolGatewayCallContext.runId` 由 Driver 在收到工具调用时取自
 | `launchPreview?` | L3 Driver：描述新建会话将启动什么，用于启动指纹与审计；环境变量只给名字 |
 | `promptCapabilities?` | 能力要启动后才知道的 Driver 返回最近一次为当前定义启动时报告的 `{ images, text }`；返回了就以它为准，之前返回 `undefined` 时用声明 |
 | `listExternalSessions?` 等 | 与 `historyImport` 一起，见 [HARNESSES.md](HARNESSES.md#接入已有会话) |
+| `CreateTaskInput.beforeSeededStart?` | ACP 创建带 `seed` 的新会话时，分配 ID 后先等待 Host 用该 ID 写好接入元数据。写入失败则不创建。回调不存盘，重放创建回执时不再调用 |
 
 **标识。** 会话 ID 与审批 ID 全局唯一（建议带前缀的 UUID），不超过 256 字符；Host 按 ID 路由到 Driver，冲突时先挂载者胜出。
 

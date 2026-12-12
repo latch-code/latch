@@ -110,8 +110,8 @@ export type ListState =
 /** What the list area shows. */
 export type ListView =
   | { kind: 'loading' }
-  | { kind: 'empty'; otherFolders: number; withheld?: number }
-  | { kind: 'rows'; rows: HistoryRow[]; otherFolders: number; truncated: boolean; withheld?: number }
+  | { kind: 'empty'; otherFolders: number; truncated: boolean; withheld?: number }
+  | { kind: 'rows'; rows: HistoryRow[]; otherFolders: number; truncated: boolean; withheld?: number; matched?: number }
   | { kind: 'not-supported' }
   | { kind: 'login' }
   | { kind: 'failed'; message: string }
@@ -127,12 +127,12 @@ export function listView(state: ListState): ListView {
     if (state.code === 'agent-auth-required') return { kind: 'login' }
     return { kind: 'failed', message: state.message }
   }
-  const { rows, otherFolders, truncated } = state.list
+  const { rows, otherFolders, truncated, matched } = state.list
   // Sessions the Harness lists and Latch leaves alone; an older Host sends no count.
   const count = state.list.withheld
   const withheld = typeof count === 'number' && count > 0 ? { withheld: count } : {}
-  if (!rows.length) return { kind: 'empty', otherFolders, ...withheld }
-  return { kind: 'rows', rows, otherFolders, truncated, ...withheld }
+  if (!rows.length) return { kind: 'empty', otherFolders, truncated, ...withheld }
+  return { kind: 'rows', rows, otherFolders, truncated, ...withheld, ...(matched && matched > rows.length ? { matched } : {}) }
 }
 
 /** Where a row's session started, relative to the project's primary folder: nothing for the folder itself. */
@@ -152,24 +152,6 @@ export function previewFailure(error: unknown): PreviewFailure {
 }
 
 // ---- The import ----------------------------------------------------------------------------------------------------
-
-/** One import as sent: a retry sends exactly this again, with the same `requestId`. `source`: the preview or the lost session. */
-export interface ImportAttempt {
-  requestId: string
-  source: string
-  harnessId: string
-}
-
-/** The request for this source and Harness: the unanswered one again when it matches, a new one otherwise. */
-export function importAttempt(
-  previous: ImportAttempt | null,
-  source: string,
-  harnessId: string,
-  newId: () => string = () => crypto.randomUUID(),
-): ImportAttempt {
-  if (previous && previous.source === source && previous.harnessId === harnessId) return previous
-  return { requestId: newId(), source, harnessId }
-}
 
 export type ImportOutcome =
   /** Brought in, or brought in before (`history-already-imported`): open that session. */

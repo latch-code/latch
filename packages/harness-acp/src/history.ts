@@ -25,7 +25,7 @@ export const LOAD_MS = 60_000
  * The agent's words when it will not open a session another process holds (Codex's writer lock). Inferred from the
  * adapters' sources; nothing in ACP names this case.
  */
-const BUSY = /\b(?:lock(?:ed)?|in use|busy|already (?:open|opened|loaded|running|active|attached))\b/iu
+const BUSY = /\b(?:lock(?:ed)?|in use|busy|already (?:open|opened|loaded|running|active|attached|has an active writer))\b/iu
 
 interface Entry {
   message: Message

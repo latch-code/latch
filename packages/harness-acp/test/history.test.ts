@@ -23,8 +23,9 @@ import {
   type AcpAgentOptions,
   type AgentRecord,
 } from '../src/index.ts'
-import { adoptedMessages, CAPTURE_MESSAGES } from '../src/history.ts'
+import { adoptedMessages, CAPTURE_MESSAGES, LIST_MAX } from '../src/history.ts'
 import { sessionList } from '../src/protocol.ts'
+import * as stores from '../src/store.ts'
 import { storedState, storedText } from './helpers/stored.ts'
 
 const FAST: AcpAgentOptions = { cancelGraceMs: 300, stopGraceMs: 200, restartDelayMs: 0, requestTimeoutMs: 5_000, log: () => {} }
@@ -255,6 +256,20 @@ describe('bringing in an earlier session of the agent', () => {
     expect(existsSync(start.cwd!)).toBe(false)
   })
 
+  it('reports a cut inside the last page even when the agent returns no further cursor', async () => {
+    const test = await fixture({ FAKE_ACP_LIST_PAGE: '1000' })
+    const bridge = await test.open()
+    const rows = Array.from({ length: LIST_MAX }, (_, i) => ({ sessionId: 's' + i, cwd: test.main, updates: [] }))
+    await writeFakeHistory(test.root, rows)
+    const full = await bridge.listExternalSessions!()
+    expect(full.sessions).toHaveLength(LIST_MAX)
+    expect(full.truncated).toBe(false)
+    await writeFakeHistory(test.root, [...rows, { sessionId: 'extra', cwd: test.main, updates: [] }])
+    const cut = await bridge.listExternalSessions!()
+    expect(cut.sessions).toEqual(full.sessions)
+    expect(cut.truncated).toBe(true)
+  })
+
   it('binds before loading and keeps the replay: text and tools, output redacted, no thinking, nothing prompted', async () => {
     const test = await fixture()
     const bridge = await test.open()
@@ -419,14 +434,62 @@ describe('bringing in an earlier session of the agent', () => {
     expect(await readdir(test.tmpRoot)).toEqual([])
   })
 
+  it.each(['native', 'text'])('keeps a %s import out of notifications and reads until the first write finishes', async mode => {
+    const test = await fixture()
+    const factory = vi.spyOn(stores, 'createAcpStore')
+    const bridge = await test.open()
+    const result = factory.mock.results[0]
+    factory.mockRestore()
+    if (result?.type !== 'return') throw new Error('store not created')
+    const store = result.value
+    const { launchHash } = await bridge.launchPreview!({ cwd: test.main })
+    const notify = vi.fn()
+    const unsubscribe = bridge.subscribe(notify)
+    let resume!: () => void
+    const writing = new Promise<void>(resolve => (resume = resolve))
+    let id: string | undefined
+    const write = store.write.bind(store)
+    const spy = vi.spyOn(store, 'write').mockImplementation(async (state, changes) => {
+      const task = Object.keys(state.tasks)[0]
+      if (task) {
+        id = task
+        await writing
+      }
+      return write(state, changes)
+    })
+    const creating =
+      mode === 'native'
+        ? bridge.adoptExternalSession!({ ...test.place('ext-main'), sessionId: newId(), title: 'Test' })
+        : bridge.createTask({ prompt: '', seed: 'History', requestId: newId(), cwd: test.main, expectedLaunchHash: launchHash })
+    try {
+      await vi.waitFor(() => expect(id).toBeDefined(), { timeout: 5_000 })
+      expect(notify).not.toHaveBeenCalledWith(id)
+      expect(await bridge.listTasks()).toEqual([])
+      expect(await bridge.taskSummary!(id!)).toBeUndefined()
+      await expect(bridge.detail(id!)).rejects.toMatchObject({ code: 'task-not-found' })
+    } finally {
+      resume()
+      spy.mockRestore()
+    }
+    expect((await creating).sessionId).toBe(id)
+    expect(notify).toHaveBeenCalledWith(id)
+    unsubscribe()
+    expect((await bridge.listTasks()).map(task => task.id)).toEqual([id])
+  })
+
   it('records a seeded start with no turn and sends the seed only with the person’s first message', async () => {
     const test = await fixture()
     const bridge = await test.open()
     const { launchHash } = await bridge.launchPreview!({ cwd: test.main })
     const requestId = `request-${randomUUID()}`
-    const start = { prompt: '', seed: 'SEED TEXT\n\n', requestId, cwd: test.main, expectedLaunchHash: launchHash }
+    const beforeSeededStart = vi.fn(async (id: string) => {
+      expect(await bridge.taskSummary!(id)).toBeUndefined()
+      expect((await bridge.listTasks()).some(task => task.id === id)).toBe(false)
+    })
+    const start = { prompt: '', seed: 'SEED TEXT\n\n', requestId, cwd: test.main, expectedLaunchHash: launchHash, beforeSeededStart }
     const { sessionId } = await bridge.createTask(start)
     expect((await bridge.createTask(start)).sessionId).toBe(sessionId)
+    expect(beforeSeededStart).toHaveBeenCalledExactlyOnceWith(sessionId)
     const waiting = await bridge.detail(sessionId)
     expect(waiting.summary.status).toBe('idle')
     expect(waiting.messages).toEqual([])

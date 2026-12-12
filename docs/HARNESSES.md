@@ -1212,7 +1212,7 @@ AGENTS.md「CLI 目录与配置」允许读 CLI 自己的目录，只是尽量�
 **范围与权限。**
 
 - 只对 profile 声明 `historyImport` 的预设开放：Codex（直连经 `thread/list` 与 `thread/read`；经 codex-acp 时 `session/list` 给元数据、`session/load` 重放）、OpenCode 2.x、Claude Agent、Grok Build 1.0.89、Antigravity 1.5.20+，以及 Host 有 `cliStore` 时的 pi（都见下）。
-- Codex 直连列两次再按 ID 合并、按更新时间倒序：一次不带 `sourceKinds`（Codex 默认的交互来源：终端、编辑器与 app-server 客户端，包括 Latch 自己，以及显式写 `sourceKinds` 时会漏掉的 `atlas`、`chatgpt`），一次 `sourceKinds: ["exec"]`（`codex exec` 跑的会话，只有这样才列得出）。两次都带 `sortKey: "updated_at"` 与 `modelProviders: []`；翻页的游标同时记两次各自的位置。不认 `exec` 的旧 Codex 只给第一次的。
+- Codex 直连分两路列出。一路不带 `sourceKinds`，包含终端、编辑器与 app-server 客户端（包括 Latch 自己），以及显式列举时会漏掉的 `atlas`、`chatgpt`。另一路带 `sourceKinds: ["exec"]`，才能列出 `codex exec` 跑的会话。不认 `exec` 的旧 Codex 只给第一路。两路均带 `sortKey: "updated_at"` 与 `modelProviders: []`，每路缓存一页，按更新时间从新到旧取出，哪路用完先补哪路，跨页按 ID 去重后再计入上限。游标仅供本次列出的进程顺序使用。重放时每条用户输入都单独编号，即使上一轮中断且没有回复也能分开显示。
 - 运行中的 Agent 没有同时声明 `sessionCapabilities.list` 与 `loadSession` 时返回 409 `history-not-supported`，不发 `session/list`。
 - 每一步都要 `run` 与数据范围 `all`，不弹确认。`catalog.features.historyImport` 只对这样的设备出现。
 - 接入的会话一律私有（`sessions-meta.json` 的 `imported`），只对数据范围 `all` 的设备可见，分叉出的会话同样私有。
@@ -1266,12 +1266,13 @@ AGENTS.md「CLI 目录与配置」允许读 CLI 自己的目录，只是尽量�
 | 预览 | `POST /history/previews { handle }` | 在会话自己的目录起一个进程，照常核对项目配置与启动指纹，`mcpServers` 为空，`session/load`（60 秒）。从不发 `session/prompt` |
 | 接入 | `POST /history/imports { requestId, previewId \| handle, harnessId? }` | 先写审计与 `history-imports.json` 的回执，再做任何事 |
 
-- **列出的过滤。** Host 按真实路径过滤：在项目主文件夹或它下面开始的会话返回（标题经 `redactSecrets`、最多 200 字符），最多 50 行、按更新时间倒序；在项目其他文件夹里的只给数量 `otherFolders`；项目之外的不返回、不计数。任何 Latch 会话用过的 Agent 会话不列出；已接入的带 `importedTaskId`。每行一个不透明句柄，只对这台设备、10 分钟有效。
+- **列出的过滤。** Host 按真实路径过滤，同一次扫描中相同目录只解析一次。返回项目主文件夹及其子目录下的最近 50 条，标题经 `redactSecrets`、最多 200 字符。匹配超过 50 条时，`matched` 给出本次扫描中的匹配总数。`truncated` 表示扫描未完成，即使返回空列表也不代表这个项目没有会话。其他项目文件夹只给数量 `otherFolders`，项目之外的不返回、不计数。Latch 自己开的会话不列出，已接入的带 `importedTaskId`。每台设备保留最近 8 份非空列表的句柄，最长 10 分钟。句柄绑定来源存储，换来源后返回 410 要求重新列出。
 - **预览的内容。** 重放留在 Host 内存里（最新的 5,000 条或 8 MiB）。返回最后 40 条消息与工具调用，每条最多 4 KiB，整个响应最多 256 KiB；工具只有标题与状态（`outputHidden`），思考不保留，所有文字经 `redactSecrets`。
-- **预览的生命。** Agent 说会话在别处打开时 409 `history-session-busy`，不重试、不抢。每台设备同时只有一个预览：关闭（`DELETE /history/previews/:id`）、10 分钟后或新开一个时 `session/close` 并停掉进程。
-- **接入的幂等。** 同一 `requestId` 的重试（Host 重启之后也是）完成或回答同一次接入；`GET /history/imports/:requestId` 查回执（未完成时 202）。完成的回执只留 ID。确定失败时回滚 Latch 的记录与回执。
-- **只能接入一次。** 同一个外部会话的另一个请求得到 409 `history-already-imported` 与 `taskId`；同一来源的接入串行。「同一个」按 Driver 报告的记录身份（`Bridge.historyStore`）加外部会话 ID：ACP 不报告 Agent 读的是哪份存储，所以按命令解析出的真实路径算，运行同一适配器的两个定义算同一份。
+- **预览的生命。** Agent 说会话在别处打开时（含 Codex 的 `already has an active writer`）返回 409 `history-session-busy`，不重试、不抢。每台设备串行打开预览。关闭（`DELETE /history/previews/:id`）、加载时断开、10 分钟后或新开一个时，Host 请原进程关闭会话并停掉进程。
+- **接入的幂等。** 同一 `requestId` 的重试（Host 重启之后也是）完成或回答同一次接入。`GET /history/imports/:requestId` 查回执（未完成时 202）。Host 先写接入来源与私有标记，Driver 保存会话后才发布。若最终回执落盘失败，查询或重试时根据原样接入预留的会话 ID 或文字接入保存的请求体哈希（含请求号）补完回执，不必再加载原会话。完成后回执不留标题和工作目录。确定失败时回滚 Latch 的记录与回执。
+- **只能接入一次。** 同一个外部会话的另一个请求得到 409 `history-already-imported` 与 `taskId`，即使负责已接入会话的 Harness 暂时停用。同一来源的接入按 Driver 报告的存储身份（`Bridge.historyStore`）和外部会话 ID 串行。配置了独立账号目录时按账号存储区分，否则按命令解析出的真实路径区分，运行同一适配器的两个定义算同一份。
 - **接入时重做**目录检查（会话目录仍在主文件夹之内，否则 `history-outside-project`）与启动指纹。
+- **删除接入副本。** 若接入已经完成、回执仍未落盘，Host 先补完回执再删除副本。此后原请求重试返回 410 `task-deleted`，不会把副本重新接回来。
 
 **原样接入**（继续用来源 Harness，默认）。
 
@@ -1285,15 +1286,15 @@ AGENTS.md「CLI 目录与配置」允许读 CLI 自己的目录，只是尽量�
 - 用分叉的种子：只取用户与 Agent 的文字，不含工具输出、思考与压缩，经 `redactSecrets`，不超过 20 万字符（截断时保留最初的请求与最后的部分，见 [ARCHITECTURE](ARCHITECTURE.md#会话分叉)）。
 - 新会话照常走启动与审计，但不开始一轮：它等用户的第一条消息（`CreateTaskInput.seed`，Driver 声明 `seededStart`），发出时才把这段文字作为消息的开头一起发给模型服务（`TaskSummary.imported.mode` 为 `text`，`prefixLength` 是它的长度）。第一条消息清空上下文时不带这段文字。
 - 只能重建到 ACP Harness；内置 Harness 返回 409 `history-not-supported`。同一来源仍只能接入一次。
-- 原来的会话之后只能查看（`TaskSummary.imported.fromTaskId` 指回它的会话存在时）。
+- 从 Latch 原会话重建时只带最后一次清空上下文以来的对话，标题里的首问也取自这一段。仍在执行、等待审批或有输入待发时不能重建。按 `fromTaskId` 串行处理，只要重建目标仍存在，重复请求返回 409 和目标 ID，Host 拒绝向原会话发送、追加或排队。删除重建目标后解除这项限制。
 
 **界面。**
 
 - 「接入已有会话」只在所选的已保存项目里有可列出会话的就绪 Harness（`HarnessInfo.history.list`）且设备有 `run` 时出现；数据范围不是 `all` 的设备看到上锁的同一行。
 - 选来源以外的就绪 Harness（`HarnessInfo.history.rebuild`）就是按文字重建，界面写明不是原样恢复。
-- 没有答复时写结果未确认，并用同一 `requestId` 重试；409 `history-already-imported` 直接打开那个会话。
+- 网页和桌面端按标签页、Host 和设备保留一笔接入或重建请求，只保存标识，不保存标题和正文。没有答复时显示「结果未确认」，返回列表或刷新后可用原参数和 `requestId` 重试，也可放弃等待。409 `history-already-imported` 打开已有会话。离开发起页面后，迟到的答复只结算请求，不跳转。
 - 文字重建的会话在第一条消息发出前写明这段文字会一起发给模型服务；之后它在第一条消息里折叠显示（`Message.importContext`，Host 按 `prefixLength` 标注）。
-- **iPhone/iPad** 用同样的条件与请求（判断在 `PhoneHistory`）。列表与预览在正文窗口内读取、不存盘。接入与按文字重建是持久的待确认写入，只用同一请求重试、不自动重放；手机同时只留一个待确认写入。离开预览即关闭它；还有未确认接入引用的预览不关。`history-handle-expired` 说明没有接入，`task-deleted` 说明接入过而会话后来被删除。
+- **iPhone/iPad** 用同样的条件与请求（判断在 `PhoneHistory`）。列表与预览在正文窗口内读取、不存盘。列表最多缓存 8 份、10 分钟，所选来源不可用时不自动换账号。接入与按文字重建是持久的待确认写入，只用同一请求重试、不自动重放。手机同时只留一个待确认写入，核对返回的请求号和会话 ID 后才结束等待。离开预览即关闭它，还有未确认接入引用的预览不关。`history-handle-expired` 说明没有接入，`task-deleted` 说明接入过而会话后来被删除。
 
 **尚未实现。**
 

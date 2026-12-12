@@ -98,10 +98,14 @@
   text-align: left;
   transition: background-color var(--m-micro) var(--e-micro);
 }
-.history-row:hover {
+.history-row:disabled {
+  color: var(--muted);
+  cursor: not-allowed;
+}
+.history-row:enabled:hover {
   background: var(--hover);
 }
-.history-row:active {
+.history-row:enabled:active {
   background: var(--press);
 }
 .history-row-title {
@@ -151,6 +155,9 @@
 }
 .history-state {
   margin: var(--sp-32) auto 0;
+}
+.history-list > .history-state {
+  padding-inline: var(--sp-12);
 }
 .history-login {
   display: flex;
@@ -280,11 +287,14 @@
 }
 .history-actions {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: var(--sp-12);
   margin-left: auto;
 }
 .history-result {
+  min-width: 0;
+  overflow-wrap: anywhere;
   font-size: var(--fs-caption);
   line-height: var(--lh-caption);
 }

@@ -22,6 +22,7 @@ import { ErrorBoundary } from './components/ErrorBoundary.tsx'
 import { SafeModeBanner } from './components/SafeModeBanner.tsx'
 import { aboutAppearance } from './hooks/aboutAppearance.ts'
 import { ModelSpendWritesProvider } from './settings/modelSpendWrites.tsx'
+import { HistoryWritesProvider } from './history/useImport.tsx'
 
 const COPY = defineCopy(
   { description: 'Latch：在桌面和手机之间接续的 Agent 工作台，自由组合 Harness、模型与项目。' },
@@ -152,7 +153,9 @@ export function App({ startAtHome = false }: { startAtHome?: boolean } = {}) {
           />
         )}>
         <ModelSpendWritesProvider>
-          <AppShell harness={harness} snapshot={harness.snapshot} />
+          <HistoryWritesProvider snapshot={harness.snapshot}>
+            <AppShell harness={harness} snapshot={harness.snapshot} />
+          </HistoryWritesProvider>
         </ModelSpendWritesProvider>
       </ErrorBoundary>
     ) : harness.auth !== null ? (

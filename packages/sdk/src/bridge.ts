@@ -263,6 +263,11 @@ export interface CreateTaskInput {
    */
   seed?: string
   /**
+   * For a new seeded session only, await the Host's metadata write before adding it to the driver's tasks.
+   * A rejection prevents creation. Never persist this callback or invoke it when replaying a creation receipt.
+   */
+  beforeSeededStart?: (sessionId: string) => Promise<void>
+  /**
    * Set by the Host only: the session's agent may propose for the board (`HarnessHostOptions.proposeWork`). The driver keeps
    * it for the session's life and offers only those tools for it; it gives no other permission.
    */

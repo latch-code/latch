@@ -2584,6 +2584,71 @@ describe('Codex over its app-server', () => {
     expect(sent(log, 'thread/read')[0]!.params).toMatchObject({ includeTurns: true })
   })
 
+  it('reports an active writer during a Codex preview as busy without retrying the thread', async () => {
+    const t = await computer({ FAKE_CODEX_RESUME_ERROR: 'thread-store conflict: thread th1 already has an active writer' })
+    const bridge = await t.open()
+    await writeFile(
+      join(t.root, 'threads.json'),
+      JSON.stringify({ th1: { id: 'th1', cwd: t.main, model: 'gpt-fake', turns: [], updatedAt: 10 } }),
+    )
+    await expect(
+      bridge.loadExternalSession!({
+        agentSessionId: 'th1',
+        cwd: t.main,
+        workspaceId: 'proj',
+        folders: [{ id: 'app', path: t.main }],
+      }),
+    ).rejects.toMatchObject({ status: 409, code: 'history-session-busy' })
+    expect(sent(await t.log(), 'thread/resume')).toHaveLength(1)
+  })
+
+  it('keeps consecutive user messages distinct when Codex has no reply for an interrupted turn', async () => {
+    const t = await computer()
+    const bridge = await t.open()
+    const user = (text: string, id?: string) => ({ type: 'userMessage', id, content: [{ type: 'text', text }] })
+    const turns = [
+      { id: 'one', status: 'interrupted', items: [user('first question', 'a')] },
+      { id: 'two', status: 'interrupted', items: [user('second question', 'b')] },
+      { id: 'three', status: 'completed', items: [user('third question'), { id: 'z', type: 'agentMessage', text: 'answer' }] },
+    ]
+    await writeFile(
+      join(t.root, 'threads.json'),
+      JSON.stringify({ th1: { id: 'th1', cwd: t.main, model: 'gpt-fake', turns, updatedAt: 10 } }),
+    )
+    const load = await bridge.loadExternalSession!({
+      agentSessionId: 'th1',
+      cwd: t.main,
+      workspaceId: 'proj',
+      folders: [{ id: 'app', path: t.main }],
+    })
+    expect(load.turns).toBe(3)
+    expect(load.messages.map(message => message.text)).toEqual(['first question', 'second question', 'third question', 'answer'])
+  })
+
+  it('merges both sources before the 500-session cutoff and reads only the pages it needs', async () => {
+    const t = await computer()
+    const bridge = await t.open()
+    const threads = Object.fromEntries(
+      ['cli', 'exec'].flatMap(source =>
+        Array.from({ length: 300 }, (_, index) => {
+          const id = source + index
+          const updatedAt = (source === 'cli' ? 2000 : 1000) - index
+          return [id, { id, cwd: t.main, model: 'gpt-fake', source, updatedAt, turns: [] }]
+        }),
+      ),
+    )
+    await writeFile(join(t.root, 'threads.json'), JSON.stringify(threads))
+    const listed = await bridge.listExternalSessions!()
+    expect(listed.truncated).toBe(true)
+    expect(listed.sessions.map(row => row.agentSessionId)).toEqual([
+      ...Array.from({ length: 300 }, (_, i) => 'cli' + i),
+      ...Array.from({ length: 200 }, (_, i) => 'exec' + i),
+    ])
+    const queries = sent(await t.log(), 'thread/list')
+    expect(queries.filter(query => query.params?.sourceKinds)).toHaveLength(4)
+    expect(queries).toHaveLength(10)
+  })
+
   it('lists `codex exec` runs with the rest, once each, newest update first, and pages both queries', async () => {
     const exec = (id: string, updatedAt: number) => ({
       id,
@@ -2601,7 +2666,7 @@ describe('Codex over its app-server', () => {
     await settled(bridge, await start(bridge, t.main, 'echo terminal'))
     const listed = await bridge.listExternalSessions!()
     expect(listed.sessions.map(row => row.agentSessionId)).toEqual(['exec-new', expect.stringMatching(/^thread-/u), 'exec-old'])
-    // Sixty `exec` runs: two pages, the cursor carrying where each query goes on.
+    // Sixty exec runs on two pages. A repeated ID on the second page cannot displace its newer copy.
     const wire = CodexWire.spawn(
       {
         command: process.execPath,
@@ -2609,7 +2674,10 @@ describe('Codex over its app-server', () => {
         cwd: t.root,
         env: {
           PATH: process.env.PATH ?? '',
-          FAKE_CODEX_EXEC_THREADS: JSON.stringify(Array.from({ length: 60 }, (_, index) => exec(`e${index}`, index + 10))),
+          FAKE_CODEX_EXEC_THREADS: JSON.stringify([
+            exec('e59', 1),
+            ...Array.from({ length: 60 }, (_, index) => exec(`e${index}`, index + 10)),
+          ]),
         },
         maxLineBytes: 1 << 20,
         redact: text => text,
@@ -2626,6 +2694,7 @@ describe('Codex over its app-server', () => {
     const second = (await wire.request('session/list', { cursor: first.nextCursor }, 5_000)) as { sessions: unknown[]; nextCursor?: string }
     expect(second.sessions).toHaveLength(10)
     expect(second.nextCursor).toBeUndefined()
+    await expect(wire.request('session/list', { cursor: first.nextCursor }, 5_000)).rejects.toThrow('Invalid cursor')
     await expect(wire.request('session/list', { cursor: 'not-ours' }, 5_000)).rejects.toThrow('Invalid cursor')
   })
 

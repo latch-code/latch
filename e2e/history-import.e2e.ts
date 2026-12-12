@@ -171,6 +171,46 @@ describe('接入已有会话 from the home', () => {
     return dialog
   }
 
+  it('distinguishes a partially scanned empty project from a complete list and reports the matching row limit', async () => {
+    const page = await open(390, 'dark')
+    const history = await readFile(historyFile, 'utf8')
+    try {
+      const main = join(root, 'workspace', 'app')
+      const seed = (count: number, onlyLast: boolean) =>
+        writeFakeHistory(
+          root,
+          Array.from({ length: count }, (_, i) => ({
+            sessionId: 'large-' + i,
+            cwd: !onlyLast || i === count - 1 ? main : join(root, 'elsewhere'),
+            title: 'Note ' + i,
+            updates: [],
+          })),
+        )
+      await seed(501, true)
+      const read = page.waitForResponse(r => r.url().endsWith('/history/list'))
+      const entry = page.locator('.workbench-home').getByRole('button', { name: '接入已有会话', exact: true })
+      await entry.click()
+      const data = (await (await read).json()) as HistoryList
+      expect([data.scanned, data.rows.length, data.truncated]).toEqual([500, 0, true])
+      const dialog = dialogOf(page)
+      await dialog.getByText(/只读了最近/u).waitFor()
+      expect(await dialog.innerText()).not.toContain('这个项目里没有')
+      await noHorizontalOverflow(page)
+      await shot(page, 'scan-limit-390-dark')
+      await page.goBack()
+      await dialog.waitFor({ state: 'detached' })
+      await seed(51, false)
+      await entry.click()
+      await dialog.getByText('找到 51 个会话，只显示最近 50 个', { exact: true }).waitFor()
+      expect(await rows(dialog).count()).toBe(50)
+      await noHorizontalOverflow(page)
+      await shot(page, 'row-limit-390-dark')
+    } finally {
+      await writeFile(historyFile, history)
+      await page.context().close()
+    }
+  })
+
   it('lists the project’s sessions, previews one redacted, says busy, imports it as it was and continues it', async () => {
     const page = await open(1440, 'light')
     await page.getByRole('button', { name: '接入已有会话', exact: true }).waitFor()
@@ -353,9 +393,32 @@ describe('接入已有会话 from the home', () => {
       .click()
     await dialog.getByText('按文字重建，不是原样恢复', { exact: true }).waitFor()
     await shot(page, 'lost-rebuild-1440-light')
+    // Lose only the answer. The saved target can make the original read-only before the retry.
+    const attempts: Array<{ requestId: string; fromTaskId: string; harnessId: string }> = []
+    page.on('request', request => {
+      if (request.method() === 'POST' && request.url().endsWith('/history/imports')) attempts.push(request.postDataJSON())
+    })
+    await page.route(
+      '**/history/imports',
+      async route => {
+        const response = await route.fetch()
+        expect(response.status()).toBe(201)
+        await route.fulfill({ status: 502, json: { error: 'bad-gateway' } })
+      },
+      { times: 1 },
+    )
     await dialog.getByRole('button', { name: '按文字重建', exact: true }).click()
+    await dialog.getByText('结果未确认', { exact: true }).waitFor()
+    await page.keyboard.press('Escape')
     await dialog.waitFor({ state: 'detached' })
+    await page.getByRole('button', { name: '新建会话', exact: true }).filter({ visible: true }).click()
+    const recovery = await openEntry(page)
+    await recovery.getByText('结果未确认', { exact: true }).waitFor()
+    await recovery.getByRole('button', { name: '重试', exact: true }).click()
     await page.locator('.topbar-imported', { hasText: '已接入 · 按文字重建' }).waitFor()
+    expect(attempts).toHaveLength(2)
+    expect(attempts[0]).toMatchObject({ fromTaskId: lost.taskId, harnessId: 'fake' })
+    expect(attempts[1]).toEqual(attempts[0])
     await page.locator('.composer-seed').waitFor()
     const rebuilt = (await tasks()).find(task => task.imported?.fromTaskId === lost.taskId)!
     expect(rebuilt.harnessId).toBe('fake')
@@ -503,6 +566,123 @@ describe('接入已有会话 from the home', () => {
       await page.context().close()
     } finally {
       await owner.json('preferences', { method: 'PUT', body: { defaults: { workspaceId: projectId, harnessId: 'codex' } } })
+    }
+  })
+
+  it.each([201, 502, 410])('keeps a late import (%i) out of the newer preview', async status => {
+    const first = `Waiting ${status}`
+    const second = `Selected ${status}`
+    await writeFakeHistory(
+      root,
+      [first, second].map((title, i) => ({
+        sessionId: `stale-${status}-${i}`,
+        cwd: join(root, 'workspace', 'app'),
+        title,
+        updates: fakeConversation(),
+      })),
+    )
+    const page = await open(1440, 'light')
+    let release!: () => void
+    const waiting = new Promise<void>(resolve => (release = resolve))
+    try {
+      const dialog = await openEntry(page)
+      await dialog.getByText(first, { exact: true }).click()
+      const attempts: string[] = []
+      page.on('request', request => {
+        if (request.method() === 'POST' && request.url().endsWith('/history/imports')) attempts.push(request.postData()!)
+      })
+      let received = false
+      await page.route(
+        '**/history/imports',
+        async route => {
+          const response = await route.fetch()
+          received = true
+          await waiting
+          if (status === 201) await route.fulfill({ response })
+          else await route.fulfill({ status, json: { error: status === 410 ? 'history-handle-expired' : 'bad-gateway' } })
+        },
+        { times: 1 },
+      )
+      await dialog.getByRole('button', { name: '接入', exact: true }).click()
+      await expect.poll(() => received).toBe(true)
+      await dialog.getByRole('button', { name: '返回列表', exact: true }).click()
+      await dialog.getByText(second, { exact: true }).click()
+      await dialog.locator('.history-messages').waitFor()
+      const waitingOnFirst = dialog.getByText('上次接入还在进行中', { exact: true })
+      await waitingOnFirst.waitFor()
+      const result = page.waitForResponse(r => r.url().endsWith('/history/imports'))
+      release()
+      expect((await result).status()).toBe(status)
+      await waitingOnFirst.waitFor({ state: 'detached' })
+      await dialog.getByRole('heading', { name: second, exact: true }).waitFor()
+      expect(await dialog.getByRole('button', { name: '接入', exact: true }).isEnabled()).toBe(status !== 502)
+      expect(await dialog.getByRole('alert').count()).toBe(0)
+      expect(await dialog.getByRole('button', { name: '重试', exact: true }).count()).toBe(0)
+      if (status === 502) await dialog.getByText('上次接入结果未确认，请在接入列表中处理', { exact: true }).waitFor()
+      await dialog.getByRole('button', { name: '返回列表', exact: true }).click()
+      if (status === 201) await dialog.locator('.history-row[data-imported]').getByText(first, { exact: true }).waitFor()
+      if (status === 502) {
+        await dialog.getByRole('button', { name: '重试', exact: true }).click()
+        await page.locator('.topbar h1', { hasText: first }).waitFor()
+        expect(attempts).toHaveLength(2)
+        expect(attempts[0]).toBe(attempts[1])
+      }
+    } finally {
+      release()
+      await page.unrouteAll({ behavior: 'wait' })
+      await page.context().close()
+    }
+  })
+
+  it('preserves an uncertain import across back and reload without closing its preview or switching targets', async () => {
+    await writeFakeHistory(root, [
+      { sessionId: 'extra-1', cwd: join(root, 'workspace', 'app'), title: 'Other preview', updates: fakeConversation() },
+    ])
+    const page = await open(768, 'dark')
+    try {
+      const dialog = await openEntry(page)
+      const attempts: Array<{ requestId: string; previewId: string; harnessId: string }> = []
+      const closed: string[] = []
+      page.on('request', request => {
+        if (request.method() === 'DELETE' && request.url().includes('/history/previews/')) closed.push(request.url())
+        if (request.method() === 'POST' && request.url().endsWith('/history/imports')) attempts.push(request.postDataJSON())
+      })
+      await page.route(
+        '**/history/imports',
+        async route => {
+          const response = await route.fetch()
+          expect(response.status()).toBe(201)
+          await route.fulfill({ status: 502, json: { error: 'bad-gateway' } })
+        },
+        { times: 1 },
+      )
+      await dialog.getByRole('button', { name: /Other preview/u }).click()
+      await dialog.getByRole('button', { name: /继续用/u }).click()
+      await page
+        .getByRole('menuitemradio', { name: /Fake/u })
+        .or(page.getByRole('radio', { name: /Fake/u }))
+        .first()
+        .click()
+      await dialog.getByRole('button', { name: '接入', exact: true }).click()
+      await dialog.getByText('结果未确认', { exact: true }).waitFor()
+      await dialog.getByRole('button', { name: '返回列表', exact: true }).click()
+      await dialog.getByText('结果未确认', { exact: true }).waitFor()
+      await shot(page, 'pending-768-dark')
+      expect(closed).toHaveLength(0)
+      await page.reload()
+      await connected(page)
+      await page.getByRole('button', { name: '新建会话', exact: true }).filter({ visible: true }).click()
+      const again = await openEntry(page)
+      await again.getByText('结果未确认', { exact: true }).waitFor()
+      expect(await again.locator('.history-footer').innerText()).toContain('Shop · Codex → Fake')
+      expect(attempts).toHaveLength(1)
+      await again.getByRole('button', { name: '重试', exact: true }).click()
+      await page.locator('.topbar-imported', { hasText: '按文字重建' }).waitFor()
+      expect(attempts).toHaveLength(2)
+      expect(attempts[0]).toEqual(attempts[1])
+      expect((await tasks()).filter(task => task.title === 'Other preview')).toHaveLength(1)
+    } finally {
+      await page.context().close()
     }
   })
 })

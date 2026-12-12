@@ -221,21 +221,16 @@ const sessionParams = z.object({
 /** Pages and servers of Codex's own MCP servers Latch reads at most. */
 const MCP_PAGES = 4
 const MCP_MAX = 200
-/** A cursor of `session/list`: where each of its two `thread/list` queries goes on (`null`: that one is done). */
-const LIST_CURSOR = 'latch-list:'
-const listCursor = z.object({ interactive: text.max(1800).nullable(), exec: text.max(1800).nullable() })
-function listPlaces(cursor: string | undefined): { interactive?: string | null; exec?: string | null } {
-  if (cursor === undefined) return {}
-  if (!cursor.startsWith(LIST_CURSOR)) throw new RpcError(RPC.invalidParams, 'Invalid cursor')
-  let value: unknown
-  try {
-    value = JSON.parse(cursor.slice(LIST_CURSOR.length))
-  } catch {
-    throw new RpcError(RPC.invalidParams, 'Invalid cursor')
-  }
-  const read = listCursor.safeParse(value)
-  if (!read.success) throw new RpcError(RPC.invalidParams, 'Invalid cursor')
-  return read.data
+interface ThreadRow {
+  sessionId: string
+  cwd: string
+  title?: string
+  updatedAt?: string
+}
+interface ThreadPage {
+  /** The newest remaining thread is at the end, ready to pop. */
+  rows: ThreadRow[]
+  cursor?: string
 }
 /** A name `codex mcp login <name>` can be given as one word that no shell, nor Codex, reads as anything else (no leading `-`). */
 const LOGIN_NAME = /^[A-Za-z0-9_][A-Za-z0-9_-]{0,63}$/u
@@ -617,6 +612,9 @@ export class CodexWire implements AgentWire {
   private readonly process: AgentProcess
   private nextId = 0
   private readonly pending = new Map<number, Pending>()
+  /** One scan per dedicated listing process. Only the next cursor can consume its buffered rows. */
+  private threadList?: { cursor: string; interactive: ThreadPage; exec: ThreadPage; seen: Set<string> }
+  private listSequence = 0
   /** The thread this process runs, which is the session's ID on this wire. */
   private threadId?: string
   private team?: CodexTeam
@@ -1521,6 +1519,7 @@ export class CodexWire implements AgentWire {
     const answer = await this.send('thread/read', { threadId, includeTurns: true }, timeoutMs, signal).catch(notFound)
     const read = z.object({ thread }).safeParse(answer)
     if (!read.success) throw new RpcError(RPC.internal, 'Codex answered thread/read in a shape Latch does not read')
+    let inputs = 0
     for (const turn of read.data.thread.turns ?? []) {
       const items = isRecord(turn) && Array.isArray(turn.items) ? turn.items.filter(isRecord) : []
       for (const item of items) {
@@ -1528,7 +1527,13 @@ export class CodexWire implements AgentWire {
           const said = (Array.isArray(item.content) ? item.content : [])
             .flatMap(part => (isRecord(part) && part.type === 'text' && typeof part.text === 'string' ? [part.text] : []))
             .join('\n')
-          if (said) this.emit(threadId, { sessionUpdate: 'user_message_chunk', content: { type: 'text', text: said } })
+          // Every item is a complete input, including consecutive ones after an interruption or without native IDs.
+          if (said)
+            this.emit(threadId, {
+              sessionUpdate: 'user_message_chunk',
+              messageId: `user-${++inputs}`,
+              content: { type: 'text', text: said },
+            })
         } else this.item(threadId, item, 'completed')
       }
     }
@@ -1539,37 +1544,62 @@ export class CodexWire implements AgentWire {
    * (its terminal, editors and app-server clients, Latch among them, and the `atlas`/`chatgpt` ones a named `sourceKinds`
    * would leave out) and `codex exec` runs, which only a named `sourceKinds: ["exec"]` lists. Every provider's: Codex
    * lists only the process's provider's by default, so those started through Latch and those on the person's own login
-   * both show. The cursor carries both queries' places; an older Codex that refuses the second gives the first alone.
+   * both show. Fetch at most one page per source per call so the runtime controls the deadline and scan limit.
    */
   private async list(params: unknown, timeoutMs?: number, signal?: AbortSignal): Promise<unknown> {
     const given = isRecord(params) && typeof params.cursor === 'string' ? params.cursor : undefined
-    const places = listPlaces(given)
-    const query = (extra: Record<string, unknown>, cursor: string | null | undefined) =>
-      this.send(
-        'thread/list',
-        { ...(cursor ? { cursor } : {}), limit: MAX_THREADS, modelProviders: [], sortKey: 'updated_at', ...extra },
-        timeoutMs,
-        signal,
-      )
+    const previous = given === undefined ? undefined : this.threadList
+    if (given !== previous?.cursor) throw new RpcError(RPC.invalidParams, 'Invalid cursor')
+    this.threadList = undefined
     const [interactive, exec] = await Promise.all([
-      places.interactive === null ? undefined : query({}, places.interactive),
-      places.exec === null
-        ? undefined
-        : query({ sourceKinds: ['exec'] }, places.exec).catch((error: unknown) => {
-            if (error instanceof RpcError && error.code === RPC.cancelled) throw error
-            return undefined
-          }),
+      this.threadPage('interactive', previous?.interactive, timeoutMs, signal),
+      this.threadPage('exec', previous?.exec, timeoutMs, signal),
     ])
-    const first = interactive === undefined ? undefined : listing.safeParse(interactive)
-    if (first && !first.success) throw new RpcError(RPC.internal, 'Codex answered thread/list in a shape Latch does not read')
-    const second = exec === undefined ? undefined : listing.safeParse(exec)
-    const rows = [...(first?.data?.data ?? []), ...(second?.success ? second.data.data : [])]
-    const seen = new Set<string>()
-    const sessions = rows
+    const seen = previous?.seen ?? new Set<string>()
+    const sessions: ThreadRow[] = []
+    while (sessions.length < MAX_THREADS) {
+      const a = interactive.rows.at(-1)
+      const b = exec.rows.at(-1)
+      // The next page of a depleted source may still precede the other source's newest remaining thread.
+      if ((!a && interactive.cursor) || (!b && exec.cursor) || (!a && !b)) break
+      const page = !b || (a && (a.updatedAt ?? '') >= (b.updatedAt ?? '')) ? interactive : exec
+      const row = page.rows.pop()!
+      if (seen.has(row.sessionId)) continue
+      seen.add(row.sessionId)
+      sessions.push(row)
+    }
+    if (!interactive.cursor && !exec.cursor && !interactive.rows.length && !exec.rows.length) return { sessions }
+    const nextCursor = `latch-list:${++this.listSequence}`
+    this.threadList = { cursor: nextCursor, interactive, exec, seen }
+    return { sessions, nextCursor }
+  }
+
+  private async threadPage(
+    kind: 'interactive' | 'exec',
+    previous?: ThreadPage,
+    timeoutMs?: number,
+    signal?: AbortSignal,
+  ): Promise<ThreadPage> {
+    if (previous && (previous.rows.length || !previous.cursor)) return previous
+    const cursor = previous?.cursor
+    const extra = kind === 'exec' ? { sourceKinds: ['exec'] } : {}
+    const answer = await this.send(
+      'thread/list',
+      { ...(cursor ? { cursor } : {}), limit: MAX_THREADS, modelProviders: [], sortKey: 'updated_at', ...extra },
+      timeoutMs,
+      signal,
+    ).catch((error: unknown) => {
+      // Older Codex versions reject the initial exec query. Once it works, failures must not silently drop a page.
+      if (kind === 'exec' && !cursor && error instanceof RpcError && error.code !== RPC.cancelled) return { data: [] }
+      throw error
+    })
+    const page = listing.safeParse(answer)
+    if (!page.success || page.data.data.length > MAX_THREADS || (cursor && cursor === page.data.nextCursor))
+      throw new RpcError(RPC.internal, 'Codex answered thread/list in a shape Latch does not read')
+    const rows = page.data.data
       .flatMap(row => {
         const parsed = thread.safeParse(row)
-        if (!parsed.success || !parsed.data.cwd || seen.has(parsed.data.id)) return []
-        seen.add(parsed.data.id)
+        if (!parsed.success || !parsed.data.cwd) return []
         const { id, cwd, name, preview, updatedAt } = parsed.data
         const title = (name || preview || '').trim()
         // Codex counts seconds since the epoch.
@@ -1584,12 +1614,8 @@ export class CodexWire implements AgentWire {
         ]
       })
       .sort((a, b) => (b.updatedAt ?? '').localeCompare(a.updatedAt ?? ''))
-    const next = {
-      interactive: first?.data?.nextCursor ?? null,
-      exec: second?.success ? (second.data.nextCursor ?? null) : null,
-    }
-    const nextCursor = next.interactive === null && next.exec === null ? undefined : `${LIST_CURSOR}${JSON.stringify(next)}`
-    return { sessions, ...(nextCursor && nextCursor.length <= 4096 ? { nextCursor } : {}) }
+      .reverse()
+    return { rows, cursor: page.data.nextCursor ?? undefined }
   }
 
   /**

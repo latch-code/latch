@@ -4,7 +4,6 @@ import type { AppSnapshot, HostCatalog, TaskSummary } from '@latch-code/protocol
 import { ApiError, ApiTimeoutError } from '../src/core/api.ts'
 import {
   historyEntry,
-  importAttempt,
   importedMark,
   importOutcome,
   importTargets,
@@ -69,11 +68,22 @@ describe('the list', () => {
 
   it('says loading, empty, the rows with the other folders counted, and each failure for what it is', () => {
     expect(listView({ kind: 'loading' })).toEqual({ kind: 'loading' })
-    expect(listView({ kind: 'ready', list: { ...list, rows: [] } })).toEqual({ kind: 'empty', otherFolders: 2 })
+    expect(listView({ kind: 'ready', list: { ...list, rows: [] } })).toEqual({ kind: 'empty', otherFolders: 2, truncated: false })
+    expect(listView({ kind: 'ready', list: { ...list, rows: [], truncated: true } })).toEqual({
+      kind: 'empty',
+      otherFolders: 2,
+      truncated: true,
+    })
+    expect(listView({ kind: 'ready', list: { ...list, matched: 3 } })).toMatchObject({ kind: 'rows', matched: 3, truncated: false })
     expect(listView({ kind: 'ready', list })).toEqual({ kind: 'rows', rows: list.rows, otherFolders: 2, truncated: false })
     // Sessions left out for holding folder grants of their own are counted, with or without rows; none is no line.
     expect(listView({ kind: 'ready', list: { ...list, withheld: 3 } })).toMatchObject({ kind: 'rows', withheld: 3 })
-    expect(listView({ kind: 'ready', list: { ...list, rows: [], withheld: 1 } })).toEqual({ kind: 'empty', otherFolders: 2, withheld: 1 })
+    expect(listView({ kind: 'ready', list: { ...list, rows: [], withheld: 1 } })).toEqual({
+      kind: 'empty',
+      otherFolders: 2,
+      withheld: 1,
+      truncated: false,
+    })
     expect(listView({ kind: 'ready', list: { ...list, withheld: 0 } })).not.toHaveProperty('withheld')
     const refused = (code: string) => listFailure(new ApiError(409, code, '原文'))
     expect(listView(refused('history-not-supported'))).toEqual({ kind: 'not-supported' })
@@ -97,17 +107,6 @@ describe('the preview and the import', () => {
       kind: 'failed',
       message: '找不到所选项目',
     })
-  })
-
-  it('sends a retry with the same requestId, and a new one for another preview or Harness', () => {
-    let next = 0
-    const id = () => `req-${++next}`
-    const first = importAttempt(null, 'hp_a', 'codex', id)
-    expect(first).toEqual({ requestId: 'req-1', source: 'hp_a', harnessId: 'codex' })
-    expect(first.requestId).toBe('req-1')
-    expect(importAttempt(first, 'hp_a', 'codex', id)).toBe(first)
-    expect(importAttempt(first, 'hp_a', 'fake', id).requestId).toBe('req-2')
-    expect(importAttempt(first, 'hp_b', 'codex', id).requestId).toBe('req-3')
   })
 
   it('opens the session an earlier import made, keeps an unanswered one unknown, and says a refusal', () => {

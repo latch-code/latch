@@ -868,6 +868,7 @@ type SessionStart = z.infer<typeof createTaskSchema> & {
   title?: string
   withoutPrivateContext?: true
   seed?: string
+  historyImport?: HubCreateInput['historyImport']
   turnGuide?: string
   teamLeadWait?: true
   /** A team's member: its first turn already offers the member's team tools (`CreateTaskInput.teamMember`). */
@@ -4195,6 +4196,7 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
         await harnessHub.remove(id, {
           ...(options.original ? { original: true } : {}),
           beforeDelete: async () => {
+            await historyImports.beforeDelete(id)
             await options.beforeDelete?.()
             const harnessId = harnessHub.ownerOf(id)
             if (!harnessId) throw new AppError(409, 'harness-unavailable', '会话的 Harness 暂不可用，请稍后重试。')
@@ -4750,6 +4752,7 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
         VERSION_RECHECK_MS,
       )
     const historyImports = new HistoryImports(routeContext, await HistoryReceipts.open(dataDir), {
+      turnPending: id => turnRequests.someInFlight(key => key.startsWith(`${id}:`)) || promptQueues.pendingIn(id),
       hasAccountDirectory: id => config.settings().agents.some(agent => agent.id === id && !!agent.accountDirectory),
       project: id => savedProject(id),
       async assertProjectUsable(id) {
@@ -4757,13 +4760,9 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
         if (!record) throw new AppError(409, 'workspace-unavailable', '找不到所选项目')
         await assertWorkspaceUsable(record)
       },
-      startText: (caller, { requestId, seed, harnessId, workspaceId, title, privateFrom }, res) =>
+      startText: (caller, input, res) =>
         // A rebuilt record came from outside Latch: what the new session proposes is external.
-        startSession(
-          caller,
-          { requestId, prompt: '', seed, harnessId, workspaceId, mode: 'agent', title, privateFrom, outsideStart: true },
-          res,
-        ),
+        startSession(caller, { ...input, prompt: '', mode: 'agent', outsideStart: true }, res),
     })
     startupCleanup.push(() => historyImports.close())
     const quotaResetReceipts = await QuotaResetReceipts.open(dataDir)
@@ -6375,6 +6374,7 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
     /** An assistant's or a group's session only opens to be read: nothing runs its private context any more. */
     function assertWritable(id: string): void {
       if (hub!.personalOf(id)) throw new AppError(409, 'session-read-only', '这个会话来自已移除的 Agent，只能查看。')
+      hub!.assertNotRebuilt(id)
     }
     /**
      * A team round the lead's agent makes. The person who turned 「让它自己派活」 on trusts these members, so it is not held
@@ -15921,6 +15921,7 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
         title,
         withoutPrivateContext,
         seed,
+        historyImport,
         turnGuide: originalGuide,
         teamLeadWait,
         teamMember,
@@ -16304,6 +16305,7 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
           ...(agentConsultation === 'text-only' ? { consultation: true, recordConsultationGuard } : {}),
           // A text rebuild waits for the person's first message, which carries it.
           ...(seed ? { seed } : {}),
+          ...(historyImport ? { historyImport } : {}),
           ...(turnGuide ? { turnGuide } : {}),
           ...(codeContext !== undefined ? { outsideContent: true as const } : {}),
           ...(auto && harnessId === STANDARD

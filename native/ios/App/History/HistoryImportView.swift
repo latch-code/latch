@@ -39,12 +39,7 @@ struct HistoryImportView: View {
     /** A session brought in now or before: open it. */
     let onOpen: (String) -> Void
     @State private var sourceId = ""
-    @State private var list: PhoneHistoryList?
-    @State private var cachedBySource: [String: PhoneHistoryList] = [:]
-    @State private var lastNonce = 0
-    @State private var loading = false
-    @State private var refusal: NativeHostRefusal?
-    @State private var failure: String?
+    @State private var listing: PhoneHistoryListView = .loading
     @State private var nonce = 0
     @State private var path: [PhoneHistoryRow] = []
     private var source: PhoneHistorySource { sources.first { $0.harnessId == sourceId } ?? sources[0] }
@@ -60,54 +55,55 @@ struct HistoryImportView: View {
             .navigationTitle(PhoneHistory.entryWords).navigationBarTitleDisplayMode(.inline)
             .toolbar { ToolbarItem(placement: .cancellationAction) { Button("关闭", systemImage: "xmark") { dismiss() }.labelStyle(.iconOnly) } }
             .navigationDestination(for: PhoneHistoryRow.self) { row in
-                HistoryPreviewView(row: row, source: source, onOpen: onOpen, onExpired: { path = []; nonce += 1 })
+                HistoryPreviewView(row: row, source: source) { taskId in
+                    if path.last == row { onOpen(taskId) }
+                } onExpired: {
+                    guard path.last == row else { return }
+                    model.windowCache.invalidateHistory()
+                    path = []; retry()
+                }
             }
         }
+        #if LATCH_SCREENS
         .onAppear {
-            if sourceId.isEmpty { sourceId = sources[0].harnessId }
-            #if LATCH_SCREENS
             if model.staged, ScreensStage.previewing, let row = ScreensStage.stagedRows.first { path = [row] }
-            #endif
         }
-        .task(id: "\(sourceId)\n\(nonce)") { await load() }
-        // A closed window takes the content with it.
-        .onChange(of: model.verifiedUntil) { _, value in
-            if value == nil {
-                cachedBySource.removeAll()
-                list = nil
-                dismiss()
-            }
+        #endif
+        .task(id: "\(source.harnessId)\n\(nonce)") { await load() }
+        .onChange(of: model.currentWindowKey) { previous, _ in
+            if previous != nil { listing = .loading; path = []; dismiss() }
+        }
+        .onChange(of: model.hasScope("run")) { _, allowed in
+            if !allowed { listing = .loading; path = []; dismiss() }
         }
     }
+    private func retry() {
+        listing = .loading; nonce += 1
+    }
     private func load() async {
-        guard !sourceId.isEmpty, let projectId = project["id"].string else { return }
-        let askedSource = sourceId
-        let forced = nonce != lastNonce
-        if forced { lastNonce = nonce }
+        guard !Task.isCancelled, let projectId = project["id"].string else { return }
+        let askedSource = source.harnessId, window = model.currentWindowKey, attempt = nonce, host = model.generation
+        func current() -> Bool {
+            !Task.isCancelled && source.harnessId == askedSource && nonce == attempt && host == model.generation
+                && (window == nil || window == model.currentWindowKey) && model.hasScope("run")
+        }
         let cacheKey = "\(projectId)|\(askedSource)"
-        if !forced, let cached = cachedBySource[askedSource] ?? model.windowCache.history(source: cacheKey, key: model.currentWindowKey).flatMap(PhoneHistory.list) {
-            cachedBySource[askedSource] = cached
-            list = cached
-            loading = false; refusal = nil; failure = nil
+        if let cached = model.windowCache.history(source: cacheKey, key: window) {
+            listing = .ready(cached)
             return
         }
-        // Never keep a different Harness's rows visible under the newly selected Harness's header.
-        if !forced { list = cachedBySource[askedSource] }
-        loading = true; refusal = nil; failure = nil
-        defer { if sourceId == askedSource { loading = false } }
+        let started = ContinuousClock.now
         do {
             let value = try await model.historyRead(PhoneHistory.listRead(projectId: projectId, harnessId: askedSource))
-            guard !Task.isCancelled, sourceId == askedSource else { return }
-            if let found = PhoneHistory.list(value) {
-                cachedBySource[askedSource] = found
-                model.windowCache.storeHistory(value, source: cacheKey, key: model.currentWindowKey)
-                list = found
-            } else { list = nil; failure = "没有读到会话" }
+            guard current() else { return }
+            guard let found = PhoneHistory.list(value) else { listing = .failed("没有读到会话"); return }
+            model.windowCache.storeHistory(found, source: cacheKey, key: model.currentWindowKey, started: started)
+            listing = PhoneHistory.listView(found)
         } catch PhoneHistoryReadFailure.refused(let value) {
-            if !Task.isCancelled, sourceId == askedSource { list = nil; refusal = value }
+            if current() { listing = PhoneHistory.listView(nil, failure: value) }
         } catch PhoneHistoryReadFailure.failed(let words) {
-            if !Task.isCancelled, sourceId == askedSource { list = nil; failure = words }
-        } catch { if !Task.isCancelled, sourceId == askedSource { list = nil; failure = "没有读到会话" } }
+            if current() { listing = .failed(words) }
+        } catch { if current() { listing = .failed("没有读到会话") } }
     }
     /** Which project, and which Harness lists it: the scope of every row below. */
     private var scope: some View {
@@ -117,7 +113,9 @@ struct HistoryImportView: View {
             if sources.count > 1 {
                 Menu {
                     ForEach(sources) { item in
-                        Button { sourceId = item.harnessId } label: {
+                        Button {
+                            if source.harnessId != item.harnessId { listing = .loading; sourceId = item.harnessId }
+                        } label: {
                             if item.harnessId == source.harnessId { Label(item.label, systemImage: "checkmark") } else { Text(item.label) }
                         }
                     }
@@ -126,7 +124,7 @@ struct HistoryImportView: View {
             } else { harnessLabel(source).foregroundStyle(PhoneTheme.ink2) }
             if !typeSize.isAccessibilitySize { Spacer(minLength: 4) }
             Text("主文件夹里的会话").font(PhoneTheme.caption).foregroundStyle(PhoneTheme.muted)
-            HintButton(label: "列出哪些会话", text: PhoneHistory.scopeDetail(source))
+            HintButton(label: "列出哪些会话", text: PhoneHistory.scopeDetail)
         }
     }
     private func harnessLabel(_ item: PhoneHistorySource) -> some View {
@@ -137,7 +135,7 @@ struct HistoryImportView: View {
         }
     }
     @ViewBuilder private var content: some View {
-        switch PhoneHistory.listView(list, failure: refusal, error: failure) {
+        switch listing {
         case .loading:
             PhoneStateView.loading("正在读取 \(source.label) 的会话…", fill: false)
                 .padding(.vertical, 12).listRowSeparator(.hidden).listRowBackground(Color.clear)
@@ -149,29 +147,25 @@ struct HistoryImportView: View {
                 Text("\(source.label) 还没登录").font(PhoneTheme.row).foregroundStyle(PhoneTheme.ink)
                 Text(command == nil ? "按它自己的方式登录后重试。" : "在这台 Mac 的终端里运行这条命令，登录后重试。").font(PhoneTheme.caption).foregroundStyle(PhoneTheme.muted)
                 if let command { Text(command).scaledFont(14, design: .monospaced).textSelection(.enabled).foregroundStyle(PhoneTheme.ink2) }
-                Button("重试", systemImage: "arrow.clockwise") { nonce += 1 }.buttonStyle(PhoneActionStyle(.quiet))
+                Button("重试", systemImage: "arrow.clockwise", action: retry).buttonStyle(PhoneActionStyle(.quiet))
             }.padding(.vertical, 16).listRowSeparator(.hidden).listRowBackground(Color.clear)
         case let .failed(message):
             state("没有读到会话", detail: message, retry: true)
-        case let .empty(others):
-            Text("这个项目里没有 \(source.label) 会话").font(PhoneTheme.body).foregroundStyle(PhoneTheme.muted).frame(maxWidth: .infinity).padding(.top, 32)
-                .listRowSeparator(.hidden).listRowBackground(Color.clear)
-            othersLine(others)
-        case let .rows(rows, others, truncated):
-            let primary = PhoneHistory.primaryName(project)
-            ForEach(rows) { row in
-                Button {
-                    if let taskId = row.importedTaskId { onOpen(taskId) } else { path.append(row) }
-                } label: { PhoneNavigationLabel { HistoryRowLabel(row: row, folder: PhoneHistory.folder(row, primary: primary)) } }
-                    .buttonStyle(.plain).listRowBackground(Color.clear)
-                    .opacity(loading ? 0.55 : 1)
+        case let .ready(list):
+            if list.rows.isEmpty {
+                Text(list.emptyTitle(source.label)).font(PhoneTheme.body).foregroundStyle(PhoneTheme.muted).frame(maxWidth: .infinity).padding(.top, 32)
+                    .listRowSeparator(.hidden).listRowBackground(Color.clear)
+            } else {
+                let primary = PhoneHistory.primaryName(project)
+                ForEach(list.rows) { row in
+                    Button {
+                        if let taskId = row.importedTaskId { onOpen(taskId) } else { path.append(row) }
+                    } label: { PhoneNavigationLabel { HistoryRowLabel(row: row, folder: PhoneHistory.folder(row, primary: primary)) } }
+                        .buttonStyle(.plain).listRowBackground(Color.clear)
+                }
             }
-            if truncated { note("只读了最近的会话；更早的没有列出") }
-            othersLine(others)
+            ForEach(list.notices, id: \.self) { words in note(words) }
         }
-    }
-    @ViewBuilder private func othersLine(_ count: Int) -> some View {
-        if let words = PhoneHistory.othersWords(count) { note(words) }
     }
     private func note(_ words: String) -> some View {
         Text(words).font(PhoneTheme.caption).foregroundStyle(PhoneTheme.muted).listRowSeparator(.hidden).listRowBackground(Color.clear)
@@ -180,7 +174,7 @@ struct HistoryImportView: View {
         VStack(spacing: 8) {
             Text(title).font(PhoneTheme.body).foregroundStyle(PhoneTheme.ink)
             Text(detail).font(PhoneTheme.caption).foregroundStyle(PhoneTheme.muted).multilineTextAlignment(.center)
-            if retry { Button("重试", systemImage: "arrow.clockwise") { nonce += 1 }.buttonStyle(PhoneActionStyle(.quiet)) }
+            if retry { Button("重试", systemImage: "arrow.clockwise", action: self.retry).buttonStyle(PhoneActionStyle(.quiet)) }
         }.frame(maxWidth: .infinity).padding(.top, 32).listRowSeparator(.hidden).listRowBackground(Color.clear)
     }
 }
@@ -222,7 +216,7 @@ struct HistoryPreviewView: View {
     /** Brought in: the Host closed the preview itself. */
     @State private var imported = false
     private var targets: [PhoneImportTarget] { PhoneHistory.targets(model.snapshot["catalog"], sourceId: source.harnessId) }
-    private var target: PhoneImportTarget? { targets.first { $0.harnessId == (targetId ?? source.harnessId) } ?? targets.first }
+    private var target: PhoneImportTarget? { targets.first { $0.harnessId == (targetId ?? source.harnessId) } }
     var body: some View {
         Group {
             if let preview { messages(preview) }
@@ -240,16 +234,17 @@ struct HistoryPreviewView: View {
             if model.staged { targetId = ScreensStage.rebuildTarget; if ScreensStage.importUnknown { result = .unknown(nil) } }
             #endif
         }
-        .onDisappear { close() }
+        .onDisappear { close(); preview = nil }
     }
     private func load() async {
         close()
-        preview = nil; failure = nil; result = nil
+        preview = nil; failure = nil; result = nil; imported = false
+        let current = model.historySelection()
         do {
             let value = try await model.historyRead(PhoneHistory.previewRead(handle: row.handle))
             guard let found = PhoneHistory.preview(value) else { failure = .failed("没有打开这个会话"); return }
             // Left before it came: the Host still holds it open, so let it go now.
-            if Task.isCancelled { model.closeHistoryPreview(found.previewId); return }
+            if Task.isCancelled || !current() { model.closeHistoryPreview(found.previewId); return }
             preview = found
         } catch PhoneHistoryReadFailure.refused(let refusal) {
             guard !Task.isCancelled else { return }
@@ -303,6 +298,10 @@ struct HistoryPreviewView: View {
         return VStack(alignment: .leading, spacing: 10) {
             // While an answer is unknown the same request goes again, for the same Harness; the core keeps one at a time.
             ImportTargetChoice(targets: targets, target: target, sourceLabel: source.label, disabled: importing || unknown) { targetId = $0; result = nil }
+            if preview.useUnknown {
+                Label("无法判断会话是否正在别处使用，请先在其他地方退出。", systemImage: "exclamationmark.triangle")
+                    .labelStyle(TightLabel()).font(PhoneTheme.caption).foregroundStyle(PhoneTheme.amber).fixedSize(horizontal: false, vertical: true)
+            }
             layout {
                 if let result { result.view }
                 if !typeSize.isAccessibilitySize { Spacer(minLength: 0) }
@@ -318,7 +317,7 @@ struct HistoryPreviewView: View {
                             if importing { ProgressView().controlSize(.small).tint(PhoneTheme.canvas) }
                             Text(importing ? "正在接入" : unknown ? "重试" : "接入")
                         }
-                    }.buttonStyle(PhoneActionStyle(.primary)).disabled(importing || target == nil || !model.connected)
+                    }.buttonStyle(PhoneActionStyle(.primary)).disabled(importing || model.busy || target == nil || !model.connected)
                 }
             }
         }
@@ -326,7 +325,8 @@ struct HistoryPreviewView: View {
         .background(PhoneTheme.canvas.overlay(alignment: .top) { Divider().overlay(PhoneTheme.line) })
     }
     private func send(_ previewId: String) async {
-        guard let target else { return }
+        guard !importing, !model.busy, let target, preview?.previewId == previewId else { return }
+        let current = model.historySelection()
         let write: NativePendingWrite
         if let again = PhoneHistory.attempt(model.pending, source: previewId, harnessId: target.harnessId) { write = again }
         else {
@@ -336,6 +336,10 @@ struct HistoryPreviewView: View {
         importing = true; result = nil
         let (outcome, retry) = await model.importHistory(write)
         importing = false
+        guard current(), preview?.previewId == previewId else {
+            if current() { model.releaseImportPreview(write) }
+            return
+        }
         switch outcome {
         case let .done(value):
             guard let taskId = PhoneHistory.importedTask(value) else { result = .failed("没有接入"); return }
@@ -357,7 +361,15 @@ struct HistoryPreviewView: View {
     }
     /** 核对并放下: the Host's receipt says whether the unanswered import happened. */
     private func check(_ write: NativePendingWrite) async {
+        guard !importing else { return }
+        let current = model.historySelection()
+        importing = true
+        defer { importing = false }
         let (words, taskId) = await model.checkImport(write, release: false)
+        guard current(), preview?.previewId == PhoneHistory.previewOf(write) else {
+            if current() { model.releaseImportPreview(write) }
+            return
+        }
         guard let words else { result = .unknown("没能核对，稍后再试"); return }
         // Brought in: opened once the cover has gone, as an import is.
         if let taskId { imported = true; result = nil; onOpen(taskId) }
@@ -415,7 +427,7 @@ struct ImportTargetChoice: View {
         VStack(alignment: .leading, spacing: 6) {
             HStack(spacing: 8) {
                 Text("继续用").font(PhoneTheme.caption).foregroundStyle(PhoneTheme.muted)
-                if targets.count > 1 {
+                if targets.count > 1 || target == nil && !targets.isEmpty {
                     Menu {
                         ForEach(targets) { item in
                             Button { change(item.harnessId) } label: {
@@ -443,7 +455,7 @@ struct ImportTargetChoice: View {
     private func chosen(chevron: Bool) -> some View {
         HStack(spacing: 5) {
             EngineTile(mark: target?.mark, size: 16)
-            Text(target?.label ?? "").font(.system(size: 14, weight: .medium)).foregroundStyle(PhoneTheme.ink)
+            Text(target?.label ?? (targets.isEmpty ? "没有可用的 Harness" : "选择 Harness")).font(.system(size: 14, weight: .medium)).foregroundStyle(PhoneTheme.ink)
             if chevron { Image(systemName: "chevron.up.chevron.down").font(.system(size: 10, weight: .medium)).foregroundStyle(PhoneTheme.faint) }
         }
     }
@@ -504,7 +516,8 @@ struct RebuildLostSheet: View {
         }
     }
     private func send() async {
-        guard let target, let id = summary["id"].string else { return }
+        guard !sending, !model.busy, let target, let id = summary["id"].string else { return }
+        let current = model.historySelection()
         let write: NativePendingWrite
         if let again = PhoneHistory.attempt(model.pending, source: id, harnessId: target.harnessId) { write = again }
         else {
@@ -514,6 +527,7 @@ struct RebuildLostSheet: View {
         sending = true; result = nil
         let (outcome, retry) = await model.importHistory(write)
         sending = false
+        guard current() else { return }
         switch outcome {
         case let .done(value):
             guard let taskId = PhoneHistory.importedTask(value) else { result = .failed("没有重建"); return }

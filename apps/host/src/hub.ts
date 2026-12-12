@@ -90,6 +90,8 @@ export interface HubCreateInput extends CreateTaskInput {
   /** Kept in the Host's session metadata; never sent to the driver. */
   firstStart?: true
   forkOf?: TaskSummary['forkOf']
+  /** Host-only provenance, written with the seeded session's first metadata. */
+  historyImport?: ImportedMeta
   initialTitle?: string
   /** The automation this session is a run of. */
   automationId?: string
@@ -296,6 +298,10 @@ export class HarnessHub implements Bridge {
   private readonly proposalSessions = new Set<string>()
   private readonly workProposalSessions = new Set<string>()
   private readonly outsideStarts = new Set<string>()
+  /** Only completed imports participate in lookups, even if their driver is currently switched off. */
+  private readonly imports = new Map<string, ImportedMeta>()
+  private readonly rebuilds = new Map<string, Set<string>>()
+  private readonly rebuilding = new Set<string>()
   /** Conversations with 通用, in memory as soon as they start, before their record is written. */
   private readonly generalChats = new Set<string>()
   /** Approvals seen only through `detail()`, for drivers that do not list them in `approvals()`. */
@@ -317,6 +323,7 @@ export class HarnessHub implements Bridge {
     private readonly meta: SessionMetaStore,
   ) {
     this.log = options.log ?? (text => console.error(`[Latch] ${text}`))
+    for (const { sessionId, imported } of meta.imported()) this.rememberImport(sessionId, imported)
     this.branches = new BranchReader({
       now: options.now,
       changed: () => {
@@ -383,12 +390,24 @@ export class HarnessHub implements Bridge {
       // close() or detach() ran while this driver was starting; it was never visible, so retire it here.
       if (this.closing || this.entries.get(driver.id) !== entry)
         throw new AppError(503, 'harness-detached', `Harness ${driver.id} 已在启动期间停用`)
-      if (driver.agentContext)
+      if (driver.agentContext) {
+        // A crash can leave a private marker without a task. Reconcile only against its own mounted store.
+        const missing = new Set<string>()
+        if (mount.kind === 'acp') {
+          for (const [id, record] of this.imports)
+            if ((record.mode === 'native' ? record.from : record.target) === driver.id) missing.add(id)
+        }
         for (const task of await bridge.listTasks()) {
+          missing.delete(task.id)
           if (task.personal) await this.recordPersonal(task.id, task.personal)
           if (task.agent) await this.recordAgent(task.id, task.agent)
           if (task.agentPrivate) this.briefSessions.add(task.id)
         }
+        if (missing.size) {
+          for (const id of bridge.heldTaskIds?.() ?? []) missing.delete(id)
+          for (const id of missing) this.dropImport(id)
+        }
+      }
       Object.assign(entry, { bridge, release: mount.release })
     } catch (error) {
       entry.unsubscribe?.()
@@ -993,6 +1012,7 @@ export class HarnessHub implements Bridge {
       worktree,
       firstStart,
       forkOf,
+      historyImport,
       initialTitle,
       automationId,
       generalChat,
@@ -1020,8 +1040,17 @@ export class HarnessHub implements Bridge {
           settleReportSource = resolve
         })
       : undefined
+    let reserved: string | undefined
     const task: CreateTaskInput = {
       ...rest,
+      ...(historyImport && entry.trust.kind === 'acp'
+        ? {
+            beforeSeededStart: async (sessionId: string) => {
+              await this.recordImported(sessionId, historyImport, workspaceId)
+              reserved = sessionId
+            },
+          }
+        : {}),
       // The driver reports the session before the Host's own record of it is written: it starts with this name, not
       // one from the prompt, which for a fork or a moved conversation begins with the Host's record of the source.
       ...(initialTitle ? { title: initialTitle.slice(0, 120) } : {}),
@@ -1040,14 +1069,16 @@ export class HarnessHub implements Bridge {
           },
         ),
       ),
-    ).catch((error: unknown) => {
+    ).catch(async (error: unknown) => {
       settleReportSource?.()
+      if (reserved) await this.forgetImported(reserved).catch(() => {})
       throw error
     })
     if (!this.claim(id, result.sessionId)) {
       settleReportSource?.()
       throw new AppError(502, 'session-id-collision', `Harness ${id} 返回的会话标识已属于另一个 Harness`)
     }
+    if (historyImport && reserved === result.sessionId) this.rememberImport(result.sessionId, historyImport)
     this.options.onSessionActive?.(result.sessionId)
     // Mark security-relevant flags in memory before any disk write so a failed write or early turn never widens visibility.
     const agentOwner = input.agentContext?.agent
@@ -1108,6 +1139,7 @@ export class HarnessHub implements Bridge {
       || Boolean(initialTitle && !automationId && !forkOf)
       || needsWorkspaceWrite
       || Boolean(forkOf)
+      || Boolean(historyImport)
     if (needsMetaWrite) {
       // Coalesce all create-time session metadata into one atomic write so starting a session does not stack fsyncs.
       const trimmedTitle = initialTitle ? initialTitle.slice(0, 120) : undefined
@@ -1151,6 +1183,7 @@ export class HarnessHub implements Bridge {
                 }
               : {}),
             ...(forkOf && !current.forkOf ? { forkOf, ...(trimmedTitle ? { title: trimmedTitle } : {}) } : {}),
+            ...(historyImport && !current.imported ? { imported: historyImport } : {}),
           }
         })
         .finally(() => {
@@ -1159,12 +1192,13 @@ export class HarnessHub implements Bridge {
         .catch(error => {
           if (error instanceof AppError && error.code === 'request-conflict') throw error
           if (input.pluginCreation) throw new AppError(503, 'plugin-creation-unknown', '创造会话的归属尚未确认，请重试同一次提交。')
-          if (needsAgentWrite || needsGeneralWrite || forkOf) throw error
+          if (needsAgentWrite || needsGeneralWrite || forkOf || historyImport) throw error
           this.log(`会话 ${result.sessionId} 的元数据写入失败：${message(error)}`)
         })
     } else {
       settleReportSource?.()
     }
+    if (historyImport && !reserved) this.rememberImport(result.sessionId, historyImport)
     // What was written above (title, fork, project) changes the session as listed since the driver last reported it.
     this.emit(result.sessionId)
     return result
@@ -1335,9 +1369,44 @@ export class HarnessHub implements Bridge {
     return this.entries.get(harnessId)?.driver.teamLeadWait === true
   }
 
-  /** Sessions brought in from a harness's own record, from the session metadata. */
-  importedSessions(): Array<{ sessionId: string; imported: ImportedMeta }> {
-    return this.meta.imported()
+  importedSessions(): ReadonlyMap<string, ImportedMeta> {
+    return this.imports
+  }
+
+  private rememberImport(id: string, record: ImportedMeta): void {
+    this.imports.set(id, record)
+    if (!record.fromTaskId) return
+    // Older Hosts could rebuild a session more than once.
+    const targets = this.rebuilds.get(record.fromTaskId) ?? new Set<string>()
+    targets.add(id)
+    this.rebuilds.set(record.fromTaskId, targets)
+  }
+
+  private dropImport(id: string): void {
+    const source = this.imports.get(id)?.fromTaskId
+    this.imports.delete(id)
+    if (!source) return
+    const targets = this.rebuilds.get(source)
+    targets?.delete(id)
+    if (!targets?.size) this.rebuilds.delete(source)
+  }
+
+  /** The original must not take new input while we copy its context, or while the copy exists. */
+  assertNotRebuilt(sessionId: string): void {
+    if (this.rebuilding.has(sessionId)) throw new AppError(409, 'task-running', '这个会话正在按文字重建，请稍后再试。')
+    if (this.rebuilds.has(sessionId)) throw new AppError(409, 'session-read-only', '已按文字重建为新会话，这个会话只能查看。')
+  }
+
+  async rebuildImported<T>(sessionId: string, rebuild: () => Promise<T>): Promise<T> {
+    const taskId = this.rebuilds.get(sessionId)?.values().next().value
+    if (taskId) throw new AppError(409, 'history-already-imported', '这个会话已经重建过了。', { taskId })
+    this.assertNotRebuilt(sessionId)
+    this.rebuilding.add(sessionId)
+    try {
+      return await rebuild()
+    } finally {
+      this.rebuilding.delete(sessionId)
+    }
   }
 
   /** Marks a session as brought in, which makes it private; written before the session exists when its ID is known. */
@@ -1347,12 +1416,11 @@ export class HarnessHub implements Bridge {
       imported: structuredClone(imported),
       ...(workspaceId ? { workspaceId } : {}),
     }))
-    this.emit(sessionId)
   }
 
   /** Undoes `recordImported` for a session that was not created after all. */
   async forgetImported(sessionId: string): Promise<void> {
-    if (this.routes.has(sessionId)) return
+    if (this.imports.has(sessionId) || !this.meta.get(sessionId)?.imported) return
     await this.meta.update(sessionId, () => undefined)
   }
 
@@ -1398,6 +1466,8 @@ export class HarnessHub implements Bridge {
     })
     if (result.sessionId !== input.sessionId || !this.claim(harnessId, result.sessionId))
       throw new AppError(502, 'session-id-collision', `Harness ${harnessId} 返回的会话标识已属于另一个 Harness`)
+    const imported = this.meta.get(result.sessionId)?.imported
+    if (imported) this.rememberImport(result.sessionId, imported)
     this.emit(result.sessionId)
     return result
   }
@@ -1593,6 +1663,7 @@ export class HarnessHub implements Bridge {
       await this.accept(member, bridge => {
         const submit = () =>
           withHarnessPromptSource({ method: 'prompt', sessionId, requestId, text: prompt }, () => {
+            this.assertNotRebuilt(sessionId)
             this.options.assertAgentWorksHere?.(this.agentOf(sessionId)?.customAgentId)
             const authorize = authorizeMention ?? options?.authorizeConsultation
             authorize?.()
@@ -1656,6 +1727,7 @@ export class HarnessHub implements Bridge {
     if (closingContext) await closingContext
     const outcome = await this.accept(member, () =>
       withHarnessPromptSource({ method: 'steer', sessionId, requestId, text: prompt }, () => {
+        this.assertNotRebuilt(sessionId)
         this.options.assertAgentWorksHere?.(this.agentOf(sessionId)?.customAgentId)
         return send()
       }),
@@ -1802,6 +1874,7 @@ export class HarnessHub implements Bridge {
     await options.beforeDelete?.()
     await member.bridge.remove(sessionId, options.original ? { original: true } : undefined)
     this.routes.delete(sessionId)
+    this.dropImport(sessionId)
     // The session is already gone; a stale overlay entry is harmless, a reported failure would mislead.
     if (this.meta.has(sessionId)) await this.meta.remove(sessionId).catch(error => this.log(`会话设置清理失败：${message(error)}`))
     this.options.lifecycle?.sessionDeleted(sessionId, projectId)

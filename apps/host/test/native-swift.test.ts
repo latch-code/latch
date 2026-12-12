@@ -12243,12 +12243,23 @@ S4 -->|是\n继续| End["保留\\n"]`
         scanned: 5,
         truncated: true,
       },
+      moreLists: [
+        { rows: [], truncated: true },
+        { rows: [], withheld: 2 },
+        {
+          rows: Array.from({ length: 50 }, (_, i) => ({ handle: `hh_${i.toString(16).padStart(32, '0')}` })),
+          matched: 51,
+          truncated: true,
+        },
+        { rows: [{ handle: handle('a') }], matched: 1, withheld: 0 },
+      ],
       preview: {
         previewId: `hp_${'c'.repeat(32)}`,
         title: 'Web build',
         model: 'gpt-5.5',
         turns: 2,
         truncated: false,
+        useUnknown: true,
         messages: [
           { role: 'user', text: 'Fix it' },
           { role: 'tool', text: 'Run printenv', outputHidden: true, status: 'completed' },
@@ -12278,6 +12289,14 @@ S4 -->|是\n继续| End["保留\\n"]`
     expect(result.folders).toEqual(['web/', 'app'])
     expect(result.imported).toEqual(['', 'task-1'])
     expect(result.others).toEqual(['', '另有 2 个在项目的其他文件夹里 · 尚未支持'])
+    expect(result.summaries).toEqual([
+      ['最近读取的 Codex 会话中没有匹配项', '只读取了部分会话，可能还有更早的记录'],
+      ['主文件夹里没有可接入的 Codex 会话', '另有 2 个带额外目录授权的会话未列出'],
+      ['本次找到 51 个会话，只显示最近 50 个', '只读取了部分会话，可能还有更早的记录'],
+      [],
+    ])
+    expect(result.useUnknown).toBe(true)
+    expect(result.confirmed).toEqual([true, false, false])
     expect(result.preview).toEqual(['gpt-5.5 · 2 轮', ['Fix it', '完成 · 输出已隐藏', '失败 · 输出已隐藏', 'Done …'], false, true])
     expect(result.previewFailures).toEqual(['busy', 'expired', 'failed 不行'])
     expect(result.reads).toEqual([
@@ -12301,7 +12320,7 @@ S4 -->|是\n继续| End["保留\\n"]`
     expect(writes.slice(2)).toEqual(['refused', 'refused', 'refused'])
     expect(result.attempt).toEqual([true, true, true])
     // A retry refused for a closed preview (nothing came in) or a deleted session (it came in, then went) is settled.
-    expect(result.answered).toEqual([true, false, false, true, true, false, true])
+    expect(result.answered).toEqual([true, false, false, true, true, false, true, false])
     expect(result.outcomes).toEqual(['open task-9', 'busy', 'expired', 'failed Pi 当前不可用', 'not done', 'deleted since'])
     expect(result.receiptPath).toEqual([true, true])
     const other = `hp_${'f6'.repeat(16)}`

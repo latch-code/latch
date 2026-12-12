@@ -337,7 +337,8 @@ export function ConversationView({
     [current, ownTeams, harnessName, harnessInfo],
   )
   const [handoffRequest, setHandoffRequest] = useState<HandoffRequest | null>(null)
-  const [rebuilding, setRebuilding] = useState(false)
+  const [rebuilding, setRebuilding] = useState<string>()
+  useEffect(() => setRebuilding(undefined), [selectedId])
   // A session brought in as it was whose Harness lost it: rebuilt as text, through the same choice as an import.
   const lostImport =
     stopCode === 'harness-session-lost'
@@ -838,8 +839,8 @@ export function ConversationView({
                     {APPROVAL_COPY.retry}
                   </Button>
                 )}
-                {lostImport && (
-                  <Button size="xs" icon={HistoryGlyph} onClick={() => setRebuilding(true)}>
+                {lostImport && current && (
+                  <Button size="xs" icon={HistoryGlyph} onClick={() => setRebuilding(current.summary.id)}>
                     {SHELL_COPY.rebuild}
                   </Button>
                 )}
@@ -858,15 +859,16 @@ export function ConversationView({
                 </Button>
               </div>
             )}
-            {!starting && rebuilding && lostImport && current && catalog && (
+            {!starting && lostImport && current && rebuilding === current.summary.id && catalog && (
               <RebuildLostDialog
+                key={JSON.stringify([snapshot.instanceId, current.summary.id])}
                 phone={phone}
                 catalog={catalog}
                 summary={current.summary}
                 sourceLabel={importedFrom ? harnessLabel(importedFrom) : current.summary.imported!.from}
-                onClose={() => setRebuilding(false)}
+                onClose={() => setRebuilding(undefined)}
                 onOpen={taskId => {
-                  setRebuilding(false)
+                  setRebuilding(undefined)
                   choose(taskId)
                   void refresh()
                 }}

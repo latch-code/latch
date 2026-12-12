@@ -4,14 +4,15 @@
 | --- | --- |
 | `src/{server,task-delta,task-content}.ts`、`routes/` | HTTP/SSE、认证、投影、限速 |
 | `src/native*.ts`、`relay/` | 连接、发现、地址目录与撤销通知（RELAY.md） |
-| `src/auth.ts`、`presence*.ts`、`agent-probes.ts`、`audit.ts`、`policy.ts`、`egress.ts`、`model-*.ts`、`model-gateway/`、`risk.ts`、`paths.ts` | 登记、确认、审计、策略、网关、风险、路径 |
-| `src/{host-state,crypto,identity,hub,session-meta,prompt-queues,questions,config,providers}.ts`、`src/agent-*.ts` | 状态、锁、加密与回执 |
-| `src/plugins/<种类>/<id>/` | `providers/`、`tools/`、`standard`、`workspace/marketplace` |
+| `src/{auth,presence*,agent-probes,audit,policy,egress,model-*,risk,paths}.ts`、`model-gateway/` | 登记、确认、审计、策略、网关、风险、路径 |
+| `src/{host-state,crypto,identity,hub,session-meta,history-import,prompt-queues,questions,config,providers,agent-*}.ts` | 状态、锁、加密与回执 |
+| `src/plugins/` | `providers/`、`tools/`、`standard`、`workspace/marketplace` |
 | `scripts/` | 启停、CLI、桌面启动与构建 |
 
 不变量：
 - [账号目录](../../docs/HARNESSES.md#同一个-harness-的多个账号)仅 Host 可见，本机确认，解绑仍私有。
 - 请求来源只信 `ListenerContext`。
+- 接入按存储和 ID 串行，重建后原会话只读。
 - 授权与执行先审计，失败即拒绝；撤销、拒绝、取消、删除与收紧照常（永久删 Agent 家除外），响应带 `x-latch-audit: failed`。审计 detail 只含 ID、哈希、枚举、布尔、计数。
 - 拒绝附言在审计前后复核 `run` 与私有权限。
 - 出站经注入的 `fetch`，限预置、已确认或固定地址（插件 SSH 除外）。密钥绑源及路径，更新前与锁内复核；公网搜索、读页与重定向拒含凭据。撤权、换机均丢弃在途结果。

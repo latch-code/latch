@@ -1550,6 +1550,12 @@ public actor NativeWorkspace {
         guard epoch == current else { throw NativeFailure.resultUnknown }
         if (200..<300).contains(response.status) {
             guard let value = try? NativeJSON.decode(response.body) else { throw NativeFailure.resultUnknown }
+            if PhoneHistory.isImport(pending) {
+                guard lease.valid, accessEpoch == access, PhoneHistory.confirmedTask(value, for: pending) != nil else { throw NativeFailure.resultUnknown }
+                do { try await removePending(pending.requestId) } catch { throw NativeFailure.resultUnknown }
+                guard lease.valid, accessEpoch == access, epoch == current else { throw CancellationError() }
+                return value
+            }
             if sideQuestion {
                 guard lease.valid, sameSideAccess(), PhoneSideQuestions.matches(value["question"], write: pending) else { throw NativeFailure.resultUnknown }
                 try await removePending(pending.requestId)
@@ -1858,11 +1864,12 @@ public actor NativeWorkspace {
         try lease.requireValid()
         let response = try await connection.request(.get, path: path)
         guard epoch == current else { throw NativeFailure.unavailable }
+        try lease.requireValid()
         if response.status == 404, NativeHostRefusal.parse(status: 404, body: response.body)?.code == "history-import-not-found" { return .none }
         if response.status == 202 { return .pending }
         guard response.status == 200 else { throw await responseFailure(response, lease: lease) }
         let value = try NativeJSON.decode(response.body)
-        guard value["requestId"].string == write.requestId, let taskId = PhoneHistory.importedTask(value) else { throw NativeFailure.invalidRecord }
+        guard let taskId = PhoneHistory.confirmedTask(value, for: write) else { throw NativeFailure.invalidRecord }
         return .done(taskId: taskId)
     }
     /** Lets go of a preview the Host holds open. Best effort: the Host closes it by itself after ten minutes. */

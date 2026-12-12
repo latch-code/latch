@@ -174,6 +174,7 @@ exit "$check_rc"
 
 | 改动 | 用例 |
 | --- | --- |
+| 接入已有会话 | `history-import.test.ts` 检查共用存储查重、并发预览、重建与重启回执。`packages/harness-acp/test/{history,codex}.test.ts` 检查分页顺序、请求次数与消息边界。`apps/web/test/history-import.test.ts`、`native-swift.test.ts` 和 `e2e/{history-import,pi-history}.e2e.ts` 覆盖列表提示、重试和续聊。 |
 | 设备、凭据、登记与监听入口 | `auth.test.ts`、`server.test.ts`、`route-guards.test.ts`；页面 `e2e/enrollment.e2e.ts` |
 | 聊天听写 | `apps/web/test/dictation.test.ts`、`apps/desktop/test/desktop-dictation.test.ts`、`e2e/voice.e2e.ts`、`e2e/desktop-dictation.e2e.ts`；iOS 草稿插入见 `native-swift.test.ts`，原生界面见 `ios-screens.e2e.ts` 的 `dictation-listening` 场景。用离线识别事件和独立的模拟器夹具验交互，真实麦克风和系统权限单独验收。 |
 | 本机确认 | `presence.test.ts`；页面 `e2e/permissions-ui.e2e.ts` |

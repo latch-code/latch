@@ -146,7 +146,7 @@ struct PhoneWindowKey: Equatable {
     private var sessionDirectoryOrder: [String] = []
     private var commitEvidence: [String: NativeJSON] = [:]
     private var commitEvidenceOrder: [String] = []
-    private var historyPages: [String: NativeJSON] = [:]
+    private var historyPages: [(source: String, list: PhoneHistoryList, expires: ContinuousClock.Instant)] = []
 
     func clear() {
         boundKey = nil
@@ -251,14 +251,23 @@ struct PhoneWindowKey: Equatable {
         }
     }
 
-    func history(source: String, key: PhoneWindowKey?) -> NativeJSON? {
+    func history(source: String, key: PhoneWindowKey?) -> PhoneHistoryList? {
         guard validate(key) else { return nil }
-        return historyPages[source]
+        let now = ContinuousClock.now
+        historyPages.removeAll { $0.expires <= now }
+        return historyPages.first { $0.source == source }?.list
     }
 
-    func storeHistory(_ value: NativeJSON, source: String, key: PhoneWindowKey?) {
+    func storeHistory(_ list: PhoneHistoryList, source: String, key: PhoneWindowKey?, started: ContinuousClock.Instant) {
         guard validate(key) else { return }
-        historyPages[source] = value
+        historyPages.removeAll { $0.source == source }
+        // A read does not renew the Host's handles. Count from before the request to allow for transport time.
+        historyPages.append((source, list, started.advanced(by: .seconds(600))))
+        if historyPages.count > 8 { historyPages.removeFirst() }
+    }
+
+    func invalidateHistory() {
+        historyPages.removeAll()
     }
 }
 

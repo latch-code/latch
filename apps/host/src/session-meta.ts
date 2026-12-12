@@ -274,6 +274,8 @@ const sessionEntrySchema = z.object({
       mode: z.enum(['native', 'text']),
       agentSessionId: z.string().min(1).max(512).optional(),
       fromTaskId: z.string().min(1).max(256).optional(),
+      target: z.string().min(1).max(128).optional(),
+      payloadHash: hex64Text.optional(),
       prefixLength: z.number().int().min(1).max(201_000).optional(),
       truncated: z.literal(true).optional(),
     })
@@ -369,6 +371,10 @@ export interface ImportedMeta {
   mode: 'native' | 'text'
   agentSessionId?: string
   fromTaskId?: string
+  /** The driver holding the new text task. Native tasks belong to `from`. */
+  target?: string
+  /** The text import that created this task, including its request ID. Never projected to clients. */
+  payloadHash?: string
   prefixLength?: number
   truncated?: true
 }
