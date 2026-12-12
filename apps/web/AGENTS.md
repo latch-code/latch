@@ -20,7 +20,7 @@
 - 预览只凭授权句柄，项目预览不伪造会话；文件树懒加载。不透明框与可信插件分开：`src/preview/AGENTS.md`。
 - 插件面板随会话清理，可信代码无隔离，`compose` 只追加草稿。创造草稿独立于目录，重试保留模式。
 - 市场随插件启停，iOS 不挂载；查源暂存只给本机完整管理设备；安装审阅绑已装与待装两版，成功留原窗，未知写绑 Host、设备。
-- 安全错误文案按码取自 `src/core/securityCopy.ts`。
+- `securityCopy.ts` 安全错误按码写，拒收才报未发。
 - `permissions.ts` 仅展示，Host 核权。`eventStream.ts` 换流静默，分报断流与同步失败。
 - 本机只按 `isLocalListener`，[回环浏览器算远程](../../docs/ARCHITECTURE.md#安全模型概览)。登记缺邀请或已用掉时要新邀请。
 - 回复只链 http(s)、mailto，路径标记无 href。

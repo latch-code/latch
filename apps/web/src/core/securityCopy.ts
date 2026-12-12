@@ -2437,6 +2437,7 @@ const fixedText = (code: string): string | undefined =>
 
 const FAILURE_COPY = defineCopy(
   {
+    codexSessionInUse: '消息未发送。这条 Codex 会话已被占用。请先在其他应用或终端中关闭它，再重试。',
     attachmentClaimed: '附件已保留给另一条提交。请重试原提交，或移除附件后重新添加。',
     attachmentSecret: '附件可能包含密钥。请检查内容，并明确确认后再添加。',
     fileReferenceRefused: '引用文件已不存在、不在当前会话文件夹内，或可能包含密钥。请重新选择。',
@@ -2467,6 +2468,7 @@ const FAILURE_COPY = defineCopy(
     refused: '没有完成，Latch 没有说明原因。',
   } as const,
   {
+    codexSessionInUse: 'Message not sent. This Codex conversation is open in another app or terminal. Close it there and try again.',
     attachmentClaimed: 'The attachment is held for another submission. Retry that submission, or remove the attachment and add it again.',
     attachmentSecret: 'The attachment may contain keys. Check its content and confirm explicitly before adding it.',
     fileReferenceRefused: 'The referenced file no longer exists, is outside this session’s folders, or may contain keys. Choose it again.',
@@ -2609,6 +2611,13 @@ export function describeFailure(status: number, code: string, words: FailureWord
   if (Object.hasOwn(EXTRA_FAILURES, code)) return EXTRA_FAILURES[code]!
   if (Object.hasOwn(HOST_REFUSALS, code)) return HOST_REFUSALS[code]!
   if (words.fallback) return words.fallback
+  // Only a refusal before acceptance tells us the message was not sent. Keep the original reason on ApiError.
+  if (
+    status === 502
+    && code === 'agent-refused'
+    && /\bthread (?:[\w-]+ already has an active writer|is in use by another client)\b/iu.test(words.host ?? '')
+  )
+    return FAILURE_COPY.codexSessionInUse
   const reason = isSecurityErrorCode(code) || currentLocale() !== 'zh-CN' ? undefined : hostReason(words.host)
   if (reason !== undefined) return reason
   if (status <= 0 || refusedBeforeAccepting(status, code)) return FAILURE_COPY.refused

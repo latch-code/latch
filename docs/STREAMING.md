@@ -596,7 +596,7 @@ Standard 的单次组队将发起设备和请求体摘要与开始会话或接�
 
 - **清单里的码只在 Host 什么都没记下时出现**：没有用户消息、没有回执，也没有之后还可能把它发出去的排队项。新增一个在接收前拒绝的 5xx 时，同时加入 `NOT_ACCEPTED_5XX` 与 Swift 的 `NativeHostRefusal.notAccepted5xx`（`native-swift.test.ts` 核对两份一致）；接收之后才可能出现的码不能加入。
 - **ACP 重新接上 Agent 时**（这一轮还没有记录）进程退出或不再应答，Host 答 503 `agent-start-failed`；Agent 回答错误（会话被别的客户端占用、回答无效）时答 502 `agent-refused`，带它自己的原因。
-- **页面。** 确定的拒绝之后丢弃 `requestId`，文字留在输入框，原因就地显示，并按错误码给出下一步。Host 同时放下为这个请求保留的附件。
+- **页面。** 确定的拒绝之后丢弃 `requestId`，文字留在输入框，原因就地显示，并按错误码给出下一步。收到 502 `agent-refused` 且 Codex 明确报告会话被占用时，页面提示消息未发送，先在其他应用或终端关闭该会话再重试。原始原因留在 `ApiError.hostMessage`。Host 同时放下为这个请求保留的附件。
 - **立即发送的排队消息**（会话空闲时 `queue: true`）先写下排队回执再发送。发送被这样拒绝时，Host 先删掉这一项与它的回执再回答，并为已写下的 `task.prompt.queued`、`task.prompt.sent` 审计各补一条 `action.failed`。删不掉就把这一项留作发送结果未确认，改答不在清单里的 503 `queue-send-unknown`。所以同一段文字只有一条重发的路。
 - **重试被拒绝。** 网页上，同一 `requestId` 的重试得到确定的拒绝也结束等待。iPhone 与 iPad 上，第一次提交的确定拒绝不留作结果未知；重试的拒绝只有 Host 按第一次提交的回执作答时（`retryAnswered`，例如 `attachment-released`）才结束等待，其他拒绝仍留作结果未知，因为重试被拒绝说明不了第一次是否已被接收。
 - **Host 先认回执。** Driver 把这一轮写稳之后，Host 在内存里按会话、设备与 `requestId` 记下所发内容的哈希。同一设备带同样内容的重试不再做提交前的检查，直接答已接收（带附件的再补一次绑定）；所以项目、Harness 版本、模型、文件引用或数据范围的变化不会把已送达的消息说成被拒绝。

@@ -600,7 +600,27 @@ describe('error copy', () => {
     expect(describeFailure(403, 'device-new-thing', { host: forged })).toBe('没有完成，Latch 没有说明原因。')
   })
 
-  it('does not suggest trying again after a definite refusal', () => {
+  it('explains a Codex writer conflict only when the Host refused the message before sending', () => {
+    const host = 'Codex · 30 返回错误：thread 00000000-0000-7000-8000-000000000001 already has an active writer'
+    const conflict = (reason: string) => describeFailure(502, 'agent-refused', { host: reason })
+    const guidance = '消息未发送。这条 Codex 会话已被占用。请先在其他应用或终端中关闭它，再重试。'
+    expect(conflict(host)).toBe(guidance)
+    expect(conflict('Codex 返回错误：thread-store conflict: thread test-id already has an active writer')).toBe(guidance)
+    expect(conflict('Codex 返回错误：thread is in use by another client')).toBe(guidance)
+    expect(conflict('Codex 返回错误：database is locked')).toBe('Codex 返回错误：database is locked')
+    expect(describeFailure(502, 'agent-error', { host })).toBe(host)
+    expect(describeFailure(408, 'agent-refused', { host })).toBe(host)
+    setLocale('en')
+    try {
+      expect(conflict(host)).toBe(
+        'Message not sent. This Codex conversation is open in another app or terminal. Close it there and try again.',
+      )
+    } finally {
+      setLocale('zh-CN')
+    }
+  })
+
+  it('does not suggest trying again after a definite refusal without a specific remedy', () => {
     expect(describeFailure(409, 'folder-new-refusal', {})).toBe('没有完成，Latch 没有说明原因。')
     expect(describeFailure(0, 'shell-new-refusal', {})).toBe('没有完成，Latch 没有说明原因。')
     // A 5xx that says nothing was accepted is a refusal too; 408 and other 5xx stay unknown.
