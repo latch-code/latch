@@ -12,7 +12,7 @@ import { Fragment, memo, useCallback, useEffect, useLayoutEffect, useMemo, useRe
 import { Coffee, FolderGit2, ListFilter } from 'lucide-react'
 import { escapeSecurityText, type AppSnapshot, type HarnessInfo, type TaskSummary } from '@latch-code/protocol'
 import { HARNESS_MARKS, harnessArt, presetOf } from '../brands.ts'
-import { harnessName, sessionHarness } from '../composerChoice.ts'
+import { harnessName, runningHarness } from '../composerChoice.ts'
 import { defineCopy, useLocale } from '../core/i18n.ts'
 import { hostView } from '../core/permissions.ts'
 import { computerName } from '../core/securityCopy.ts'
@@ -94,7 +94,7 @@ export interface TaskHarness {
   mark?: string | undefined
 }
 export function taskHarness(snapshot: AppSnapshot, task: TaskSummary): TaskHarness {
-  const known = sessionHarness(snapshot.catalog, task)
+  const known = runningHarness(snapshot.catalog, task)
   return known
     ? { id: known.id, label: harnessName(known), mark: known.capabilities.display.mark }
     : { id: task.harnessId, label: task.harnessId, mark: task.harnessId ? presetOf(task.harnessId, HARNESS_MARKS) : undefined }

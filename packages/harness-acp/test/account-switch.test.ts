@@ -272,6 +272,26 @@ describe('a session moving to another account of its preset', () => {
     expect((await t.acp())[id]!.acp.acpSessionId).toBe(thread)
   })
 
+  it('labels each compaction with the account that ran it on a shared thread', async () => {
+    const t = await codexComputer(true)
+    const bridge = await t.open()
+    const id = await t.start(bridge, 'auto-compact-complete')
+    await bridge.setConfig!(id, 'model', await t.model(bridge, id), { account: { id: 'codex-b', sameStore: true } })
+    await bridge.prompt(id, 'auto-compact-complete', rid())
+    const detail = await settled(bridge, id)
+    expect(detail.summary.account).toBe('codex-b')
+    const { entries, homeOf } = await t.homes()
+    const turns = entries.filter(entry => entry.event === 'recv' && entry.method === 'turn/start')
+    expect(turns.map(turn => homeOf(turn)?.codexHome)).toEqual([t.homeA, t.homeB])
+
+    // A rename does not restart the process or change the names already recorded.
+    t.bindings.set('codex-b', { ...t.bindings.get('codex-b')!, name: 'Codex · 工作' })
+    await bridge.prompt(id, 'auto-compact-complete', rid())
+    const renamed = await settled(bridge, id)
+    const compactions = renamed.messages.filter(message => message.id.startsWith('compaction:'))
+    expect(compactions.map(message => message.text)).toEqual(['Codex A 已压缩上下文', 'Codex B 已压缩上下文', 'Codex · 工作 已压缩上下文'])
+  })
+
   it('in another store opens a new thread there whose first message carries the record, and deletes each thread in its own home', async () => {
     const t = await codexComputer(false)
     let bridge = await t.open()
@@ -416,12 +436,15 @@ describe('a session moving to another account of its preset', () => {
     const t = await codexComputer(true)
     const bridge = await t.open()
     const id = await t.start(bridge, 'echo one')
+    await bridge.setConfig!(id, 'model', await t.model(bridge, id), { account: { id: 'codex-b', sameStore: true } })
     await bridge.prompt(id, 'fail', rid())
     await settled(bridge, id)
     await bridge.prompt(id, 'rejected', rid())
     const detail = await settled(bridge, id)
     const failures = detail.messages.filter(message => message.role === 'system' && message.state === 'failed')
     expect(failures.map(message => message.errorCode)).toEqual([undefined, 'native-session-rejected'])
+    expect(systemText(detail)).toContain('Codex B 警告：stream disconnected, retrying')
+    expect(failures[0]!.text).toContain('Codex B 返回错误：The model service failed')
     expect(failures[1]!.text).toContain('invalid_encrypted_content')
   })
 
@@ -730,6 +753,7 @@ describe('a Claude session moving to another account', () => {
     await bridge.prompt(sessionId, 'rejected', rid())
     const refused = (await settled(bridge, sessionId)).messages.filter(item => item.role === 'system' && item.state === 'failed')
     expect(refused.map(item => item.errorCode)).toEqual(['native-session-rejected'])
+    expect(refused[0]!.text).toContain('Claude B 返回错误')
 
     // Each transcript where its account keeps it, and a copy of the same ID in the other store, which stays.
     const write = (fixture: ClaudeFixture, id: string) => fixture.write(id, [line(id, main, 'sdk-ts')(prompt(uuidOf(7), null, 'one'))])

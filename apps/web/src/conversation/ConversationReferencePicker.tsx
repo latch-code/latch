@@ -16,7 +16,7 @@ import {
 } from '@latch-code/ui'
 import { MarkTile } from '../components/BrandTile.tsx'
 import { escapeHiddenCharacters, VisibleText } from '../components/VisibleText.tsx'
-import { sessionHarness } from '../composerChoice.ts'
+import { runningHarness } from '../composerChoice.ts'
 import { api, errorMessage, newRequestId } from '../core/api.ts'
 import { harnessName } from '../core/harnessName.ts'
 import { hostNow } from '../core/hostClock.ts'
@@ -280,7 +280,7 @@ export function ConversationReferencePicker({
                 </p>
                 {sources.map((source, index) => {
                   const title = source.title || REFERENCE_COPY.untitled
-                  const harness = sessionHarness(catalog, source)
+                  const harness = runningHarness(catalog, source)
                   const project = catalog && projectOf(source, catalog.workspaces)
                   return (
                     <label className="reference-row" key={source.id}>

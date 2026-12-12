@@ -4420,7 +4420,7 @@ export class AgentRuntime implements Bridge {
     this.notify(run.taskId)
     if (outcome === 'injected') return 'injected'
     if (outcome === 'promptRequired') return 'prompt-required'
-    throw new AppError(409, 'steer-failed', `${this.agent.name} 没有接受这条追加，内容没有发出；可以等本轮结束后再发送`)
+    throw new AppError(409, 'steer-failed', `${this.accountName(live.account)} 没有接受这条追加，内容没有发出；可以等本轮结束后再发送`)
   }
 
   approvals(): Approval[] {
@@ -5310,7 +5310,7 @@ export class AgentRuntime implements Bridge {
     reach: { sent: boolean },
   ): Promise<void> {
     const id = task.summary.id
-    const name = this.agent.name
+    const name = this.accountName()
     const move = options.account!
     if (!this.selection.profile?.accountSwitch)
       throw new AppError(409, 'account-switch-unsupported', `${name} 的会话不能换账号，新开一个会话。`)
@@ -5480,7 +5480,7 @@ export class AgentRuntime implements Bridge {
             if (before.outsideRead) acp.outsideRead = true
           } else if (move.seed) {
             acp.seed = move.seed
-            acp.seedFrom = clip(this.redact(this.accountName(before.account)), 200)
+            acp.seedFrom = this.accountName(before.account)
             if (move.seedOutside) acp.outsideRead = true
           } else {
             delete acp.seed
@@ -5606,7 +5606,7 @@ export class AgentRuntime implements Bridge {
           if (before.outsideRead) acp.outsideRead = true
         } else if (move.seed) {
           acp.seed = move.seed
-          acp.seedFrom = clip(this.redact(this.accountName(before.account)), 200)
+          acp.seedFrom = this.accountName(before.account)
           if (move.seedOutside) acp.outsideRead = true
         } else {
           delete acp.seed
@@ -5673,10 +5673,10 @@ export class AgentRuntime implements Bridge {
     }
   }
 
-  /** The name of an account a session ran as: this definition's, or the other one's while the Host still offers it. */
-  private accountName(id: string | undefined): string {
-    if (id === undefined || id === this.agent.id) return this.agent.name
-    return this.limits.accounts?.binding(id)?.name ?? this.agent.name
+  /** Names can change without restarting the process. Never attribute a removed account's messages to the owner. */
+  private accountName(id = this.agent.id): string {
+    const name = this.limits.accounts?.binding(id)?.name ?? (id === this.agent.id ? this.agent.name : this.harnessName())
+    return clip(this.redact(name), 80)
   }
 
   /** Cached options and typed models of the account a session runs as (owner or peer). */
@@ -6746,7 +6746,7 @@ export class AgentRuntime implements Bridge {
     if (live.gateway.requests() > run.gatewayMark) return
     const from = task.messages.findIndex(message => message.id === run.userMessageId)
     if (!task.messages.slice(from + 1).some(message => message.role === 'assistant' && message.text.trim())) return
-    notes.push(`这一轮没有经过 Latch：${this.agent.name} 可能用了它自己的登录或配置，这一轮的内容可能发给了别的服务。`)
+    notes.push(`这一轮没有经过 Latch：${this.accountName(live.account)} 可能用了它自己的登录或配置，这一轮的内容可能发给了别的服务。`)
     task.summary.modelRoute = { ...task.summary.modelRoute, bypassed: true }
     this.mark(run.taskId)
     void Promise.resolve(this.options.securityEvent?.({ type: 'model-route-bypassed', sessionId: run.taskId })).catch(() => {})
@@ -7226,7 +7226,7 @@ export class AgentRuntime implements Bridge {
     const taskId = task.summary.id
     const run = this.runs.get(taskId)
     if (run?.sent) {
-      run.notes.push(`无法确认 ${this.agent.name} 已切换到 ${clip(value, 64)} 模式，已取消本轮。`)
+      run.notes.push(`无法确认 ${this.runAccountName(run)} 已切换到 ${clip(value, 64)} 模式，已取消本轮。`)
       this.requestCancel(run, true)
     }
     this.securityEvent({ type: 'permission-unverified', sessionId: taskId })
@@ -7945,7 +7945,7 @@ export class AgentRuntime implements Bridge {
         const live = run.live
         if (!live || this.lives.get(run.taskId) !== live || live.wire.stopping) {
           run.end = 'process-exited'
-          notes.push(`${this.agent.name} 在等待后台子 Agent 返回结果时退出了。`)
+          notes.push(`${this.runAccountName(run)} 在等待后台子 Agent 返回结果时退出了。`)
           return 'failed'
         }
         const currentTask = this.state.tasks[run.taskId]
@@ -7994,7 +7994,7 @@ export class AgentRuntime implements Bridge {
             if (remaining.length === 0) {
               this.askQuota(live, true)
               if (this.terminatedReply(run)) {
-                notes.push(`${this.agent.name} 中止了这一轮，没有给出原因`)
+                notes.push(`${this.runAccountName(run)} 中止了这一轮，没有给出原因`)
                 return 'failed'
               }
               return 'idle'
@@ -8180,7 +8180,7 @@ export class AgentRuntime implements Bridge {
           state.answered = undefined
           if (late) refused()
           // agy ended the prior request in the same read as it refused the addition, which it does not do: say so.
-          if (taken) run.notes.push(`${this.agent.name} 没有接受最后一条追加，它没有读到这条内容；需要的话请重新发送。`)
+          if (taken) run.notes.push(`${this.runAccountName(run)} 没有接受最后一条追加，它没有读到这条内容；需要的话请重新发送。`)
           throw first.error
         }
         const prior = first.next ? await settle(previous) : first
@@ -8227,7 +8227,7 @@ export class AgentRuntime implements Bridge {
     const task = this.state.tasks[run.taskId]
     if (task && this.runs.get(run.taskId) === run && run.segment) this.settleSegment(run, task, 'failed')
     const hideOutput = run.sensitiveOutput || run.attachments?.length
-    const said = (reason: string): string => `${this.agent.name} 接上追加之前的那段回复${reason}。`
+    const said = (reason: string): string => `${this.runAccountName(run)} 接上追加之前的那段回复${reason}。`
     if (!prior.ok)
       run.notes.push(said(hideOutput ? '出错了，含附件的错误输出未显示' : `出错：${clip(this.redact(message(prior.error)), 300)}`))
     else if (stopReason === 'max_tokens') run.notes.push(said('达到模型输出长度上限，可能不完整'))
@@ -8246,7 +8246,12 @@ export class AgentRuntime implements Bridge {
     }
   }
 
+  private runAccountName(run: Run): string {
+    return this.accountName(run.live ? run.live.account : this.state.tasks[run.taskId]?.acp.account)
+  }
+
   private outcome(run: Run, result: unknown, notes: string[]): TaskStatus {
+    const name = this.runAccountName(run)
     this.askQuota(run.live, true)
     this.accountTurnEnded(run)
     const parsed = promptResult.safeParse(result)
@@ -8259,13 +8264,13 @@ export class AgentRuntime implements Bridge {
     }
     if (run.cancelRequested) {
       if (stopReason !== 'cancelled')
-        notes.push(`已请求取消；${this.agent.name} 以 ${clip(this.redact(stopReason ?? '无效响应'), 64)} 结束本轮，已按取消处理。`)
+        notes.push(`已请求取消；${name} 以 ${clip(this.redact(stopReason ?? '无效响应'), 64)} 结束本轮，已按取消处理。`)
       return 'cancelled'
     }
     switch (stopReason) {
       case 'end_turn':
         if (this.terminatedReply(run)) {
-          notes.push(`${this.agent.name} 中止了这一轮，没有给出原因`)
+          notes.push(`${name} 中止了这一轮，没有给出原因`)
           return 'failed'
         }
         if (!this.state.tasks[run.taskId]?.acp.route) this.observeOwnLogin(run.live, 'authenticated')
@@ -8276,16 +8281,16 @@ export class AgentRuntime implements Bridge {
         notes.push('模型输出达到长度上限，回复可能不完整。')
         return 'failed'
       case 'max_turn_requests':
-        notes.push(`已达到 ${this.agent.name} 的单轮请求上限，本轮提前结束。`)
+        notes.push(`已达到 ${name} 的单轮请求上限，本轮提前结束。`)
         return 'failed'
       case 'refusal':
         notes.push('模型拒绝继续处理本轮请求。')
         return 'failed'
       case undefined:
-        notes.push(`${this.agent.name} 返回了无效的本轮结束响应。`)
+        notes.push(`${name} 返回了无效的本轮结束响应。`)
         return 'failed'
       default:
-        notes.push(`${this.agent.name} 以未知原因 ${clip(this.redact(stopReason), 64)} 结束本轮。`)
+        notes.push(`${name} 以未知原因 ${clip(this.redact(stopReason), 64)} 结束本轮。`)
         return 'failed'
     }
   }
@@ -8309,6 +8314,7 @@ export class AgentRuntime implements Bridge {
   }
 
   private failure(run: Run, error: unknown, notes: string[]): TaskStatus {
+    const name = this.runAccountName(run)
     if (run.sent) {
       this.recordReportedTokens(run, addTurnTokens(run.promptTurn?.usage, this.promptErrorTokens(error)))
       this.accountTurnEnded(run)
@@ -8329,19 +8335,15 @@ export class AgentRuntime implements Bridge {
       }
       // Before session/prompt nothing ran, so how the abandoned setup ended is not worth reporting.
       if (!run.sent) {
-        if (hostStopped) notes.push(`Latch 关闭时本轮尚未发送给 ${this.agent.name}，已取消。`)
+        if (hostStopped) notes.push(`Latch 关闭时本轮尚未发送给 ${name}，已取消。`)
         return 'cancelled'
       }
       if (!(error instanceof RpcError && error.code === RPC.cancelled))
-        notes.push(
-          hideOutput
-            ? `取消时 ${this.agent.name} 返回错误。`
-            : `取消时 ${this.agent.name} 返回错误：${clip(this.redact(message(error)), 1000)}`,
-        )
+        notes.push(hideOutput ? `取消时 ${name} 返回错误。` : `取消时 ${name} 返回错误：${clip(this.redact(message(error)), 1000)}`)
       return 'cancelled'
     }
     if (error instanceof ConnectionStopping) {
-      notes.push(`${this.agent.name} 进程正在停止，本轮输入未发送。请重试。`)
+      notes.push(`${name} 进程正在停止，本轮输入未发送。请重试。`)
       return 'failed'
     }
     if (error instanceof RpcError) {
@@ -8358,14 +8360,12 @@ export class AgentRuntime implements Bridge {
         // A wire that knows why says so (Claude's direct wire: its record was cleaned up).
         const lost = isObject(error.data) ? (error.data as { lostReason?: unknown }).lostReason : undefined
         const why = !hideOutput && typeof lost === 'string' ? clip(this.redact(lost), 300) : ''
-        notes.push(why ? `${this.agent.name} 找不到这个会话：${why}。请新建会话。` : `${this.agent.name} 找不到这个会话，请新建会话。`)
+        notes.push(why ? `${name} 找不到这个会话：${why}。请新建会话。` : `${name} 找不到这个会话，请新建会话。`)
         return 'failed'
       }
       if (run.live && !this.state.tasks[run.taskId]?.acp.route)
         this.noteQuota(run.live, this.selection.profile?.quota?.error?.(error.data, this.clock()))
-      const said = hideOutput
-        ? `${this.agent.name} 未能处理本轮附件请求。`
-        : `${this.agent.name} 返回错误：${clip(this.redact(agentErrorText(error)), 1000)}`
+      const said = hideOutput ? `${name} 未能处理本轮附件请求。` : `${name} 返回错误：${clip(this.redact(agentErrorText(error)), 1000)}`
       // A client offers to start over with the text record (`reseed`) where an account move can do that.
       if (this.selection.profile?.accountSwitch && nativeHistoryRejected(error))
         run.failure = { note: said, code: 'native-session-rejected' }
@@ -8381,8 +8381,8 @@ export class AgentRuntime implements Bridge {
       error instanceof AppError
         ? this.redact(error.message)
         : hideOutput
-          ? `${this.agent.name} 运行失败。`
-          : `${this.agent.name} 运行失败：${clip(this.redact(message(error)), 1000)}`
+          ? `${name} 运行失败。`
+          : `${name} 运行失败：${clip(this.redact(message(error)), 1000)}`
     const code = errorCodeOf(error)
     if (code) run.failure = { note, code }
     notes.push(note)
@@ -8403,7 +8403,7 @@ export class AgentRuntime implements Bridge {
   }
 
   private exitNote(run: Run, info: ExitInfo, status: TaskStatus): string {
-    const name = this.agent.name
+    const name = this.runAccountName(run)
     const turn = status === 'interrupted' ? '本轮已中断' : '本轮失败'
     if (info.reason === 'kill') {
       if (info.cause === run.taskId)
@@ -8432,8 +8432,8 @@ export class AgentRuntime implements Bridge {
     if (answer.resultUnknown)
       notes.push(
         'late' in answer
-          ? `停止时 ${this.agent.name} 的浏览器调用没有在 ${TOOL_SETTLE_MS / 1000} 秒内结算，结果未知：动作可能已经执行，请在「浏览器」里核对页面。`
-          : `停止时 ${this.agent.name} 的浏览器调用结果未知：动作可能已经执行，请在「浏览器」里核对页面。`,
+          ? `停止时 ${this.runAccountName(run)} 的浏览器调用没有在 ${TOOL_SETTLE_MS / 1000} 秒内结算，结果未知：动作可能已经执行，请在「浏览器」里核对页面。`
+          : `停止时 ${this.runAccountName(run)} 的浏览器调用结果未知：动作可能已经执行，请在「浏览器」里核对页面。`,
       )
   }
 
@@ -8495,7 +8495,7 @@ export class AgentRuntime implements Bridge {
       }
       // Output after the latest addition is the only sign the agent went on with it; without one, the person is told.
       if (status !== 'idle' && run.steersSinceOutput?.size)
-        notes.push(`本轮在结束前收到了追加的内容；${this.agent.name} 可能没有读到，需要的话请重新发送。`)
+        notes.push(`本轮在结束前收到了追加的内容；${this.runAccountName(run)} 可能没有读到，需要的话请重新发送。`)
       task.summary.status = status
       for (const permission of kept) permission.statusAfter = status
       if (kept.length) task.summary.status = 'waiting-approval'
@@ -8746,7 +8746,7 @@ export class AgentRuntime implements Bridge {
   }
 
   private async spawnProcess(key: string, cwd: string, confirmed: Confirmed): Promise<Live> {
-    const name = this.agent.name
+    const name = this.accountName(confirmed.account)
     const paused = this.health.pausedUntil()
     if (paused) throw new AppError(503, 'agent-paused', `${name} 在一分钟内连续崩溃 3 次，已暂停自动重启。请检查安装与登录状态，稍后再试。`)
     // Every start reads the project configuration again: the agent loads it now, not when the session was confirmed.
@@ -9849,7 +9849,7 @@ export class AgentRuntime implements Bridge {
   }
 
   private publicError(error: unknown, live: Live | undefined): AppError {
-    const name = this.agent.name
+    const name = this.accountName(live?.account)
     if (error instanceof AppError) return error
     if (error instanceof ConnectionClosed)
       return new AppError(503, 'agent-exited', `${name} 进程已退出（${this.redact(describeExit(error.info))}）。`)
@@ -9886,9 +9886,7 @@ export class AgentRuntime implements Bridge {
 
   private authMessage(live?: Live): string {
     if (this.selection.profile?.wire === 'cursor') return CURSOR_SDK_SIGN_IN
-    const other = live?.account ? this.limits.accounts?.binding(live.account)?.name : undefined
-    if (other) return `${clip(this.redact(other), 80)} 还没登录。${this.selection.preset?.signIn ?? '按它自己的方式登录后重试。'}`
-    return `${this.agent.name} 还没登录。${this.selection.preset?.signIn ?? '按它自己的方式登录后重试。'}`
+    return `${this.accountName(live?.account)} 还没登录。${this.selection.preset?.signIn ?? '按它自己的方式登录后重试。'}`
   }
 
   private holdIdle(live: Live): void {
@@ -10377,7 +10375,7 @@ export class AgentRuntime implements Bridge {
     // A row of its own, never the agent's call of the same ID: that call may still be running, and two asks may share it.
     const callId = `ask-${randomUUID()}`
     const state = this.toolState(task, callId)
-    const prompt = clip(this.redact(ask.prompt), 2000) || `${this.agent.name} 的提问`
+    const prompt = clip(this.redact(ask.prompt), 2000) || `${this.accountName(live.account)} 的提问`
     const questions = ask.questions.map(item => ({
       ...item,
       label: clip(this.redact(item.label), 1000),
@@ -10500,7 +10498,7 @@ export class AgentRuntime implements Bridge {
       task.messages.push({
         id: messageId,
         role: 'system',
-        text: `${this.agent.name} 发来请求 ${shown}：${why}，已回复不支持；它可能因此停住，也可能换一种做法。${content}`,
+        text: `${this.accountName(live.account)} 发来请求 ${shown}：${why}，已回复不支持；它可能因此停住，也可能换一种做法。${content}`,
         createdAt: at,
       })
     }
@@ -10677,7 +10675,7 @@ export class AgentRuntime implements Bridge {
       case 'agent_thought_chunk': {
         const retry = this.selection.profile?.readRetry?.(update)
         if (retry && retry.kind !== 'restart') {
-          this.showRetry(task, run, retry)
+          this.showRetry(task, run, this.accountName(live.account), retry)
           break
         }
         if (run && update.content && typeof update.content === 'object' && Reflect.get(update.content, 'type') === 'image')
@@ -10875,7 +10873,7 @@ export class AgentRuntime implements Bridge {
         task.messages.push({
           id: randomUUID(),
           role: 'system',
-          text: `${this.agent.name} ${said}：${clip(this.redact(title), 300)}${description ? `\n${clip(this.redact(description), 2000)}` : ''}`,
+          text: `${this.accountName(live.account)} ${said}：${clip(this.redact(title), 300)}${description ? `\n${clip(this.redact(description), 2000)}` : ''}`,
           createdAt: this.now(),
         })
         break
@@ -10909,13 +10907,13 @@ export class AgentRuntime implements Bridge {
         const parsed = compactionUpdate.safeParse(update)
         if (!parsed.success) return
         this.recordCompaction(task, run, envelope.data.sessionId, parsed.data)
-        this.applyCompaction(task, run, parsed.data)
+        this.applyCompaction(task, run, this.accountName(live.account), parsed.data)
         break
       }
       case 'compaction_summary_chunk': {
         const parsed = compactionChunk.safeParse(update)
         if (!parsed.success) return
-        this.applyCompaction(task, run, parsed.data)
+        this.applyCompaction(task, run, this.accountName(live.account), parsed.data)
         break
       }
       // user_message_chunk and unknown kinds carry nothing Latch shows.
@@ -10965,7 +10963,7 @@ export class AgentRuntime implements Bridge {
    * One row for a run of retries, patched in place while nothing follows it. A reply that broke off loses the text that
    * arrived of it, since it is generated again from the start under the same ID; its thinking stays, as it happened.
    */
-  private showRetry(task: AcpTask, run: Run | undefined, report: Exclude<RetryReport, { kind: 'restart' }>): void {
+  private showRetry(task: AcpTask, run: Run | undefined, accountName: string, report: Exclude<RetryReport, { kind: 'restart' }>): void {
     const last = task.messages.at(-1)
     const state: NonNullable<Run['retry']> =
       run?.retry && (run.retry.pending || last?.id === run.retry.id)
@@ -10983,18 +10981,18 @@ export class AgentRuntime implements Bridge {
     }
     if (run) run.retry = state
     if (state.pending) return
-    const text = this.retryText(state)
+    const text = this.retryText(state, accountName)
     if (last?.id === state.id) last.text = text
     else task.messages.push({ id: state.id, role: 'system', text, createdAt: this.now() })
   }
 
-  private retryText(state: NonNullable<Run['retry']>): string {
+  private retryText(state: NonNullable<Run['retry']>, accountName: string): string {
     const title = state.interrupted
       ? `回复中途中断${state.reason ? `（${state.reason}）` : ''}，从头重新生成`
       : (state.reason ?? '请求失败')
     // A record that stays true after the turn: the agent never says whether a retry worked, and output that follows may
     // come after a retry of one of its own helper calls.
-    return `${this.agent.name} 重试：${title}${state.attempt ? `\n第 ${state.attempt.attempt} 次重试，最多 ${state.attempt.of} 次` : ''}`
+    return `${accountName} 重试：${title}${state.attempt ? `\n第 ${state.attempt.attempt} 次重试，最多 ${state.attempt.of} 次` : ''}`
   }
 
   /** A bounded history of explicit evidence, independent of the transcript and its arbitrary summaries. */
@@ -11031,6 +11029,7 @@ export class AgentRuntime implements Bridge {
   private applyCompaction(
     task: AcpTask,
     run: Run | undefined,
+    name: string,
     report: { compactionId: string; status?: string; summary?: unknown[] | null; error?: string | null; content?: ContentBlock },
   ): void {
     const id = `compaction:${report.compactionId}`
@@ -11054,7 +11053,6 @@ export class AgentRuntime implements Bridge {
         })
         .join('')
     if (report.content) state.summary = append(state.summary, blockText(report.content), TOOL_TEXT_LIMIT)
-    const name = this.agent.name
     const head =
       state.status === 'completed'
         ? `${name} 已压缩上下文`
@@ -11137,7 +11135,12 @@ export class AgentRuntime implements Bridge {
     } else if (!run.retry?.pending) return
     if (run.retry?.pending) {
       run.retry.pending = false
-      task.messages.push({ id: run.retry.id, role: 'system', text: this.retryText(run.retry), createdAt: this.now() })
+      task.messages.push({
+        id: run.retry.id,
+        role: 'system',
+        text: this.retryText(run.retry, this.runAccountName(run)),
+        createdAt: this.now(),
+      })
     }
     this.touch(task)
     this.mark(task.summary.id)
@@ -12001,7 +12004,7 @@ export class AgentRuntime implements Bridge {
       task.messages.push({
         id: randomUUID(),
         role: 'system',
-        text: `已自动拒绝：${this.agent.name} 只提供会持久保存的选项或未知选项，Latch 不提供。`,
+        text: `已自动拒绝：${this.accountName(live.account)} 只提供会持久保存的选项或未知选项，Latch 不提供。`,
         createdAt: this.now(),
       })
       this.touch(task)
@@ -12022,7 +12025,7 @@ export class AgentRuntime implements Bridge {
       toolName: toolLabel(state),
       // A subagent's call is no row of the session's own, so nothing links to it there.
       ...(child ? { subagent: row?.subagent?.title ?? child.title } : { toolCallId: state.id.slice('tool:'.length) }),
-      reason: clip(toolTitle || `${this.agent.name} 请求执行一项操作`, 1000),
+      reason: clip(toolTitle || `${this.accountName(live.account)} 请求执行一项操作`, 1000),
       ...(detail.input !== undefined ? { arguments: detail.input } : {}),
       requestedAt: this.now(),
       options: state.simulatorInput ? simulatorInputOptions(options) : options,

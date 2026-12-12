@@ -525,7 +525,7 @@ export function SessionComposer({
   const seedService =
     current && current.summary.id === selectedId && seedWaiting(current.summary, current.messages)
       ? (current.summary.providerId && shell.providerName(current.summary.providerId))
-        || COMPOSER_COPY.service(harnessInfo ? harnessName(harnessInfo) : 'Harness')
+        || COMPOSER_COPY.service(runningInfo ? harnessName(runningInfo) : 'Harness')
       : undefined
   // Latch's own sentences name the computer on any page but the Latch app on it.
   const computer = access.local ? undefined : computerName(shell.snapshot.hostName)
@@ -816,7 +816,7 @@ export function SessionComposer({
         key="question"
         presentation="conversation"
         state={asked}
-        asker={speaker?.name ?? (harnessInfo ? harnessName(harnessInfo) : 'Harness')}
+        asker={speaker?.name ?? (activeRunning ? harnessName(activeRunning) : 'Harness')}
         canAnswer={questionActions.canAnswer}
         onOther={() => {
           earlierDraft.release()
@@ -1388,7 +1388,7 @@ export function SessionComposer({
         status={home ? undefined : status}
         vitals={
           !home && selectedId !== null && summary && !speaker && !summary.personal ? (
-            <SessionVitalsLine summary={summary} detail={current} harness={harnessInfo} phone={phone} />
+            <SessionVitalsLine summary={summary} detail={current} harness={activeRunning} phone={phone} />
           ) : undefined
         }
         below={
