@@ -635,7 +635,7 @@ LATCH_ELECTRON_E2E=1 pnpm exec vitest run --config e2e/vitest.config.ts e2e/desk
 
 ### 应用包定向验收
 
-先 `pnpm build`，再运行 `pnpm package:desktop -- --out <新的绝对路径/Latch.app>`。`LATCH_PACKAGE_APP=<该路径> pnpm exec vitest run --config vitest.config.ts apps/host/test/distribution.test.ts` 将包内运行代码与 CLI 复制到临时目录，从不含源码的工作目录启动，使用停用本机确认的临时数据目录、演示模型、端口 0，并经 `latch status`、`device list`、`stop` 核对。它另在项目 PATH 放假 Node、设置假的加载器变量，验证没有执行项目里的程序或 Node 加载器。没有 `LATCH_PACKAGE_APP` 时该部分明确跳过。
+先 `pnpm build`，再运行 `pnpm package:desktop -- --out <新的绝对路径/Latch.app>`。`LATCH_PACKAGE_APP=<该路径> pnpm exec vitest run --config vitest.config.ts apps/host/test/distribution.test.ts` 将包内运行代码与 CLI 复制到临时目录，从不含源码的工作目录启动，使用停用本机确认的临时数据目录、演示模型、端口 0，并经 `latch status`、`device list`、`stop` 核对。它另在项目 PATH 放假 Node、设置假的加载器变量，验证没有执行项目里的程序或 Node 加载器，并核对启动器选中的是包内的 Node。没有 `LATCH_PACKAGE_APP` 时该部分明确跳过。
 
 同一文件编译原生发布启动器，另外用 ad-hoc 夹具验证挂起子进程的动态检查和失败回收。错误身份会在子进程写出任何内容前被终止并回收，正确的夹具身份才恢复执行。`presence-identity.test.ts` 验证首次固定、显式迁移、审计失败、身份变化、两侧记录分别缺失、禁止降级，以及每次调用前重新检查。Developer ID 正向验证与 Touch ID 由所有者验收。
 
@@ -714,6 +714,8 @@ GitHub Actions 的工作流在 `.github/workflows/`：
 | `ci` / `build` | PR、推送到 `main` | `macos-26` | `pnpm build`；确认组件签名有效；`presence.test.ts`（含组件的 `--self-test`）；构建产物检查 |
 | `e2e-web` | 每天 03:23（Asia/Shanghai）与手动 | `ubuntu-24.04` | `pnpm build` 后用运行器自带的 Google Chrome 运行 `pnpm test:e2e` |
 | `e2e-desktop` | 改动该工作流 `paths` 所列文件的 PR；推送到 `main`、`v*` 标签与手动 | `macos-26` | `pnpm build`、`pnpm exec install-electron`，再以 `LATCH_ELECTRON_E2E=1` 运行 `desktop.e2e.ts` |
+| `release` / `package` | `v<x.y.z>` 标签与手动 | `macos-26` | 标签须等于 `package.json` 的版本；`pnpm build`、`pnpm package:desktop -- --artifacts`（ad-hoc 签名，不公证）、对该包运行 `distribution.test.ts`，上传磁盘映像、压缩包与 `SHA256SUMS` |
+| `release` / `draft` | 同上，仅标签 | `ubuntu-24.04` | 不检出代码；核对 `SHA256SUMS` 后用 `gh` 建立 Release 草稿（唯一有 `contents: write` 的作业） |
 
 - `e2e-desktop` 的 `paths` 是桌面端壳、桌面启动脚本、Host 发现与凭据、页面 CSP、依赖版本、该用例与它的辅助；`scripts/verify-plan.ts` 按同一组路径列出 Electron 用例，改一处时同步另一处。
 - 每个作业先经 `.github/actions/setup/` 安装 `.node-version` 的 Node.js 与 `.go-version` 的 Go；Corepack 安装 `packageManager` 指定的 pnpm，sha512 不符时拒绝；`pnpm install --frozen-lockfile` 对锁文件中的每个版本重新执行隔离期与信任检查。
