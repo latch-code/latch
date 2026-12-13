@@ -343,11 +343,13 @@ export function ProvidersSection({
   snapshot,
   access,
   reads,
+  initialProviderId,
   onChanged,
 }: {
   snapshot: AppSnapshot
   access: DeviceAccess
   reads: ModelSettingsReads
+  initialProviderId?: string | undefined
   onChanged: () => void
 }) {
   const [data, setData] = useState(reads.providers)
@@ -355,7 +357,10 @@ export function ProvidersSection({
   const [error, setError] = useState('')
   const [denied, setDenied] = useState(false)
   const [targetError, setTargetError] = useState('')
-  const [selection, setSelection] = useState<Selection>(null)
+  const [selection, setSelection] = useState<Selection>(() => (initialProviderId ? { kind: 'provider', id: initialProviderId } : null))
+  useEffect(() => {
+    if (initialProviderId) setSelection({ kind: 'provider', id: initialProviderId })
+  }, [initialProviderId])
   // A form left for a session (查看会话) opens again where it was.
   const [adding, setAdding] = useState<{ preset: ProviderPreset | null } | null>(() => {
     const draft = peekProviderDraft()

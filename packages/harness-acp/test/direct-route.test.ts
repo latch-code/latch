@@ -87,4 +87,30 @@ describe('codex route catalog', () => {
     expect(models).toHaveLength(33)
     expect(models[1]?.slug).toBe('m99')
   })
+
+  it('populates supported_reasoning_levels from declared thinking levels accepted by this Codex binary', () => {
+    const bundledWithMax = JSON.stringify({
+      models: [
+        {
+          slug: 'gpt-known',
+          context_window: 272_000,
+          supported_reasoning_levels: [{ effort: 'max', description: 'Maximum' }],
+        },
+      ],
+    })
+    const catalog = codexRouteCatalog(
+      bundledWithMax,
+      [{ id: 'chat-latest', thinking: ['none', 'low', 'medium', 'high', 'xhigh', 'max', 'custom-unknown'] }],
+      'chat-latest',
+    )
+    const added = (JSON.parse(catalog!) as { models: Array<{ slug: string; supported_reasoning_levels: Array<{ effort: string }> }> })
+      .models[1]!
+    expect(added.slug).toBe('chat-latest')
+    expect(added.supported_reasoning_levels.map(item => item.effort)).toEqual(['none', 'low', 'medium', 'high', 'xhigh', 'max'])
+
+    // Older binaries whose bundled catalog does not list `max` only get baseline effort names.
+    const older = codexRouteCatalog(bundled, [{ id: 'chat-latest', thinking: ['low', 'high', 'max'] }], 'chat-latest')
+    const olderAdded = (JSON.parse(older!) as { models: Array<{ supported_reasoning_levels: Array<{ effort: string }> }> }).models[1]!
+    expect(olderAdded.supported_reasoning_levels.map(item => item.effort)).toEqual(['low', 'high'])
+  })
 })

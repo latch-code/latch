@@ -1073,6 +1073,25 @@
   font-size: var(--fs-caption);
   line-height: var(--lh-caption-para);
 }
+/* Undeclared service model in the thinking column: quiet note + compact jump to Settings › Model services. */
+.model-thinking-setup {
+  display: grid;
+  gap: var(--sp-4);
+}
+.model-thinking-setup > .model-note {
+  padding: 0;
+}
+.model-thinking-setup > .ui-menu-footer-link {
+  min-height: 28px;
+  padding-inline: var(--sp-4);
+  font-size: var(--fs-caption);
+  line-height: var(--lh-caption);
+}
+@media (pointer: coarse) {
+  .model-thinking-setup > .ui-menu-footer-link {
+    min-height: 44px;
+  }
+}
 .model-note[data-tone='error'] {
   color: var(--red);
 }

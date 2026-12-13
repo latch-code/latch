@@ -278,6 +278,7 @@ export function SettingsPage({
   access: given,
   section: chosen = null,
   initialPluginId,
+  initialProviderId,
   initialPluginBundle,
   onMarketplace,
   onAddPlugin,
@@ -295,6 +296,7 @@ export function SettingsPage({
   /** The chosen section; absent, a wide window shows the first and a phone shows the list. */
   section?: SettingsSection | null
   initialPluginId?: string | undefined
+  initialProviderId?: string | undefined
   initialPluginBundle?: PluginPackageBundle | undefined
   onMarketplace?: () => void
   onAddPlugin?: () => void
@@ -617,7 +619,14 @@ export function SettingsPage({
                       {panel === 'general' && <GeneralSettings snapshot={snapshot} admin={access.admin} onChanged={changed} />}
                       {panel === 'appearance' && <AppearanceSettings snapshot={snapshot} admin={access.admin} onChanged={changed} />}
                       {panel === 'providers' && (
-                        <ProvidersSection key={reads.audience} snapshot={snapshot} access={access} reads={reads} onChanged={changed} />
+                        <ProvidersSection
+                          key={reads.audience}
+                          snapshot={snapshot}
+                          access={access}
+                          reads={reads}
+                          {...(initialProviderId ? { initialProviderId } : {})}
+                          onChanged={changed}
+                        />
                       )}
                       {panel === 'engines' && <AgentsSettings snapshot={snapshot} onChanged={onChanged} initialPage={initialAgent} />}
                       {panel === 'teams' && (

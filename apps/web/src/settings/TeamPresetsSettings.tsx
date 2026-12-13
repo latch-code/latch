@@ -426,7 +426,7 @@ function PresetEditor({
   computer?: string | undefined
   writes: ReturnType<typeof useTeamPresetWrites>
   onRefresh: () => void | Promise<void>
-  onManageModels?: (() => void) | undefined
+  onManageModels?: ((providerId?: string) => void) | undefined
   onCancel: () => void
   onDone: () => void
 }) {
@@ -954,7 +954,7 @@ export function TeamPresetsSettings({
   snapshot: AppSnapshot
   access: DeviceAccess
   onChanged: () => void | Promise<void>
-  onManageModels?: (() => void) | undefined
+  onManageModels?: ((providerId?: string) => void) | undefined
 }) {
   useLocale()
   const catalog = snapshot.catalog

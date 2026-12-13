@@ -3,7 +3,8 @@ import { act, createElement, useEffect, useState } from 'react'
 import { createRoot } from 'react-dom/client'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { HarnessInfo, HostCatalog, SessionConfigOption } from '@latch-code/protocol'
-import { SessionModelControl } from '../src/composer/ModelPanel.tsx'
+import { DraftModelControl, SessionModelControl } from '../src/composer/ModelPanel.tsx'
+import type { ComposerChoice } from '../src/composerChoice.ts'
 
 afterEach(() => {
   vi.unstubAllGlobals()
@@ -206,6 +207,226 @@ describe('session model panel transitions', () => {
       expect(rowOf('Gemini 4 Neon').getAttribute('aria-checked')).toBe('true')
       expect(shownLevels()).toEqual(['Low', 'Medium', 'High', '✓Extra'])
       expect(chipTrail()).toBe('Extra')
+    } finally {
+      act(() => root.unmount())
+      container.remove()
+    }
+  })
+
+  it('selects and reverts thinking levels on Codex gateway models in both drafts and live sessions', async () => {
+    vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
+    vi.stubGlobal('matchMedia', (query: string) => ({
+      matches: query.startsWith('(max-width:'),
+      addEventListener() {},
+      removeEventListener() {},
+    }))
+    const gatewayOption = (currentValue: string, values: readonly string[]): SessionConfigOption => ({
+      id: 'reasoning_effort',
+      name: '思考',
+      category: 'thought_level',
+      currentValue,
+      options: [{ value: '~default', name: '默认' }, ...values.map(value => ({ value, name: value[0]!.toUpperCase() + value.slice(1) }))],
+    })
+    const codexOwnModels: SessionConfigOption = {
+      id: 'model',
+      name: '模型',
+      category: 'model',
+      currentValue: 'gpt-6.2-sol',
+      options: [{ value: 'gpt-6.2-sol', name: 'GPT-6.2-Sol' }],
+    }
+    const codexOwnThinking: SessionConfigOption = {
+      id: 'reasoning_effort',
+      name: '思考',
+      category: 'thought_level',
+      currentValue: 'medium',
+      options: [
+        { value: 'low', name: 'Low' },
+        { value: 'medium', name: 'Medium' },
+      ],
+    }
+    const codexHarness: HarnessInfo = {
+      id: 'codex',
+      name: 'Codex',
+      presetId: 'codex',
+      status: 'ready',
+      modes: ['agent'],
+      level: 'L3',
+      capabilities: {
+        display: { label: 'Codex', mark: 'codex' },
+        models: { owner: 'harness', wires: ['responses'], routeSwitch: 'all', serviceThinking: true },
+        tools: { shell: true },
+        session: { cancel: true, resume: true, fork: true, clear: false },
+        attachments: { images: true, files: true },
+      },
+      catalogue: {
+        options: [codexOwnModels, codexOwnThinking],
+        perModel: [],
+        reportedAt: '2026-12-12T00:00:00.000Z',
+        source: 'check',
+      },
+      serviceOptions: [
+        { providerId: 'openai', model: 'gpt-6.2-sol', options: [gatewayOption('~default', ['low', 'high', 'max'])], source: 'declared' },
+        { providerId: 'openai', model: 'chat-latest', options: [gatewayOption('~default', ['low', 'medium'])], source: 'declared' },
+      ],
+    } as unknown as HarnessInfo
+    const gatewayCatalog: HostCatalog = {
+      harnesses: [codexHarness],
+      providers: [
+        {
+          id: 'openai',
+          name: 'OpenAI',
+          kind: 'openai-responses',
+          models: ['gpt-6.2-sol', 'chat-latest', 'chatgpt-image-latest'],
+          defaultModel: 'gpt-6.2-sol',
+          modelCapabilities: {
+            'gpt-6.2-sol': { thinking: ['low', 'high', 'max'] },
+            'chat-latest': { thinking: ['low', 'medium'] },
+          },
+        },
+      ],
+      workspaces: [],
+      defaults: { harnessId: 'codex', mode: 'agent', workspaceId: 'default' },
+    }
+    const managed: Array<string | undefined> = []
+    const container = document.body.appendChild(document.createElement('div'))
+    const root = createRoot(container)
+    const shownLevels = () => {
+      const fixed = container.querySelector<HTMLElement>('.ui-board-level-value')
+      if (fixed) return [fixed.textContent ?? '']
+      return [...container.querySelectorAll<HTMLElement>('.ui-board-level')].map(
+        item => `${item.getAttribute('aria-checked') === 'true' ? '✓' : ''}${item.getAttribute('aria-label')}`,
+      )
+    }
+    const levelButton = (label: string) =>
+      [...container.querySelectorAll<HTMLButtonElement>('.ui-board-level')].find(item => item.getAttribute('aria-label') === label)!
+    const rowOf = (label: string) => container.querySelector<HTMLButtonElement>(`.ui-board-item[data-label="${label}"]`)!
+    try {
+      // 1. Draft: clicking a thinking level on the already-selected gateway model updates choice, and clicking 默认 reverts it.
+      let latestChoice: ComposerChoice = { mode: 'agent', harnessId: 'codex', config: { '~service': 'openai\u0000gpt-6.2-sol' } }
+      function DraftHarness() {
+        const [choice, setChoice] = useState<ComposerChoice>(latestChoice)
+        return createElement(DraftModelControl, {
+          withLevel: true,
+          catalog: gatewayCatalog,
+          choice,
+          onChoice: patch => {
+            setChoice(prev => {
+              latestChoice = { ...prev, ...patch }
+              return latestChoice
+            })
+          },
+          access: { local: true, legacy: false, admin: true, scopes: new Set(['view', 'run', 'admin'] as const) },
+          disabled: false,
+          onManageModels: providerId => managed.push(providerId),
+        })
+      }
+      act(() => root.render(createElement(DraftHarness)))
+      act(() => container.querySelector<HTMLButtonElement>('button.model-picker')!.click())
+      expect(shownLevels()).toEqual(['✓默认', 'Low', 'High', 'Max'])
+
+      act(() => levelButton('High').click())
+      expect(latestChoice.config).toEqual({ '~service': 'openai\u0000gpt-6.2-sol', reasoning_effort: 'high' })
+      expect(shownLevels()).toEqual(['默认', 'Low', '✓High', 'Max'])
+
+      act(() => levelButton('默认').click())
+      expect(latestChoice.config).toEqual({ '~service': 'openai\u0000gpt-6.2-sol', reasoning_effort: '~default' })
+      expect(shownLevels()).toEqual(['✓默认', 'Low', 'High', 'Max'])
+
+      // Focusing an undeclared service model shows guidance + direct jump to that provider.
+      act(() => rowOf('chatgpt-image-latest').focus())
+      expect(shownLevels()).toEqual(['默认'])
+      const configureLink = [...container.querySelectorAll<HTMLButtonElement>('.model-thinking-setup button')].find(button =>
+        button.textContent?.includes('设置思考档位'),
+      )!
+      expect(configureLink).toBeDefined()
+      act(() => configureLink.click())
+      expect(managed).toEqual(['openai'])
+
+      // 2. Live session on gateway route: clicking 默认 reverts from High, and focusing another service model previews its declared levels.
+      const calls: Array<[string, string]> = []
+      const routedModels: SessionConfigOption = {
+        id: 'model',
+        name: '模型',
+        category: 'model',
+        currentValue: 'gpt-6.2-sol',
+        options: [
+          { value: 'gpt-6.2-sol', name: 'gpt-6.2-sol' },
+          { value: 'chat-latest', name: 'chat-latest' },
+          { value: 'chatgpt-image-latest', name: 'chatgpt-image-latest' },
+        ],
+      }
+      function SessionGatewayHarness() {
+        const [config, setConfig] = useState<SessionConfigOption[]>([routedModels, gatewayOption('high', ['low', 'high', 'max'])])
+        return createElement(SessionModelControl, {
+          withLevel: true,
+          catalog: gatewayCatalog,
+          harness: codexHarness,
+          model: undefined,
+          current: undefined,
+          onModel() {},
+          config,
+          busy: null,
+          route: { providerId: 'openai', model: 'gpt-6.2-sol', name: 'OpenAI' },
+          onConfig: (configId, value) => {
+            calls.push([configId, value])
+            if (configId === 'reasoning_effort') {
+              setConfig(prev => prev.map(item => (item.id === configId ? { ...item, currentValue: value } : item)))
+            } else if (configId === 'model') {
+              setConfig([
+                { ...routedModels, currentValue: value },
+                ...(value === 'chat-latest' ? [gatewayOption('~default', ['low', 'medium'])] : []),
+              ])
+            }
+            return Promise.resolve(true)
+          },
+        })
+      }
+      act(() => root.render(createElement(SessionGatewayHarness)))
+      act(() => container.querySelector<HTMLButtonElement>('button.model-picker')!.click())
+      expect(shownLevels()).toEqual(['默认', 'Low', '✓High', 'Max'])
+
+      act(() => levelButton('默认').click())
+      expect(calls).toEqual([['reasoning_effort', '~default']])
+      expect(shownLevels()).toEqual(['✓默认', 'Low', 'High', 'Max'])
+
+      // Focusing another model on the same service previews its declared levels instead of falling back to 默认.
+      act(() => rowOf('chat-latest').focus())
+      expect(shownLevels()).toEqual(['✓默认', 'Low', 'Medium'])
+      await act(async () => {
+        levelButton('Medium').click()
+        await Promise.resolve()
+      })
+      expect(calls.slice(1)).toEqual([
+        ['model', 'chat-latest'],
+        ['reasoning_effort', 'medium'],
+      ])
+      expect(shownLevels()).toEqual(['默认', 'Low', '✓Medium'])
+
+      // 3. Live session on Codex's own login: focusing an undeclared gateway model shows 默认, never Codex's own levels.
+      act(() =>
+        root.render(
+          createElement(SessionModelControl, {
+            withLevel: true,
+            catalog: gatewayCatalog,
+            harness: codexHarness,
+            model: undefined,
+            current: undefined,
+            onModel() {},
+            config: [codexOwnModels, codexOwnThinking],
+            busy: null,
+            onConfig: () => Promise.resolve(true),
+          }),
+        ),
+      )
+      act(() => container.querySelector<HTMLButtonElement>('button.model-picker')!.click())
+      const gatewayTab = [...container.querySelectorAll<HTMLButtonElement>('[role="tab"]')].find(
+        tab => tab.getAttribute('aria-label') === 'Latch 网关',
+      )!
+      act(() => gatewayTab.click())
+      act(() => rowOf('chatgpt-image-latest').focus())
+      expect(shownLevels()).toEqual(['默认'])
+      act(() => rowOf('gpt-6.2-sol').focus())
+      expect(shownLevels()).toEqual(['✓默认', 'Low', 'High', 'Max'])
     } finally {
       act(() => root.unmount())
       container.remove()

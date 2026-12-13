@@ -316,7 +316,7 @@ export function useShellLayout({ harness, snapshot }: { harness: Harness; snapsh
   const route: ShellRoute = marketplace ? { entry: 'marketplace' } : pageUnderMarket
   const hasStart = pageUnderMarket.start === true
   const routeRef = useRef(route)
-  const [settings, setSettings] = useState<Pick<ShellRoute, 'section' | 'pluginId' | 'agent'> | null>(null)
+  const [settings, setSettings] = useState<Pick<ShellRoute, 'section' | 'pluginId' | 'providerId' | 'agent'> | null>(null)
   const closeSettings = useCallback(() => setSettings(null), [])
   const [projectEditor, setProjectEditor] = useState<{ id: string } | null>(null)
   /** The panel as a page in the conversation's place: on phones, and on tablets too narrow for the column. */
@@ -1141,9 +1141,9 @@ export function useShellLayout({ harness, snapshot }: { harness: Harness; snapsh
       }),
     [choose, closeSettings],
   )
-  const openSettings = (section?: SettingsSection) => {
+  const openSettings = (section?: SettingsSection, extra?: Pick<ShellRoute, 'providerId'>) => {
     if (!marketplace) leaveBoard()
-    setSettings(section ? { section } : {})
+    setSettings(section ? { section, ...extra } : {})
   }
   /** 会话 returns to the last open session. 设置 covers the current route without changing it. */
   const goEntry = (entry: ShellEntry) => {
@@ -1806,9 +1806,12 @@ export function useShellLayout({ harness, snapshot }: { harness: Harness; snapsh
     })
     return () => cancelAnimationFrame(frame)
   }, [computerTurn, conversationVisible, selectedId, current, confirmedDetailRead, reading.show, reading.contentRef, setToast])
-  const openProvidersSettings = useCallback(() => {
-    openSettings('providers')
-  }, [openSettings])
+  const openProvidersSettings = useCallback(
+    (providerId?: string) => {
+      openSettings('providers', providerId ? { providerId } : undefined)
+    },
+    [openSettings],
+  )
   const manageProviders = owner ? openProvidersSettings : undefined
   const openProjectBrowser = useCallback(() => setProjectBrowserOpen(true), [])
   const closeProjectBrowser = useCallback(() => setProjectBrowserOpen(false), [])

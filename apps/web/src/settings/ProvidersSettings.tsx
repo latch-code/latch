@@ -1440,7 +1440,7 @@ function ThinkingPicker({
         ...offered.map(set => ({ value: set.join(' '), label: thinkingSetText(set) })),
       ]}
       header={{ title: COPY.thinkingOptions }}
-      width="sm"
+      width="md"
       disabled={disabled}
       onValueChange={value => {
         onChange(value === NO_THINKING ? undefined : value.split(' '))

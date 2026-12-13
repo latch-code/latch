@@ -894,12 +894,14 @@ describe('thinking on a service model before the session starts', () => {
     expect(startConfig(info, { '~service': 'relay\u0000plain', reasoning_effort: 'medium' })).toEqual([])
   })
 
-  it('shows only 默认 for a model with no declaration, with what it means on hover only', () => {
-    const draft = draftOf(codex(declared), 'plain')
+  it('shows 默认 with guidance to declare levels in Model services for an undeclared service model', () => {
+    const draft = { ...draftOf(codex(declared), 'plain'), onManageModels() {} }
     const thinking = renderToStaticMarkup(createElement(DraftThinkingControl, draft))
     expect(named(thinking, '思考')).toBe('默认')
     expect(levelNames(thinking)).toEqual(['默认'])
-    expect(levelsColumn(thinking)).not.toContain('model-note')
+    expect(levelsColumn(thinking)).toContain('用模型默认值')
+    expect(levelsColumn(thinking)).toContain('可以在 设置 › 模型服务 里为它选择。')
+    expect(levelsColumn(thinking)).toContain('设置思考档位')
     for (const words of ['开始后', '发第一条消息后可以换']) expect(thinking).not.toContain(words)
   })
 

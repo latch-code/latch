@@ -623,7 +623,7 @@ export function HelperCreate({
   onCancel: () => void
   /** Opens 设置 › Harness, on a device that may change it. */
   onSettings?: () => void
-  onManageProviders?: () => void
+  onManageProviders?: (providerId?: string) => void
   /** After the chosen Harness's lists were read: brings the catalog that carries them. */
   onOptionsRead?: () => void | Promise<void>
   workComputer?: CustomAgentSummary['workComputer']

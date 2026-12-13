@@ -776,12 +776,13 @@ export function AppShell({ harness, snapshot }: { harness: Harness; snapshot: Ap
                     onClose={closeSettings}
                     section={settings.section}
                     initialPluginId={settings.pluginId}
+                    {...(settings.providerId ? { initialProviderId: settings.providerId } : {})}
                     {...(shell.canBrowseMarketplace ? { onMarketplace: shell.openMarketplace } : {})}
                     {...(shell.canAddPlugins ? { onAddPlugin: shell.openAddPlugin } : {})}
                     {...(shell.creatorAvailable ? { onCreatePlugin: shell.openCreator } : {})}
                     {...(shell.creatorBlockedReason ? { creatorBlockedReason: shell.creatorBlockedReason } : {})}
                     {...(settings.agent ? { initialAgent: settings.agent } : {})}
-                    onSection={openSettings}
+                    onSection={section => openSettings(section)}
                     onOpenSession={id => choose(id, closeSettings)}
                     onOpenApp={app => {
                       closeSettings()

@@ -139,7 +139,10 @@ export const thinkingWord = (level: string): string => THINKING_WORDS[level] ?? 
 const OPENAI_SETS = [
   ['low', 'medium', 'high'],
   ['minimal', 'low', 'medium', 'high'],
+  ['low', 'medium', 'high', 'xhigh'],
   ['none', 'low', 'medium', 'high', 'xhigh'],
+  ['low', 'medium', 'high', 'xhigh', 'max'],
+  ['none', 'low', 'medium', 'high', 'xhigh', 'max'],
 ] as const
 
 /**

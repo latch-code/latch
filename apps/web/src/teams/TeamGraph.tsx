@@ -53,7 +53,7 @@ export interface TeamPage {
   deviceId?: string | undefined
   access?: Pick<DeviceAccess, 'legacy' | 'local' | 'admin' | 'scopes'> | undefined
   dataScope?: 'work' | 'files' | 'all' | undefined
-  manageProviders?: (() => void) | undefined
+  manageProviders?: ((providerId?: string) => void) | undefined
   computer?: string | undefined
   leadWorkspaceId?: string | undefined
   leadHarnessId?: string | undefined

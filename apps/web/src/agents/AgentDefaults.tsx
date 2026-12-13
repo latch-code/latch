@@ -42,7 +42,7 @@ export function AgentDefaults({
   disabled: boolean
   onDraft(draft: AgentDraft): void
   onRead?: () => void | Promise<void>
-  onManage?: () => void
+  onManage?: (providerId?: string) => void
 }) {
   const harness = catalog.harnesses.find(item => item.id === draft.harnessId)
   const choice = agentDefaultChoice(catalog, draft)

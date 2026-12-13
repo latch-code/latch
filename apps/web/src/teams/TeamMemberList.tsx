@@ -295,7 +295,7 @@ export interface TeamMemberListProps {
   minRows?: number | undefined
   locked: boolean
   refresh: () => Promise<void>
-  onManageModels?: (() => void) | undefined
+  onManageModels?: ((providerId?: string) => void) | undefined
   computer?: string | undefined
   completion?: TeamCompletionScope | undefined
   onSubmitKey?: (() => void) | undefined

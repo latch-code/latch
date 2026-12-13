@@ -87,7 +87,9 @@ export function forkSource(detail: TaskDetail, harness: Pick<HarnessInfo, 'permi
     ? { providerId: summary.providerId!, model: summary.model!, ...(summary.effort ? { effort: summary.effort } : {}) }
     : route && { providerId: route.providerId, model: route.model }
   const model = builtin ? undefined : reported(detail.config, 'model')
-  const thinking = builtin ? undefined : reported(detail.config, 'thought_level')
+  const rawThinking = builtin ? undefined : reported(detail.config, 'thought_level')
+  // Codex's gateway default (`~default`) sends no effort override, matching a built-in session with no `effort`.
+  const thinking = rawThinking?.value === '~default' ? undefined : rawThinking
   // A session that only chats has no mode, so it has no row to keep.
   const modeOption = summary.mode === 'chat' ? undefined : categoryOption(detail.config, 'mode')
   // The mode Latch holds the session to is the one the person chose; the reported one can be a mode the agent moved
@@ -174,8 +176,8 @@ function carry(catalog: HostCatalog, base: ComposerChoice, source: ForkSource): 
   else if (unread && source.model) pending.push(FORK_COPY.model(String(modelWords)))
   else if (modelWords !== undefined) lost.push(FORK_COPY.model(modelWords))
   if (thinkingValue !== undefined) {
-    // On a service's model the Harness says which levels it has only once it starts.
-    const option = routed ? undefined : find('thought_level', source.thinking)
+    // On a service's model, `find` reads `HarnessInfo.serviceOptions` via `draftConfig` once `withServicePick` is applied.
+    const option = find('thought_level', source.thinking)
     if (option && offers(option, thinkingValue)) config[option.id] = thinkingValue
     else if (unread && !routed) pending.push(FORK_COPY.thinking(String(thinkingWords)))
     else lost.push(FORK_COPY.thinking(String(thinkingWords)))

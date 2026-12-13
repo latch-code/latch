@@ -298,7 +298,7 @@ export function startPicks(
 
 /** The picks a start carries: only what the person chose, and only what the list still offers. */
 export function startConfig(
-  harness: (Pick<HarnessInfo, 'catalogue' | 'customModels' | 'permission'> & { id?: string }) | undefined,
+  harness: (Pick<HarnessInfo, 'catalogue' | 'customModels' | 'permission' | 'serviceOptions'> & { id?: string }) | undefined,
   picks: Record<string, string> | undefined,
 ) {
   const shown = withLadderMode(harness, draftConfig(harness, picks)?.config, picks) ?? []

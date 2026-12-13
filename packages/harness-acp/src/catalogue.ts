@@ -222,7 +222,7 @@ export function withServiceOptions(prior: readonly AcpServiceOptions[] | undefin
 
 /** Only pairs that offer a choice go to a draft: one with nothing kept shows 默认 as it would without an entry. */
 export function shownServiceOptions(entries: readonly ServiceModelOptions[]): ServiceModelOptions[] | undefined {
-  const shown = entries.filter(entry => entry.options.some(option => option.options.length > 1)).slice(0, MAX_SERVICE_OPTIONS)
+  const shown = entries.filter(entry => entry.options.some(option => option.options.length > 1))
   if (!shown.length) return undefined
   // Every catalog goes whole to a phone: drop the last pairs until the list fits beside the catalogue.
   while (shown.length && new TextEncoder().encode(JSON.stringify(shown)).length > MAX_BYTES) shown.pop()

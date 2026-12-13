@@ -198,6 +198,7 @@ export const codexProfile: HarnessProfile = {
           place.models.map(model => ({
             id: model.id,
             ...(model.capabilities?.contextTokens ? { contextTokens: model.capabilities.contextTokens } : {}),
+            ...(model.capabilities?.thinking?.length ? { thinking: model.capabilities.thinking } : {}),
           })),
           route.model,
         ),

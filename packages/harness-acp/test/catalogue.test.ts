@@ -140,6 +140,15 @@ describe('options remembered for a model of a service', () => {
     )
     expect(shown?.map(item => item.model)).toEqual(['a'])
     expect(shownServiceOptions([])).toBeUndefined()
+
+    // Declared options across many models are bounded by the 64 KiB byte cap rather than the 32-entry store cap.
+    const many = Array.from({ length: 40 }, (_, index) => ({
+      providerId: 'svc',
+      model: `m-${index}`,
+      options: [select('effort', 'thought_level', ['~default', 'low', 'high'])],
+      source: 'declared' as const,
+    }))
+    expect(shownServiceOptions(many)).toHaveLength(40)
   })
 })
 

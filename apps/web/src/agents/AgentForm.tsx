@@ -461,7 +461,7 @@ export function AgentForm({
   onDeleted?: (notice?: string) => void
   onCancel?: () => void
   onReload?: () => void
-  onManageProviders?: () => void
+  onManageProviders?: (providerId?: string) => void
   onOptionsRead?: () => void | Promise<void>
 }) {
   const base = useMemo(() => draftOf(agent), [agent])

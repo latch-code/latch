@@ -73,7 +73,7 @@ export interface TeamEntryProps {
   specialists?: readonly CustomAgentSummary[] | undefined
   teamPresets?: readonly TeamPreset[] | undefined
   personalAgents?: readonly CustomAgentSummary[] | undefined
-  onManageModels?: (() => void) | undefined
+  onManageModels?: ((providerId?: string) => void) | undefined
   onManagePresets?: (() => void) | undefined
   computer?: string | undefined
 }
